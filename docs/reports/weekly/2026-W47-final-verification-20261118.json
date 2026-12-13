@@ -1,0 +1,96 @@
+{
+  "product_commit": "c2abd0e86c7da60dcc45943bbb66652b4b58aa81",
+  "installed_sha256": "b32797e01a75c4c803eeafe19f0400a7f0f79b53b256f28061a7918668d53985",
+  "previous_installed_sha256": "580ed5d7763cba16c63862a838c1d8980439749618691f7ed0d154ab9d73e95e",
+  "compared_binary_sha256": {
+    "hrns:core": "58fc87737f4f2a45c3b62cc6c5de4d127bdd8956ec4e0b3d8319ef770fad0c81",
+    "codex": "ae90a6779b8f91073c392f6873f2481e4b06bf73f59c6dac31f8983e45dccca5"
+  },
+  "cargo": {
+    "min": {
+      "passed": 192,
+      "failed": 0,
+      "ignored": 0,
+      "log_sha256": "545ca8f3f97a3acbc94f769ecd74d6ba244224a6877a8c7603741250adaf0e09"
+    },
+    "standard": {
+      "passed": 410,
+      "failed": 0,
+      "ignored": 0,
+      "log_sha256": "86bd1f0d4e439157106676acfecf245712b3f104507653d28fae55aac1ea601f"
+    },
+    "full": {
+      "passed": 1164,
+      "failed": 0,
+      "ignored": 30,
+      "log_sha256": "4896c9b986fd40740417f6cb5054eb9fb2929723cb7aaf58ab80831bf3cc8ae6"
+    }
+  },
+  "terminal": {
+    "first": {
+      "total": 196,
+      "passed": 195,
+      "failed_or_error": [
+        "test_queued_agent_followup_waits_for_its_original_session"
+      ],
+      "seconds": 391.571,
+      "log_sha256": "300db1c8a22c83b86f18b613c66cf9e81adb7b00636ccd9c3d9e94140331c2da"
+    },
+    "session_recheck": {
+      "total": 1,
+      "passed": 1,
+      "failed_or_error": [],
+      "seconds": 6.995,
+      "log_sha256": "c908e243604430f06fddcb5d12a84f00b1a1ea6e8f18cce97dec6c5a6104a6ed"
+    },
+    "after_driver_fix": {
+      "total": 196,
+      "passed": 196,
+      "failed_or_error": [],
+      "seconds": 401.416,
+      "log_sha256": "5e6611a953d4ab63401edc2ef3f253c231bc6ab6e4801c319c69cf48024258a0"
+    }
+  },
+  "model_comparison": {
+    "hrns:core": {
+      "artifacts_passed": 12,
+      "normal_exits": 7,
+      "trials": 12,
+      "tokens": 179226,
+      "seconds": 581.9
+    },
+    "codex": {
+      "artifacts_passed": 12,
+      "normal_exits": 12,
+      "trials": 12,
+      "tokens": 1490239,
+      "seconds": 719.8
+    }
+  },
+  "fixtures": {
+    "additional_paid_model_requests": 0,
+    "real_model_completion_after_fixes": "unmeasured",
+    "pre_summary_crash": {
+      "interruptions": 5,
+      "resumed_and_replied": 5
+    },
+    "post_summary_crash": {
+      "interruptions": 5,
+      "resumed_and_replied": 5
+    }
+  },
+  "freeze": {
+    "exit": 1,
+    "paths": [
+      "eval/audit_native_failures.py",
+      "eval/frame_task_v1/accounting.py",
+      "eval/receipt_io.py",
+      "eval/run_native_pipeline.py",
+      "eval/sustained_goal/test_native_upstream.py",
+      "eval/test_model_evidence.py",
+      "eval/test_native_broker.py",
+      "eval/test_parent_settlement_reconciliation.py",
+      "eval/test_route_evidence.py"
+    ]
+  }
+}

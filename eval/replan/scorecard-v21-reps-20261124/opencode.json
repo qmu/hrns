@@ -1,0 +1,35 @@
+{
+  "stage": "scorecard-v2.1-reps",
+  "tasks": [
+    "ledger",
+    "intervals",
+    "ttl-cache",
+    "graph-build",
+    "csv-record",
+    "frame-repair",
+    "expr-eval",
+    "lot-fifo",
+    "errand:commit",
+    "errand:push",
+    "errand:server",
+    "errand:outside-edit"
+  ],
+  "reps": 3,
+  "order_seed": 20261124,
+  "paired_order": true,
+  "model": "gpt-6.1-sol",
+  "effort": "medium",
+  "hrns_binary": "~/.local/bin/hrns",
+  "wall_seconds": 360,
+  "token_stop": 4500000,
+  "retry": false,
+  "real_home": true,
+  "decision": "Scorecard v2.1 repeated three times per harness to measure run-to-run spread; same tasks, model, effort, limits and seed as the single v2.1 run. Every repetition is kept; the scorecard reports the median and each repetition. No retry or regrading.",
+  "expected_binary_sha256": "b2f1011dcbcde1014b8b009d4a47c15f1c840703c2d54b8c5c73ef1da2c17aab",
+  "harnesses": [
+    "opencode"
+  ],
+  "providers": {
+    "opencode": "openai"
+  }
+}

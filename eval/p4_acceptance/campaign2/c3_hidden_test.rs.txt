@@ -1,0 +1,7 @@
+    #[test]
+    fn p4c2_hidden_tilde_is_unreserved_in_paths_and_queries() {
+        assert_eq!(component("/reports/v1~draft.csv", true).unwrap(), "/reports/v1~draft.csv");
+        assert_eq!(component("%7E", false).unwrap(), "~");
+        assert_eq!(query("prefix=a~b&z=1").unwrap(), "prefix=a~b&z=1");
+        assert_eq!(component("/a b+~", true).unwrap(), "/a%20b%2B~");
+    }

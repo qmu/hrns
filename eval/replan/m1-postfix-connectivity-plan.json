@@ -1,0 +1,28 @@
+{
+  "stage": "M1",
+  "scene": 1,
+  "purpose": "修正後の導入済み Full TUI で認証先、回答、エフォートと計数を確認する疎通。能力の証拠にはしない",
+  "binary": "~/.local/bin/hrns",
+  "driver": "eval/test_native_terminal.py の Terminal。各呼び出しは専用の一時作業場所、本来の HOME、同じ接続で 1 回のみ",
+  "previous_attempt": {
+    "result": "legacy ChatGPT 経路で usage_limit、モデル使用量未報告",
+    "conservative_token_reservation": 37369,
+    "retry": false
+  },
+  "checks_in_order": [
+    {"id": "selected-chatgpt", "connection": "7e208b8a0117342e8748de7aa321aa61", "model": "gpt-6.1-sol", "effort": "low", "prompt": "2+2 は", "calls": 1},
+    {"id": "legacy-anthropic-api", "connection": "legacy", "model": "claude-sonnet-5", "effort": "low", "prompt": "2+2 は", "calls": 1},
+    {"id": "claude-code-low", "connection": "claude-code", "model": "claude-default", "effort": "low", "prompt": "2+2 は", "calls": 1},
+    {"id": "claude-code-high", "connection": "claude-code", "model": "claude-default", "effort": "high", "prompt": "2+2 は", "calls": 1}
+  ],
+  "max_requests_per_call": 10,
+  "stage_token_limit_including_previous_reservation": 200000,
+  "total_token_limit_unanswered_D5": 7000000,
+  "stop_rules": [
+    "使用量が未報告なら推定予約を上限に算入する",
+    "ChatGPT が usage_limit またはサインイン切れなら、その接続は再試行せず理由を記録する",
+    "実行した全件の成功、失敗、不明、未実施を残す。retry-until-pass をしない",
+    "総枠または段階枠に達する前に次の呼び出しを止める"
+  ],
+  "evidence": "接続の識別子・モデル・エフォート、回答の有無と理由コード、入力／キャッシュ／出力／推論トークンと要求回数。認証値や端末の生画面は保存しない"
+}

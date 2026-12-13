@@ -1,0 +1,27 @@
+# plgg family packages (plggpress, plggmatic, plgg-*) get their own daily
+# pull request, so a plggmatic style release reaches this site's lockfile
+# without anyone remembering to run npm update. Merge it, then deploy.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /site
+    schedule:
+      interval: daily
+    allow:
+      - dependency-name: "plgg*"
+    groups:
+      plgg-family:
+        patterns: ["plgg*"]
+  - package-ecosystem: npm
+    directory: /ui
+    schedule:
+      interval: daily
+    allow:
+      - dependency-name: "plgg*"
+    groups:
+      plgg-family:
+        patterns: ["plgg*"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

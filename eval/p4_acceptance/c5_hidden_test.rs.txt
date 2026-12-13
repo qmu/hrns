@@ -1,0 +1,16 @@
+
+#[test]
+#[cfg(feature = "full")]
+fn p4_hidden_patch_hunk_limit_32() {
+    let source:String=(1..=200).map(|n|format!("l{n}\n")).collect();
+    let hunks=|count:usize|->String {(0..count).map(|i|{let n=i*6+1;format!("@@ -{n} +{n} @@\n-l{n}\n+L{n}\n")}).collect()};
+    for (count, ok) in [(32usize,true),(33,false)] {
+        let s=Sandbox::new();s.put("f.lua",&source);
+        let out=s.run(vec![call("p","apply_patch",json!({"path":"f.lua","patch":hunks(count)})),
+            answer("Done."),answer("Done.")], &["--preset","full","-p","Patch."]);
+        success(&out);
+        let text=fs::read_to_string(s.0.join("f.lua")).unwrap();
+        assert_eq!(text.contains("L187\n")||text.contains("L1\n"), ok, "{count}");
+        if !ok { assert_eq!(text, source); }
+    }
+}

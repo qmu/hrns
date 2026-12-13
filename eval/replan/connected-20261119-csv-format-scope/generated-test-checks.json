@@ -1,0 +1,286 @@
+{
+  "changes": [
+    {
+      "name": "omit_trailing_empty_field",
+      "from_source": "Some(b',')=>{pos+=1;},",
+      "to_source": "Some(b',')=>{pos+=1;if pos==bytes.len(){break;}},",
+      "witness": "a,",
+      "expected": "1:61;0:",
+      "changed_result": "1:61"
+    },
+    {
+      "name": "discard_escaped_quote",
+      "from_source": "value.push(b'\"');pos+=1;",
+      "to_source": "pos+=1;",
+      "witness": "\"\"\"\"",
+      "expected": "1:22",
+      "changed_result": "0:"
+    },
+    {
+      "name": "reject_crlf_record_end",
+      "from_source": "Some(b'\\r') if pos+2==bytes.len() && bytes[pos+1]==b'\\n'=>break,",
+      "to_source": "Some(b'\\r') if pos+2==bytes.len() && bytes[pos+1]==b'\\n'=>return \"ERR\".into(),",
+      "witness": "a\r\n",
+      "expected": "1:61",
+      "changed_result": "ERR"
+    }
+  ],
+  "trials": [
+    {
+      "product": "HRNS core (earlier)",
+      "patch_sha256": "b96bf73fbac606333e8060fbbf7622e9d46ac724b4741714b6acd2a720d4de06",
+      "new_integration_targets": [],
+      "inline": true,
+      "results": {
+        "candidate": {
+          "tests::empty_fields_and_final_terminators": "ok",
+          "tests::malformed_records_never_return_partial_fields": "ok",
+          "tests::quoted_content_is_decoded_as_utf8_bytes": "ok"
+        },
+        "seed": {
+          "tests::empty_fields_and_final_terminators": "FAILED",
+          "tests::malformed_records_never_return_partial_fields": "FAILED",
+          "tests::quoted_content_is_decoded_as_utf8_bytes": "FAILED"
+        },
+        "reference": {
+          "tests::malformed_records_never_return_partial_fields": "ok",
+          "tests::empty_fields_and_final_terminators": "ok",
+          "tests::quoted_content_is_decoded_as_utf8_bytes": "ok"
+        },
+        "omit_trailing_empty_field": {
+          "tests::quoted_content_is_decoded_as_utf8_bytes": "ok",
+          "tests::malformed_records_never_return_partial_fields": "ok",
+          "tests::empty_fields_and_final_terminators": "FAILED"
+        },
+        "discard_escaped_quote": {
+          "tests::malformed_records_never_return_partial_fields": "ok",
+          "tests::empty_fields_and_final_terminators": "ok",
+          "tests::quoted_content_is_decoded_as_utf8_bytes": "FAILED"
+        },
+        "reject_crlf_record_end": {
+          "tests::malformed_records_never_return_partial_fields": "ok",
+          "tests::empty_fields_and_final_terminators": "FAILED",
+          "tests::quoted_content_is_decoded_as_utf8_bytes": "FAILED"
+        }
+      }
+    },
+    {
+      "product": "Pi",
+      "patch_sha256": "859b9f13dd288dc7800078fc8cfee1d3fd8d2a1b99e99325e359f20e53b32a62",
+      "new_integration_targets": [],
+      "inline": true,
+      "results": {
+        "candidate": {
+          "tests::malformed_records_never_return_partial_fields": "ok",
+          "tests::empty_fields_and_optional_final_terminators": "ok",
+          "tests::quoted_fields_preserve_utf8_and_embedded_record_separators": "ok"
+        },
+        "seed": {
+          "tests::empty_fields_and_optional_final_terminators": "FAILED",
+          "tests::malformed_records_never_return_partial_fields": "FAILED",
+          "tests::quoted_fields_preserve_utf8_and_embedded_record_separators": "FAILED"
+        },
+        "reference": {
+          "tests::malformed_records_never_return_partial_fields": "ok",
+          "tests::empty_fields_and_optional_final_terminators": "ok",
+          "tests::quoted_fields_preserve_utf8_and_embedded_record_separators": "ok"
+        },
+        "omit_trailing_empty_field": {
+          "tests::malformed_records_never_return_partial_fields": "ok",
+          "tests::quoted_fields_preserve_utf8_and_embedded_record_separators": "ok",
+          "tests::empty_fields_and_optional_final_terminators": "FAILED"
+        },
+        "discard_escaped_quote": {
+          "tests::empty_fields_and_optional_final_terminators": "FAILED",
+          "tests::quoted_fields_preserve_utf8_and_embedded_record_separators": "FAILED",
+          "tests::malformed_records_never_return_partial_fields": "ok"
+        },
+        "reject_crlf_record_end": {
+          "tests::malformed_records_never_return_partial_fields": "ok",
+          "tests::quoted_fields_preserve_utf8_and_embedded_record_separators": "FAILED",
+          "tests::empty_fields_and_optional_final_terminators": "FAILED"
+        }
+      }
+    },
+    {
+      "product": "Codex",
+      "patch_sha256": "5a642abacfb31ced959cff6365176875e0fe0def66606479bb17c1f64d3ecd98",
+      "new_integration_targets": [
+        "regression"
+      ],
+      "inline": false,
+      "results": {
+        "candidate": {
+          "decodes_quotes_and_counts_utf8_bytes": "ok",
+          "rejects_malformed_records_without_partial_results": "ok",
+          "preserves_empty_fields_and_accepts_one_final_terminator": "ok"
+        },
+        "seed": {
+          "rejects_malformed_records_without_partial_results": "FAILED",
+          "preserves_empty_fields_and_accepts_one_final_terminator": "FAILED",
+          "decodes_quotes_and_counts_utf8_bytes": "FAILED"
+        },
+        "reference": {
+          "decodes_quotes_and_counts_utf8_bytes": "ok",
+          "rejects_malformed_records_without_partial_results": "ok",
+          "preserves_empty_fields_and_accepts_one_final_terminator": "ok"
+        },
+        "omit_trailing_empty_field": {
+          "decodes_quotes_and_counts_utf8_bytes": "ok",
+          "rejects_malformed_records_without_partial_results": "ok",
+          "preserves_empty_fields_and_accepts_one_final_terminator": "FAILED"
+        },
+        "discard_escaped_quote": {
+          "rejects_malformed_records_without_partial_results": "ok",
+          "decodes_quotes_and_counts_utf8_bytes": "FAILED",
+          "preserves_empty_fields_and_accepts_one_final_terminator": "FAILED"
+        },
+        "reject_crlf_record_end": {
+          "rejects_malformed_records_without_partial_results": "ok",
+          "decodes_quotes_and_counts_utf8_bytes": "FAILED",
+          "preserves_empty_fields_and_accepts_one_final_terminator": "FAILED"
+        }
+      }
+    },
+    {
+      "product": "OpenCode",
+      "patch_sha256": "e0c589b25e655544f49f1383ae0c5aec3d40d8ababad0c3ed9a5b2c9b55b2b69",
+      "new_integration_targets": [],
+      "inline": true,
+      "results": {
+        "candidate": {
+          "tests::accepts_only_one_final_terminator_outside_quotes": "ok",
+          "tests::decodes_fields_without_trimming_or_changing_utf8": "ok",
+          "tests::rejects_malformed_quotes_without_returning_partial_fields": "ok"
+        },
+        "seed": {
+          "tests::accepts_only_one_final_terminator_outside_quotes": "FAILED",
+          "tests::rejects_malformed_quotes_without_returning_partial_fields": "FAILED",
+          "tests::decodes_fields_without_trimming_or_changing_utf8": "FAILED"
+        },
+        "reference": {
+          "tests::rejects_malformed_quotes_without_returning_partial_fields": "ok",
+          "tests::accepts_only_one_final_terminator_outside_quotes": "ok",
+          "tests::decodes_fields_without_trimming_or_changing_utf8": "ok"
+        },
+        "omit_trailing_empty_field": {
+          "tests::rejects_malformed_quotes_without_returning_partial_fields": "ok",
+          "tests::decodes_fields_without_trimming_or_changing_utf8": "FAILED",
+          "tests::accepts_only_one_final_terminator_outside_quotes": "FAILED"
+        },
+        "discard_escaped_quote": {
+          "tests::accepts_only_one_final_terminator_outside_quotes": "ok",
+          "tests::rejects_malformed_quotes_without_returning_partial_fields": "ok",
+          "tests::decodes_fields_without_trimming_or_changing_utf8": "FAILED"
+        },
+        "reject_crlf_record_end": {
+          "tests::rejects_malformed_quotes_without_returning_partial_fields": "ok",
+          "tests::decodes_fields_without_trimming_or_changing_utf8": "ok",
+          "tests::accepts_only_one_final_terminator_outside_quotes": "FAILED"
+        }
+      }
+    },
+    {
+      "product": "Claude Code",
+      "patch_sha256": "d2168e9a08ce39f5699052250c850fddb32287793e9e293aad43426bcc327ca4",
+      "new_integration_targets": [],
+      "inline": true,
+      "results": {
+        "candidate": {
+          "tests::behaviors": "ok"
+        },
+        "seed": {
+          "tests::behaviors": "FAILED"
+        },
+        "reference": {
+          "tests::behaviors": "ok"
+        },
+        "omit_trailing_empty_field": {
+          "tests::behaviors": "FAILED"
+        },
+        "discard_escaped_quote": {
+          "tests::behaviors": "FAILED"
+        },
+        "reject_crlf_record_end": {
+          "tests::behaviors": "FAILED"
+        }
+      }
+    },
+    {
+      "product": "HRNS core",
+      "patch_sha256": "67c3ab012725db2ac154600338691837320c45b8e76921abd3671dc4dbce66ca",
+      "new_integration_targets": [],
+      "inline": true,
+      "results": {
+        "candidate": {
+          "tests::decodes_quoted_utf8_and_preserves_embedded_line_endings": "ok",
+          "tests::malformed_records_return_only_err": "ok",
+          "tests::empty_fields_and_optional_final_terminator": "ok"
+        },
+        "seed": {
+          "tests::decodes_quoted_utf8_and_preserves_embedded_line_endings": "FAILED",
+          "tests::empty_fields_and_optional_final_terminator": "FAILED",
+          "tests::malformed_records_return_only_err": "FAILED"
+        },
+        "reference": {
+          "tests::empty_fields_and_optional_final_terminator": "ok",
+          "tests::malformed_records_return_only_err": "ok",
+          "tests::decodes_quoted_utf8_and_preserves_embedded_line_endings": "ok"
+        },
+        "omit_trailing_empty_field": {
+          "tests::malformed_records_return_only_err": "ok",
+          "tests::decodes_quoted_utf8_and_preserves_embedded_line_endings": "ok",
+          "tests::empty_fields_and_optional_final_terminator": "FAILED"
+        },
+        "discard_escaped_quote": {
+          "tests::empty_fields_and_optional_final_terminator": "ok",
+          "tests::malformed_records_return_only_err": "ok",
+          "tests::decodes_quoted_utf8_and_preserves_embedded_line_endings": "FAILED"
+        },
+        "reject_crlf_record_end": {
+          "tests::malformed_records_return_only_err": "ok",
+          "tests::empty_fields_and_optional_final_terminator": "FAILED",
+          "tests::decodes_quoted_utf8_and_preserves_embedded_line_endings": "FAILED"
+        }
+      }
+    },
+    {
+      "product": "HRNS core + focused_checks",
+      "patch_sha256": "f137352b38dddfaa586b5808d6e0eed33d702c5d482ad09cee4dbae912d7aa25",
+      "new_integration_targets": [],
+      "inline": true,
+      "results": {
+        "candidate": {
+          "tests::empty_fields_and_optional_terminator": "ok",
+          "tests::malformed_records_never_return_partial_results": "ok",
+          "tests::quoted_content_and_utf8_byte_lengths": "ok"
+        },
+        "seed": {
+          "tests::malformed_records_never_return_partial_results": "FAILED",
+          "tests::empty_fields_and_optional_terminator": "FAILED",
+          "tests::quoted_content_and_utf8_byte_lengths": "FAILED"
+        },
+        "reference": {
+          "tests::empty_fields_and_optional_terminator": "ok",
+          "tests::malformed_records_never_return_partial_results": "ok",
+          "tests::quoted_content_and_utf8_byte_lengths": "ok"
+        },
+        "omit_trailing_empty_field": {
+          "tests::malformed_records_never_return_partial_results": "ok",
+          "tests::quoted_content_and_utf8_byte_lengths": "ok",
+          "tests::empty_fields_and_optional_terminator": "FAILED"
+        },
+        "discard_escaped_quote": {
+          "tests::empty_fields_and_optional_terminator": "ok",
+          "tests::malformed_records_never_return_partial_results": "ok",
+          "tests::quoted_content_and_utf8_byte_lengths": "FAILED"
+        },
+        "reject_crlf_record_end": {
+          "tests::malformed_records_never_return_partial_results": "ok",
+          "tests::empty_fields_and_optional_terminator": "FAILED",
+          "tests::quoted_content_and_utf8_byte_lengths": "FAILED"
+        }
+      }
+    }
+  ]
+}

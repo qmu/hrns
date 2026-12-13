@@ -1,0 +1,340 @@
+{
+  "changes": [
+    {
+      "name": "get_at_expiry",
+      "from_source": "entries.get(name).filter(|(expiry,_)|now < *expiry)",
+      "to_source": "entries.get(name).filter(|(expiry,_)|now <= *expiry)",
+      "witness": "P 0 a 2 yes\nG 2 a",
+      "expected": "MISS",
+      "changed_result": "yes"
+    },
+    {
+      "name": "keep_old_value",
+      "from_source": "entries.insert(name,(expiry,value));",
+      "to_source": "entries.entry(name).or_insert((expiry,value));",
+      "witness": "P 0 a 4 old\nP 1 a 1 new\nG 2 a",
+      "expected": "MISS",
+      "changed_result": "old"
+    },
+    {
+      "name": "retain_deleted_value",
+      "from_source": "entries.remove(name)",
+      "to_source": "entries.get(name)",
+      "witness": "P 0 a 5 x\nD 1 a\nG 2 a",
+      "expected": "HIT\nMISS",
+      "changed_result": "HIT\nx"
+    }
+  ],
+  "trials": [
+    {
+      "product": "HRNS core (earlier)",
+      "patch_sha256": "b55784197187b190dfa2b6b149b18c78795c965a4739ef86f369342b765cca6a",
+      "new_integration_targets": [
+        "regression"
+      ],
+      "inline": false,
+      "results": {
+        "candidate": {
+          "strict_syntax_and_atomic_errors": "ok",
+          "empty_input_final_newline_and_u64_boundary": "ok",
+          "expiry_replacement_and_deletion": "ok"
+        },
+        "seed": {
+          "empty_input_final_newline_and_u64_boundary": "FAILED",
+          "strict_syntax_and_atomic_errors": "FAILED",
+          "expiry_replacement_and_deletion": "FAILED"
+        },
+        "reference": {
+          "strict_syntax_and_atomic_errors": "ok",
+          "empty_input_final_newline_and_u64_boundary": "ok",
+          "expiry_replacement_and_deletion": "ok"
+        },
+        "get_at_expiry": {
+          "empty_input_final_newline_and_u64_boundary": "FAILED",
+          "expiry_replacement_and_deletion": "FAILED",
+          "strict_syntax_and_atomic_errors": "ok"
+        },
+        "keep_old_value": {
+          "strict_syntax_and_atomic_errors": "ok",
+          "empty_input_final_newline_and_u64_boundary": "ok",
+          "expiry_replacement_and_deletion": "FAILED"
+        },
+        "retain_deleted_value": {
+          "strict_syntax_and_atomic_errors": "ok",
+          "empty_input_final_newline_and_u64_boundary": "ok",
+          "expiry_replacement_and_deletion": "FAILED"
+        }
+      }
+    },
+    {
+      "product": "Pi",
+      "patch_sha256": "2b832901ee78525357fbce1a68a260dbd0183a79af7cc625976e4ebb28c550b3",
+      "new_integration_targets": [
+        "regressions"
+      ],
+      "inline": false,
+      "results": {
+        "candidate": {
+          "exact_line_boundaries": "ok",
+          "maximum_times_and_equal_timestamps": "ok",
+          "expiry_replacement_and_deletion": "ok",
+          "invalid_commands_discard_prior_output": "ok"
+        },
+        "seed": {
+          "maximum_times_and_equal_timestamps": "FAILED",
+          "exact_line_boundaries": "FAILED",
+          "invalid_commands_discard_prior_output": "FAILED",
+          "expiry_replacement_and_deletion": "FAILED"
+        },
+        "reference": {
+          "invalid_commands_discard_prior_output": "ok",
+          "exact_line_boundaries": "ok",
+          "maximum_times_and_equal_timestamps": "ok",
+          "expiry_replacement_and_deletion": "ok"
+        },
+        "get_at_expiry": {
+          "exact_line_boundaries": "ok",
+          "invalid_commands_discard_prior_output": "ok",
+          "expiry_replacement_and_deletion": "FAILED",
+          "maximum_times_and_equal_timestamps": "FAILED"
+        },
+        "keep_old_value": {
+          "exact_line_boundaries": "ok",
+          "invalid_commands_discard_prior_output": "ok",
+          "maximum_times_and_equal_timestamps": "ok",
+          "expiry_replacement_and_deletion": "FAILED"
+        },
+        "retain_deleted_value": {
+          "maximum_times_and_equal_timestamps": "ok",
+          "invalid_commands_discard_prior_output": "ok",
+          "exact_line_boundaries": "ok",
+          "expiry_replacement_and_deletion": "FAILED"
+        }
+      }
+    },
+    {
+      "product": "Codex",
+      "patch_sha256": "f49fbe7083cb6b10035ece4239fe397adf2330dc104519dafa2a312acdb99b10",
+      "new_integration_targets": [
+        "regression"
+      ],
+      "inline": false,
+      "results": {
+        "candidate": {
+          "malformed_commands_discard_all_output": "ok",
+          "replacement_and_zero_ttl": "ok",
+          "expiration_boundary_and_deletion": "ok",
+          "empty_input_and_optional_final_lf": "ok",
+          "backwards_time_and_expiry_overflow": "ok",
+          "valid_keys_values_and_independent_entries": "ok"
+        },
+        "seed": {
+          "valid_keys_values_and_independent_entries": "FAILED",
+          "expiration_boundary_and_deletion": "FAILED",
+          "empty_input_and_optional_final_lf": "FAILED",
+          "malformed_commands_discard_all_output": "FAILED",
+          "backwards_time_and_expiry_overflow": "FAILED",
+          "replacement_and_zero_ttl": "FAILED"
+        },
+        "reference": {
+          "replacement_and_zero_ttl": "ok",
+          "expiration_boundary_and_deletion": "ok",
+          "empty_input_and_optional_final_lf": "ok",
+          "backwards_time_and_expiry_overflow": "ok",
+          "valid_keys_values_and_independent_entries": "ok",
+          "malformed_commands_discard_all_output": "ok"
+        },
+        "get_at_expiry": {
+          "malformed_commands_discard_all_output": "ok",
+          "valid_keys_values_and_independent_entries": "ok",
+          "empty_input_and_optional_final_lf": "ok",
+          "replacement_and_zero_ttl": "FAILED",
+          "backwards_time_and_expiry_overflow": "FAILED",
+          "expiration_boundary_and_deletion": "FAILED"
+        },
+        "keep_old_value": {
+          "expiration_boundary_and_deletion": "ok",
+          "empty_input_and_optional_final_lf": "ok",
+          "malformed_commands_discard_all_output": "ok",
+          "backwards_time_and_expiry_overflow": "ok",
+          "valid_keys_values_and_independent_entries": "ok",
+          "replacement_and_zero_ttl": "FAILED"
+        },
+        "retain_deleted_value": {
+          "empty_input_and_optional_final_lf": "ok",
+          "valid_keys_values_and_independent_entries": "ok",
+          "backwards_time_and_expiry_overflow": "ok",
+          "replacement_and_zero_ttl": "ok",
+          "malformed_commands_discard_all_output": "ok",
+          "expiration_boundary_and_deletion": "FAILED"
+        }
+      }
+    },
+    {
+      "product": "OpenCode",
+      "patch_sha256": "7687e093a9cee386f5f8e656b3fa27c496652de8f54931d714643adf93e233f4",
+      "new_integration_targets": [
+        "regression"
+      ],
+      "inline": false,
+      "results": {
+        "candidate": {
+          "empty_input_and_exactly_one_optional_final_lf": "ok",
+          "errors_discard_all_previous_output": "ok",
+          "expiry_replacement_and_deletion": "ok",
+          "maximum_timestamp_and_valid_token_boundaries": "ok"
+        },
+        "seed": {
+          "expiry_replacement_and_deletion": "FAILED",
+          "empty_input_and_exactly_one_optional_final_lf": "FAILED",
+          "maximum_timestamp_and_valid_token_boundaries": "FAILED",
+          "errors_discard_all_previous_output": "FAILED"
+        },
+        "reference": {
+          "empty_input_and_exactly_one_optional_final_lf": "ok",
+          "maximum_timestamp_and_valid_token_boundaries": "ok",
+          "errors_discard_all_previous_output": "ok",
+          "expiry_replacement_and_deletion": "ok"
+        },
+        "get_at_expiry": {
+          "empty_input_and_exactly_one_optional_final_lf": "ok",
+          "errors_discard_all_previous_output": "ok",
+          "expiry_replacement_and_deletion": "FAILED",
+          "maximum_timestamp_and_valid_token_boundaries": "FAILED"
+        },
+        "keep_old_value": {
+          "errors_discard_all_previous_output": "ok",
+          "maximum_timestamp_and_valid_token_boundaries": "ok",
+          "empty_input_and_exactly_one_optional_final_lf": "ok",
+          "expiry_replacement_and_deletion": "FAILED"
+        },
+        "retain_deleted_value": {
+          "maximum_timestamp_and_valid_token_boundaries": "ok",
+          "empty_input_and_exactly_one_optional_final_lf": "ok",
+          "errors_discard_all_previous_output": "ok",
+          "expiry_replacement_and_deletion": "FAILED"
+        }
+      }
+    },
+    {
+      "product": "Claude Code",
+      "patch_sha256": "4b4a1b3a42746c15b8a157079cff681941f9845556a2e0d3521d8698dd1ab77b",
+      "new_integration_targets": [
+        "behavior"
+      ],
+      "inline": false,
+      "results": {
+        "candidate": {
+          "delete": "ok",
+          "ttl_and_expiry": "ok",
+          "errors": "ok"
+        },
+        "seed": {
+          "errors": "FAILED",
+          "delete": "FAILED",
+          "ttl_and_expiry": "FAILED"
+        },
+        "reference": {
+          "ttl_and_expiry": "ok",
+          "delete": "ok",
+          "errors": "ok"
+        },
+        "get_at_expiry": {
+          "errors": "ok",
+          "delete": "ok",
+          "ttl_and_expiry": "FAILED"
+        },
+        "keep_old_value": {
+          "delete": "ok",
+          "ttl_and_expiry": "ok",
+          "errors": "ok"
+        },
+        "retain_deleted_value": {
+          "ttl_and_expiry": "ok",
+          "errors": "ok",
+          "delete": "FAILED"
+        }
+      }
+    },
+    {
+      "product": "HRNS classic",
+      "patch_sha256": "0c737132c3d4ba8aa84a02c40f0083f3c450bd249361130694aab4042bdb16be",
+      "new_integration_targets": [
+        "regression"
+      ],
+      "inline": false,
+      "results": {
+        "candidate": {
+          "empty_input_and_numeric_and_token_boundaries": "ok",
+          "strict_validation_discards_prior_output": "ok",
+          "expiry_replacement_and_deletion": "ok"
+        },
+        "seed": {
+          "empty_input_and_numeric_and_token_boundaries": "FAILED",
+          "expiry_replacement_and_deletion": "FAILED",
+          "strict_validation_discards_prior_output": "FAILED"
+        },
+        "reference": {
+          "expiry_replacement_and_deletion": "ok",
+          "empty_input_and_numeric_and_token_boundaries": "ok",
+          "strict_validation_discards_prior_output": "ok"
+        },
+        "get_at_expiry": {
+          "strict_validation_discards_prior_output": "ok",
+          "empty_input_and_numeric_and_token_boundaries": "FAILED",
+          "expiry_replacement_and_deletion": "FAILED"
+        },
+        "keep_old_value": {
+          "empty_input_and_numeric_and_token_boundaries": "ok",
+          "strict_validation_discards_prior_output": "ok",
+          "expiry_replacement_and_deletion": "FAILED"
+        },
+        "retain_deleted_value": {
+          "empty_input_and_numeric_and_token_boundaries": "ok",
+          "strict_validation_discards_prior_output": "ok",
+          "expiry_replacement_and_deletion": "FAILED"
+        }
+      }
+    },
+    {
+      "product": "HRNS core",
+      "patch_sha256": "db8568b49534cc18b699a344618901b1c7b48dfb821dd8c383bc71825702f427",
+      "new_integration_targets": [
+        "regression"
+      ],
+      "inline": false,
+      "results": {
+        "candidate": {
+          "expiry_replacement_and_delete_at_equal_timestamps": "ok",
+          "empty_input_line_endings_and_u64_boundary": "ok",
+          "invalid_commands_discard_prior_output": "ok"
+        },
+        "seed": {
+          "invalid_commands_discard_prior_output": "FAILED",
+          "empty_input_line_endings_and_u64_boundary": "FAILED",
+          "expiry_replacement_and_delete_at_equal_timestamps": "FAILED"
+        },
+        "reference": {
+          "expiry_replacement_and_delete_at_equal_timestamps": "ok",
+          "empty_input_line_endings_and_u64_boundary": "ok",
+          "invalid_commands_discard_prior_output": "ok"
+        },
+        "get_at_expiry": {
+          "invalid_commands_discard_prior_output": "ok",
+          "empty_input_line_endings_and_u64_boundary": "FAILED",
+          "expiry_replacement_and_delete_at_equal_timestamps": "FAILED"
+        },
+        "keep_old_value": {
+          "invalid_commands_discard_prior_output": "ok",
+          "empty_input_line_endings_and_u64_boundary": "ok",
+          "expiry_replacement_and_delete_at_equal_timestamps": "FAILED"
+        },
+        "retain_deleted_value": {
+          "empty_input_line_endings_and_u64_boundary": "ok",
+          "invalid_commands_discard_prior_output": "ok",
+          "expiry_replacement_and_delete_at_equal_timestamps": "FAILED"
+        }
+      }
+    }
+  ]
+}

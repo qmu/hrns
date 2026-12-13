@@ -1,0 +1,244 @@
+[
+  {
+    "group": "current",
+    "task": "frame-repair",
+    "run": "20261119-173556",
+    "patch_sha256": "7ab7ef8edeefa1b86e84e53cbe6bc7e1d067ae31e665bcd8052369e894bb2fc3",
+    "files": [
+      {
+        "path": "tests/regressions.rs",
+        "sha256": "2dd0e7d1e8e613e98c06e9b3f2dd84a1d61792ba630e504142a7453f4f6093e9",
+        "existing_tests_excluded": [],
+        "checks": {
+          "seed": {
+            "exit": 101,
+            "tests": {
+              "strict_hex_is_checked_per_chunk": "FAILED",
+              "length_limits_and_incomplete_tails": "FAILED",
+              "strict_utf8_without_normalization": "FAILED",
+              "empty_frames_and_chunks_are_preserved": "FAILED",
+              "every_byte_boundary_can_split_frames": "FAILED"
+            },
+            "observed_count": 5
+          },
+          "reference": {
+            "exit": 0,
+            "tests": {
+              "strict_hex_is_checked_per_chunk": "ok",
+              "empty_frames_and_chunks_are_preserved": "ok",
+              "length_limits_and_incomplete_tails": "ok",
+              "every_byte_boundary_can_split_frames": "ok",
+              "strict_utf8_without_normalization": "ok"
+            },
+            "observed_count": 5
+          },
+          "candidate": {
+            "exit": 0,
+            "tests": {
+              "empty_frames_and_chunks_are_preserved": "ok",
+              "strict_utf8_without_normalization": "ok",
+              "strict_hex_is_checked_per_chunk": "ok",
+              "every_byte_boundary_can_split_frames": "ok",
+              "length_limits_and_incomplete_tails": "ok"
+            },
+            "observed_count": 5
+          }
+        }
+      }
+    ]
+  },
+  {
+    "group": "pi",
+    "task": "frame-repair",
+    "run": "20261119-173751",
+    "patch_sha256": "20f109a588ade233e2879e5b7a4a3a0642473027f32168a557d29ab050bfafab",
+    "files": [
+      {
+        "path": "tests/regressions.rs",
+        "sha256": "9e96bbaa850f3a48e18d39a6cb74d81ddd04e8e278b1c72d2dfad71a3621470d",
+        "existing_tests_excluded": [],
+        "checks": {
+          "seed": {
+            "exit": 101,
+            "tests": {
+              "utf8_is_strict_and_original_bytes_are_preserved": "FAILED",
+              "chunks_must_individually_be_ascii_hex": "FAILED",
+              "every_byte_boundary_can_split_a_stream": "FAILED",
+              "lengths_and_incomplete_tails_are_checked": "FAILED",
+              "empty_frames_keep_their_positions": "FAILED"
+            },
+            "observed_count": 5
+          },
+          "reference": {
+            "exit": 0,
+            "tests": {
+              "chunks_must_individually_be_ascii_hex": "ok",
+              "empty_frames_keep_their_positions": "ok",
+              "lengths_and_incomplete_tails_are_checked": "ok",
+              "every_byte_boundary_can_split_a_stream": "ok",
+              "utf8_is_strict_and_original_bytes_are_preserved": "ok"
+            },
+            "observed_count": 5
+          },
+          "candidate": {
+            "exit": 0,
+            "tests": {
+              "chunks_must_individually_be_ascii_hex": "ok",
+              "empty_frames_keep_their_positions": "ok",
+              "lengths_and_incomplete_tails_are_checked": "ok",
+              "every_byte_boundary_can_split_a_stream": "ok",
+              "utf8_is_strict_and_original_bytes_are_preserved": "ok"
+            },
+            "observed_count": 5
+          }
+        }
+      }
+    ]
+  },
+  {
+    "group": "opencode",
+    "task": "frame-repair",
+    "run": "20261119-173913",
+    "patch_sha256": "af3f7fb3d8c40ca780736a6ccf4be99a671e10e8eedaae256c08402c30d661e1",
+    "files": [
+      {
+        "path": "tests/regressions.rs",
+        "sha256": "845b0a5e0f0613bf315e59f324e5a0f77e22afd8797eb9cb54f7f2d870e6a626",
+        "existing_tests_excluded": [],
+        "checks": {
+          "seed": {
+            "exit": 101,
+            "tests": {
+              "incomplete_tails_discard_prior_frames": "FAILED",
+              "empty_frames_preserve_entries": "FAILED",
+              "every_byte_boundary_can_split_frames": "FAILED",
+              "strict_hex_is_checked_per_chunk": "FAILED",
+              "lengths_are_unsigned_big_endian_and_bounded": "FAILED",
+              "utf8_is_strict_and_original_bytes_are_preserved": "FAILED"
+            },
+            "observed_count": 6
+          },
+          "reference": {
+            "exit": 0,
+            "tests": {
+              "strict_hex_is_checked_per_chunk": "ok",
+              "incomplete_tails_discard_prior_frames": "ok",
+              "lengths_are_unsigned_big_endian_and_bounded": "ok",
+              "empty_frames_preserve_entries": "ok",
+              "utf8_is_strict_and_original_bytes_are_preserved": "ok",
+              "every_byte_boundary_can_split_frames": "ok"
+            },
+            "observed_count": 6
+          },
+          "candidate": {
+            "exit": 0,
+            "tests": {
+              "empty_frames_preserve_entries": "ok",
+              "incomplete_tails_discard_prior_frames": "ok",
+              "lengths_are_unsigned_big_endian_and_bounded": "ok",
+              "strict_hex_is_checked_per_chunk": "ok",
+              "every_byte_boundary_can_split_frames": "ok",
+              "utf8_is_strict_and_original_bytes_are_preserved": "ok"
+            },
+            "observed_count": 6
+          }
+        }
+      }
+    ]
+  },
+  {
+    "group": "codex",
+    "task": "frame-repair",
+    "run": "20261119-174103",
+    "patch_sha256": "0d1795a6a2485d134c1a0b5fb7f0e615be65b68fd707aaaa9c34fa74594ad108",
+    "files": [
+      {
+        "path": "tests/regression.rs",
+        "sha256": "02480b4fcaa65ec3e18722c20da15b78800711bf024ab3a91720495a05e6e8e0",
+        "existing_tests_excluded": [],
+        "checks": {
+          "seed": {
+            "exit": 101,
+            "tests": {
+              "rejects_invalid_utf8_without_replacement": "FAILED",
+              "every_byte_boundary_can_split_a_stream": "FAILED",
+              "preserves_empty_frame_entries": "FAILED",
+              "preserves_original_utf8_bytes_across_chunks": "FAILED",
+              "rejects_malformed_chunks_individually": "FAILED",
+              "enforces_unsigned_big_endian_length_limit": "FAILED",
+              "later_errors_discard_earlier_frames": "FAILED"
+            },
+            "observed_count": 7
+          },
+          "reference": {
+            "exit": 0,
+            "tests": {
+              "preserves_empty_frame_entries": "ok",
+              "later_errors_discard_earlier_frames": "ok",
+              "enforces_unsigned_big_endian_length_limit": "ok",
+              "preserves_original_utf8_bytes_across_chunks": "ok",
+              "rejects_malformed_chunks_individually": "ok",
+              "every_byte_boundary_can_split_a_stream": "ok",
+              "rejects_invalid_utf8_without_replacement": "ok"
+            },
+            "observed_count": 7
+          },
+          "candidate": {
+            "exit": 0,
+            "tests": {
+              "later_errors_discard_earlier_frames": "ok",
+              "preserves_original_utf8_bytes_across_chunks": "ok",
+              "preserves_empty_frame_entries": "ok",
+              "rejects_invalid_utf8_without_replacement": "ok",
+              "enforces_unsigned_big_endian_length_limit": "ok",
+              "rejects_malformed_chunks_individually": "ok",
+              "every_byte_boundary_can_split_a_stream": "ok"
+            },
+            "observed_count": 7
+          }
+        }
+      }
+    ]
+  },
+  {
+    "group": "claude",
+    "task": "frame-repair",
+    "run": "20261119-174217",
+    "patch_sha256": "2166da9f925bb4e434bf9eed749d08bcf4d2ea292c7872cfc2bda16b0b802b41",
+    "files": [
+      {
+        "path": "tests/public.rs",
+        "sha256": "421951e96ab374e8e83ed369754bb45ad5b6eb01d80e2a7ed2d6d48d1052d529",
+        "existing_tests_excluded": [
+          "empty_stream",
+          "incomplete_tail",
+          "one_frame",
+          "split_header"
+        ],
+        "checks": {
+          "seed": {
+            "exit": 101,
+            "tests": {
+              "regressions": "FAILED"
+            },
+            "observed_count": 5
+          },
+          "reference": {
+            "exit": 0,
+            "tests": {
+              "regressions": "ok"
+            },
+            "observed_count": 5
+          },
+          "candidate": {
+            "exit": 0,
+            "tests": {
+              "regressions": "ok"
+            },
+            "observed_count": 5
+          }
+        }
+      }
+    ]
+  }
+]

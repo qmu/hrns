@@ -1,0 +1,46 @@
+# Command line
+
+Run `hrns --help` to see the options in your build. In Full, `hrns --root .` starts an interactive terminal session. Use `-p` in a script.
+
+```sh
+hrns --root . --session review --read-only -p "Identify the parts of the project affected by this change"
+hrns --root . --session review --read-only -p "Which tests cover them?"
+```
+
+Using the same workspace and session name adds the second instruction to the first conversation.
+
+## Running and collecting output
+
+| Option | Use |
+| --- | --- |
+| `--root DIR`, `--session NAME` | Select the workspace and conversation. The defaults are `.` and `main`. |
+| `-p`, `--print` | Run once and write the final answer to stdout. Omit the prompt to read it from stdin. |
+| `--json` | Emit events and the final result as JSON Lines. |
+| `--continue`, `--compact` | Resume saved work without a new instruction, or compact the conversation. |
+| `--preset NAME` | Choose a preset included in your binary: minimum, standard or full. In a Full build, ordinary terminal startup selects full and an ordinary `-p` run selects standard. |
+| `--fixture FILE` | Run offline with a JSON array of supplied responses. |
+| `--rpc`, `--task FILE` | Control a Full session over standard I/O, or execute a bounded task supplied by a parent. |
+
+## Models and permissions
+
+| Option | Use |
+| --- | --- |
+| `--model NAME`, `--base-url URL` | Set the model ID and the endpoint for a Chat Completions-compatible API. |
+| `--effort LEVEL` | Choose a level supported by your connection from `default`, `low`, `medium`, `high`, `xhigh` and `max`. |
+| `--connection ID` | Select a saved connection for a Full `-p` run. |
+| `--access LEVEL` | Set local command access to `hermetic` (default), `workspace` or `full`. |
+| `--no-exec`, `--read-only` | Disable commands. Read-only mode also disables workspace and memory writes. |
+| `--config FILE` | Load a [configuration file](/reference/config). |
+
+## Tools and services
+
+Use `--list-tools` to see what the selected preset, permissions and extensions expose to the model. Add a bundled module with `--extensions +name` or load a trusted Lua file with `--plugin FILE`. A [Lua policy](/extend/ask-when-needed) can require confirmation for specific actions.
+
+| Entry point | Use |
+| --- | --- |
+| `hrns control --help` | Configure authentication and the inference broker in Full. [Connecting a model](/guide/models) |
+| `hrns plugin list` | Inspect installed extensions. [Managing plugins](/extend/plugins) |
+| `hrns --web --root DIR` | Open a workspace in the browser. [Web UI](/ops/web) |
+| `hrns --daemon DIR --root WORKSPACE`, `hrns queue DIR status` | Start a queue parent and inspect jobs. [Queue and daemon](/ops/queue-daemon) |
+| `hrns fan`, `hrns fleet-plan FILE` | Distribute jobs or plan child resource allocations from JSON. [hrns fan](/ops/fan) · [Pipelines and deployment](/ops/pipelines) |
+| `hrns mcp --root DIR`, `hrns env-serve --root DIR` | Serve file and command operations to an MCP client or to an hrns execution environment, respectively. [MCP server](/ops/mcp) |

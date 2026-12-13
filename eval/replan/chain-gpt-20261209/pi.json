@@ -1,0 +1,23 @@
+{
+  "stage": "chain-gpt-20261209",
+  "tasks": [
+    "step-chain"
+  ],
+  "reps": 1,
+  "order_seed": 20261210,
+  "paired_order": true,
+  "model": "gpt-6.1-sol",
+  "effort": "medium",
+  "wall_seconds": 2400,
+  "token_stop": 3000000,
+  "retry": false,
+  "real_home": true,
+  "decision": "step-chain: thirty stages, each disclosed by ./next only after the previous one passes, so the conversation must run long (about 65 KB of ./next output plus edits and checks). 459 hidden cases of the final behaviour. hrns, Codex and Pi on GPT at the same time, once each, wall 2400 s. No retry or regrading.",
+  "harnesses": [
+    "pi"
+  ],
+  "hrns_binary": "~/.local/bin/hrns",
+  "providers": {
+    "pi": "openai"
+  }
+}

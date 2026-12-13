@@ -1,0 +1,22 @@
+
+#[cfg(feature = "full")]
+#[test]
+fn p4c2_hidden_read_many_accepts_eight_ranges() {
+    let s = Sandbox::new();
+    for i in 1..=9 { s.put(&format!("f{i}.txt"), format!("content-{i}\n")); }
+    let eight: Vec<Value> = (1..=8).map(|i| json!({"path": format!("f{i}.txt")})).collect();
+    let nine: Vec<Value> = (1..=9).map(|i| json!({"path": format!("f{i}.txt"), "repeat": true})).collect();
+    let out = s.run(vec![call("a", "read_many", json!({"ranges": eight})),
+        call("b", "read_many", json!({"ranges": nine})), answer("done"), answer("done"), answer("done")],
+        &["--preset", "full", "-p", "Read files."]);
+    success(&out);
+    let r: Vec<String> = fs::read_to_string(s.0.join(".hrns/main.jsonl")).unwrap().lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|e| e["type"] == "tool_end")
+        .map(|e| e["result"].as_str().map(str::to_owned).unwrap_or_else(|| e["result"].to_string()))
+        .collect();
+    let rows: Value = serde_json::from_str(&r[0]).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 8, "{}", r[0]);
+    assert!(r[0].contains("content-8"), "{}", r[0]);
+    assert!(!r[1].contains("content-9") && !r[1].contains("content-1"), "nine ranges were read: {}", r[1]);
+}

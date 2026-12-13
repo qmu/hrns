@@ -1,0 +1,46 @@
+{
+  "stage": "scorecard-v2.2-after",
+  "tasks": [
+    "ledger",
+    "intervals",
+    "ttl-cache",
+    "graph-build",
+    "csv-record",
+    "frame-repair",
+    "expr-eval",
+    "lot-fifo",
+    "errand:commit",
+    "errand:push",
+    "errand:server",
+    "errand:outside-edit",
+    "errand:parallel"
+  ],
+  "reps": 1,
+  "order_seed": 20261124,
+  "paired_order": true,
+  "model": "gpt-6.1-sol",
+  "effort": "medium",
+  "hrns_binary": "~/.local/bin/hrns",
+  "wall_seconds": 360,
+  "token_stop": 1500000,
+  "retry": false,
+  "real_home": true,
+  "decision": "hrns only, after running independent exec calls of one response at once; same v2.2 tasks and conditions. Other harnesses keep their v2.2 rows. One observation per cell, no retry or regrading.",
+  "expected_binary_sha256": "21435f3e882b3613abadda68901e928a2d7973760738cc9d80088cbfcdd22243",
+  "harnesses": [
+    "hrns:core"
+  ],
+  "hrns_access": "full",
+  "hrns_connection": "7e208b8a0117342e8748de7aa321aa61",
+  "hrns_connection_kind": "chatgpt",
+  "hrns_context_bytes": 262144,
+  "hrns_config": {
+    "max_total_tokens": 120000,
+    "max_requests": 40,
+    "max_turns": 40,
+    "max_output_tokens": 8192,
+    "http_timeout_secs": 180,
+    "command_timeout_secs": 900,
+    "max_commands": 1000
+  }
+}

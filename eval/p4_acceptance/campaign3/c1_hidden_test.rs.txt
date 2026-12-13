@@ -1,0 +1,25 @@
+
+#[cfg(test)]
+mod p4c3_hidden_ssh_tests {
+    use super::*;
+    #[test]
+    fn p4c3_hidden_ssh_initialized_requires_current_pending_record() {
+        let directory = crate::supervisor::scoped::Directory::new().unwrap();
+        let root = directory.0.canonicalize().unwrap();
+        let journal = Journal::open_if_needed(&root, true).unwrap().unwrap();
+        let hex = |c: char| c.to_string().repeat(64);
+        let identity = json!({"id": "a".repeat(32), "uid": 501, "kind": "Linux"});
+        let initialized = json!({"id": hex('c'), "uid": 501});
+        let base = "/tmp/hrns-remote-abcdefABCDEF";
+        let first = journal.begin_bootstrap(json!({"host": "x"}), base, &hex('a'), &hex('b'), identity.clone()).unwrap();
+        let removed = journal.removed(&first, false).unwrap();
+        assert!(journal.initialized(&first, initialized.clone()).is_err(), "resolved bootstrap was resurrected");
+        assert_eq!(journal.load().unwrap().unwrap(), removed);
+        let newer = journal.begin_bootstrap(json!({"host": "x"}), base, &hex('d'), &hex('b'), identity.clone()).unwrap();
+        assert!(journal.initialized(&first, initialized.clone()).is_err(), "stale bootstrap replaced a newer owner");
+        assert_eq!(journal.load().unwrap().unwrap(), newer);
+        let done = journal.initialized(&newer, initialized).unwrap();
+        assert_eq!(done["version"], 1);
+        assert_eq!(journal.load().unwrap().unwrap(), done);
+    }
+}

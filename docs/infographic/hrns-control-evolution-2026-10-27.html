@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><title>hrns｜制御設計の変遷</title>
+<style>
+@page { size: A4 landscape; margin: 0; }
+* { box-sizing: border-box; }
+body { margin:0; color:#17243b; font-family:"Hiragino Kaku Gothic ProN","Yu Gothic",sans-serif; background:#e8eef5; }
+.page { width:297mm; height:210mm; padding:15mm 17mm 13mm; background:#f7fafc; position:relative; page-break-after:always; overflow:hidden; }
+.page:last-child { page-break-after:auto; }
+.eyebrow { font-size:9pt; font-weight:800; letter-spacing:.16em; color:#287d91; }
+h1 { margin:3mm 0 3mm; font-size:25pt; line-height:1.17; letter-spacing:-.045em; }
+h2 { margin:0 0 3mm; font-size:15pt; letter-spacing:-.025em; }
+h3 { margin:0 0 1.5mm; font-size:11.3pt; }
+p { margin:0; line-height:1.43; }
+.lead { font-size:11pt; color:#51647b; line-height:1.45; }
+.rule { height:1px; background:#cbd9e4; margin:5mm 0; }
+.foot { position:absolute; bottom:6mm; left:17mm; right:17mm; display:flex; justify-content:space-between; font-size:7.4pt; color:#687a8f; border-top:1px solid #cbd9e4; padding-top:2.2mm; }
+.badge { display:inline-block; border-radius:100px; padding:1.2mm 3mm; font-size:8pt; font-weight:800; }
+.teal { color:#087786; background:#d8f3f2; }
+.orange { color:#9b5d0e; background:#fff0d7; }
+.red { color:#9d4051; background:#fde9eb; }
+.blue { color:#315db1; background:#e4edff; }
+.card { background:#fff; border:1px solid #d9e4ed; border-radius:4mm; box-shadow:0 1.3mm 3mm rgba(38,73,107,.06); padding:4mm 4.7mm; }
+.small { font-size:8.7pt; line-height:1.42; }
+.tiny { font-size:7.8pt; line-height:1.38; }
+.muted { color:#597086; }
+.accent { color:#057b89; font-weight:800; }
+.grid4 { display:grid; grid-template-columns:repeat(4,1fr); gap:3.4mm; }
+.grid3 { display:grid; grid-template-columns:repeat(3,1fr); gap:3.5mm; }
+.grid2 { display:grid; grid-template-columns:1fr 1fr; gap:4mm; }
+.num { color:#91b0be; font-size:19pt; font-weight:900; line-height:1; margin-bottom:2mm; }
+.arrow { color:#1b98a3; font-size:17pt; line-height:1; font-weight:900; text-align:center; }
+.problem { border-left:1.4mm solid #e4a35f; }
+.solution { border-left:1.4mm solid #1ca6a9; }
+.process { display:grid; grid-template-columns:1fr 10mm 1fr 10mm 1fr; align-items:center; gap:2mm; }
+.process .card { min-height:32mm; }
+.ribbon { background:#13304b; color:white; border-radius:3mm; padding:3.3mm 4mm; font-size:10pt; line-height:1.42; }
+.diagram { display:grid; grid-template-columns:50mm 13mm 59mm 13mm 70mm 13mm 42mm; align-items:stretch; gap:2mm; margin-top:5mm; }
+.node { border-radius:4mm; padding:4mm; background:white; border:1px solid #c8dbe7; min-height:65mm; }
+.node strong { display:block; font-size:11.5pt; margin-bottom:2mm; }
+.node .small { margin-top:2mm; }
+.node.dark { color:white; background:#13304b; border-color:#13304b; }
+.node.dark .muted { color:#c7d9e8; }
+.node.light { background:#ecf8f8; border-color:#8bcbd0; }
+.midarrow { display:flex; align-items:center; justify-content:center; font-size:20pt; color:#1596a2; font-weight:900; }
+.line { height:1px; background:#c5d9e1; margin:3mm 0; }
+.state { border-radius:3mm; padding:2.5mm 3mm; text-align:center; background:#e7f3f6; font-weight:800; font-size:9.3pt; }
+.state.warn { background:#fff0d7; color:#8b5b13; }
+.state.err { background:#fde9eb; color:#963e4f; }
+.state.good { background:#dbf3ec; color:#08795e; }
+.spacer { height:4mm; }
+.wide { grid-column:span 2; }
+svg { display:block; }
+</style></head><body>
+
+<section class="page">
+ <div class="eyebrow">HRNS / DESIGN EVOLUTION · 2026.10.27</div>
+ <h1>なぜ、この制御の形になったのか</h1>
+ <p class="lead">「人が常に確認するハーネス」では、corpdが自律的に進めない。軽い子ワーカーを活かしながら、<br>複雑な仕事・資格情報・失敗の判断を親に集める設計へ進んだ。</p>
+ <div class="rule"></div>
+ <div class="grid4">
+  <div class="card problem"><div class="num">01</div><h3>起動が仕事にならない</h3><p class="small">最初のFullは別ブローカーや <b>-p</b> を前提にし、普通のコーディングエージェントとして使えなかった。</p><div class="line"></div><p class="small accent">→ 通常起動をTUIに。認証・推論経路を親が自動開始。</p></div>
+  <div class="card problem"><div class="num">02</div><h3>確認待ちが進行を止める</h3><p class="small">人間は遅く、疲れる。ハーネスが毎回判断を返すと、corpdの自律性が失われる。</p><div class="line"></div><p class="small accent">→ Full access / auto approveを既定に。人への確認は任意Lua方針へ。</p></div>
+  <div class="card problem"><div class="num">03</div><h3>「軽量」の説明が不正確</h3><p class="small">Rustの子だけ軽くても、親や実行経路にPythonが残れば製品全体は軽くない。</p><div class="line"></div><p class="small accent">→ 親をRust＋同梱Luaへ。重い道具は任意の隔離画像に限定。</p></div>
+  <div class="card problem"><div class="num">04</div><h3>成功報告だけでは信用できない</h3><p class="small">子の自己申告や途中の出力だけでは、PDF・DB・外部保存の正しさが分からない。</p><div class="line"></div><p class="small accent">→ 成果物のハッシュ、独立採点、永続レシートで確かめる。</p></div>
+ </div>
+ <div class="spacer"></div>
+ <div class="ribbon"><b>設計原則</b>　通常は止めずに実行する。ただし、権限・予算・入力・効果の境界は親が固定し、分からない結果は「不明」と記録する。</div>
+ <div class="foot"><span>根拠：docs/product-requirements.md · docs/tier-design.md · docs/codex-handoff.md</span><span>01 / 04</span></div>
+</section>
+
+<section class="page">
+ <div class="eyebrow">CONTROL MODEL / CURRENT ARCHITECTURE</div>
+ <h1>親が決め、子が実行し、証拠で戻す</h1>
+ <p class="lead">人向けFullと自動実行 -p / corpd は入口が違う。共通するのは、Rust親が能力・費用・資格情報・成果物を管理する点。</p>
+ <div class="diagram">
+  <div class="node"><strong>入口</strong><span class="badge blue">Full TUI</span> <span class="badge blue">Web</span><div class="line"></div><p class="small">会話・編集・ジョブ一覧・ワークフロー可視化</p><div class="line"></div><span class="badge teal">-p / corpd</span><p class="small">確認待ちなしで結果を返す</p></div>
+  <div class="midarrow">→</div>
+  <div class="node dark"><strong>Rust親 + 同梱Lua</strong><p class="small">目的、モデル、メモリ、予算、能力、入力/出力を選ぶ</p><div class="line"></div><p class="small">Luaでビルド → 試験 → 修正 → 採用 → 配備を制御</p><div class="line"></div><p class="small muted">常駐キュー・記録・再開判断も親の仕事</p></div>
+  <div class="midarrow">→</div>
+  <div class="node light"><strong>Minimum / Standard 子</strong><p class="small">目的に必要なLuaだけを載せる。宣言済みファイルを受け、上限内で作業。</p><div class="line"></div><p class="small">任意Docker画像：Chromium / Poppler / DuckDBなど。画像内コマンドは隔離して実行。</p></div>
+  <div class="midarrow">↔</div>
+  <div class="node"><strong>親の境界</strong><p class="small">推論ブローカー<br>資格情報・OAuth・署名<br>予算と実行上限</p><div class="line"></div><p class="small">外部効果は親の許可した操作だけ。</p></div>
+ </div>
+ <div class="spacer"></div>
+ <div class="process">
+  <div class="card solution"><h3>① 固定</h3><p class="small">Lua・入力・権限・モデル・予算を子の開始前にスナップショット化</p></div><div class="arrow">→</div>
+  <div class="card solution"><h3>② 実行</h3><p class="small">子は隔離領域で作業。依存成果物はSHA-256で照合して転送</p></div><div class="arrow">→</div>
+  <div class="card solution"><h3>③ 判定</h3><p class="small">レシートと独立検査で採用。失敗した候補も残す</p></div>
+ </div>
+ <div class="foot"><span>根拠：docs/native-pipeline.md · docs/native-secrets.md · docs/lua-recipes.md</span><span>02 / 04</span></div>
+</section>
+
+<section class="page">
+ <div class="eyebrow">FAILURE → CONTROL / WHAT CHANGED</div>
+ <h1>障害を「もう一度実行」で隠さない</h1>
+ <p class="lead">長い仕事では、親が落ちても外部へのPUTやアップロードは済んでいる可能性がある。<br>そこで、実行結果と効果の確かさを別に管理する。</p>
+ <div class="rule"></div>
+ <div class="grid3">
+  <div class="card"><span class="badge orange">遭遇した問題</span><h3 style="margin-top:2mm">親の終了で結果が曖昧</h3><p class="small">途中で落ちたジョブを単純に再実行すると、外部への書き込みが二重になる。</p><div class="line"></div><span class="badge teal">採った制御</span><p class="small">所有者不在を <b>unknown</b> と記録。完了済みの接頭部分と入力ハッシュを確認し、安全な残りだけを継続。</p></div>
+  <div class="card"><span class="badge orange">遭遇した問題</span><h3 style="margin-top:2mm">画面と常駐親が競合</h3><p class="small">TUIの前景ターンがワークスペースを使う間に、常駐親が同じ場所を取りに行った。</p><div class="line"></div><span class="badge teal">採った制御</span><p class="small">ロック取得までジョブを待機。確保前にモデルの要求枠を消費しない。完了後はTUIへ自動通知・続きのターン。</p></div>
+  <div class="card"><span class="badge orange">遭遇した問題</span><h3 style="margin-top:2mm">生成コードは一度で正しくない</h3><p class="small">CSVの型やDBの値が「完了」と報告されても、独立検査で誤りが見つかった。</p><div class="line"></div><span class="badge teal">採った制御</span><p class="small">事前に固定した試験で候補を採点。失敗と利用量を残し、受理したソースのダイジェストで配備を結ぶ。</p></div>
+ </div>
+ <div class="spacer"></div>
+ <div class="card" style="background:#eef5f8;padding:4mm 5mm">
+  <h3>結果の状態遷移</h3>
+  <div style="display:grid;grid-template-columns:1fr 8mm 1fr 8mm 1.45fr;align-items:center;gap:2mm;margin-top:2mm">
+   <div class="state">queued / 実行前</div><div class="arrow">→</div><div class="state">running / 所有者あり</div><div class="arrow">→</div>
+   <div style="display:grid;grid-template-columns:1fr 1fr;gap:2mm"><div class="state good">completed / 証拠あり</div><div class="state warn">unknown / 要照合</div></div>
+  </div>
+  <p class="tiny muted" style="margin-top:2mm">unknown は成功でも失敗でもない。記録済み効果を照合し、再実行可能と証明できる部分だけを親が進める。人間の必須確認へ自動変換しない。</p>
+ </div>
+ <div class="foot"><span>根拠：docs/native-daemon.md · docs/lua-recipes.md · docs/codex-handoff.md の登録失敗/復旧記録</span><span>03 / 04</span></div>
+</section>
+
+<section class="page">
+ <div class="eyebrow">STATE OF THE PRODUCT / 2026.10.27</div>
+ <h1>動く範囲と、まだ越えていない境界</h1>
+ <div class="grid2" style="margin-top:4mm">
+  <div class="card solution"><span class="badge teal">条件付きで実証</span><h3 style="margin-top:2mm">ネイティブ親・生成Lua・常駐キュー</h3><p class="small">通常Full TUIからのジョブ投入と自動追跡、Luaの生成・試験・採用、Pythonなし六段階ワークフロー、同一ホストの親喪失後の限定継続を個別条件で確認。外部入力の変更はキュー実行前にSHA-256で検出。</p></div>
+  <div class="card problem"><span class="badge orange">残る課題</span><h3 style="margin-top:2mm">Full v1 全体としての信頼性</h3><p class="small">通常Full TUIでhrns自身を安定して開発すること、生成・修復・常駐を通した一般化、実アカウントと分散冗長、全プロセスの費用・メモリ測定は未達。部品の成功を製品全体の合格とは呼べない。</p></div>
+ </div>
+ <div class="spacer"></div>
+ <div class="card" style="background:#fff8e9;border-color:#efd7a6">
+  <span class="badge red">失敗も結果として保持</span>
+  <h3 style="margin-top:2mm">自己開発の試行では、機能合格でも予算超過</h3>
+  <p class="small">隔離クローンでの通常Full TUI試行は、固定された機能検査で8/8を報告した一方、245,501 / 240,000トークンで登録結果は失敗。次の要求の入力費用を見積もって最終報告枠を残す制御を追加したが、これはオフライン検証であり再試行の成功証明ではない。</p>
+ </div>
+ <div class="spacer"></div>
+ <div class="ribbon"><b>次の設計課題</b>　通常Full TUIでの自己開発を独立した条件で再検証し、常駐生成・実行時修復と結ぶ。評価条件は事前固定し、失敗した条件を後から合格へ書き換えない。</div>
+ <p class="tiny muted" style="margin-top:3mm">この資料は設計の因果関係を要約したもの。数字や「実証済み」は記載した条件に限る。Full v1全体の完成を示す資料ではない。</p>
+ <div class="foot"><span>根拠：docs/codex-handoff.md · eval/evidence/hrns-selfhost-large-readback-interpretation-1.json</span><span>04 / 04</span></div>
+</section>
+</body></html>

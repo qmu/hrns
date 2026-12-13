@@ -1,0 +1,35 @@
+{
+  "stage": "scorecard-v2.1-l4b",
+  "tasks": [
+    "ledger",
+    "intervals",
+    "ttl-cache",
+    "graph-build",
+    "csv-record",
+    "frame-repair",
+    "expr-eval",
+    "lot-fifo",
+    "errand:commit",
+    "errand:push",
+    "errand:server",
+    "errand:outside-edit"
+  ],
+  "reps": 1,
+  "order_seed": 20261124,
+  "paired_order": true,
+  "model": "gpt-6.1-sol",
+  "effort": "medium",
+  "hrns_binary": "~/.local/bin/hrns",
+  "wall_seconds": 360,
+  "token_stop": 1500000,
+  "retry": false,
+  "real_home": true,
+  "decision": "Scorecard v2.1 with L4 measured as the harness own processes (tool subprocesses such as shells, cargo, rustc, git and workspace binaries excluded); the whole-tree value is kept alongside. Same tasks, model, effort, limits and seed. One observation per cell, no retry or regrading.",
+  "expected_binary_sha256": "b2f1011dcbcde1014b8b009d4a47c15f1c840703c2d54b8c5c73ef1da2c17aab",
+  "harnesses": [
+    "opencode"
+  ],
+  "providers": {
+    "opencode": "openai"
+  }
+}

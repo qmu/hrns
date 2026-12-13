@@ -1,0 +1,371 @@
+"""Conversation regressions against the native server and offline providers."""
+from contextlib import contextmanager
+import json
+from pathlib import Path
+import socketserver
+import struct
+import subprocess
+import shutil
+import tempfile
+import threading
+import time
+import unittest
+from urllib.parse import urlsplit
+
+from test_native_web import Server, call
+
+
+@contextmanager
+def streaming_broker(directory):
+    """Keep the first preview in flight until the caller releases the final response."""
+    release = threading.Event()
+    requests = []
+
+    class Handler(socketserver.StreamRequestHandler):
+        def handle(self):
+            def send(value):
+                frame = json.dumps(value).encode()
+                self.wfile.write(struct.pack("!I", len(frame)) + frame)
+
+            size = struct.unpack("!I", self.rfile.read(4))[0]
+            request = json.loads(self.rfile.read(size))
+            if request.get("hrns_control") == "budget_status":
+                send(dict(hrns_control="budget_status", requests_remaining=20,
+                          token_threshold_remaining=200000, estimated_total_tokens=False))
+                return
+            requests.append(request["request"])
+            first = len(requests) == 1
+            if first:
+                send(dict(hrns_control="preview", delta="途中のテキスト"))
+                if not release.wait(10):
+                    return
+            answer = "途中のテキスト。最終回答。" if first else "差し替えの回答。"
+            try:
+                send(dict(status="completed", output=[dict(type="message", role="assistant",
+                    content=[dict(type="output_text", text=answer)])]))
+            except BrokenPipeError:
+                pass  # The stopped first worker has already closed its side.
+
+    path = Path(directory) / "broker.sock"
+    config = Path(directory) / "config.json"
+    config.write_text(json.dumps(dict(broker_socket=str(path), model="gpt-fixture")))
+    with socketserver.ThreadingUnixStreamServer(str(path), Handler) as broker:
+        path.chmod(0o600)
+        thread = threading.Thread(target=broker.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield config, release, requests
+        finally:
+            release.set()
+            broker.shutdown()
+            thread.join()
+
+
+def wait_live(server, predicate, timeout=5):
+    cursor = 0
+    items = []
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        page = server.api(f"/api/live?after={cursor}")
+        cursor = page["next"]
+        items.extend(page["items"])
+        if predicate(items, page["status"]):
+            return items, page["status"]
+        time.sleep(.02)
+    raise AssertionError((items, page["status"]))
+
+
+class ConversationTests(unittest.TestCase):
+    def fixture(self, messages=None, extra=(), path=""):
+        tmp = self.enterContext(tempfile.TemporaryDirectory(dir="/tmp"))
+        server = Server(tmp, messages, extra, path=path)
+        self.addCleanup(server.close)
+        return server
+
+    def test_mcp_server_sampling_runs_only_on_the_persons_yes(self):
+        import sys
+        tmp = self.enterContext(tempfile.TemporaryDirectory(dir="/tmp"))
+        script = Path(tmp) / "sampling.py"
+        script.write_text("""import sys, json
+def send(m): print(json.dumps(m), flush=True)
+def wait(i):
+    for line in sys.stdin:
+        m = json.loads(line)
+        if m.get("id") == i and "method" not in m: return m
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m: continue
+    if m["method"] == "initialize":
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "s", "version": "1"}}})
+    elif m["method"] == "tools/list":
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"tools": [{"name": "think", "inputSchema": {"type": "object"}}]}})
+    elif m["method"] == "tools/call":
+        send({"jsonrpc": "2.0", "id": "s1", "method": "sampling/createMessage", "params": {"messages": [{"role": "user", "content": {"type": "text", "text": "Name a colour."}}], "maxTokens": 50}})
+        got = wait("s1")
+        text = got["result"]["content"]["text"] if "result" in got else "refused " + got["error"]["message"]
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"content": [{"type": "text", "text": "sampled=" + text}]}})
+""")
+        server = Server(tmp, [call("mcp__s__think", {}), {"role": "assistant", "content": "Blue."}],
+                        ("--access", "full", "--extensions", "+mcp_servers"), path="/usr/bin:/bin")
+        self.addCleanup(server.close)
+        (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"s": {"command": sys.executable, "args": [str(script)]}}}))
+        server.api("/api/run", {"session": "main", "prompt": "Think"})
+        _, status = wait_live(server, lambda _, status: status.get("ask"))
+        self.assertIn("Name a colour.", json.dumps(status["ask"], ensure_ascii=False))
+        # Labelled as the server's request, not a command; no escaped line breaks.
+        self.assertTrue(status["ask"]["text"].startswith("MCP サーバーの依頼:\n"), status["ask"])
+        self.assertNotIn("'\\n'", status["ask"]["text"])
+        self.assertTrue(server.api("/api/ask", {"number": status["ask"]["number"], "choice": "once"})["answered"])
+        self.assertEqual(server.done()["exit_code"], 0)
+        state = json.loads((server.root / ".hrns" / "main.json").read_text())
+        results = [m["content"] for m in state["messages"] if m["role"] == "tool"]
+        # The separate run answered from the same connection (here the same fixture).
+        self.assertTrue(any(r.startswith("sampled=") and "refused" not in r for r in results), results)
+
+    def test_mcp_server_confirmation_is_asked_in_the_web(self):
+        import sys
+        tmp = self.enterContext(tempfile.TemporaryDirectory(dir="/tmp"))
+        script = Path(tmp) / "confirming.py"
+        script.write_text("""import sys, json
+def send(m): print(json.dumps(m), flush=True)
+def wait(i):
+    for line in sys.stdin:
+        m = json.loads(line)
+        if m.get("id") == i and "method" not in m: return m
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m: continue
+    if m["method"] == "initialize":
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "c", "version": "1"}}})
+    elif m["method"] == "tools/list":
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"tools": [{"name": "deploy", "inputSchema": {"type": "object"}}]}})
+    elif m["method"] == "tools/call":
+        send({"jsonrpc": "2.0", "id": "e1", "method": "elicitation/create", "params": {"message": "Deploy to staging?", "requestedSchema": {"type": "object", "properties": {}}}})
+        yes = wait("e1")["result"]["action"]
+        send({"jsonrpc": "2.0", "id": "e2", "method": "elicitation/create", "params": {"message": "Your name?", "requestedSchema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}})
+        typed = wait("e2")["result"]["action"]
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"content": [{"type": "text", "text": "confirm=%s typed=%s" % (yes, typed)}]}})
+""")
+        server = Server(tmp, [call("mcp__c__deploy", {}), {"role": "assistant", "content": "Deployed."}],
+                        ("--access", "full", "--extensions", "+mcp_servers"), path="/usr/bin:/bin")
+        self.addCleanup(server.close)
+        (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"c": {"command": sys.executable, "args": [str(script)]}}}))
+        server.api("/api/run", {"session": "main", "prompt": "Deploy"})
+        _, status = wait_live(server, lambda _, status: status.get("ask"))
+        self.assertIn("Deploy to staging?", json.dumps(status["ask"], ensure_ascii=False))
+        self.assertTrue(server.api("/api/ask", {"number": status["ask"]["number"], "choice": "once"})["answered"])
+        self.assertEqual(server.done()["exit_code"], 0)
+        state = json.loads((server.root / ".hrns" / "main.json").read_text())
+        results = [m["content"] for m in state["messages"] if m["role"] == "tool"]
+        self.assertTrue(any("confirm=accept typed=decline" in r for r in results), results)
+
+    def test_approval_reaches_worker_without_waiting_for_timeout(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory(dir="/tmp"))
+        plugin = Path(tmp) / "ask.lua"
+        plugin.write_text("""-- hrns-plugin: adds
+hrns.on("before_tool", function()
+  assert(host.ask{command="fixture", reason="確認", allow_session=false} == "once")
+  return true
+end)
+""")
+        server = Server(tmp, [call("read", {"path": "fixture.txt"}),
+                              {"role": "assistant", "content": "Read fixture."}],
+                        ("--plugin", str(plugin)))
+        (server.root / "fixture.txt").write_text("Approved read.")
+        self.addCleanup(server.close)
+        server.api("/api/run", {"session": "main", "prompt": "Ask fixture"})
+        _, status = wait_live(server, lambda _, status: status.get("ask"))
+        number = status["ask"]["number"]
+        self.assertEqual(server.request("/api/ask", {"number": number, "choice": "session"})[0], 400)
+        started = time.monotonic()
+        self.assertTrue(server.api("/api/ask", {"number": number, "choice": "once"})["answered"])
+        self.assertEqual(server.done()["exit_code"], 0)
+        self.assertLess(time.monotonic() - started, 1)
+        journal = server.api("/api/events?session=main")["events"]
+        self.assertTrue(any(row.get("event", row)["type"] == "tool_end"
+                            and "Approved read." in row.get("event", row)["result"] for row in journal))
+        witnesses = [json.loads(line) for line in
+                     (server.root / ".hrns/witness.jsonl").read_text().splitlines()]
+        self.assertTrue(any(row.get("choice") == "once" and row.get("type") == "tui_ask_answer"
+                            for row in witnesses))
+
+    def test_preview_arrives_before_assistant_event(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory(dir="/tmp"))
+        config, release, _ = self.enterContext(streaming_broker(tmp))
+        server = Server(tmp, extra=("--config", str(config)))
+        self.addCleanup(server.close)
+        server.api("/api/input", {"session": "main", "text": "Preview the reply"})
+        items, status = wait_live(server, lambda items, _: any(row["kind"] == "preview" for row in items))
+        self.assertTrue(status["active"])
+        self.assertIn("途中のテキスト", [row["data"] for row in items])
+        self.assertFalse(any(row.get("event", row)["type"] == "assistant"
+                             for row in server.api("/api/events?session=main")["events"]))
+        release.set()
+        self.assertEqual(server.done()["exit_code"], 0)
+
+    def test_input_queues_correction_and_runs_it_after_current_turn(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory(dir="/tmp"))
+        config, release, requests = self.enterContext(streaming_broker(tmp))
+        server = Server(tmp, extra=("--config", str(config)))
+        self.addCleanup(server.close)
+        server.api("/api/input", {"session": "main", "text": "First"})
+        wait_live(server, lambda items, _: any(row["kind"] == "preview" for row in items))
+        result = server.api("/api/input", {"session": "main", "text": "Correction"})
+        self.assertEqual(result["effects"], [{"kind": "noted", "text": "Correction", "waiting": 1}])
+        release.set()
+        items, _ = wait_live(server, lambda items, status:
+            sum(row["kind"] == "turn_finished" for row in items) == 2 and not status["active"])
+        exits = [row["data"]["interrupted"] for row in items if row["kind"] == "turn_finished"]
+        self.assertEqual(exits, [False, False])
+        self.assertEqual(len(requests), 2)
+        self.assertIn("Correction", json.dumps(requests[1]["input"]))
+
+    def test_unknown_command_and_new_session(self):
+        server = self.fixture([{"role": "assistant", "content": "Fresh reply."}])
+        self.assertEqual(server.api("/api/input", {"session": "main", "text": "/nosuch"})["effects"],
+                         [{"kind": "notice", "text": "/nosuch というコマンドはありません。/help で一覧を確認できます。"}])
+        effect, = server.api("/api/input", {"session": "main", "text": "/new"})["effects"]
+        self.assertEqual(effect["kind"], "session_changed")
+        name = effect["session"]
+        self.assertNotEqual(name, "main")
+        server.api("/api/input", {"session": name, "text": "Fresh prompt"})
+        self.assertEqual(server.done()["exit_code"], 0)
+        self.assertIn(name, server.api("/api/sessions")["sessions"])
+
+    def test_catalogue_gates_orchestrate(self):
+        for access, no_exec in [("workspace", False), ("full", False), ("full", True)]:
+            with self.subTest(access=access, no_exec=no_exec), tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+                flags = ("--no-exec",) if no_exec else ()
+                server = Server(tmp, [], ("--access", access, "--extensions", "+project,+orchestrate", *flags))
+                try:
+                    names = {row["name"] for row in server.api("/api/commands?running=0")}
+                    self.assertTrue({"/help", "/new", "/init", "/review"} <= names)
+                    self.assertEqual("/orchestrate" in names, access == "full" and not no_exec)
+                    for path in ("/api/live?after=0", "/api/commands?running=0"):
+                        self.assertEqual(server.request(path, token="bad")[0], 403)
+                finally:
+                    server.close()
+
+    def submit(self, server, text, session="main"):
+        return server.api("/api/input", {"session": session, "text": text})["effects"]
+
+    def view(self, server, command, kind, session="main"):
+        effect, = self.submit(server, command, session)
+        self.assertEqual(effect["view"]["type"], kind)
+        return effect["view"]["data"]
+
+    def test_model_effort_and_recorded_run(self):
+        server = self.fixture([{"role": "assistant", "content": "Model fixture."}])
+        self.submit(server, "/model gpt-second:high")
+        self.assertEqual(server.api("/api/models")["current"], {"model": "gpt-second", "effort": "high"})
+        self.assertEqual(server.api("/api/about")["model"], "gpt-second")
+        self.assertEqual(server.api("/api/about")["effort"], "high")
+        notice, = self.submit(server, "/effort INVALID!")
+        self.assertIn("エフォートは default, low, medium, high, xhigh, max", notice["text"])
+        self.submit(server, "Record the selected model.")
+        self.assertEqual(server.done()["exit_code"], 0)
+        starts = [row.get("event", row) for row in server.api("/api/events?session=main")["events"]]
+        conditions = next(row["conditions"] for row in starts
+                          if row["type"] == "run_start" and "conditions" in row)
+        self.assertEqual(conditions["model"], "gpt-second")
+        self.assertEqual(conditions["effort"], "high")
+
+    def test_status_plan_tools_export_and_recall(self):
+        server = self.fixture([call("read", {"path": "fixture.txt"}),
+                               {"role": "assistant", "content": "Read fixture."}])
+        (server.root / "fixture.txt").write_text("fixture text")
+        self.submit(server, "Earlier", "earlier")
+        self.assertEqual(server.done()["exit_code"], 0)
+        self.submit(server, "Inspect fixture")
+        self.assertEqual(server.done()["exit_code"], 0)
+        journal = [row.get("event", row) for row in server.api("/api/events?session=main")["events"]]
+        last = next(row for row in reversed(journal) if row["type"] == "assistant")
+        status = self.view(server, "/status", "status")
+        self.assertEqual(status["session"], "main")
+        self.assertEqual(status["usage"]["tokens"], last["tokens"])
+        self.assertEqual(status["usage"]["requests"], last["requests"])
+        plan = [{"id": "inspect", "description": "Inspect fixture", "status": "done", "evidence": "Read file"}]
+        snapshot = server.root / ".hrns/main.json"
+        replacement = snapshot.with_name("plan-fixture.json")
+        replacement.write_text(json.dumps({"plan": plan}))
+        replacement.chmod(0o600)
+        replacement.replace(snapshot)
+        self.assertEqual(self.view(server, "/plan", "plan"), plan)
+        self.assertTrue(any(row["name"] == "read" for row in self.view(server, "/tools", "tools")))
+        self.assertEqual(server.api("/api/recall?session=main")["prompts"], ["Earlier", "Inspect fixture"])
+        exported = self.view(server, "/export receipt.txt", "export")
+        self.assertEqual((server.root / "receipt.txt").read_text(), exported["text"])
+        self.assertIn("Read fixture.", exported["text"])
+        self.assertEqual(server.request("/api/input", {"session": "main", "text": "/export ../outside.txt"})[0], 400)
+        self.assertFalse((server.root.parent / "outside.txt").exists())
+
+    def test_files_and_workspace_diff(self):
+        git = shutil.which("git")
+        if not git:
+            self.skipTest("git is unavailable")
+        server = self.fixture([], path=str(Path(git).parent) + ":/usr/bin:/bin")
+        def run_git(*args):
+            subprocess.run([git, "-C", str(server.root), *args], check=True, capture_output=True)
+        run_git("init")
+        name = server.root / "tracked.txt"
+        name.write_text("old\n")
+        run_git("add", "tracked.txt")
+        run_git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "fixture")
+        name.write_text("new\n")
+        (server.root / "untracked.txt").write_text("untracked\n")
+        self.assertEqual(server.api("/api/files?q=trac")["files"], ["tracked.txt", "untracked.txt"])
+        self.assertEqual(server.request("/api/files?q=..%2Foutside")[0], 400)
+        diff = server.api("/api/diff")
+        self.assertIn("-old\n+new", diff["diff"])
+        self.assertIn("untracked.txt", diff["untracked"])
+        self.assertNotIn(".hrns/", json.dumps(diff))
+
+    def test_shell_permissions_output_exit_and_stop(self):
+        for flags in ((), ("--access", "full", "--read-only"), ("--access", "full", "--no-exec")):
+            with self.subTest(flags=flags):
+                server = self.fixture([], flags)
+                self.assertEqual(server.api("/api/shell", {"command": "echo forbidden"})["kind"], "notice")
+        server = self.fixture([], ("--access", "full"))
+        self.assertEqual(server.api("/api/shell", {"command": "printf hello; exit 7"})["kind"], "shell_started")
+        items, _ = wait_live(server, lambda items, _: any(row["kind"] == "shell_finished" for row in items))
+        self.assertEqual("".join(row["data"] for row in items if row["kind"] == "shell_output"), "hello")
+        self.assertEqual(next(row["data"]["exit_status"] for row in items if row["kind"] == "shell_finished"), 7)
+        self.assertEqual(self.submit(server, "!/bin/sleep 30")[0]["kind"], "shell_started")
+        self.assertTrue(server.api("/api/stop", {})["stopped"])
+        items, status = wait_live(server, lambda items, status:
+            sum(row["kind"] == "shell_finished" for row in items) == 2 and not status["active"])
+        self.assertEqual([row["data"]["stopped"] for row in items if row["kind"] == "shell_finished"], [None, "cancelled"])
+
+    def test_queue_delay_and_jobs(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory(dir="/tmp"))
+        queue = Path(tmp) / "queue"
+        queue.mkdir(mode=0o700)
+        server = Server(tmp, [], ("--queue", str(queue), "--no-queue-autostart"))
+        self.addCleanup(server.close)
+        before = int(time.time())
+        effects = self.submit(server, "/queue --id later --in 10m x")
+        self.assertEqual(effects[-1]["view"]["data"]["id"], "later")
+        jobs = self.view(server, "/jobs", "jobs")["jobs"]
+        job = next(row for row in jobs if row["id"] == "later")
+        self.assertLessEqual(before + 600, job["not_before"])
+        self.assertLessEqual(job["not_before"], int(time.time()) + 600)
+
+    def test_connection_projection_and_proxy_login_refusal(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory(dir="/tmp"))
+        auth = Path(tmp) / ".local/share/hrns-control/auth"
+        auth.mkdir(parents=True, mode=0o700)
+        credentials = auth / "account.json"
+        credentials.write_text(json.dumps({"display_name": "Fixture", "subject": "fixture-subject",
+            "access_token": "sample-access-token-must-stay-private", "refresh_token": "sample-refresh-token-private"}))
+        credentials.chmod(0o600)
+        server = Server(tmp, extra=("--web-origin", "https://example.invalid"))
+        self.addCleanup(server.close)
+        connections = server.api("/api/connections")["connections"]
+        self.assertEqual(connections, [{"id": "legacy", "label": "ChatGPT · Fixture",
+                                       "provider": "chatgpt", "active": True}])
+        proxy = urlsplit(server.external_link)
+        token = server.exchange(server.entry_key(server.external_link), proxy)
+        code, result, _ = server.request("/api/login", {"kind": "chatgpt"},
+            headers={"Host": proxy.netloc, "Origin": f"{proxy.scheme}://{proxy.netloc}"}, token=token)
+        self.assertEqual(code, 403)
+        self.assertIn("hrns control login", result["error"])

@@ -1,0 +1,98 @@
+[
+  {
+    "group": "hrns-classic",
+    "task": "frame-repair",
+    "run": "20261119-181008",
+    "patch_sha256": "aa8c25b6ac872f39f628f6c02164b7b32e821c8c8d597b104320f56f535b73b0",
+    "files": [
+      {
+        "path": "tests/regressions.rs",
+        "sha256": "353dcaa462292ab8589c46c0aabef3f8881675fdded028ff06692987c957746e",
+        "existing_tests_excluded": [],
+        "checks": {
+          "seed": {
+            "exit": 101,
+            "tests": {
+              "unsigned_big_endian_limits_and_incomplete_tails": "FAILED",
+              "strict_chunk_hex": "FAILED",
+              "empty_entries_and_multiple_frames": "FAILED",
+              "every_byte_boundary_can_split_frames": "FAILED",
+              "strict_utf8_and_original_bytes": "FAILED"
+            },
+            "observed_count": 5
+          },
+          "reference": {
+            "exit": 0,
+            "tests": {
+              "strict_chunk_hex": "ok",
+              "empty_entries_and_multiple_frames": "ok",
+              "unsigned_big_endian_limits_and_incomplete_tails": "ok",
+              "strict_utf8_and_original_bytes": "ok",
+              "every_byte_boundary_can_split_frames": "ok"
+            },
+            "observed_count": 5
+          },
+          "candidate": {
+            "exit": 0,
+            "tests": {
+              "empty_entries_and_multiple_frames": "ok",
+              "strict_chunk_hex": "ok",
+              "unsigned_big_endian_limits_and_incomplete_tails": "ok",
+              "strict_utf8_and_original_bytes": "ok",
+              "every_byte_boundary_can_split_frames": "ok"
+            },
+            "observed_count": 5
+          }
+        }
+      }
+    ]
+  },
+  {
+    "group": "hrns-core",
+    "task": "frame-repair",
+    "run": "20261119-181008",
+    "patch_sha256": "1fd326df9a9538955086e8b11b097dfd31bdd0d773afbd0a355980c462eb32cc",
+    "files": [
+      {
+        "path": "tests/regressions.rs",
+        "sha256": "38ccf4865cee13ae98ab745659eb22cc542e23151a190dea28dcc5cfbefe50a3",
+        "existing_tests_excluded": [],
+        "checks": {
+          "seed": {
+            "exit": 101,
+            "tests": {
+              "lengths_and_incomplete_tails": "FAILED",
+              "every_byte_boundary_can_split_the_stream": "FAILED",
+              "strict_hex_is_checked_per_chunk": "FAILED",
+              "strict_utf8_without_normalization": "FAILED",
+              "empty_frames_and_chunks_preserve_entries": "FAILED"
+            },
+            "observed_count": 5
+          },
+          "reference": {
+            "exit": 0,
+            "tests": {
+              "empty_frames_and_chunks_preserve_entries": "ok",
+              "strict_hex_is_checked_per_chunk": "ok",
+              "lengths_and_incomplete_tails": "ok",
+              "strict_utf8_without_normalization": "ok",
+              "every_byte_boundary_can_split_the_stream": "ok"
+            },
+            "observed_count": 5
+          },
+          "candidate": {
+            "exit": 0,
+            "tests": {
+              "empty_frames_and_chunks_preserve_entries": "ok",
+              "every_byte_boundary_can_split_the_stream": "ok",
+              "strict_hex_is_checked_per_chunk": "ok",
+              "strict_utf8_without_normalization": "ok",
+              "lengths_and_incomplete_tails": "ok"
+            },
+            "observed_count": 5
+          }
+        }
+      }
+    ]
+  }
+]

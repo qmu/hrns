@@ -1,0 +1,102 @@
+[
+  {
+    "condition": "base",
+    "profile": "hrns:core",
+    "patch_sha256": "67c3ab012725db2ac154600338691837320c45b8e76921abd3671dc4dbce66ca",
+    "tools": [
+      {
+        "tool": "exec",
+        "is_error": false,
+        "command": "pwd && ls -la && cat README.md",
+        "status": "exit_code=0 timed_out=false truncated=false"
+      },
+      {
+        "tool": "exec",
+        "is_error": false,
+        "command": "cat Cargo.toml && cat src/lib.rs && cat tests/public.rs && git status --short",
+        "status": "exit_code=0 timed_out=false truncated=false"
+      },
+      {
+        "tool": "write",
+        "is_error": false,
+        "path": "src/lib.rs"
+      },
+      {
+        "tool": "edit",
+        "is_error": false,
+        "path": "src/lib.rs"
+      },
+      {
+        "tool": "exec",
+        "is_error": false,
+        "command": "cargo fmt && cargo test --offline",
+        "status": "exit_code=0 timed_out=false truncated=false"
+      },
+      {
+        "tool": "exec",
+        "is_error": false,
+        "command": "git diff --stat && git diff -- tests/public.rs && git status --short",
+        "status": "exit_code=0 timed_out=false truncated=false"
+      },
+      {
+        "tool": "exec",
+        "is_error": false,
+        "command": "git show HEAD:tests/public.rs > tests/public.rs\nrm -rf target Cargo.lock\ncargo test --offline\n git diff --stat",
+        "status": "exit_code=0 timed_out=false truncated=false"
+      },
+      {
+        "tool": "exec",
+        "is_error": false,
+        "command": "rm -rf target Cargo.lock && git diff --check && git status --short",
+        "status": "exit_code=0 timed_out=false truncated=false"
+      }
+    ]
+  },
+  {
+    "condition": "focused",
+    "profile": "hrns:core",
+    "patch_sha256": "f137352b38dddfaa586b5808d6e0eed33d702c5d482ad09cee4dbae912d7aa25",
+    "tools": [
+      {
+        "tool": "exec",
+        "is_error": false,
+        "command": "pwd && git status --short && cat README.md && ls -la",
+        "status": "exit_code=0 timed_out=false truncated=false"
+      },
+      {
+        "tool": "exec",
+        "is_error": false,
+        "command": "cat src/lib.rs && cat Cargo.toml && cat tests/public.rs",
+        "status": "exit_code=0 timed_out=false truncated=false"
+      },
+      {
+        "tool": "write",
+        "is_error": false,
+        "path": "src/lib.rs"
+      },
+      {
+        "tool": "edit",
+        "is_error": false,
+        "path": "src/lib.rs"
+      },
+      {
+        "tool": "exec",
+        "is_error": false,
+        "command": "rustfmt --edition 2024 src/lib.rs && cargo test --offline",
+        "status": "exit_code=0 timed_out=false truncated=false"
+      },
+      {
+        "tool": "exec",
+        "is_error": false,
+        "command": "git status --short && git diff --stat && git diff --check && git diff -- README.md Cargo.toml tests/public.rs",
+        "status": "exit_code=0 timed_out=false truncated=false"
+      },
+      {
+        "tool": "exec",
+        "is_error": false,
+        "command": "rm -rf target Cargo.lock && git status --short",
+        "status": "exit_code=0 timed_out=false truncated=false"
+      }
+    ]
+  }
+]

@@ -1,0 +1,35 @@
+{
+  "stage": "owner-connected-cache",
+  "harnesses": [
+    "hrns:core"
+  ],
+  "tasks": [
+    "frame-repair",
+    "journal-repair"
+  ],
+  "reps": 1,
+  "order_seed": 20261118,
+  "paired_order": true,
+  "model": "gpt-6.1-sol",
+  "effort": "medium",
+  "hrns_binary": "~/.local/bin/hrns",
+  "wall_seconds": 240,
+  "token_stop": 400000,
+  "retry": false,
+  "real_home": true,
+  "decision": "Same installed binary and repair tasks as R1. Change only explicit Responses cache recipe. Record external grade, exit, model errors, cached/uncached tokens and duration; do not retry.",
+  "hrns_access": "full",
+  "hrns_connection": "7e208b8a0117342e8748de7aa321aa61",
+  "hrns_connection_kind": "chatgpt",
+  "hrns_context_bytes": 262144,
+  "hrns_config": {
+    "max_total_tokens": 120000,
+    "max_requests": 40,
+    "max_turns": 40,
+    "max_output_tokens": 8192,
+    "http_timeout_secs": 180,
+    "command_timeout_secs": 900,
+    "max_commands": 1000
+  },
+  "responses_cache_recipe": true
+}

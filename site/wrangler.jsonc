@@ -1,0 +1,24 @@
+// hrns のドキュメントサイトの配信先。plggpress のビルド結果
+// （dist/）を静的ファイルとして配る Cloudflare Worker。ホスト名は
+// Worker のカスタムドメインで、DNS レコードは wrangler が作って持つ。
+//
+// スクリプトは /mcp だけに答える（公開 MCP サーバーを Worker の
+// 中で、ビルドが同梱した索引から答える。worker/mcp.ts）。run_worker_first がその道だけを
+// 名指すので、ページはスクリプトより先に静的ファイルの層が配る。
+{
+  "name": "hrns-site",
+  "compatibility_date": "2026-08-01",
+  "workers_dev": false,
+  "routes": [
+    { "pattern": "hrns.qmu.co.jp", "custom_domain": true }
+  ],
+  "main": "./worker/mcp.ts",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "run_worker_first": ["/mcp"],
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "404-page"
+  }
+}

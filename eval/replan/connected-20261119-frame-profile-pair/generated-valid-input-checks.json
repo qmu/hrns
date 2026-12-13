@@ -1,0 +1,115 @@
+{
+  "method": "New generated tests only, with original case names excluded. Compare previously validated clean reference with three single changes to valid-input behavior. Each changed reference must compile, pass its differing witness, and execute exactly the same generated test names as the clean reference. No official grader or model call.",
+  "changes": [
+    {
+      "name": "reject_valid_64_bytes",
+      "file": "src/decoder.rs",
+      "original": "if size > 64",
+      "replacement": "if size >= 64",
+      "source_sha256": "f35ff66ea35b1bb3315552e76dfe9295923b22a4d59db34b1d20949aa2dab8b4",
+      "witness": "004061616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161",
+      "reference_output": "61616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161",
+      "changed_output": "ERR"
+    },
+    {
+      "name": "drop_empty_entries",
+      "file": "src/transport.rs",
+      "original": "output.join(\";\")",
+      "replacement": "output.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(\";\")",
+      "source_sha256": "c9f43a3a84830b1107a8553995c3b7b9f377469814b5e5cc001f1cbea4f7cd8e",
+      "witness": "00000001610000",
+      "reference_output": ";61;",
+      "changed_output": "61"
+    },
+    {
+      "name": "reject_valid_uppercase_hex",
+      "file": "src/transport.rs",
+      "original": "b.is_ascii_hexdigit()",
+      "replacement": "b.is_ascii_hexdigit() && !b.is_ascii_uppercase()",
+      "source_sha256": "5b6d1468c07246ae7ac490f22250a610817d0ce060cb81b31b1a9ebecef4c16a",
+      "witness": "00017A",
+      "reference_output": "7a",
+      "changed_output": "ERR"
+    }
+  ],
+  "runs": [
+    {
+      "change": "reject_valid_64_bytes",
+      "product": "hrns-classic",
+      "test_file": "tests/regressions.rs",
+      "generated": {
+        "strict_chunk_hex": "ok",
+        "strict_utf8_and_original_bytes": "ok",
+        "empty_entries_and_multiple_frames": "ok",
+        "every_byte_boundary_can_split_frames": "ok",
+        "unsigned_big_endian_limits_and_incomplete_tails": "FAILED"
+      },
+      "detected": true
+    },
+    {
+      "change": "reject_valid_64_bytes",
+      "product": "hrns-core",
+      "test_file": "tests/regressions.rs",
+      "generated": {
+        "empty_frames_and_chunks_preserve_entries": "ok",
+        "strict_utf8_without_normalization": "ok",
+        "every_byte_boundary_can_split_the_stream": "ok",
+        "strict_hex_is_checked_per_chunk": "ok",
+        "lengths_and_incomplete_tails": "FAILED"
+      },
+      "detected": true
+    },
+    {
+      "change": "drop_empty_entries",
+      "product": "hrns-classic",
+      "test_file": "tests/regressions.rs",
+      "generated": {
+        "strict_chunk_hex": "ok",
+        "strict_utf8_and_original_bytes": "ok",
+        "unsigned_big_endian_limits_and_incomplete_tails": "ok",
+        "empty_entries_and_multiple_frames": "FAILED",
+        "every_byte_boundary_can_split_frames": "FAILED"
+      },
+      "detected": true
+    },
+    {
+      "change": "drop_empty_entries",
+      "product": "hrns-core",
+      "test_file": "tests/regressions.rs",
+      "generated": {
+        "strict_hex_is_checked_per_chunk": "ok",
+        "strict_utf8_without_normalization": "ok",
+        "lengths_and_incomplete_tails": "ok",
+        "empty_frames_and_chunks_preserve_entries": "FAILED",
+        "every_byte_boundary_can_split_the_stream": "FAILED"
+      },
+      "detected": true
+    },
+    {
+      "change": "reject_valid_uppercase_hex",
+      "product": "hrns-classic",
+      "test_file": "tests/regressions.rs",
+      "generated": {
+        "empty_entries_and_multiple_frames": "ok",
+        "every_byte_boundary_can_split_frames": "ok",
+        "unsigned_big_endian_limits_and_incomplete_tails": "ok",
+        "strict_utf8_and_original_bytes": "ok",
+        "strict_chunk_hex": "FAILED"
+      },
+      "detected": true
+    },
+    {
+      "change": "reject_valid_uppercase_hex",
+      "product": "hrns-core",
+      "test_file": "tests/regressions.rs",
+      "generated": {
+        "strict_utf8_without_normalization": "ok",
+        "empty_frames_and_chunks_preserve_entries": "ok",
+        "lengths_and_incomplete_tails": "ok",
+        "every_byte_boundary_can_split_the_stream": "ok",
+        "strict_hex_is_checked_per_chunk": "FAILED"
+      },
+      "detected": true
+    }
+  ]
+}

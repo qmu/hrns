@@ -1,0 +1,184 @@
+[
+  {
+    "task": "csv-record",
+    "patch_sha256": "d2168e9a08ce39f5699052250c850fddb32287793e9e293aad43426bcc327ca4",
+    "inline_test_sha256": "3de9f26dcd21adcd1a63cdc0a8e72221639eaf2c4b6e22d53cf3f77f5a97e9b2",
+    "additional_test_files": {},
+    "seed": {
+      "exit": 101,
+      "tests": {
+        "tests::behaviors": "FAILED"
+      },
+      "errors": []
+    },
+    "reference": {
+      "exit": 0,
+      "tests": {
+        "tests::behaviors": "ok"
+      },
+      "errors": []
+    },
+    "candidate": {
+      "exit": 0,
+      "tests": {
+        "tests::behaviors": "ok"
+      },
+      "errors": []
+    }
+  },
+  {
+    "task": "graph-build",
+    "patch_sha256": "1e171fcd2ae0ddc8ef7c0a31b787271000860f98b9b045aabe9f652bd309dfac",
+    "inline_test_sha256": "ec479f6091d9be618e834e016f5f34c42e48d6bcce74f331ef29e2acbcd2642b",
+    "additional_test_files": {},
+    "seed": {
+      "exit": 101,
+      "tests": {
+        "tests::empty_and_blank": "ok",
+        "tests::examples": "FAILED",
+        "tests::errors": "FAILED",
+        "tests::diamond_rounds": "FAILED",
+        "tests::whitespace_and_dups": "FAILED"
+      },
+      "errors": []
+    },
+    "reference": {
+      "exit": 0,
+      "tests": {
+        "tests::empty_and_blank": "ok",
+        "tests::errors": "ok",
+        "tests::whitespace_and_dups": "ok",
+        "tests::examples": "ok",
+        "tests::diamond_rounds": "ok"
+      },
+      "errors": []
+    },
+    "candidate": {
+      "exit": 0,
+      "tests": {
+        "tests::empty_and_blank": "ok",
+        "tests::errors": "ok",
+        "tests::examples": "ok",
+        "tests::diamond_rounds": "ok",
+        "tests::whitespace_and_dups": "ok"
+      },
+      "errors": []
+    }
+  },
+  {
+    "task": "intervals",
+    "patch_sha256": "8c20f0890666502c5733df4f5e4530ef757230822c743844d3a26f0acc0e5d3a",
+    "inline_test_sha256": "b8dc6cf04ac70464fd03d4cc84396f7b43c416c144b0ff7132ef743067f396b1",
+    "additional_test_files": {},
+    "seed": {
+      "exit": 101,
+      "tests": {
+        "tests::empty_and_blank": "ok",
+        "tests::extremes_and_merge": "FAILED",
+        "tests::whitespace_and_signs": "FAILED",
+        "tests::errors": "FAILED",
+        "tests::examples": "FAILED"
+      },
+      "errors": []
+    },
+    "reference": {
+      "exit": 0,
+      "tests": {
+        "tests::empty_and_blank": "ok",
+        "tests::examples": "ok",
+        "tests::extremes_and_merge": "ok",
+        "tests::errors": "ok",
+        "tests::whitespace_and_signs": "ok"
+      },
+      "errors": []
+    },
+    "candidate": {
+      "exit": 0,
+      "tests": {
+        "tests::errors": "ok",
+        "tests::examples": "ok",
+        "tests::extremes_and_merge": "ok",
+        "tests::empty_and_blank": "ok",
+        "tests::whitespace_and_signs": "ok"
+      },
+      "errors": []
+    }
+  },
+  {
+    "task": "ledger",
+    "patch_sha256": "14e001560d0f295602b74f0a0acdb3c5bbcf5bda62917a542acdf6768a488e1b",
+    "inline_test_sha256": "065944c665a1da5e83e7731bd41106f4e5e5f5c1429deb174e8193675f376f60",
+    "additional_test_files": {},
+    "seed": {
+      "exit": 101,
+      "tests": {
+        "tests::overflow": "FAILED",
+        "tests::whitespace": "FAILED",
+        "tests::replay_does_not_add": "FAILED",
+        "tests::invalid": "FAILED",
+        "tests::examples": "FAILED",
+        "tests::zero_and_sorting": "FAILED"
+      },
+      "errors": []
+    },
+    "reference": {
+      "exit": 0,
+      "tests": {
+        "tests::examples": "ok",
+        "tests::invalid": "ok",
+        "tests::zero_and_sorting": "ok",
+        "tests::whitespace": "ok",
+        "tests::overflow": "ok",
+        "tests::replay_does_not_add": "ok"
+      },
+      "errors": []
+    },
+    "candidate": {
+      "exit": 0,
+      "tests": {
+        "tests::invalid": "ok",
+        "tests::replay_does_not_add": "ok",
+        "tests::whitespace": "ok",
+        "tests::examples": "ok",
+        "tests::overflow": "ok",
+        "tests::zero_and_sorting": "ok"
+      },
+      "errors": []
+    }
+  },
+  {
+    "task": "ttl-cache",
+    "patch_sha256": "4b4a1b3a42746c15b8a157079cff681941f9845556a2e0d3521d8698dd1ab77b",
+    "inline_test_sha256": null,
+    "additional_test_files": {
+      "tests/behavior.rs": "fa30206b78b732fa0c57fff9c9a44aacdc2ffcaa3e56046173370d042d3867b1"
+    },
+    "seed": {
+      "exit": 101,
+      "tests": {
+        "ttl_and_expiry": "FAILED",
+        "delete": "FAILED",
+        "errors": "FAILED"
+      },
+      "errors": []
+    },
+    "reference": {
+      "exit": 0,
+      "tests": {
+        "ttl_and_expiry": "ok",
+        "delete": "ok",
+        "errors": "ok"
+      },
+      "errors": []
+    },
+    "candidate": {
+      "exit": 0,
+      "tests": {
+        "delete": "ok",
+        "errors": "ok",
+        "ttl_and_expiry": "ok"
+      },
+      "errors": []
+    }
+  }
+]

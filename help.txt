@@ -1,0 +1,94 @@
+hrns — Lua-extensible edge coding agent
+
+Usage: hrns [OPTIONS] [PROMPT]
+@full Full: ordinary terminal startup opens the interactive interface.
+With -p and no PROMPT, read UTF-8 input from stdin and return a result without confirmation.
+
+@standard   hrns plugin install URL [--name N] [--entry FILE] | list | check [NAME]
+@standard   hrns plugin update NAME | rollback NAME [COMMIT] | remove NAME  Asks a person at a terminal
+@full   hrns mcp --root DIR  Serve tool-only stdio MCP without inference (Full build)
+@full   hrns mcp login|logout NAME [--root DIR] [--no-browser]  Sign in to (or out of) a remote MCP server with OAuth (Full build)
+  hrns env-serve --root DIR  Serve a workspace's files and commands on stdio as an execution environment
+@full   hrns doctor [--root DIR]  Say what this workspace gives a run: extensions, AGENTS.md, MCP servers, undo (Full build)
+@full   hrns undo [--list] [--root DIR]  Put back the files the newest run changed (write/edit, and commands in a small workspace); repeat for older runs (Full build)
+@full                       In the TUI and Web, /undo does the same and /rewind takes the last request off the conversation
+@full   hrns fleet-plan FILE  Plan child resources from JSON without inference (Full build)
+@full   hrns --web --root DIR  Serve the embedded local Web UI (Full build)
+@full   hrns --daemon DIR --root WORKSPACE  Run the native queued parent (Full build)
+@full   hrns queue DIR enqueue FILE | status | result ID  Submit or inspect jobs and archives
+
+  -p, --print         Run once and print the final response (no TUI or REPL)
+  --root DIR          Workspace (default: .)
+@standardonly   --preset NAME       minimum or standard (default: @PRESET@)
+@minimumonly   --preset NAME       minimum (this build has no other preset)
+@full   --preset NAME       minimum, standard or full (Full build; default: @PRESET@;
+@full                       interactive terminal startup selects full automatically)
+  --session NAME      Persistent session (default: main)
+  --continue          Continue saved task without adding a new user prompt
+  --task FILE         Bounded parent task JSON; ephemeral state and one task_result JSON
+  --task-fd FD        Read task JSON from an inherited read-only pipe (FD >= 3)
+                      Up to 32 KiB then EOF within 10 seconds; keeps stdin for RPC
+  --workspace-lock-fd FD  Child-only inherited parent workspace lock (trusted supervisor)
+  --config FILE       Explicit JSON configuration file
+  --config-fd FD      Child-only config via inherited read-only pipe (32 KiB, 10s EOF)
+  --parent-stdio      Child-only inference RPC to a trusted hrns supervisor
+  --candidate-validator FILE  Fixed external validator argv JSON; retain approved Lua, no activation
+  --live-plugin PATH  Managed live module; requires candidate validator; relative workspace path
+  --plugin FILE       Trusted Lua extension; repeat to load in order
+  --policy NAME       Optional interaction recipe: ask_when_needed (requires --access full)
+@full   --flow FILE         Operator workflow JSON outside workspace (Full flow extension)
+@full   --web               Native Web UI; prints a private loopback URL
+@full   --web-port N        Loopback port (default: automatically selected)
+@full   --web-origin URL    Also accept https://HOST[:PORT], for a proxy you run to the loopback port
+@full   --web-link-fd N     Private output pipe for the Web entry links
+@full   --web-keep-url      Keep the Web URL across restarts (stores its token in the workspace's private state)
+@full   --tailnet           Also show the Web UI to your tailnet over HTTPS (runs `tailscale serve`; never Funnel)
+@full   --tailnet-port N    Tailnet HTTPS port for --tailnet (default: 443 if free, else the next free port; a served port is refused)
+@full   --web-queue DIR     Attach Web UI and start its native parent if needed
+@full   --queue DIR         Attach Full TUI to a selected queue and start its parent if needed
+@full                       Without it, Full TUI starts a parent on first queued tool call or submission
+@full   --no-queue-autostart  Attach TUI/Web without starting a stopped queue parent
+@full   --daemon DIR        Stay running and execute queued prompts without confirmation
+@full   --daemon-policy FILE  Operator Lua scheduling policy outside the workspace;
+@full                         with Full TUI --queue or Web --web-queue, forward it to the started parent
+@full   --daemon-wakes N    Stop after N wakes (default: 0, run until interrupted)
+@minimumonly   --extensions none   Load no built-in modules (use --plugin for external Lua)
+@standard   --extensions LIST   Modules: comma-separated names, none, or +name,-name changes
+@standard                       (or HRNS_EXTENSIONS when the command line names none, e.g. +web_fetch)
+@standard                       memory,compaction,subagent,standard,workflow (Standard build)
+@full                       resources,decide,flow,fleet,builder,pipeline,orchestrate,computer_use,
+@full                       external_agents,project,patch,mcp_servers,web_fetch (Full build)
+  --lua-dir DIR       Load trusted core/preset Lua texts from DIR instead of embedded copies
+  --output-last-message FILE  With -p, also write the run's final answer to FILE
+  --append-system-prompt TEXT  Add TEXT to the system prompt for this invocation
+  --max-turns N, --max-requests N, --max-tokens N  Lower this invocation's limits (each TUI/Web turn too)
+  --stdin             Append standard input to the prompt argument (git diff | hrns -p "review" --stdin)
+  --model, -m NAME    Model ID (or HRNS_MODEL)
+  --effort LEVEL      Reasoning effort: default, low, medium, high, xhigh, max (or HRNS_EFFORT)
+@full   --connection ID     Use a saved connection for -p (legacy, connection ID, claude-code)
+  --base-url URL      Chat Completions base URL (or HRNS_BASE_URL)
+  --access LEVEL      Command access: hermetic, workspace, or full (default: hermetic)
+  --allow-exec        Enable commands (default; local unless an executor is configured)
+  --no-exec           Explicitly disable commands; approvals are optional Lua policy
+  --read-only         Disable workspace/memory writes and execution
+  --json              Emit JSONL events on stdout
+@full   --rpc               Serve one session over JSON-lines requests on stdio (turn, status, shutdown)
+  --list-tools        Print tool schemas and exit
+@full   --deployment-snapshot DIR  Full: emit enrollment documents for plugins under DIR
+@full   --deployment-output DIR    Publish a new private material generation; never replace
+@full   deployment-binding FILE    Full: prepare checked local enrollment pins (read only)
+@full   deployment-status DIR      Full: reconcile a reserved material publication (read only)
+  --compact           Compact session, then process PROMPT if supplied
+  --fixture FILE      Offline scripted provider responses (JSON array)
+  --help, -h          Show help
+  --version, -V       Show version
+
+@full Authentication: ordinary Full TUI/headless starts a private native OAuth broker when needed.
+@nonfull Authentication: HRNS_API_KEY, HRNS_API_KEY_FILE, or an explicit broker_socket.
+@full Other routes: HRNS_API_KEY, HRNS_API_KEY_FILE, or an explicit broker_socket.
+Keys are read per request; the provider does not expose them to Lua or command environments.
+Credentials require HTTPS. HTTP is limited to unauthenticated literal loopback endpoints.
+Direct HTTP requires the http build feature; broker_socket and broker_stdio work without it.
+Tools/commands can expose secrets in readable files; use external isolation for untrusted work.
+No automatic loading of project Lua. --plugin grants trusted extension access.
+HRNS_NOTIFY=PROGRAM runs PROGRAM with one JSON argument (type run-finished, session, status) when a run ends.

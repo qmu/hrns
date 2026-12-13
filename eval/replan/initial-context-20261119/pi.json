@@ -1,0 +1,24 @@
+{
+  "stage": "owner-initial-context-comparison",
+  "harnesses": [
+    "pi"
+  ],
+  "tasks": [
+    "frame-repair",
+    "journal-repair"
+  ],
+  "reps": 1,
+  "order_seed": 20261118,
+  "paired_order": true,
+  "model": "claude-sonnet-5-5",
+  "effort": "medium",
+  "hrns_binary": "~/.local/bin/hrns",
+  "wall_seconds": 240,
+  "token_stop": 400000,
+  "retry": false,
+  "real_home": true,
+  "decision": "Record artifact pass, normal exit, tokens, and elapsed time independently. Compare within model only. No ranking on missing usage or authentication failures. One attempt per task per product; no fallback to metered API keys.",
+  "providers": {
+    "pi": "anthropic"
+  }
+}

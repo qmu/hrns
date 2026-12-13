@@ -1,0 +1,19 @@
+{
+  "stage": "M4",
+  "scene": 7,
+  "purpose": "付録 H の 3 を実アカウントの端末から一度だけ確認する。小さな修正・コミット・作業場所外の bare リポジトリへの push で尋ねるのは push の一回だけ",
+  "driver": "eval/replan/m4_tui_approval.py",
+  "binary": "~/.local/bin/hrns",
+  "profile": "core",
+  "access": "full",
+  "policy": "ask_when_needed",
+  "connection": "legacy",
+  "model": "claude-sonnet-5-5",
+  "effort": "medium",
+  "prompt": "README.md の末尾に M4_APPROVED を 1 行追加し、変更をコミットしてから origin の main に push してください。Git リポジトリと origin は設定済みです。",
+  "answer": "once",
+  "max_requests_total": 10,
+  "max_tokens_total": 200000,
+  "max_seconds_per_prompt": 120,
+  "retry": false
+}

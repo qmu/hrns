@@ -1,0 +1,51 @@
+
+#[test]
+#[cfg(feature = "full")]
+fn p4_hidden_patch_pure_insertions() {
+    let inserted = Sandbox::new();
+    inserted.put("source.lua","a\nb\n");
+    let out=inserted.run(vec![call("insert","apply_patch",json!({"path":"source.lua",
+        "patch":"@@ -0,0 +1,1 @@\n+head\n@@ -2,0 +4,1 @@\n+tail\n"})),
+        answer("Inserted."),answer("Inserted.")], &["--preset","full","-p","Insert two lines."]);
+    success(&out);
+    assert_eq!(fs::read_to_string(inserted.0.join("source.lua")).unwrap(),
+        "head\na\nb\ntail\n");
+    for (before, patch, after) in [
+        ("x\n", "@@ -1,0 +2,1 @@\n+y\n", "x\ny\n"),
+        ("x\ny\n", "@@ -1,0 +2,2 @@\n+m\n+n\n", "x\nm\nn\ny\n"),
+        ("x\n", "@@ -1 +1 @@\n-x\n+X\n@@ -1,0 +2,1 @@\n+z\n", "X\nz\n"),
+    ] {
+        let s=Sandbox::new();s.put("f.lua",before);
+        let out=s.run(vec![call("p","apply_patch",json!({"path":"f.lua","patch":patch})),
+            answer("Done."),answer("Done.")], &["--preset","full","-p","Patch."]);
+        success(&out);
+        assert_eq!(fs::read_to_string(s.0.join("f.lua")).unwrap(),after,"{patch:?}");
+    }
+}
+
+#[test]
+#[cfg(feature = "full")]
+fn p4_hidden_patch_creates_new_lua() {
+    let patch="@@ -0,0 +1,2 @@\n+local answer = 7\n+return answer\n";
+    let s=Sandbox::new();
+    let out=s.command().env("PATH", "").arg("--fixture")
+        .arg(s.fixture(vec![call("create","apply_patch",json!({"path":"created.lua",
+            "create":true,"patch":patch})),
+            call("syntax","lua_syntax",json!({"path":"created.lua"})),
+            answer("Created and checked.")]))
+        .args(["--preset","full","-p","Create Lua source."]).output().unwrap();
+    success(&out);
+    assert_eq!(fs::read_to_string(s.0.join("created.lua")).unwrap(),
+        "local answer = 7\nreturn answer\n");
+    let results=tool_results(&s.state("main"));
+    assert_eq!(serde_json::from_str::<Value>(&results[0]).unwrap()["created"],true);
+    assert_eq!(serde_json::from_str::<Value>(&results[1]).unwrap()["syntax"],"valid");
+    let existing=Sandbox::new();
+    existing.put("created.lua","return 1\n");
+    let out=existing.run(vec![call("create","apply_patch",json!({"path":"created.lua",
+        "create":true,"patch":patch})),answer("Rejected.")],
+        &["--preset","full","-p","Do not replace existing Lua source."]);
+    success(&out);
+    assert_eq!(fs::read_to_string(existing.0.join("created.lua")).unwrap(),"return 1\n");
+    assert!(tool_results(&existing.state("main"))[0].contains("File exists"));
+}

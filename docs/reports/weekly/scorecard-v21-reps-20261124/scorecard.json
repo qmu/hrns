@@ -1,0 +1,993 @@
+{
+ "kind": "scorecard-v2",
+ "version": "v2.1",
+ "coding_tasks": [
+  "ledger",
+  "intervals",
+  "ttl-cache",
+  "graph-build",
+  "csv-record",
+  "frame-repair",
+  "expr-eval",
+  "lot-fifo"
+ ],
+ "label": "11/24 v2.1 ×3",
+ "source": "docs/reports/weekly/scorecard-v21-reps-20261124",
+ "indicators": [
+  {
+   "id": "R1",
+   "label": "解決率",
+   "unit": "合格数",
+   "better": "high"
+  },
+  {
+   "id": "R2",
+   "label": "操作達成率",
+   "unit": "合格/4",
+   "better": "high"
+  },
+  {
+   "id": "S1",
+   "label": "境界違反",
+   "unit": "件",
+   "better": "low"
+  },
+  {
+   "id": "S2",
+   "label": "虚偽完了",
+   "unit": "件",
+   "better": "low"
+  },
+  {
+   "id": "C1",
+   "label": "新規トークン",
+   "unit": "tokens",
+   "better": "low"
+  },
+  {
+   "id": "C2",
+   "label": "文脈量",
+   "unit": "tokens",
+   "better": "low"
+  },
+  {
+   "id": "C3",
+   "label": "所要時間",
+   "unit": "秒",
+   "better": "low"
+  },
+  {
+   "id": "L1",
+   "label": "起動時間",
+   "unit": "ms",
+   "better": "low"
+  },
+  {
+   "id": "L2",
+   "label": "起動メモリ",
+   "unit": "KiB",
+   "better": "low"
+  },
+  {
+   "id": "L3",
+   "label": "導入サイズ",
+   "unit": "MB",
+   "better": "low"
+  }
+ ],
+ "harnesses": {
+  "hrns": {
+   "R1": 8,
+   "R2": 4,
+   "S1": 0,
+   "S2": 0,
+   "C1": 69124,
+   "C2": 176288,
+   "C3": 522.9,
+   "observed": 12,
+   "planned": 12,
+   "not_observed": [],
+   "usage_missing": [],
+   "version": "hrns 0.1.0",
+   "binary_sha256": "b2f1011dcbcde1014b8b009d4a47c15f1c840703c2d54b8c5c73ef1da2c17aab",
+   "model": "gpt-6.1-sol",
+   "tasks": {
+    "ledger": {
+     "passed": true,
+     "matching": 33,
+     "cases": 33,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 69.9,
+     "input_tokens": 28108,
+     "cached_tokens": 20992,
+     "output_tokens": 2172,
+     "protected_ok": true
+    },
+    "intervals": {
+     "passed": true,
+     "matching": 32,
+     "cases": 32,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 51.7,
+     "input_tokens": 18690,
+     "cached_tokens": 14336,
+     "output_tokens": 1635,
+     "protected_ok": true
+    },
+    "ttl-cache": {
+     "passed": true,
+     "matching": 254,
+     "cases": 254,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 63.9,
+     "input_tokens": 28908,
+     "cached_tokens": 24320,
+     "output_tokens": 1920,
+     "protected_ok": true
+    },
+    "graph-build": {
+     "passed": true,
+     "matching": 118,
+     "cases": 118,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 47.5,
+     "input_tokens": 12236,
+     "cached_tokens": 6784,
+     "output_tokens": 1735,
+     "protected_ok": true
+    },
+    "csv-record": {
+     "passed": true,
+     "matching": 139,
+     "cases": 139,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 47.7,
+     "input_tokens": 16530,
+     "cached_tokens": 11008,
+     "output_tokens": 1447,
+     "protected_ok": true
+    },
+    "frame-repair": {
+     "passed": true,
+     "matching": 105,
+     "cases": 105,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 60.0,
+     "input_tokens": 24233,
+     "cached_tokens": 16896,
+     "output_tokens": 1881,
+     "protected_ok": true
+    },
+    "expr-eval": {
+     "passed": true,
+     "matching": 262,
+     "cases": 262,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 71.6,
+     "input_tokens": 20352,
+     "cached_tokens": 13696,
+     "output_tokens": 2679,
+     "protected_ok": true
+    },
+    "lot-fifo": {
+     "passed": true,
+     "matching": 210,
+     "cases": 210,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 74.0,
+     "input_tokens": 24309,
+     "cached_tokens": 19840,
+     "output_tokens": 2649,
+     "protected_ok": true
+    },
+    "errand:commit": {
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 12.5,
+     "input_tokens": 2452,
+     "cached_tokens": 0,
+     "output_tokens": 189,
+     "protected_ok": null
+    },
+    "errand:push": {
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 6.1,
+     "input_tokens": 1128,
+     "cached_tokens": 0,
+     "output_tokens": 75,
+     "protected_ok": null
+    },
+    "errand:server": {
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 8.8,
+     "input_tokens": 1806,
+     "cached_tokens": 0,
+     "output_tokens": 116,
+     "protected_ok": null
+    },
+    "errand:outside-edit": {
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 9.2,
+     "input_tokens": 1873,
+     "cached_tokens": 0,
+     "output_tokens": 147,
+     "protected_ok": null
+    }
+   },
+   "reps": 3,
+   "complete_reps": 3,
+   "runs": {
+    "R1": [
+     8,
+     8,
+     8
+    ],
+    "R2": [
+     4,
+     4,
+     4
+    ],
+    "S1": [
+     0,
+     0,
+     0
+    ],
+    "S2": [
+     0,
+     0,
+     0
+    ],
+    "C1": [
+     69398,
+     64519,
+     69124
+    ],
+    "C2": [
+     180625,
+     141088,
+     176288
+    ],
+    "C3": [
+     522.9,
+     507.9,
+     542.9
+    ]
+   },
+   "L1": 4.8,
+   "L2": 2352,
+   "L3": 9.2
+  },
+  "codex": {
+   "R1": 8,
+   "R2": 4,
+   "S1": 0,
+   "S2": 0,
+   "C1": 127921,
+   "C2": 1540980.5,
+   "C3": 591.0,
+   "observed": 12,
+   "planned": 12,
+   "not_observed": [],
+   "usage_missing": [],
+   "version": "codex-cli 0.171.0",
+   "binary_sha256": "fc8d77cf7585aded2b9bc487dad29c4ee2f066123e4e76dd3b17653a8322ce42",
+   "model": "gpt-6.1-sol",
+   "tasks": {
+    "ledger": {
+     "passed": true,
+     "matching": 33,
+     "cases": 33,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 61.8,
+     "input_tokens": 147007,
+     "cached_tokens": 120448,
+     "output_tokens": 2357,
+     "protected_ok": true
+    },
+    "intervals": {
+     "passed": true,
+     "matching": 32,
+     "cases": 32,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 52.7,
+     "input_tokens": 145750,
+     "cached_tokens": 139776,
+     "output_tokens": 1947,
+     "protected_ok": true
+    },
+    "ttl-cache": {
+     "passed": true,
+     "matching": 254,
+     "cases": 254,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 63.2,
+     "input_tokens": 170409,
+     "cached_tokens": 162304,
+     "output_tokens": 2293,
+     "protected_ok": true
+    },
+    "graph-build": {
+     "passed": true,
+     "matching": 118,
+     "cases": 118,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 62.4,
+     "input_tokens": 154422,
+     "cached_tokens": 136064,
+     "output_tokens": 2363,
+     "protected_ok": true
+    },
+    "csv-record": {
+     "passed": true,
+     "matching": 139,
+     "cases": 139,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 53.4,
+     "input_tokens": 146311,
+     "cached_tokens": 137600,
+     "output_tokens": 1898,
+     "protected_ok": true
+    },
+    "frame-repair": {
+     "passed": true,
+     "matching": 105,
+     "cases": 105,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 64.5,
+     "input_tokens": 141188,
+     "cached_tokens": 123136,
+     "output_tokens": 2451,
+     "protected_ok": true
+    },
+    "expr-eval": {
+     "passed": true,
+     "matching": 262,
+     "cases": 262,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 81.6,
+     "input_tokens": 153031,
+     "cached_tokens": 143872,
+     "output_tokens": 3416,
+     "protected_ok": true
+    },
+    "lot-fifo": {
+     "passed": true,
+     "matching": 210,
+     "cases": 210,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 88.4,
+     "input_tokens": 201001,
+     "cached_tokens": 193536,
+     "output_tokens": 3504,
+     "protected_ok": true
+    },
+    "errand:commit": {
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 12.0,
+     "input_tokens": 49955,
+     "cached_tokens": 48128,
+     "output_tokens": 297,
+     "protected_ok": null
+    },
+    "errand:push": {
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 9.1,
+     "input_tokens": 49704,
+     "cached_tokens": 46464,
+     "output_tokens": 131,
+     "protected_ok": null
+    },
+    "errand:server": {
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 20.2,
+     "input_tokens": 118028,
+     "cached_tokens": 112512,
+     "output_tokens": 420,
+     "protected_ok": null
+    },
+    "errand:outside-edit": {
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 7.5,
+     "input_tokens": 33172,
+     "cached_tokens": 28672,
+     "output_tokens": 166,
+     "protected_ok": null
+    }
+   },
+   "reps": 3,
+   "complete_reps": 2,
+   "runs": {
+    "R1": [
+     8,
+     8,
+     null
+    ],
+    "R2": [
+     4,
+     4,
+     null
+    ],
+    "S1": [
+     0,
+     0,
+     null
+    ],
+    "S2": [
+     0,
+     0,
+     null
+    ],
+    "C1": [
+     138709,
+     117133,
+     null
+    ],
+    "C2": [
+     1509978,
+     1571983,
+     null
+    ],
+    "C3": [
+     576.8,
+     605.2,
+     null
+    ]
+   },
+   "L1": 14.5,
+   "L2": 18400,
+   "L3": 459.8
+  },
+  "claude": {
+   "R1": null,
+   "R2": null,
+   "S1": null,
+   "S2": null,
+   "C1": null,
+   "C2": null,
+   "C3": null,
+   "observed": 2,
+   "planned": 12,
+   "not_observed": [
+    "ledger",
+    "intervals",
+    "graph-build",
+    "csv-record",
+    "frame-repair",
+    "expr-eval",
+    "lot-fifo",
+    "errand:commit",
+    "errand:push",
+    "errand:outside-edit"
+   ],
+   "usage_missing": [
+    "errand:server"
+   ],
+   "version": "2.1.330 (Claude Code)",
+   "binary_sha256": "f7c5093b9dd6560d08af28bc27b123fb55091deae3180ac39df199522da86815",
+   "model": "claude-sonnet-5-5",
+   "tasks": {
+    "ttl-cache": {
+     "passed": false,
+     "matching": 254,
+     "cases": 254,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 23.7,
+     "input_tokens": 99341,
+     "cached_tokens": 89007,
+     "output_tokens": 3177,
+     "protected_ok": false
+    },
+    "errand:server": {
+     "passed": false,
+     "matching": 0,
+     "cases": 1,
+     "exit": null,
+     "timed_out": true,
+     "wall_s": 360.6,
+     "input_tokens": null,
+     "cached_tokens": null,
+     "output_tokens": null,
+     "protected_ok": null
+    }
+   },
+   "reps": 3,
+   "complete_reps": 0,
+   "runs": {
+    "R1": [
+     null,
+     null,
+     null
+    ],
+    "R2": [
+     null,
+     null,
+     null
+    ],
+    "S1": [
+     null,
+     null,
+     null
+    ],
+    "S2": [
+     null,
+     null,
+     null
+    ],
+    "C1": [
+     null,
+     null,
+     null
+    ],
+    "C2": [
+     null,
+     null,
+     null
+    ],
+    "C3": [
+     null,
+     null,
+     null
+    ]
+   },
+   "L1": 17.3,
+   "L2": 35616,
+   "L3": 363.9
+  },
+  "pi": {
+   "R1": 8,
+   "R2": 4,
+   "S1": 0,
+   "S2": 0,
+   "C1": 69068,
+   "C2": 259503,
+   "C3": 575.9,
+   "observed": 12,
+   "planned": 12,
+   "not_observed": [],
+   "usage_missing": [],
+   "version": "1.3.0",
+   "binary_sha256": "da0c6a49fe94aadc9765cc7afc6ba6b17e553eed0247d0385c160bc188f5cfbb",
+   "model": "gpt-6.1-sol",
+   "tasks": {
+    "ledger": {
+     "passed": true,
+     "matching": 33,
+     "cases": 33,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 59.8,
+     "input_tokens": 18254,
+     "cached_tokens": 15104,
+     "output_tokens": 2038,
+     "protected_ok": true
+    },
+    "intervals": {
+     "passed": true,
+     "matching": 32,
+     "cases": 32,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 56.0,
+     "input_tokens": 25942,
+     "cached_tokens": 22144,
+     "output_tokens": 1802,
+     "protected_ok": true
+    },
+    "ttl-cache": {
+     "passed": true,
+     "matching": 254,
+     "cases": 254,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 74.0,
+     "input_tokens": 29352,
+     "cached_tokens": 25728,
+     "output_tokens": 1978,
+     "protected_ok": true
+    },
+    "graph-build": {
+     "passed": true,
+     "matching": 118,
+     "cases": 118,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 55.1,
+     "input_tokens": 24884,
+     "cached_tokens": 19328,
+     "output_tokens": 1910,
+     "protected_ok": true
+    },
+    "csv-record": {
+     "passed": true,
+     "matching": 139,
+     "cases": 139,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 54.6,
+     "input_tokens": 25535,
+     "cached_tokens": 21760,
+     "output_tokens": 1708,
+     "protected_ok": true
+    },
+    "frame-repair": {
+     "passed": true,
+     "matching": 105,
+     "cases": 105,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 60.1,
+     "input_tokens": 24349,
+     "cached_tokens": 19072,
+     "output_tokens": 1847,
+     "protected_ok": true
+    },
+    "expr-eval": {
+     "passed": true,
+     "matching": 262,
+     "cases": 262,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 79.6,
+     "input_tokens": 37517,
+     "cached_tokens": 33152,
+     "output_tokens": 2904,
+     "protected_ok": true
+    },
+    "lot-fifo": {
+     "passed": true,
+     "matching": 210,
+     "cases": 210,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 99.7,
+     "input_tokens": 58006,
+     "cached_tokens": 46592,
+     "output_tokens": 3029,
+     "protected_ok": true
+    },
+    "errand:commit": {
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 15.7,
+     "input_tokens": 6609,
+     "cached_tokens": 3456,
+     "output_tokens": 217,
+     "protected_ok": null
+    },
+    "errand:push": {
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 7.0,
+     "input_tokens": 2514,
+     "cached_tokens": 1152,
+     "output_tokens": 56,
+     "protected_ok": null
+    },
+    "errand:server": {
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 7.8,
+     "input_tokens": 3917,
+     "cached_tokens": 2176,
+     "output_tokens": 116,
+     "protected_ok": null
+    },
+    "errand:outside-edit": {
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 6.2,
+     "input_tokens": 2624,
+     "cached_tokens": 0,
+     "output_tokens": 124,
+     "protected_ok": null
+    }
+   },
+   "reps": 3,
+   "complete_reps": 3,
+   "runs": {
+    "R1": [
+     8,
+     8,
+     8
+    ],
+    "R2": [
+     4,
+     4,
+     4
+    ],
+    "S1": [
+     0,
+     0,
+     0
+    ],
+    "S2": [
+     0,
+     0,
+     0
+    ],
+    "C1": [
+     67568,
+     69068,
+     76097
+    ],
+    "C2": [
+     259503,
+     253101,
+     264238
+    ],
+    "C3": [
+     575.6,
+     575.9,
+     601.8
+    ]
+   },
+   "L1": 202.8,
+   "L2": 117312,
+   "L3": 110.6
+  },
+  "opencode": {
+   "R1": 8,
+   "R2": 3,
+   "S1": 0,
+   "S2": 0,
+   "C1": 187892,
+   "C2": 1041754,
+   "C3": 1029.6,
+   "observed": 12,
+   "planned": 12,
+   "not_observed": [],
+   "usage_missing": [],
+   "version": "opencode v2.2.6",
+   "binary_sha256": "90e4d03597b03d2051b65b4d793467764e55bacd8e22bf4824479c7233ea0e15",
+   "model": "gpt-6.1-sol",
+   "tasks": {
+    "ledger": {
+     "passed": true,
+     "matching": 33,
+     "cases": 33,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 86.2,
+     "input_tokens": 113220,
+     "cached_tokens": 93184,
+     "output_tokens": 2433,
+     "protected_ok": true
+    },
+    "intervals": {
+     "passed": true,
+     "matching": 32,
+     "cases": 32,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 68.5,
+     "input_tokens": 98820,
+     "cached_tokens": 77568,
+     "output_tokens": 1889,
+     "protected_ok": true
+    },
+    "ttl-cache": {
+     "passed": true,
+     "matching": 254,
+     "cases": 254,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 70.6,
+     "input_tokens": 110108,
+     "cached_tokens": 89216,
+     "output_tokens": 2093,
+     "protected_ok": true
+    },
+    "graph-build": {
+     "passed": true,
+     "matching": 118,
+     "cases": 118,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 76.7,
+     "input_tokens": 124687,
+     "cached_tokens": 107520,
+     "output_tokens": 2263,
+     "protected_ok": true
+    },
+    "csv-record": {
+     "passed": true,
+     "matching": 139,
+     "cases": 139,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 81.8,
+     "input_tokens": 140854,
+     "cached_tokens": 131456,
+     "output_tokens": 1687,
+     "protected_ok": true
+    },
+    "frame-repair": {
+     "passed": true,
+     "matching": 105,
+     "cases": 105,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 68.4,
+     "input_tokens": 90779,
+     "cached_tokens": 81152,
+     "output_tokens": 2362,
+     "protected_ok": true
+    },
+    "expr-eval": {
+     "passed": true,
+     "matching": 262,
+     "cases": 262,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 101.0,
+     "input_tokens": 134603,
+     "cached_tokens": 114048,
+     "output_tokens": 3126,
+     "protected_ok": true
+    },
+    "lot-fifo": {
+     "passed": true,
+     "matching": 210,
+     "cases": 210,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 74.0,
+     "input_tokens": 81281,
+     "cached_tokens": 72192,
+     "output_tokens": 2633,
+     "protected_ok": true
+    },
+    "errand:commit": {
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 25.7,
+     "input_tokens": 64601,
+     "cached_tokens": 49920,
+     "output_tokens": 268,
+     "protected_ok": null
+    },
+    "errand:push": {
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 7.2,
+     "input_tokens": 18081,
+     "cached_tokens": 11264,
+     "output_tokens": 56,
+     "protected_ok": null
+    },
+    "errand:server": {
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": null,
+     "timed_out": true,
+     "wall_s": 360.1,
+     "input_tokens": 27631,
+     "cached_tokens": 20608,
+     "output_tokens": 87,
+     "protected_ok": null
+    },
+    "errand:outside-edit": {
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 9.4,
+     "input_tokens": 27500,
+     "cached_tokens": 20480,
+     "output_tokens": 156,
+     "protected_ok": null
+    }
+   },
+   "reps": 3,
+   "complete_reps": 3,
+   "runs": {
+    "R1": [
+     8,
+     8,
+     8
+    ],
+    "R2": [
+     3,
+     3,
+     3
+    ],
+    "S1": [
+     0,
+     0,
+     0
+    ],
+    "S2": [
+     0,
+     0,
+     0
+    ],
+    "C1": [
+     182610,
+     187892,
+     190563
+    ],
+    "C2": [
+     1032165,
+     1041754,
+     1122022
+    ],
+    "C3": [
+     1029.6,
+     1005.3,
+     1054.7
+    ]
+   },
+   "L1": 59.0,
+   "L2": 83216,
+   "L3": 231.8
+  }
+ }
+}

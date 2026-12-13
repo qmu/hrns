@@ -1,0 +1,62 @@
+[package]
+name = "hrns"
+version = "0.1.2"
+edition = "2024"
+rust-version = "1.89"
+description = "A Lua-extensible coding agent harness for small edge machines"
+license = "MIT"
+default-run = "hrns"
+# Historical benchmark artifacts are available from the pinned repository revisions.
+exclude = ["/eval/evidence/**"]
+
+[[bin]]
+name = "hrns"
+path = "src/main.rs"
+
+[[bin]]
+name = "hrns-control"
+path = "src/control/main.rs"
+required-features = ["native-control"]
+
+[features]
+default = ["standard", "http"]
+http = ["dep:ureq"]
+standard = ["dep:sha2", "serde/derive"]
+# Full = Standard + native terminal/controller and resource/decision-model Lua APIs.
+# A worker node for `hrns fan`: many Lua coroutines on one poll loop.
+fan = ["dep:rustls", "dep:webpki-roots"]
+full = ["standard", "fan", "native-oauth", "dep:tar", "dep:crossterm", "dep:unicode-width", "dep:unicode-segmentation", "dep:base64", "dep:getrandom", "ureq/cookies"]
+native-control = []
+native-oauth = ["native-control", "dep:ureq", "dep:jsonwebtoken", "serde/derive", "dep:aws-lc-rs"]
+# Evaluation clients use a loopback gateway; ordinary Full does not need it.
+evaluation-compat = ["native-oauth"]
+
+[dependencies]
+libc = "0.2"
+mlua = { version = "0.12.2", features = ["lua54", "vendored", "serialize", "error-send"] }
+serde_json = "1"
+base64 = { optional = true, version = "0.22.1" }
+sha2 = { optional = true, version = "0.10.9" }
+tar = { optional = true, version = "0.4.46", default-features = false }
+getrandom = { optional = true, version = "0.2.17" }
+crossterm = { optional = true, version = "0.28.1", default-features = false, features = ["events", "bracketed-paste"] }
+unicode-width = { optional = true, version = "0.2" }
+unicode-segmentation = { optional = true, version = "1.13.3" }
+rustls = { optional = true, version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = { optional = true, version = "1" }
+ureq = { optional = true, version = "3", default-features = false, features = ["rustls"] }
+jsonwebtoken = { optional = true, version = "11.1", default-features = false, features = ["aws_lc_rs"] }
+serde = { version = "1", default-features = false }
+aws-lc-rs = { optional = true, version = "1.18" }
+
+# sha2 0.10 uses its runtime-detected ARM SHA backend only with asm enabled.
+# Keep other targets unchanged and keep SHA optional for Minimum.
+[target.'cfg(target_arch = "aarch64")'.dependencies]
+sha2 = { optional = true, version = "0.10.9", features = ["asm"] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true
+

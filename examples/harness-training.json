@@ -1,0 +1,14 @@
+{
+  "objective": "Write a Lua plugin that reads a UTF-8 key=value record and writes a JSON object with string values. Ignore blank lines, trim spaces around keys and values, and preserve Japanese text. Supply a tool named convert_record taking input and output relative paths.",
+  "rounds": 2,
+  "preset": "minimum",
+  "child_max_requests": 4,
+  "output_prefix": "harness-training",
+  "cases": [
+    {
+      "objective": "Use convert_record to convert input.txt to output.json, then finish. Output JSON must be compact, with keys in lexicographic order and no trailing newline.",
+      "inputs": [{"from": "training-input.txt", "to": "input.txt"}],
+      "outputs": [{"path": "output.json", "expected": "{\"name\":\"東京\",\"value\":\"12\"}"}]
+    }
+  ]
+}

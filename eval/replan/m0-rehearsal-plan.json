@@ -1,0 +1,16 @@
+{
+  "what": "M0 offline runner rehearsal; no model calls",
+  "harnesses": ["hrns:classic", "hrns:core", "pi"],
+  "tasks": ["ttl-cache", "csv-record", "frame-repair", "journal-repair", "graph-build", "intervals", "ledger"],
+  "reps": 3,
+  "order_seed": 20261117,
+  "model": "claude-sonnet-5-5",
+  "effort": "medium",
+  "providers": {"pi": "anthropic"},
+  "hrns_binary": "~/.local/bin/hrns",
+  "hrns_access": "full",
+  "hrns_connection": "claude-code",
+  "hrns_context_bytes": 524288,
+  "wall_seconds": 900,
+  "token_stop": 4000000
+}

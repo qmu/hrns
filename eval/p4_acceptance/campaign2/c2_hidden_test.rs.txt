@@ -1,0 +1,27 @@
+
+#[cfg(feature = "full")]
+#[test]
+fn p4c2_hidden_exec_stdin_is_bounded_process_input() {
+    let s = Sandbox::new();
+    let big = "x".repeat(65537);
+    let out = s.run(vec![
+        call("a", "exec", json!({"argv":["sh","-c","cat; echo :end"],"stdin":"hello-stdin\n"})),
+        call("b", "exec", json!({"argv":["sh","-c","cat; echo no-input-end"]})),
+        call("c", "exec", json!({"argv":["sh","-c","touch marker.txt; cat"],"stdin":big})),
+        answer("done"), answer("done"), answer("done")], &["--preset", "full", "--allow-exec", "-p", "Run commands."]);
+    success(&out);
+    let r: Vec<String> = fs::read_to_string(s.0.join(".hrns/main.jsonl")).unwrap().lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|e| e["type"] == "tool_end")
+        .map(|e| e["result"].as_str().map(str::to_owned).unwrap_or_else(|| e["result"].to_string()))
+        .collect();
+    assert!(r[0].contains("hello-stdin") && r[0].contains(":end"), "{}", r[0]);
+    assert!(r[1].contains("no-input-end") && r[1].contains("exit_code=0"), "{}", r[1]);
+    assert!(!s.0.join("marker.txt").exists(), "oversized stdin executed: {}", r[2]);
+    let tools = s.command().args(["--preset", "full", "--allow-exec", "--list-tools"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&tools.stdout).contains("\"stdin\""));
+    let denied = Sandbox::new();
+    let _ = denied.run(vec![call("a", "exec", json!({"argv":["sh","-c","touch m2"],"stdin":"x"})), answer("done"), answer("done"), answer("done")],
+        &["--preset", "full", "--read-only", "-p", "Run."]);
+    assert!(!denied.0.join("m2").exists());
+}

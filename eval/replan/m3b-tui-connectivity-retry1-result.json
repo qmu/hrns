@@ -1,0 +1,60 @@
+{
+  "stage": "M3b",
+  "scene": 1,
+  "workspace": "/tmp/hrns-m3b-tui-connectivity-nca982m9/workspace",
+  "real_home": true,
+  "exit_code": 0,
+  "rows": [
+    {
+      "prompt": "2+2 は",
+      "status": "answered",
+      "answer": "2+2 は 4 です。"
+    },
+    {
+      "prompt": "README.md の 1 行目を読んで答えて",
+      "status": "answered",
+      "answer": "README.md の 1 行目は `# Registered core connectivity` です。Markdown の見出し(レベル1)になっています。"
+    },
+    {
+      "prompt": "hello.txt を作って",
+      "status": "answered",
+      "answer": "`hello.txt` を作成しました。中身は `hello` の 1 行です。内容の指定がなかったので、こちらで決めました。変更が必要なら言ってください。"
+    },
+    {
+      "prompt": "echo ok を実行して結果を答えて",
+      "status": "answered",
+      "answer": "`echo ok` を実行すると、標準出力に `ok` が出ました。終了コードは 0 で、エラー出力はありません。"
+    },
+    {
+      "prompt": "続けて",
+      "status": "answered",
+      "answer": "続きの作業は特に残っていません。ここまでで終わっているのは次の3つです。\n- `README.md` の 1 行目の読み取り\n- `hello.txt` の作成\n- `echo ok` の実行\n\n次に何をしたいか教えてください。たとえば `hello.txt` の内容を変える、別のコマンドを実行する、といったことができます。"
+    }
+  ],
+  "assistant_responses_from_event_log": 8,
+  "hello_exists": true,
+  "tool_names": [
+    "exec",
+    "read",
+    "write"
+  ],
+  "log_event_types": [
+    "assistant",
+    "done",
+    "run_start",
+    "tool_end",
+    "tool_start",
+    "turn_start",
+    "user"
+  ],
+  "usage": {
+    "requests": 8,
+    "input_tokens": 11723,
+    "cached_tokens": 9962,
+    "output_tokens": 560,
+    "model": [
+      "claude-sonnet-5-5"
+    ]
+  },
+  "exec_observation": true
+}

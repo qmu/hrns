@@ -1,0 +1,29 @@
+{
+  "stage": "M1",
+  "scene": 1,
+  "purpose": "同じ Anthropic API 接続・同じ依頼を high で 1 回だけ確認し、low との使用量を比べる",
+  "binary": "~/.local/bin/hrns",
+  "connection": "legacy Anthropic API",
+  "model": "claude-sonnet-5",
+  "effort": "high",
+  "prompt": "2+2 は",
+  "calls": 1,
+  "max_requests": 10,
+  "prior_results": {
+    "pre_fix_unreported_reservation": 37369,
+    "selected_chatgpt_reported": 6662,
+    "legacy_anthropic_api_low_reported": 13290,
+    "claude_code_low": "unexercised, zero model requests",
+    "claude_code_high": "provider HTTP 502, no usage report, two internal retries, reserve 60000"
+  },
+  "conservative_tokens_before_call": 117321,
+  "stage_token_limit": 200000,
+  "remaining_before_call": 82679,
+  "call_token_cap": 60000,
+  "stop_rules": [
+    "追加の Claude Code 呼び出しをしない",
+    "この Anthropic API high は一度だけで、結果が失敗や不明でも再試行しない",
+    "全結果の成功、失敗、不明、未実施を保存する",
+    "認証値や生の端末画面を証拠へ保存しない"
+  ]
+}

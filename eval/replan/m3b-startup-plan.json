@@ -1,0 +1,22 @@
+{
+  "stage": "M3b",
+  "scene": 2,
+  "purpose": "核の実行力判定から除外する 1 件の起動確認",
+  "tasks": ["commit"],
+  "model": "claude-sonnet-5-5",
+  "effort": "medium",
+  "hrns_binary": "~/.local/bin/hrns",
+  "hrns_profile": "core",
+  "hrns_profile_supported": true,
+  "hrns_access": "full",
+  "hrns_connection": "legacy",
+  "hrns_config": {"context_bytes": 262144, "tool_output_bytes": 32768,
+    "max_total_tokens": 200000, "max_requests": 40, "max_turns": 40,
+    "max_output_tokens": 8192, "http_timeout_secs": 180,
+    "command_timeout_secs": 900, "max_commands": 1000},
+  "wall_seconds": 900,
+  "token_stop": 200000,
+  "attempts_per_task": 1,
+  "retry": false,
+  "unreported_usage": "reserve the full 200000 stage cap"
+}

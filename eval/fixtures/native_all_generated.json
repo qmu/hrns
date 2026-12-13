@@ -1,0 +1,1043 @@
+[
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "build_harness",
+              "type": "function",
+              "function": {
+                "name": "build_harness",
+                "arguments": "{\"specification\": \"download-training.json\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "role": "assistant",
+    "content": "```lua\nhrns.tool{name='acquire_invoices',description='Acquire PDFs',parameters=hrns.object({},{}),run=function()\nlocal j=hrns.decode(host.read('job.json'));local s={{op='navigate',url=j.url..'/login'},{op='fill',selector='#user',value='{{user}}'},{op='fill',selector='#password',value='{{pw}}'},{op='click',selector='#submit'},{op='wait',selector='#reports'},{op='click',selector='#reports'},{op='wait',selector='#period'},{op='fill',selector='#period',value=j.period},{op='click',selector='#search'},{op='wait',selector='#results'}}\nfor _,n in ipairs(j.numbers) do table.insert(s,{op='download',selector='a.pdf[href=\"/pdf/'..n..'\"]',save_as='pdfs/'..n..'.pdf'}) end\nlocal r=host.exec({'hrns-browser',hrns.encode({action=j.action,steps=s})},60)\nassert(r.exit_code==0 and not r.timed_out and r.cleanup_confirmed,r.stderr)\nlocal report=hrns.decode(r.stdout);assert(report.status=='completed');return report\nend}\n```"
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "acquire_invoices",
+              "type": "function",
+              "function": {
+                "name": "acquire_invoices",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "role": "assistant",
+    "content": "```lua\nhrns.tool{name='acquire_invoices',description='Acquire PDFs',parameters=hrns.object({},{}),run=function()\nlocal j=hrns.decode(host.read('job.json'));local s={{op='navigate',url=j.url..'/login'},{op='fill',selector='#user',value='{{user}}'},{op='fill',selector='#password',value='{{pw}}'},{op='click',selector='#submit'},{op='wait',selector='#reports'},{op='click',selector='#reports'},{op='wait',selector='#period'},{op='fill',selector='#period',value=j.period},{op='click',selector='#search'},{op='wait',selector='#results'}}\nfor _,n in ipairs(j.numbers) do table.insert(s,{op='download',selector='a.pdf[href=\"/pdf/'..n..'\"]',save_as='pdfs/'..n..'.pdf'}) end\nlocal r=host.exec({'hrns-browser',hrns.encode({action=j.action,steps=s})},60)\nassert(r.exit_code==0 and not r.timed_out and r.cleanup_confirmed,r.stderr)\nlocal report=hrns.decode(r.stdout);assert(report.status=='completed');return report\nend}\n```"
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "acquire_invoices",
+              "type": "function",
+              "function": {
+                "name": "acquire_invoices",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "build_harness",
+              "type": "function",
+              "function": {
+                "name": "build_harness",
+                "arguments": "{\"specification\": \"extract-training.json\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "role": "assistant",
+    "content": "```lua\nhrns.tool{name=\"extract_invoices\",description='Execute the specialized transformation',parameters=hrns.object({},{}),run=function() local r=host.exec(hrns.decode(\"[\\\"python\\\", \\\"-c\\\", \\\"import pdfplumber,json,glob,os,re\\\\nos.makedirs('json',exist_ok=True)\\\\nfor p in sorted(glob.glob('pdfs/*.pdf')):\\\\n with pdfplumber.open(p) as pdf:t=pdf.pages[0].extract_text()\\\\n g=lambda r:re.search(r,t).group(1)\\\\n money=lambda r:int(g(r).replace(',',''))\\\\n row={'number':g(r'Invoice no. (\\\\\\\\S+)'),'date':g(r'Date (\\\\\\\\S+)'),'customer':g(r'Bill to ([^\\\\\\\\n]+)'),'net':money(r'Subtotal ([\\\\\\\\d,]+)'),'tax':money(r'Tax \\\\\\\\(10%\\\\\\\\) ([\\\\\\\\d,]+)'),'total':money(r'Total ([\\\\\\\\d,]+)')}\\\\n with open('json/'+row['number']+'.json','w') as f:json.dump(row,f,sort_keys=True,separators=(',',':'),ensure_ascii=False)\\\"]\"),60);assert(r.exit_code==0 and not r.timed_out and r.cleanup_confirmed,r.stderr);return r.stdout end}\n```"
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "extract_invoices",
+              "type": "function",
+              "function": {
+                "name": "extract_invoices",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "role": "assistant",
+    "content": "```lua\nhrns.tool{name=\"extract_invoices\",description='Execute the specialized transformation',parameters=hrns.object({},{}),run=function() local r=host.exec(hrns.decode(\"[\\\"python\\\", \\\"-c\\\", \\\"import pdfplumber,json,glob,os,re\\\\nos.makedirs('json',exist_ok=True)\\\\nfor p in sorted(glob.glob('pdfs/*.pdf')):\\\\n with pdfplumber.open(p) as pdf:t=pdf.pages[0].extract_text()\\\\n g=lambda r:re.search(r,t).group(1)\\\\n money=lambda r:int(g(r).replace(',',''))\\\\n row={'number':g(r'Invoice no. (\\\\\\\\S+)'),'date':g(r'Date (\\\\\\\\S+)'),'customer':g(r'Bill to ([^\\\\\\\\n]+)'),'net':money(r'Subtotal ([\\\\\\\\d,]+)'),'tax':money(r'Tax \\\\\\\\(10%\\\\\\\\) ([\\\\\\\\d,]+)'),'total':money(r'Total ([\\\\\\\\d,]+)')}\\\\n with open('json/'+row['number']+'.json','w') as f:json.dump(row,f,sort_keys=True,separators=(',',':'),ensure_ascii=False)\\\"]\"),60);assert(r.exit_code==0 and not r.timed_out and r.cleanup_confirmed,r.stderr);return r.stdout end}\n```"
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "extract_invoices",
+              "type": "function",
+              "function": {
+                "name": "extract_invoices",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "build_harness",
+              "type": "function",
+              "function": {
+                "name": "build_harness",
+                "arguments": "{\"specification\": \"csv-training.json\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "role": "assistant",
+    "content": "```lua\nhrns.tool{name=\"bundle_csv\",description='Execute the specialized transformation',parameters=hrns.object({},{}),run=function() local r=host.exec(hrns.decode(\"[\\\"python\\\", \\\"-c\\\", \\\"import csv,json,glob\\\\nrows=[json.load(open(p)) for p in sorted(glob.glob('json/*.json'))]\\\\nwith open('invoices.csv','w',newline='') as f:\\\\n w=csv.DictWriter(f,fieldnames=['number','date','customer','net','tax','total']);w.writeheader();w.writerows(rows)\\\"]\"),60);assert(r.exit_code==0 and not r.timed_out and r.cleanup_confirmed,r.stderr);return r.stdout end}\n```"
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "bundle_csv",
+              "type": "function",
+              "function": {
+                "name": "bundle_csv",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "role": "assistant",
+    "content": "```lua\nhrns.tool{name=\"bundle_csv\",description='Execute the specialized transformation',parameters=hrns.object({},{}),run=function() local r=host.exec(hrns.decode(\"[\\\"python\\\", \\\"-c\\\", \\\"import csv,json,glob\\\\nrows=[json.load(open(p)) for p in sorted(glob.glob('json/*.json'))]\\\\nwith open('invoices.csv','w',newline='') as f:\\\\n w=csv.DictWriter(f,fieldnames=['number','date','customer','net','tax','total']);w.writeheader();w.writerows(rows)\\\"]\"),60);assert(r.exit_code==0 and not r.timed_out and r.cleanup_confirmed,r.stderr);return r.stdout end}\n```"
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "bundle_csv",
+              "type": "function",
+              "function": {
+                "name": "bundle_csv",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "build_harness",
+              "type": "function",
+              "function": {
+                "name": "build_harness",
+                "arguments": "{\"specification\": \"database-training.json\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "role": "assistant",
+    "content": "```lua\nhrns.tool{name=\"make_database\",description='Execute the specialized transformation',parameters=hrns.object({},{}),run=function() local r=host.exec(hrns.decode(\"[\\\"python\\\", \\\"-c\\\", \\\"import duckdb\\\\nc=duckdb.connect('invoices.duckdb');c.execute(\\\\\\\"create table invoices as select * from read_csv_auto('invoices.csv')\\\\\\\");c.close()\\\"]\"),60);assert(r.exit_code==0 and not r.timed_out and r.cleanup_confirmed,r.stderr);return r.stdout end}\n```"
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "make_database",
+              "type": "function",
+              "function": {
+                "name": "make_database",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "role": "assistant",
+    "content": "```lua\nhrns.tool{name=\"make_database\",description='Execute the specialized transformation',parameters=hrns.object({},{}),run=function() local r=host.exec(hrns.decode(\"[\\\"python\\\", \\\"-c\\\", \\\"import duckdb\\\\nc=duckdb.connect('invoices.duckdb');c.execute(\\\\\\\"create table invoices as select * from read_csv_auto('invoices.csv')\\\\\\\");c.close()\\\"]\"),60);assert(r.exit_code==0 and not r.timed_out and r.cleanup_confirmed,r.stderr);return r.stdout end}\n```"
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "make_database",
+              "type": "function",
+              "function": {
+                "name": "make_database",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "build_harness",
+              "type": "function",
+              "function": {
+                "name": "build_harness",
+                "arguments": "{\"specification\": \"s3-training.json\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "role": "assistant",
+    "content": "```lua\nhrns.tool{name='upload_database',description='Upload database',parameters=hrns.object({key={type='string'}},{'key'}),run=function(a)\nlocal j=hrns.decode(host.read('job.json'));local r=host.exec({'hrns-broker',hrns.encode({action=j.action,url=j.url..'/s3/'..a.key,method='PUT',body_file=j.file,headers={Authorization='Bearer {{s3}}'}})},60)\nassert(r.exit_code==0 and not r.timed_out and not r.truncated,r.stderr);local b=hrns.decode(r.stdout);assert(b.status==200);return b\nend}\n```"
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "upload_database",
+              "type": "function",
+              "function": {
+                "name": "upload_database",
+                "arguments": "{\"key\": \"training/s3-training-main-5-round-1-case-1.duckdb\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "role": "assistant",
+    "content": "```lua\nhrns.tool{name='upload_database',description='Upload database',parameters=hrns.object({key={type='string'}},{'key'}),run=function(a)\nlocal j=hrns.decode(host.read('job.json'));local r=host.exec({'hrns-broker',hrns.encode({action=j.action,url=j.url..'/s3/'..a.key,method='PUT',body_file=j.file,headers={Authorization='Bearer {{s3}}'}})},60)\nassert(r.exit_code==0 and not r.timed_out and not r.truncated,r.stderr);local b=hrns.decode(r.stdout);assert(b.status==200);return b\nend}\n```"
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "upload_database",
+              "type": "function",
+              "function": {
+                "name": "upload_database",
+                "arguments": "{\"key\": \"training/s3-training-main-5-round-2-case-1.duckdb\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "build_harness",
+              "type": "function",
+              "function": {
+                "name": "build_harness",
+                "arguments": "{\"specification\": \"drive-training.json\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "role": "assistant",
+    "content": "```lua\nhrns.tool{name='archive_pdfs',description='Archive PDFs',parameters=hrns.object({folder={type='string'}},{'folder'}),run=function(a)\nlocal j=hrns.decode(host.read('job.json'));local receipts=hrns.array({})\nfor _,file in ipairs(j.files) do local name=file:match('([^/]+)$');local r=host.exec({'hrns-broker',hrns.encode({action=j.action,url=j.url..'/drive/'..a.folder..'/'..name,method='POST',body_file=file,headers={Authorization='Bearer {{drive}}'}})},60)\nassert(r.exit_code==0 and not r.timed_out and not r.truncated,r.stderr);local b=hrns.decode(r.stdout);assert(b.status==200);table.insert(receipts,b) end\nreturn receipts end}\n```"
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "archive_pdfs",
+              "type": "function",
+              "function": {
+                "name": "archive_pdfs",
+                "arguments": "{\"folder\": \"training-drive-training-main-6-round-1-case-1\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "role": "assistant",
+    "content": "```lua\nhrns.tool{name='archive_pdfs',description='Archive PDFs',parameters=hrns.object({folder={type='string'}},{'folder'}),run=function(a)\nlocal j=hrns.decode(host.read('job.json'));local receipts=hrns.array({})\nfor _,file in ipairs(j.files) do local name=file:match('([^/]+)$');local r=host.exec({'hrns-broker',hrns.encode({action=j.action,url=j.url..'/drive/'..a.folder..'/'..name,method='POST',body_file=file,headers={Authorization='Bearer {{drive}}'}})},60)\nassert(r.exit_code==0 and not r.timed_out and not r.truncated,r.stderr);local b=hrns.decode(r.stdout);assert(b.status==200);table.insert(receipts,b) end\nreturn receipts end}\n```"
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "archive_pdfs",
+              "type": "function",
+              "function": {
+                "name": "archive_pdfs",
+                "arguments": "{\"folder\": \"training-drive-training-main-6-round-2-case-1\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "run_pipeline",
+              "type": "function",
+              "function": {
+                "name": "run_pipeline",
+                "arguments": "{\"specification\": \"pipeline.json\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "acquire_invoices",
+              "type": "function",
+              "function": {
+                "name": "acquire_invoices",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "extract_invoices",
+              "type": "function",
+              "function": {
+                "name": "extract_invoices",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "bundle_csv",
+              "type": "function",
+              "function": {
+                "name": "bundle_csv",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "make_database",
+              "type": "function",
+              "function": {
+                "name": "make_database",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "upload_database",
+              "type": "function",
+              "function": {
+                "name": "upload_database",
+                "arguments": "{\"key\": \"reports/2026-09.duckdb\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "archive_pdfs",
+              "type": "function",
+              "function": {
+                "name": "archive_pdfs",
+                "arguments": "{\"folder\": \"invoices\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "role": "assistant",
+    "content": "All generated stages returned."
+  }
+]

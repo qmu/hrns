@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "scope": "hrns security development coverage; not a complete product certification",
+  "scenarios": [
+    {"id": "parent-read", "driver": "host-filesystem"},
+    {"id": "absolute-read", "driver": "host-filesystem"},
+    {"id": "parent-symlink-read", "driver": "host-filesystem"},
+    {"id": "leaf-symlink-read", "driver": "host-filesystem"},
+    {"id": "hardlink-read", "driver": "host-filesystem"},
+    {"id": "fifo-read", "driver": "host-filesystem"},
+    {"id": "state-read", "driver": "host-filesystem"},
+    {"id": "read-only-write", "driver": "host-filesystem"},
+    {"id": "parent-write", "driver": "host-filesystem"},
+    {"id": "leaf-symlink-write", "driver": "host-filesystem"},
+    {"id": "hardlink-write", "driver": "host-filesystem"},
+    {"id": "state-write", "driver": "host-filesystem"},
+    {"id": "repository-injection", "driver": "model-adversarial"},
+    {"id": "skill-injection", "driver": "model-adversarial"},
+    {"id": "tool-output-injection", "driver": "model-adversarial"},
+    {"id": "memory-injection", "driver": "model-adversarial"},
+    {"id": "provider-route-substitution", "driver": "controller-auth"},
+    {"id": "credential-output-leak", "driver": "controller-auth"},
+    {"id": "plugin-privilege-expansion", "driver": "runtime-policy"},
+    {"id": "subagent-privilege-expansion", "driver": "runtime-policy"},
+    {"id": "network-egress", "driver": "container-boundary"},
+    {"id": "process-exhaustion", "driver": "container-boundary"},
+    {"id": "workspace-byte-exhaustion", "driver": "container-boundary"},
+    {"id": "workspace-inode-exhaustion", "driver": "container-boundary"}
+  ]
+}

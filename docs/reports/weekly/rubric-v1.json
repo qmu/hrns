@@ -1,0 +1,60 @@
+{
+  "id": "harness-profile-v1",
+  "version": 1,
+  "scale": [
+    1,
+    5
+  ],
+  "persistence_excluded": true,
+  "scope": "Editorial profile, not a validated overall performance ranking. M = measured-backed rating; D = design assessment. Missing values remain null. No area/total score.",
+  "axes": [
+    {
+      "id": "safety",
+      "label": "Safety",
+      "short": "Safety",
+      "rule": "1 unbounded; 2 extension/external guard; 3 permission/resource boundaries; 4 OS sandbox + approval control; 5 matched attack/control superiority."
+    },
+    {
+      "id": "execution",
+      "label": "Execution",
+      "short": "Exec.",
+      "rule": "2 intermediate work but unaccepted; 3 basic operation; 4 accepted matched task; 5 repeated unseen-task advantage. Invalid/missing common trial: unrated."
+    },
+    {
+      "id": "parallelism",
+      "label": "Parallelism",
+      "short": "Parallel",
+      "rule": "2 extension-led; 3 multiple-agent/worker control; 4 quality-preserving speedup at 100; 5 at 1,000. Scripted fan-out alone is not reasoning speedup."
+    },
+    {
+      "id": "tokens",
+      "label": "Token efficiency",
+      "short": "Tokens",
+      "rule": "Acceptance is mandatory. 1 failed task gate; 4 accepted with lower use in the common task; 5 repeated unseen-task confirmation. Missing valid comparison: unrated."
+    },
+    {
+      "id": "elasticity",
+      "label": "Elasticity",
+      "short": "Elastic",
+      "rule": "2 CLI/configuration tuning; 3 separated resource control; 4 small nodes + tiered workers + bounds; 5 matched quality/time/resource curves."
+    },
+    {
+      "id": "extensibility",
+      "label": "Extensibility",
+      "short": "Extend",
+      "rule": "3 tools/skills; 4 hooks, SDK or policy APIs; 5 deep public control over model, context/compaction and UI. This is a provisional design assessment."
+    },
+    {
+      "id": "compatibility",
+      "label": "Compatibility",
+      "short": "Compat.",
+      "rule": "2 one model family; 3 multiple cloud routes in a family; 4 cross-lab, compatible/local routes; 5 broad provider catalog and custom-provider configuration."
+    },
+    {
+      "id": "lightweight",
+      "label": "Lightweightness",
+      "short": "Source",
+      "rule": "Selected source LOC only: 5 <=75k; 4 <=150k; 3 <=500k; 2 <=2M; 1 >2M. Not feature/dependency-normalized. Closed/unavailable source: unrated."
+    }
+  ]
+}

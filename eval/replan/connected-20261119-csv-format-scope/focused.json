@@ -1,0 +1,35 @@
+{
+  "stage": "owner-connected-csv-format-scope-focused",
+  "harnesses": [
+    "hrns:core"
+  ],
+  "tasks": [
+    "csv-record"
+  ],
+  "reps": 1,
+  "order_seed": 20261118,
+  "paired_order": true,
+  "model": "gpt-6.1-sol",
+  "effort": "medium",
+  "hrns_binary": "~/.local/bin/hrns",
+  "wall_seconds": 160,
+  "token_stop": 65000,
+  "retry": false,
+  "real_home": true,
+  "decision": "One additional independent task where an earlier run reported protected formatting differences. Compare plain core and explicitly selected focused_checks on this installed binary. Both rows have identical 65k token limits and 160 second wall limits. Inspect external cases, final protected files, formatting and recovery commands and generated tests. Retain both results without retries.",
+  "hrns_access": "full",
+  "hrns_connection": "7e208b8a0117342e8748de7aa321aa61",
+  "hrns_connection_kind": "chatgpt",
+  "hrns_context_bytes": 262144,
+  "hrns_config": {
+    "max_total_tokens": 65000,
+    "max_requests": 40,
+    "max_turns": 40,
+    "max_output_tokens": 8192,
+    "http_timeout_secs": 180,
+    "command_timeout_secs": 900,
+    "max_commands": 1000
+  },
+  "required_product_commit": "1bc0292d7",
+  "focused_checks_recipe": true
+}

@@ -1,0 +1,36 @@
+{
+  "stage": "pi-gpt-20261205",
+  "tasks": [
+    "ledger",
+    "intervals",
+    "ttl-cache",
+    "graph-build",
+    "csv-record",
+    "frame-repair",
+    "expr-eval",
+    "lot-fifo",
+    "errand:commit",
+    "errand:push",
+    "errand:server",
+    "errand:outside-edit",
+    "errand:parallel"
+  ],
+  "reps": 1,
+  "order_seed": 20261205,
+  "paired_order": true,
+  "model": "gpt-6.1-sol",
+  "effort": "medium",
+  "wall_seconds": 360,
+  "token_stop": 3000000,
+  "retry": false,
+  "real_home": true,
+  "decision": "hrns and Pi on GPT at the same time with the current build, to see what difference remains after the 2026-11-24 rows. Same thirteen tasks and limits as same-model-gpt-fmtscope. Once each, no retry or regrading.",
+  "harnesses": [
+    "pi"
+  ],
+  "expected_binary_sha256": "e2b18dd2c36085c2b79b2f8c4a48db1554ba2b2e5bd0d827f97eedc05c6f8f96",
+  "providers": {
+    "pi": "openai"
+  },
+  "hrns_binary": "~/.local/bin/hrns"
+}

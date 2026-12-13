@@ -1,0 +1,188 @@
+{
+  "date": "2026-11-17",
+  "command": "PYTHONPATH=eval python3 -m unittest eval.test_native_terminal eval.test_native_tui_composer eval.test_native_headless",
+  "result": {
+    "run": 184,
+    "failures": 44,
+    "errors": 0
+  },
+  "failed_cases": [
+    {
+      "name": "test_first_ordinary_agent_turn_can_queue_pipeline_without_queue_option",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_first_ordinary_agent_turn_can_queue_pipeline_without_queue_option"
+    },
+    {
+      "name": "test_first_ordinary_agent_turn_generates_and_deploys_lua",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_first_ordinary_agent_turn_generates_and_deploys_lua"
+    },
+    {
+      "name": "test_first_ordinary_agent_turn_queues_harness_builder_and_receives_accepted_result",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_first_ordinary_agent_turn_queues_harness_builder_and_receives_accepted_result"
+    },
+    {
+      "name": "test_full_agent_queues_general_job_and_follows_up_in_original_tui",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_full_agent_queues_general_job_and_follows_up_in_original_tui"
+    },
+    {
+      "name": "test_full_agent_queues_pipeline_through_tui_worker_and_native_parent",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_full_agent_queues_pipeline_through_tui_worker_and_native_parent"
+    },
+    {
+      "name": "test_missing_auth_directory_explains_login_without_losing_draft",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_missing_auth_directory_explains_login_without_losing_draft"
+    },
+    {
+      "name": "test_open_tui_recovers_queued_work_after_parent_crash",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_open_tui_recovers_queued_work_after_parent_crash"
+    },
+    {
+      "name": "test_operator_harness_command_deploys_accepted_lua_to_declared_pipeline",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_operator_harness_command_deploys_accepted_lua_to_declared_pipeline"
+    },
+    {
+      "name": "test_operator_harness_command_runs_typed_builder_without_foreground_model",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_operator_harness_command_runs_typed_builder_without_foreground_model"
+    },
+    {
+      "name": "test_ordinary_tui_auto_continues_verified_repair_without_new_user_prompt",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_ordinary_tui_auto_continues_verified_repair_without_new_user_prompt"
+    },
+    {
+      "name": "test_ordinary_tui_queued_parent_trains_failed_pipeline_without_replay",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_ordinary_tui_queued_parent_trains_failed_pipeline_without_replay"
+    },
+    {
+      "name": "test_ordinary_tui_queues_typed_failed_repair_chain_without_foreground_replanning",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_ordinary_tui_queues_typed_failed_repair_chain_without_foreground_replanning"
+    },
+    {
+      "name": "test_ordinary_tui_recovers_queued_default_job_on_reopen",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_ordinary_tui_recovers_queued_default_job_on_reopen"
+    },
+    {
+      "name": "test_ordinary_tui_starts_default_queue_only_on_first_submission",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_ordinary_tui_starts_default_queue_only_on_first_submission"
+    },
+    {
+      "name": "test_queued_agent_followup_recovers_after_worker_spawn_failure",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_queued_agent_followup_recovers_after_worker_spawn_failure"
+    },
+    {
+      "name": "test_queued_agent_followup_survives_tui_restart_without_replay",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_queued_agent_followup_survives_tui_restart_without_replay"
+    },
+    {
+      "name": "test_queued_agent_followup_waits_for_its_original_session",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_queued_agent_followup_waits_for_its_original_session"
+    },
+    {
+      "name": "test_queued_harness_rejects_changed_snapshot_before_generation",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_queued_harness_rejects_changed_snapshot_before_generation"
+    },
+    {
+      "name": "test_queued_repair_refuses_changed_source_report_before_child",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_queued_repair_refuses_changed_source_report_before_child"
+    },
+    {
+      "name": "test_resume_tool_receipt_recovers_missing_watch_once_after_tui_restart",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_resume_tool_receipt_recovers_missing_watch_once_after_tui_restart"
+    },
+    {
+      "name": "test_running_tui_can_queue_job_without_interrupting_foreground",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_running_tui_can_queue_job_without_interrupting_foreground"
+    },
+    {
+      "name": "test_session_picker_restores_previous_conversation",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_session_picker_restores_previous_conversation"
+    },
+    {
+      "name": "test_startup_prompt_and_continue_execute_without_an_extra_enter",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_startup_prompt_and_continue_execute_without_an_extra_enter"
+    },
+    {
+      "name": "test_token_budget_exit_reason_survives_reopen_without_stderr",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_token_budget_exit_reason_survives_reopen_without_stderr"
+    },
+    {
+      "name": "test_tui_pipeline_queues_validated_snapshot_and_runs_child",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_tui_pipeline_queues_validated_snapshot_and_runs_child"
+    },
+    {
+      "name": "test_tui_queue_autostart_runs_selected_lua_checkin_policy",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_tui_queue_autostart_runs_selected_lua_checkin_policy"
+    },
+    {
+      "name": "test_tui_queue_parent_keeps_selected_candidate_policy",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_tui_queue_parent_keeps_selected_candidate_policy"
+    },
+    {
+      "name": "test_tui_queue_starts_native_parent_and_completes_job",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_tui_queue_starts_native_parent_and_completes_job"
+    },
+    {
+      "name": "test_tui_queue_submits_and_reads_always_on_parent_result",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_tui_queue_submits_and_reads_always_on_parent_result"
+    },
+    {
+      "name": "test_tui_requests_running_job_stop_without_claiming_undo",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_tui_requests_running_job_stop_without_claiming_undo"
+    },
+    {
+      "name": "test_tui_scheduled_job_runs_when_due_under_native_parent",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_tui_scheduled_job_runs_when_due_under_native_parent"
+    },
+    {
+      "name": "test_ctrl_d_matches_delete_one_grapheme_and_never_submits_or_quits",
+      "case": "eval.test_native_tui_composer.NativeTuiComposerTests.test_ctrl_d_matches_delete_one_grapheme_and_never_submits_or_quits"
+    },
+    {
+      "name": "test_ctrl_d_matches_delete_one_grapheme_and_never_submits_or_quits",
+      "case": "eval.test_native_tui_composer.NativeTuiComposerTests.test_ctrl_d_matches_delete_one_grapheme_and_never_submits_or_quits"
+    },
+    {
+      "name": "test_ctrl_p_n_recall_and_restore_unsent_draft",
+      "case": "eval.test_native_tui_composer.NativeTuiComposerTests.test_ctrl_p_n_recall_and_restore_unsent_draft"
+    },
+    {
+      "name": "test_idle_ctrl_c_preserves_exact_draft_then_empty_ctrl_c_exits",
+      "case": "eval.test_native_tui_composer.NativeTuiComposerTests.test_idle_ctrl_c_preserves_exact_draft_then_empty_ctrl_c_exits"
+    },
+    {
+      "name": "test_line_keys_edit_only_current_logical_line",
+      "case": "eval.test_native_tui_composer.NativeTuiComposerTests.test_line_keys_edit_only_current_logical_line"
+    },
+    {
+      "name": "test_line_keys_edit_only_current_logical_line",
+      "case": "eval.test_native_tui_composer.NativeTuiComposerTests.test_line_keys_edit_only_current_logical_line"
+    },
+    {
+      "name": "test_line_keys_edit_only_current_logical_line",
+      "case": "eval.test_native_tui_composer.NativeTuiComposerTests.test_line_keys_edit_only_current_logical_line"
+    },
+    {
+      "name": "test_six_line_draft_expands_then_submits_exact_text",
+      "case": "eval.test_native_tui_composer.NativeTuiComposerTests.test_six_line_draft_expands_then_submits_exact_text"
+    },
+    {
+      "name": "test_submitted_instruction_keeps_outer_whitespace",
+      "case": "eval.test_native_tui_composer.NativeTuiComposerTests.test_submitted_instruction_keeps_outer_whitespace"
+    },
+    {
+      "name": "test_word_kill_yank_exact_utf8_and_shared_buffer",
+      "case": "eval.test_native_tui_composer.NativeTuiComposerTests.test_word_kill_yank_exact_utf8_and_shared_buffer"
+    },
+    {
+      "name": "test_word_kill_yank_exact_utf8_and_shared_buffer",
+      "case": "eval.test_native_tui_composer.NativeTuiComposerTests.test_word_kill_yank_exact_utf8_and_shared_buffer"
+    },
+    {
+      "name": "test_word_kill_yank_exact_utf8_and_shared_buffer",
+      "case": "eval.test_native_tui_composer.NativeTuiComposerTests.test_word_kill_yank_exact_utf8_and_shared_buffer"
+    },
+    {
+      "name": "test_word_kill_yank_exact_utf8_and_shared_buffer",
+      "case": "eval.test_native_tui_composer.NativeTuiComposerTests.test_word_kill_yank_exact_utf8_and_shared_buffer"
+    }
+  ],
+  "note": "Pre-change baseline. The first invocation without PYTHONPATH=eval had 61 import errors and is not the product baseline. Full log remains at /tmp/hrns-m0-native-terminal-path.log on the development machine."
+}

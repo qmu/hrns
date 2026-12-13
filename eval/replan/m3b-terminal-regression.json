@@ -1,0 +1,84 @@
+{
+  "date": "2026-11-17",
+  "binary": "~/.local/bin/hrns",
+  "binary_sha256": "66a18a1d4e9ac63830c4dd180ffc1500f61b57e890103d64a534496dee58defe",
+  "command": "PYTHONPATH=eval HRNS_TUI_BIN=$HOME/.local/bin/hrns HRNS_TEST_NATIVE_EXECUTABLE=$HOME/.local/bin/hrns python3 -m unittest eval.test_native_terminal eval.test_native_tui_composer eval.test_native_headless",
+  "result": {
+    "run": 184,
+    "failures": 17,
+    "errors": 0,
+    "seconds": 403.835
+  },
+  "failed_cases": [
+    {
+      "name": "test_startup_prompt_and_continue_execute_without_an_extra_enter",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_startup_prompt_and_continue_execute_without_an_extra_enter"
+    },
+    {
+      "name": "test_token_budget_exit_reason_survives_reopen_without_stderr",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_token_budget_exit_reason_survives_reopen_without_stderr"
+    },
+    {
+      "name": "test_tui_queue_submits_and_reads_always_on_parent_result",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_tui_queue_submits_and_reads_always_on_parent_result"
+    },
+    {
+      "name": "test_tui_requests_running_job_stop_without_claiming_undo",
+      "case": "eval.test_native_terminal.NativeTerminalTests.test_tui_requests_running_job_stop_without_claiming_undo"
+    },
+    {
+      "name": "test_ctrl_d_matches_delete_one_grapheme_and_never_submits_or_quits",
+      "case": "eval.test_native_tui_composer.NativeTuiComposerTests.test_ctrl_d_matches_delete_one_grapheme_and_never_submits_or_quits"
+    },
+    {
+      "name": "test_ctrl_d_matches_delete_one_grapheme_and_never_submits_or_quits",
+      "case": "eval.test_native_tui_composer.NativeTuiComposerTests.test_ctrl_d_matches_delete_one_grapheme_and_never_submits_or_quits"
+    },
+    {
+      "name": "test_ctrl_p_n_recall_and_restore_unsent_draft",
+      "case": "eval.test_native_tui_composer.NativeTuiComposerTests.test_ctrl_p_n_recall_and_restore_unsent_draft"
+    },
+    {
+      "name": "test_idle_ctrl_c_preserves_exact_draft_then_empty_ctrl_c_exits",
+      "case": "eval.test_native_tui_composer.NativeTuiComposerTests.test_idle_ctrl_c_preserves_exact_draft_then_empty_ctrl_c_exits"
+    },
+    {
+      "name": "test_line_keys_edit_only_current_logical_line",
+      "case": "eval.test_native_tui_composer.NativeTuiComposerTests.test_line_keys_edit_only_current_logical_line"
+    },
+    {
+      "name": "test_line_keys_edit_only_current_logical_line",
+      "case": "eval.test_native_tui_composer.NativeTuiComposerTests.test_line_keys_edit_only_current_logical_line"
+    },
+    {
+      "name": "test_line_keys_edit_only_current_logical_line",
+      "case": "eval.test_native_tui_composer.NativeTuiComposerTests.test_line_keys_edit_only_current_logical_line"
+    },
+    {
+      "name": "test_six_line_draft_expands_then_submits_exact_text",
+      "case": "eval.test_native_tui_composer.NativeTuiComposerTests.test_six_line_draft_expands_then_submits_exact_text"
+    },
+    {
+      "name": "test_submitted_instruction_keeps_outer_whitespace",
+      "case": "eval.test_native_tui_composer.NativeTuiComposerTests.test_submitted_instruction_keeps_outer_whitespace"
+    },
+    {
+      "name": "test_word_kill_yank_exact_utf8_and_shared_buffer",
+      "case": "eval.test_native_tui_composer.NativeTuiComposerTests.test_word_kill_yank_exact_utf8_and_shared_buffer"
+    },
+    {
+      "name": "test_word_kill_yank_exact_utf8_and_shared_buffer",
+      "case": "eval.test_native_tui_composer.NativeTuiComposerTests.test_word_kill_yank_exact_utf8_and_shared_buffer"
+    },
+    {
+      "name": "test_word_kill_yank_exact_utf8_and_shared_buffer",
+      "case": "eval.test_native_tui_composer.NativeTuiComposerTests.test_word_kill_yank_exact_utf8_and_shared_buffer"
+    },
+    {
+      "name": "test_word_kill_yank_exact_utf8_and_shared_buffer",
+      "case": "eval.test_native_tui_composer.NativeTuiComposerTests.test_word_kill_yank_exact_utf8_and_shared_buffer"
+    }
+  ],
+  "new_failed_case_names": [],
+  "note": "All 17 failures have names in the M0 baseline; no failure name new to M3a."
+}

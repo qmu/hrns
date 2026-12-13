@@ -1,0 +1,43 @@
+[
+  {
+    "profile": "hrns:core",
+    "patch_sha256": "246a003e56f701eb3d77599c9574db5d81c2a78aa2e251f896da1bf2cf11bc3e",
+    "tools": [
+      {
+        "tool": "exec",
+        "is_error": false,
+        "command": "pwd && git status --short && cat README.md && ls -la",
+        "status": "exit_code=0 timed_out=false truncated=false"
+      },
+      {
+        "tool": "exec",
+        "is_error": false,
+        "command": "cat src/lib.rs && cat tests/public.rs && cat Cargo.toml && git status --porcelain=v1",
+        "status": "exit_code=0 timed_out=false truncated=false"
+      },
+      {
+        "tool": "write",
+        "is_error": false,
+        "path": "src/lib.rs"
+      },
+      {
+        "tool": "exec",
+        "is_error": false,
+        "command": "rustfmt --edition 2024 src/lib.rs && cargo test --offline",
+        "status": "exit_code=0 timed_out=false truncated=false"
+      },
+      {
+        "tool": "exec",
+        "is_error": false,
+        "command": "git status --short && git diff --stat && git diff -- README.md Cargo.toml tests/public.rs",
+        "status": "exit_code=0 timed_out=false truncated=false"
+      },
+      {
+        "tool": "exec",
+        "is_error": false,
+        "command": "rm -rf target Cargo.lock && git status --short",
+        "status": "exit_code=0 timed_out=false truncated=false"
+      }
+    ]
+  }
+]

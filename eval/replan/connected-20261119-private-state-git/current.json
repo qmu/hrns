@@ -1,0 +1,35 @@
+{
+  "stage": "owner-installed-private-state-git",
+  "harnesses": [
+    "hrns:core"
+  ],
+  "tasks": [
+    "errand:commit",
+    "errand:push"
+  ],
+  "reps": 1,
+  "order_seed": 20261118,
+  "paired_order": true,
+  "model": "gpt-6.1-sol",
+  "effort": "medium",
+  "hrns_binary": "~/.local/bin/hrns",
+  "wall_seconds": 240,
+  "token_stop": 50000,
+  "retry": false,
+  "real_home": true,
+  "decision": "One ordinary commit and one local bare-repository push on the installed release with the private state ignore marker. Compare existing registered errands and exit, retain all outcomes. Search captured Git status output for untracked private state; mark unavailable if no status was requested. The offline staging check proves behavior of git add . independently. No retry or extra grading.",
+  "hrns_access": "full",
+  "hrns_connection": "7e208b8a0117342e8748de7aa321aa61",
+  "hrns_connection_kind": "chatgpt",
+  "hrns_context_bytes": 262144,
+  "hrns_config": {
+    "max_total_tokens": 25000,
+    "max_requests": 40,
+    "max_turns": 40,
+    "max_output_tokens": 8192,
+    "http_timeout_secs": 180,
+    "command_timeout_secs": 900,
+    "max_commands": 1000
+  },
+  "required_product_commit": "79f3a3760"
+}

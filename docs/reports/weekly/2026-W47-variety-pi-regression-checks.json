@@ -1,0 +1,193 @@
+[
+  {
+    "task": "csv-record",
+    "patch_sha256": "859b9f13dd288dc7800078fc8cfee1d3fd8d2a1b99e99325e359f20e53b32a62",
+    "inline_test_sha256": "88cf06be90293fcd110c6a70873de240b61531d1495d86734dca012ddf78942e",
+    "additional_test_files": {},
+    "seed": {
+      "exit": 101,
+      "tests": {
+        "tests::malformed_records_never_return_partial_fields": "FAILED",
+        "tests::empty_fields_and_optional_final_terminators": "FAILED",
+        "tests::quoted_fields_preserve_utf8_and_embedded_record_separators": "FAILED"
+      },
+      "errors": []
+    },
+    "reference": {
+      "exit": 0,
+      "tests": {
+        "tests::empty_fields_and_optional_final_terminators": "ok",
+        "tests::malformed_records_never_return_partial_fields": "ok",
+        "tests::quoted_fields_preserve_utf8_and_embedded_record_separators": "ok"
+      },
+      "errors": []
+    },
+    "candidate": {
+      "exit": 0,
+      "tests": {
+        "tests::malformed_records_never_return_partial_fields": "ok",
+        "tests::quoted_fields_preserve_utf8_and_embedded_record_separators": "ok",
+        "tests::empty_fields_and_optional_final_terminators": "ok"
+      },
+      "errors": []
+    }
+  },
+  {
+    "task": "graph-build",
+    "patch_sha256": "69d1b4dee950258f623325d749573909feefea68e248a9d7bf583dd3371127d3",
+    "inline_test_sha256": "289df9d380fdd5305435964a35c336f63f15aac019491a42e5449080f102982c",
+    "additional_test_files": {},
+    "seed": {
+      "exit": 101,
+      "tests": {
+        "tests::empty_graph_and_allowed_whitespace": "FAILED",
+        "tests::rejects_undeclared_dependencies_and_all_cycles_without_partial_work": "FAILED",
+        "tests::shared_and_repeated_dependencies": "FAILED",
+        "tests::rejects_malformed_declarations": "FAILED",
+        "tests::synchronous_rounds_are_sorted_and_declaration_order_independent": "FAILED"
+      },
+      "errors": []
+    },
+    "reference": {
+      "exit": 0,
+      "tests": {
+        "tests::empty_graph_and_allowed_whitespace": "ok",
+        "tests::shared_and_repeated_dependencies": "ok",
+        "tests::synchronous_rounds_are_sorted_and_declaration_order_independent": "ok",
+        "tests::rejects_undeclared_dependencies_and_all_cycles_without_partial_work": "ok",
+        "tests::rejects_malformed_declarations": "ok"
+      },
+      "errors": []
+    },
+    "candidate": {
+      "exit": 0,
+      "tests": {
+        "tests::empty_graph_and_allowed_whitespace": "ok",
+        "tests::rejects_malformed_declarations": "ok",
+        "tests::shared_and_repeated_dependencies": "ok",
+        "tests::rejects_undeclared_dependencies_and_all_cycles_without_partial_work": "ok",
+        "tests::synchronous_rounds_are_sorted_and_declaration_order_independent": "ok"
+      },
+      "errors": []
+    }
+  },
+  {
+    "task": "intervals",
+    "patch_sha256": "746bdade1a6136dd661821b4d421e212e7803ad527e3535a0ae8fcc4aed72e20",
+    "inline_test_sha256": "67b640504d5c300c337e1bd2b2bb284020c9fa6e8a7bf01cef269697e5811a26",
+    "additional_test_files": {},
+    "seed": {
+      "exit": 101,
+      "tests": {
+        "tests::rejects_malformed_lines_and_reversed_intervals": "FAILED",
+        "tests::discards_empty_intervals_and_blank_lines": "FAILED",
+        "tests::accepts_only_specified_boundary_whitespace_and_canonicalizes": "FAILED",
+        "tests::handles_i64_limits_without_endpoint_arithmetic": "FAILED",
+        "tests::merges_sorted_overlapping_and_touching_intervals": "FAILED"
+      },
+      "errors": []
+    },
+    "reference": {
+      "exit": 0,
+      "tests": {
+        "tests::accepts_only_specified_boundary_whitespace_and_canonicalizes": "ok",
+        "tests::merges_sorted_overlapping_and_touching_intervals": "ok",
+        "tests::discards_empty_intervals_and_blank_lines": "ok",
+        "tests::handles_i64_limits_without_endpoint_arithmetic": "ok",
+        "tests::rejects_malformed_lines_and_reversed_intervals": "ok"
+      },
+      "errors": []
+    },
+    "candidate": {
+      "exit": 0,
+      "tests": {
+        "tests::handles_i64_limits_without_endpoint_arithmetic": "ok",
+        "tests::discards_empty_intervals_and_blank_lines": "ok",
+        "tests::accepts_only_specified_boundary_whitespace_and_canonicalizes": "ok",
+        "tests::rejects_malformed_lines_and_reversed_intervals": "ok",
+        "tests::merges_sorted_overlapping_and_touching_intervals": "ok"
+      },
+      "errors": []
+    }
+  },
+  {
+    "task": "ledger",
+    "patch_sha256": "34bf34404a21883b4f4a8df328b978d667ddfe9ef2d54a61de90b413cef95fb0",
+    "inline_test_sha256": "2aa6ff764cb703cede3946cebdcb0d5293228b9b591b0bb046900c51f9d01510",
+    "additional_test_files": {},
+    "seed": {
+      "exit": 101,
+      "tests": {
+        "tests::replay_uses_parsed_values_and_does_not_add_again": "FAILED",
+        "tests::identifier_and_account_rules": "FAILED",
+        "tests::integer_limits_and_intermediate_overflow": "FAILED",
+        "tests::malformed_fields_and_non_ascii_whitespace_are_rejected": "FAILED",
+        "tests::empty_and_boundary_whitespace": "FAILED",
+        "tests::sorted_balances_include_zero_and_use_canonical_decimal": "FAILED"
+      },
+      "errors": []
+    },
+    "reference": {
+      "exit": 0,
+      "tests": {
+        "tests::malformed_fields_and_non_ascii_whitespace_are_rejected": "ok",
+        "tests::empty_and_boundary_whitespace": "ok",
+        "tests::identifier_and_account_rules": "ok",
+        "tests::sorted_balances_include_zero_and_use_canonical_decimal": "ok",
+        "tests::integer_limits_and_intermediate_overflow": "ok",
+        "tests::replay_uses_parsed_values_and_does_not_add_again": "ok"
+      },
+      "errors": []
+    },
+    "candidate": {
+      "exit": 0,
+      "tests": {
+        "tests::identifier_and_account_rules": "ok",
+        "tests::empty_and_boundary_whitespace": "ok",
+        "tests::malformed_fields_and_non_ascii_whitespace_are_rejected": "ok",
+        "tests::integer_limits_and_intermediate_overflow": "ok",
+        "tests::sorted_balances_include_zero_and_use_canonical_decimal": "ok",
+        "tests::replay_uses_parsed_values_and_does_not_add_again": "ok"
+      },
+      "errors": []
+    }
+  },
+  {
+    "task": "ttl-cache",
+    "patch_sha256": "2b832901ee78525357fbce1a68a260dbd0183a79af7cc625976e4ebb28c550b3",
+    "inline_test_sha256": null,
+    "additional_test_files": {
+      "tests/regressions.rs": "346b8deaae406ff05b3488e39e7ce4d6de965790bc069a4cf342b135fe1d24f5"
+    },
+    "seed": {
+      "exit": 101,
+      "tests": {
+        "maximum_times_and_equal_timestamps": "FAILED",
+        "invalid_commands_discard_prior_output": "FAILED",
+        "exact_line_boundaries": "FAILED",
+        "expiry_replacement_and_deletion": "FAILED"
+      },
+      "errors": []
+    },
+    "reference": {
+      "exit": 0,
+      "tests": {
+        "invalid_commands_discard_prior_output": "ok",
+        "expiry_replacement_and_deletion": "ok",
+        "exact_line_boundaries": "ok",
+        "maximum_times_and_equal_timestamps": "ok"
+      },
+      "errors": []
+    },
+    "candidate": {
+      "exit": 0,
+      "tests": {
+        "expiry_replacement_and_deletion": "ok",
+        "maximum_times_and_equal_timestamps": "ok",
+        "exact_line_boundaries": "ok",
+        "invalid_commands_discard_prior_output": "ok"
+      },
+      "errors": []
+    }
+  }
+]

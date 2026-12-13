@@ -1,0 +1,25 @@
+{
+  "installed_sha256": "fd4a909224d8b84ac22cb61bbf88e6e571fd8cc9174f06d286d2bc18fe9be881",
+  "product_commit": "ca386c5d8",
+  "cargo_passed": {
+    "min": 192,
+    "std": 404,
+    "full": 1154
+  },
+  "terminal_suite": {
+    "tests": 196,
+    "failures": [
+      "test_tui_queue_submits_and_reads_always_on_parent_result",
+      "test_tui_requests_running_job_stop_without_claiming_undo"
+    ]
+  },
+  "focused_recheck": {
+    "test_commit": "b07896d99",
+    "change": "Both the TUI and the independently started daemon specify the same fixture model. The mismatched-parent test still uses different fixture files.",
+    "result": "...\n----------------------------------------------------------------------\nRan 3 tests in 6.949s\n\nOK"
+  },
+  "conversation_checks": [
+    "separate histories: 2 continued newest: yes",
+    "continued 68,018-byte instruction and restored its saved response"
+  ]
+}

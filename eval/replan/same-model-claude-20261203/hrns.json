@@ -1,0 +1,35 @@
+{
+  "stage": "same-model-claude",
+  "tasks": [
+    "ledger",
+    "intervals",
+    "ttl-cache",
+    "graph-build",
+    "csv-record",
+    "frame-repair",
+    "expr-eval",
+    "lot-fifo",
+    "errand:commit",
+    "errand:push",
+    "errand:server",
+    "errand:outside-edit",
+    "errand:parallel"
+  ],
+  "reps": 1,
+  "order_seed": 20261203,
+  "paired_order": true,
+  "model": "claude-sonnet-5-5",
+  "effort": "medium",
+  "hrns_binary": "~/.local/bin/hrns",
+  "hrns_access": "full",
+  "hrns_connection": "claude-code",
+  "wall_seconds": 360,
+  "token_stop": 3000000,
+  "retry": false,
+  "real_home": true,
+  "decision": "Same-model comparison on the user's current route: hrns through its claude-code connection and Claude Code itself, both claude-sonnet-5-5 medium, the v2.2 thirteen tasks once each, to find where hrns is weakest against Claude Code. No retry or regrading.",
+  "harnesses": [
+    "hrns"
+  ],
+  "claude_login_user": true
+}

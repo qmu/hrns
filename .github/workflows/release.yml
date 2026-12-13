@@ -1,0 +1,82 @@
+# Pushing a tag vX.Y.Z publishes a release: one Full binary per platform and SHA256SUMS.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  tiers:
+    uses: ./.github/workflows/tiers.yml
+  security:
+    uses: ./.github/workflows/security.yml
+  build:
+    needs: [tiers, security]
+    strategy:
+      matrix:
+        include:
+          - { runner: macos-15, asset: hrns-macos-arm64 }
+          - { runner: ubuntu-24.04-arm, asset: hrns-linux-arm64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - run: test "v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" = "$GITHUB_REF_NAME"
+      - run: |
+          case "$ASSET:$(uname -s):$(uname -m)" in
+            hrns-macos-arm64:Darwin:arm64|hrns-linux-arm64:Linux:aarch64|hrns-linux-arm64:Linux:arm64) ;;
+            *) echo "Runner OS or architecture does not match release asset" >&2; exit 1 ;;
+          esac
+        env:
+          ASSET: ${{ matrix.asset }}
+      - run: cargo build --release --locked --all-features --bin hrns
+      - run: target/release/hrns --help | grep -q 'interactive interface'
+      - run: cp target/release/hrns ${{ matrix.asset }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "${{ matrix.asset }}", path: "${{ matrix.asset }}" }
+  attest:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    strategy:
+      matrix:
+        asset: [hrns-macos-arm64, hrns-linux-arm64]
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ matrix.asset }}
+      - run: test -f "$ASSET" && test ! -L "$ASSET" && test "$(find . -mindepth 1 | wc -l)" -eq 1
+        env:
+          ASSET: ${{ matrix.asset }}
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: ${{ matrix.asset }}
+  publish:
+    needs: attest
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      attestations: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hrns-macos-arm64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hrns-linux-arm64
+      - run: |
+          for asset in hrns-macos-arm64 hrns-linux-arm64; do
+            test -f "$asset" && test ! -L "$asset"
+            gh attestation verify "$asset" --hostname github.com --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA"
+          done
+          sha256sum hrns-macos-arm64 hrns-linux-arm64 > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" hrns-macos-arm64 hrns-linux-arm64 SHA256SUMS --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

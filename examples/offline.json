@@ -1,0 +1,26 @@
+[
+  {
+    "role": "assistant",
+    "tool_calls": [
+      {
+        "id": "write-demo",
+        "type": "function",
+        "function": {
+          "name": "write",
+          "arguments": "{\"path\":\"hello.txt\",\"content\":\"Hello from hrns.\\n\"}"
+        }
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "tool_calls": [
+      {
+        "id": "read-demo",
+        "type": "function",
+        "function": { "name": "read", "arguments": "{\"path\":\"hello.txt\"}" }
+      }
+    ]
+  },
+  { "role": "assistant", "content": "hello.txt を作成し、read ツールで内容を確認しました。" }
+]

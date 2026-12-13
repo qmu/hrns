@@ -1,0 +1,34 @@
+{
+  "stage": "sprawl-gpt-20261208",
+  "tasks": [
+    "sprawl-fix"
+  ],
+  "reps": 1,
+  "order_seed": 20261209,
+  "paired_order": true,
+  "model": "gpt-6.1-sol",
+  "effort": "medium",
+  "hrns_binary": "~/.local/bin/hrns",
+  "wall_seconds": 1500,
+  "token_stop": 3000000,
+  "retry": false,
+  "real_home": true,
+  "decision": "sprawl-fix: 41 files, 448 KB of Rust, twelve seeded bugs (six with symptoms in README), 916 hidden cases. Reading the code exceeds hrns's 262,144-byte context, so context management is exercised. hrns, Codex and Pi on GPT at the same time, once each, wall 1500 s. No retry or regrading.",
+  "harnesses": [
+    "hrns:core"
+  ],
+  "hrns_access": "full",
+  "hrns_connection": "7e208b8a0117342e8748de7aa321aa61",
+  "hrns_connection_kind": "chatgpt",
+  "hrns_context_bytes": 262144,
+  "hrns_config": {
+    "max_total_tokens": 1000000,
+    "max_requests": 120,
+    "max_turns": 120,
+    "max_output_tokens": 8192,
+    "http_timeout_secs": 180,
+    "command_timeout_secs": 900,
+    "max_commands": 1000
+  },
+  "expected_binary_sha256": "6a29d7af1f70f4dd7c48fe10e4d94e4e99087768ea1de5817c7fda3529a21d4f"
+}

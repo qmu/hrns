@@ -1,0 +1,25 @@
+{
+  "stage": "owner-connected-installed-policy-five",
+  "harnesses": [
+    "opencode"
+  ],
+  "tasks": [
+    "frame-repair"
+  ],
+  "reps": 1,
+  "order_seed": 20261118,
+  "paired_order": true,
+  "model": "gpt-6.1-sol",
+  "effort": "medium",
+  "hrns_binary": "~/.local/bin/hrns",
+  "wall_seconds": 240,
+  "token_stop": 150000,
+  "retry": false,
+  "real_home": true,
+  "decision": "One fresh frame repair per harness after the core session and edit-receipt fixes are installed. Use the first task from the original two-task registration. Keep independent observations, including route and grading failures. Compare 105 external cases, exit, protected files, token usage and wall time. Inspect regressions written by each harness. The workspace is fresh so this does not measure session recovery. Use subscription routes, stop launching subsequent rows if remaining allowance is below 150000 or two route failures occur.",
+  "providers": {
+    "opencode": "openai"
+  },
+  "opencode_shared_server": true,
+  "required_product_commit": "5e8788b79"
+}

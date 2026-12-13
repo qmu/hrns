@@ -1,0 +1,66 @@
+/**
+ * The **production** Worker entry: it runs for `/mcp`
+ * alone (`assets.run_worker_first` names only that path),
+ * so every page is still served straight from `dist/` by
+ * the asset layer.
+ *
+ * `/mcp` is the site's public MCP server — anonymous and
+ * read-only — answered here, in the Worker itself, from
+ * the rows the build wrote (`mcp-rows.json`, by
+ * `plgg-cms mcp-rows`). Nothing runs anywhere else.
+ */
+import {
+  edgeMcp,
+  type PublicRow,
+} from "plgg-cms/edge";
+import rows from "./mcp-rows.json";
+
+function isRow(
+  value: unknown,
+): value is PublicRow {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "collection" in value &&
+    value.collection === "docs" &&
+    "path" in value &&
+    typeof value.path === "string" &&
+    "lang" in value &&
+    (value.lang === "ja" ||
+      value.lang === "en") &&
+    "url" in value &&
+    typeof value.url === "string" &&
+    "title" in value &&
+    typeof value.title === "string" &&
+    "description" in value &&
+    typeof value.description === "string" &&
+    "headings" in value &&
+    Array.isArray(value.headings) &&
+    "body" in value &&
+    typeof value.body === "string"
+  );
+}
+
+const bundled: unknown = rows;
+
+const mcp = edgeMcp({
+  rows: Array.isArray(bundled)
+    ? bundled.filter(isRow)
+    : [],
+  origins: ["https://hrns.qmu.co.jp"],
+  name: "hrns",
+});
+
+type AssetFetcher = Readonly<{
+  fetch: (request: Request) => Promise<Response>;
+}>;
+
+export default {
+  fetch: (
+    request: Request,
+    env: Readonly<{ ASSETS: AssetFetcher }>,
+  ): Promise<Response> =>
+    new URL(request.url).pathname === "/mcp"
+      ? mcp(request)
+      : env.ASSETS.fetch(request),
+};

@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "name": "explore → implement → verify",
+  "start": "explore",
+  "states": {
+    "explore": {
+      "label": "Explore",
+      "tools": [
+        "read",
+        "list",
+        "search"
+      ],
+      "effort": "low",
+      "note": "Read README.md and every doc it points to before changing anything.",
+      "x": 40,
+      "y": 90
+    },
+    "implement": {
+      "label": "Implement",
+      "tools": [
+        "read",
+        "list",
+        "search",
+        "write",
+        "edit",
+        "append",
+        "exec"
+      ],
+      "note": "Make the smallest change that meets every requirement.",
+      "x": 340,
+      "y": 90
+    },
+    "verify": {
+      "label": "Verify",
+      "tools": [
+        "read",
+        "list",
+        "search",
+        "exec"
+      ],
+      "note": "Run the project's checks. Fix nothing here; go back if a check fails.",
+      "x": 640,
+      "y": 90
+    }
+  },
+  "transitions": [
+    {
+      "from": "explore",
+      "to": "implement",
+      "when": {
+        "after_turns": 2
+      },
+      "label": "read enough"
+    },
+    {
+      "from": "implement",
+      "to": "verify",
+      "when": {
+        "used": "write"
+      },
+      "label": "changed files"
+    },
+    {
+      "from": "implement",
+      "to": "verify",
+      "when": {
+        "used": "edit"
+      },
+      "label": "changed files"
+    },
+    {
+      "from": "verify",
+      "to": "implement",
+      "when": {
+        "exec_failed": true
+      },
+      "label": "check failed"
+    }
+  ]
+}

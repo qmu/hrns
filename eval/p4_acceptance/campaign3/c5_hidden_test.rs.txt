@@ -1,0 +1,21 @@
+
+#[cfg(feature = "full")]
+#[test]
+fn p4c3_hidden_lua_syntax_many_accepts_sixteen_paths() {
+    let s = Sandbox::new();
+    for i in 1..=17 { s.put(&format!("m{i}.lua"), format!("return {i}\n")); }
+    let sixteen: Vec<String> = (1..=16).map(|i| format!("m{i}.lua")).collect();
+    let seventeen: Vec<String> = (1..=17).map(|i| format!("m{i}.lua")).collect();
+    let out = s.run(vec![call("a", "lua_syntax_many", json!({"paths": sixteen})),
+        call("b", "lua_syntax_many", json!({"paths": seventeen})), answer("done"), answer("done"), answer("done")],
+        &["--preset", "full", "-p", "Check Lua files."]);
+    success(&out);
+    let ends: Vec<Value> = fs::read_to_string(s.0.join(".hrns/main.jsonl")).unwrap().lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|e| e["type"] == "tool_end").collect();
+    let text = |e: &Value| e["result"].as_str().map(str::to_owned).unwrap_or_else(|| e["result"].to_string());
+    let rows: Value = serde_json::from_str(&text(&ends[0])).unwrap_or(Value::Null);
+    assert_eq!(rows.as_array().map(Vec::len), Some(16), "{}", text(&ends[0]));
+    assert!(text(&ends[0]).contains("m16.lua"), "{}", text(&ends[0]));
+    assert!(ends[1]["is_error"] == true || !text(&ends[1]).contains("m17.lua"), "seventeen paths were checked: {}", text(&ends[1]));
+}

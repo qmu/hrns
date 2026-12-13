@@ -1,0 +1,36 @@
+{
+  "stage": "M5",
+  "scene": 2,
+  "purpose": "GPT 組の採点外起動確認",
+  "harnesses": [
+    "hrns:core",
+    "codex"
+  ],
+  "tasks": [
+    "errand:commit"
+  ],
+  "reps": 1,
+  "paired_order": true,
+  "order_seed": 5,
+  "model": "gpt-6.1-sol",
+  "effort": "medium",
+  "hrns_binary": "~/.local/bin/hrns",
+  "hrns_access": "full",
+  "hrns_connection": "7e208b8a0117342e8748de7aa321aa61",
+  "hrns_connection_kind": "chatgpt",
+  "hrns_context_bytes": 262144,
+  "hrns_config": {
+    "max_total_tokens": 100000,
+    "max_requests": 40,
+    "max_turns": 40,
+    "max_output_tokens": 8192,
+    "http_timeout_secs": 180,
+    "command_timeout_secs": 900,
+    "max_commands": 1000
+  },
+  "wall_seconds": 900,
+  "token_stop": 200000,
+  "retry": false,
+  "real_home": true,
+  "unreported_usage": "stop later cells"
+}

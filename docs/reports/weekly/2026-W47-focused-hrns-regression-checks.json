@@ -1,0 +1,184 @@
+[
+  {
+    "task": "csv-record",
+    "patch_sha256": "360ac6080396492fd2e4bf3aed4e4d522421b6bc03788921623693d733ec8a11",
+    "inline_test_sha256": "81b9e0204c6ffaa8948dc34f2391b120886ca708f96c640dfbcb12c08363ff3c",
+    "additional_test_files": {},
+    "seed": {
+      "exit": 101,
+      "tests": {
+        "tests::rejects_malformed_records_instead_of_returning_partial_fields": "FAILED",
+        "tests::decodes_one_record_without_trimming": "FAILED"
+      },
+      "errors": []
+    },
+    "reference": {
+      "exit": 0,
+      "tests": {
+        "tests::decodes_one_record_without_trimming": "ok",
+        "tests::rejects_malformed_records_instead_of_returning_partial_fields": "ok"
+      },
+      "errors": []
+    },
+    "candidate": {
+      "exit": 0,
+      "tests": {
+        "tests::decodes_one_record_without_trimming": "ok",
+        "tests::rejects_malformed_records_instead_of_returning_partial_fields": "ok"
+      },
+      "errors": []
+    }
+  },
+  {
+    "task": "graph-build",
+    "patch_sha256": "27647dfe428e965c4b327687e19765db675dfd63ecf149da4b73f68619d61bb6",
+    "inline_test_sha256": "5be83fc6c196392d7d8f65f8d4530d60cb2f3adc2c4863d4f68d68b899b28453",
+    "additional_test_files": {},
+    "seed": {
+      "exit": 101,
+      "tests": {
+        "tests::synchronous_sorted_rounds": "FAILED",
+        "tests::duplicate_declarations_and_missing_dependencies": "FAILED",
+        "tests::empty_graph_and_ascii_whitespace": "FAILED",
+        "tests::malformed_lines_and_names": "FAILED",
+        "tests::cycles_never_return_partial_work": "FAILED"
+      },
+      "errors": []
+    },
+    "reference": {
+      "exit": 0,
+      "tests": {
+        "tests::duplicate_declarations_and_missing_dependencies": "ok",
+        "tests::malformed_lines_and_names": "ok",
+        "tests::cycles_never_return_partial_work": "ok",
+        "tests::empty_graph_and_ascii_whitespace": "ok",
+        "tests::synchronous_sorted_rounds": "ok"
+      },
+      "errors": []
+    },
+    "candidate": {
+      "exit": 0,
+      "tests": {
+        "tests::empty_graph_and_ascii_whitespace": "ok",
+        "tests::duplicate_declarations_and_missing_dependencies": "ok",
+        "tests::cycles_never_return_partial_work": "ok",
+        "tests::malformed_lines_and_names": "ok",
+        "tests::synchronous_sorted_rounds": "ok"
+      },
+      "errors": []
+    }
+  },
+  {
+    "task": "intervals",
+    "patch_sha256": "838dd8fef336496a2c1603f229ca3cbddcdd757e3dd08dc4b79bc98af8ce5719",
+    "inline_test_sha256": "25bd6b89f1bf18d8238e067f9285094df1b5508623c2b9ddad63dd8faaffeb17",
+    "additional_test_files": {},
+    "seed": {
+      "exit": 101,
+      "tests": {
+        "tests::accepts_ascii_boundaries_and_canonicalizes_numbers": "FAILED",
+        "tests::rejects_malformed_lines_for_the_whole_input": "FAILED",
+        "tests::merges_overlaps_touching_and_nested_intervals": "FAILED",
+        "tests::handles_empty_intervals_and_blank_lines": "FAILED"
+      },
+      "errors": []
+    },
+    "reference": {
+      "exit": 0,
+      "tests": {
+        "tests::accepts_ascii_boundaries_and_canonicalizes_numbers": "ok",
+        "tests::handles_empty_intervals_and_blank_lines": "ok",
+        "tests::merges_overlaps_touching_and_nested_intervals": "ok",
+        "tests::rejects_malformed_lines_for_the_whole_input": "ok"
+      },
+      "errors": []
+    },
+    "candidate": {
+      "exit": 0,
+      "tests": {
+        "tests::handles_empty_intervals_and_blank_lines": "ok",
+        "tests::accepts_ascii_boundaries_and_canonicalizes_numbers": "ok",
+        "tests::rejects_malformed_lines_for_the_whole_input": "ok",
+        "tests::merges_overlaps_touching_and_nested_intervals": "ok"
+      },
+      "errors": []
+    }
+  },
+  {
+    "task": "ledger",
+    "patch_sha256": "872594987471999f4ad8c9fe96a0a38547515cb172938c86a241e54c5bdf558c",
+    "inline_test_sha256": "320baa6f720e046cf7a5abeefe458b4d58ea774d76d2ccea9a40107b24605126",
+    "additional_test_files": {},
+    "seed": {
+      "exit": 101,
+      "tests": {
+        "tests::sorted_accounts_and_zero_balances": "FAILED",
+        "tests::invalid_fields_and_identifiers": "FAILED",
+        "tests::empty_and_boundary_whitespace": "FAILED",
+        "tests::replays_use_parsed_values": "FAILED",
+        "tests::checked_arithmetic_in_input_order": "FAILED",
+        "tests::invalid_deltas": "FAILED"
+      },
+      "errors": []
+    },
+    "reference": {
+      "exit": 0,
+      "tests": {
+        "tests::checked_arithmetic_in_input_order": "ok",
+        "tests::invalid_deltas": "ok",
+        "tests::replays_use_parsed_values": "ok",
+        "tests::empty_and_boundary_whitespace": "ok",
+        "tests::invalid_fields_and_identifiers": "ok",
+        "tests::sorted_accounts_and_zero_balances": "ok"
+      },
+      "errors": []
+    },
+    "candidate": {
+      "exit": 0,
+      "tests": {
+        "tests::checked_arithmetic_in_input_order": "ok",
+        "tests::empty_and_boundary_whitespace": "ok",
+        "tests::replays_use_parsed_values": "ok",
+        "tests::sorted_accounts_and_zero_balances": "ok",
+        "tests::invalid_fields_and_identifiers": "ok",
+        "tests::invalid_deltas": "ok"
+      },
+      "errors": []
+    }
+  },
+  {
+    "task": "ttl-cache",
+    "patch_sha256": "8865758d3f4fb3e9f59c12b152a753fff7a6de899558ba99a3a9d1fed9b6ed43",
+    "inline_test_sha256": null,
+    "additional_test_files": {
+      "tests/regression.rs": "9b8508287f449cba25bda6abd5363783380ae9db8335faa4df357b1cfeaa25ad"
+    },
+    "seed": {
+      "exit": 101,
+      "tests": {
+        "expiry_replacement_and_deletion": "FAILED",
+        "empty_input_and_u64_boundary": "FAILED",
+        "invalid_input_discards_all_output": "FAILED"
+      },
+      "errors": []
+    },
+    "reference": {
+      "exit": 0,
+      "tests": {
+        "expiry_replacement_and_deletion": "ok",
+        "empty_input_and_u64_boundary": "ok",
+        "invalid_input_discards_all_output": "ok"
+      },
+      "errors": []
+    },
+    "candidate": {
+      "exit": 0,
+      "tests": {
+        "empty_input_and_u64_boundary": "ok",
+        "expiry_replacement_and_deletion": "ok",
+        "invalid_input_discards_all_output": "ok"
+      },
+      "errors": []
+    }
+  }
+]

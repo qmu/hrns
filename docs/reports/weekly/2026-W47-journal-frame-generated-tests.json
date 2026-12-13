@@ -1,0 +1,645 @@
+[
+  {
+    "group": "baseline-hrns",
+    "task": "journal-repair",
+    "run": "20261119-130453",
+    "patch_sha256": "32429b3ef94c95429a797535c284cf53478df23b296e17bdde80ac0dabf25f2d",
+    "files": [
+      {
+        "path": "tests/regression.rs",
+        "sha256": "c9e79ceb40380dada761402f0d89934b10fec8127b9e40518a61bfeda9c52dae",
+        "existing_tests_excluded": [],
+        "checks": {
+          "seed": {
+            "exit": 101,
+            "tests": {
+              "ordered_mutations_and_independent_runs": "ok",
+              "replay_ignores_line_endings_and_blank_lines": "ok",
+              "invalid_syntax_and_transaction_structure": "FAILED",
+              "abort_discards_even_semantically_invalid_operations": "FAILED",
+              "integers_must_be_canonical_and_in_range_even_on_abort": "FAILED",
+              "replay_requires_identical_ordered_operations": "FAILED",
+              "replay_skips_operations_that_would_now_fail": "FAILED",
+              "semantic_errors_discard_prior_output": "ok"
+            },
+            "observed_count": 8
+          },
+          "reference": {
+            "exit": 0,
+            "tests": {
+              "invalid_syntax_and_transaction_structure": "ok",
+              "replay_ignores_line_endings_and_blank_lines": "ok",
+              "abort_discards_even_semantically_invalid_operations": "ok",
+              "replay_requires_identical_ordered_operations": "ok",
+              "ordered_mutations_and_independent_runs": "ok",
+              "integers_must_be_canonical_and_in_range_even_on_abort": "ok",
+              "replay_skips_operations_that_would_now_fail": "ok",
+              "semantic_errors_discard_prior_output": "ok"
+            },
+            "observed_count": 8
+          },
+          "candidate": {
+            "exit": 0,
+            "tests": {
+              "invalid_syntax_and_transaction_structure": "ok",
+              "integers_must_be_canonical_and_in_range_even_on_abort": "ok",
+              "ordered_mutations_and_independent_runs": "ok",
+              "abort_discards_even_semantically_invalid_operations": "ok",
+              "replay_ignores_line_endings_and_blank_lines": "ok",
+              "replay_requires_identical_ordered_operations": "ok",
+              "replay_skips_operations_that_would_now_fail": "ok",
+              "semantic_errors_discard_prior_output": "ok"
+            },
+            "observed_count": 8
+          }
+        }
+      }
+    ]
+  },
+  {
+    "group": "baseline-hrns",
+    "task": "frame-repair",
+    "run": "20261119-130453",
+    "patch_sha256": "96e103bb4eb5c99786855cabbff3da6939ff29e10fd4f45a4515b403c0259c87",
+    "files": [
+      {
+        "path": "tests/regressions.rs",
+        "sha256": "533cf25ba2952d1022ac67524b370ff24adab4c25ec66cf5a8af2cab8df0c7d3",
+        "existing_tests_excluded": [],
+        "checks": {
+          "seed": {
+            "exit": 101,
+            "tests": {
+              "every_byte_boundary_can_split_frames": "FAILED",
+              "length_limits_and_incomplete_tails": "FAILED",
+              "preserves_empty_frame_entries": "FAILED",
+              "strict_hex_per_chunk": "FAILED",
+              "strict_utf8_without_normalization": "FAILED"
+            },
+            "observed_count": 5
+          },
+          "reference": {
+            "exit": 0,
+            "tests": {
+              "every_byte_boundary_can_split_frames": "ok",
+              "length_limits_and_incomplete_tails": "ok",
+              "preserves_empty_frame_entries": "ok",
+              "strict_utf8_without_normalization": "ok",
+              "strict_hex_per_chunk": "ok"
+            },
+            "observed_count": 5
+          },
+          "candidate": {
+            "exit": 0,
+            "tests": {
+              "preserves_empty_frame_entries": "ok",
+              "length_limits_and_incomplete_tails": "ok",
+              "every_byte_boundary_can_split_frames": "ok",
+              "strict_hex_per_chunk": "ok",
+              "strict_utf8_without_normalization": "ok"
+            },
+            "observed_count": 5
+          }
+        }
+      }
+    ]
+  },
+  {
+    "group": "codex",
+    "task": "journal-repair",
+    "run": "20261119-130217",
+    "patch_sha256": "a2a185195cb72607b3e95efd86be7c5467b5ed5db4bf5498e04802dc8462eb33",
+    "files": [
+      {
+        "path": "tests/regression.rs",
+        "sha256": "e8bb6295ad3091750d3816dc16236e2e950547e17df10b8ca7fd0e98138ee965",
+        "existing_tests_excluded": [],
+        "checks": {
+          "seed": {
+            "exit": 101,
+            "tests": {
+              "abort_does_not_replace_a_committed_sequence": "ok",
+              "errors_discard_earlier_query_output": "ok",
+              "abort_discards_semantically_invalid_operations_and_allows_id_reuse": "FAILED",
+              "mutations_apply_in_order_and_each_run_starts_empty": "ok",
+              "integers_must_be_canonical_and_in_range_even_when_aborted": "FAILED",
+              "replay_compares_order_and_every_operation": "FAILED",
+              "replay_skips_operations_that_would_now_fail": "FAILED",
+              "strict_lines_and_identifiers": "ok",
+              "replay_ignores_blank_lines_and_line_endings": "ok"
+            },
+            "observed_count": 9
+          },
+          "reference": {
+            "exit": 0,
+            "tests": {
+              "abort_discards_semantically_invalid_operations_and_allows_id_reuse": "ok",
+              "mutations_apply_in_order_and_each_run_starts_empty": "ok",
+              "integers_must_be_canonical_and_in_range_even_when_aborted": "ok",
+              "abort_does_not_replace_a_committed_sequence": "ok",
+              "errors_discard_earlier_query_output": "ok",
+              "replay_compares_order_and_every_operation": "ok",
+              "replay_ignores_blank_lines_and_line_endings": "ok",
+              "strict_lines_and_identifiers": "ok",
+              "replay_skips_operations_that_would_now_fail": "ok"
+            },
+            "observed_count": 9
+          },
+          "candidate": {
+            "exit": 0,
+            "tests": {
+              "abort_does_not_replace_a_committed_sequence": "ok",
+              "abort_discards_semantically_invalid_operations_and_allows_id_reuse": "ok",
+              "replay_compares_order_and_every_operation": "ok",
+              "integers_must_be_canonical_and_in_range_even_when_aborted": "ok",
+              "replay_ignores_blank_lines_and_line_endings": "ok",
+              "mutations_apply_in_order_and_each_run_starts_empty": "ok",
+              "errors_discard_earlier_query_output": "ok",
+              "replay_skips_operations_that_would_now_fail": "ok",
+              "strict_lines_and_identifiers": "ok"
+            },
+            "observed_count": 9
+          }
+        }
+      }
+    ]
+  },
+  {
+    "group": "codex",
+    "task": "frame-repair",
+    "run": "20261119-130217",
+    "patch_sha256": "0a76901118032ae83aa2c0d82cc23de67b91dadc43e82d01a8aae5a83af81245",
+    "files": [
+      {
+        "path": "tests/regressions.rs",
+        "sha256": "dce602556c7c6bb61249f2918118aa4698861ce67a92f73b1d106e9c1879df13",
+        "existing_tests_excluded": [],
+        "checks": {
+          "seed": {
+            "exit": 101,
+            "tests": {
+              "preserves_empty_frames_and_chunks": "FAILED",
+              "rejects_incomplete_tails_after_valid_frames": "FAILED",
+              "accepts_every_byte_aligned_chunk_boundary": "FAILED",
+              "preserves_original_utf8_bytes": "FAILED",
+              "enforces_unsigned_big_endian_length_limit": "FAILED",
+              "rejects_invalid_utf8_without_replacement": "FAILED",
+              "rejects_malformed_chunks_independently": "FAILED"
+            },
+            "observed_count": 7
+          },
+          "reference": {
+            "exit": 0,
+            "tests": {
+              "rejects_incomplete_tails_after_valid_frames": "ok",
+              "preserves_original_utf8_bytes": "ok",
+              "preserves_empty_frames_and_chunks": "ok",
+              "enforces_unsigned_big_endian_length_limit": "ok",
+              "rejects_invalid_utf8_without_replacement": "ok",
+              "rejects_malformed_chunks_independently": "ok",
+              "accepts_every_byte_aligned_chunk_boundary": "ok"
+            },
+            "observed_count": 7
+          },
+          "candidate": {
+            "exit": 0,
+            "tests": {
+              "rejects_invalid_utf8_without_replacement": "ok",
+              "preserves_empty_frames_and_chunks": "ok",
+              "rejects_incomplete_tails_after_valid_frames": "ok",
+              "preserves_original_utf8_bytes": "ok",
+              "accepts_every_byte_aligned_chunk_boundary": "ok",
+              "enforces_unsigned_big_endian_length_limit": "ok",
+              "rejects_malformed_chunks_independently": "ok"
+            },
+            "observed_count": 7
+          }
+        }
+      }
+    ]
+  },
+  {
+    "group": "opencode",
+    "task": "journal-repair",
+    "run": "20261119-125923",
+    "patch_sha256": "aa8a8e66c0cfd8425c49b5fb1b503fbe61abceca065d91ff9fd051b8688f386c",
+    "files": [
+      {
+        "path": "tests/regressions.rs",
+        "sha256": "14964ba0ac3f628db52dc07581b451bec73259dc0b128f19024995d92b5328af",
+        "existing_tests_excluded": [],
+        "checks": {
+          "seed": {
+            "exit": 101,
+            "tests": {
+              "integers_must_be_canonical_even_in_aborted_transactions": "FAILED",
+              "abort_does_not_change_state_or_committed_registry": "ok",
+              "mutations_apply_in_order_and_runs_are_independent": "ok",
+              "invalid_mutations_fail_the_entire_run": "ok",
+              "replay_ignores_line_endings_and_blank_lines": "ok",
+              "abort_discards_semantically_invalid_operations_and_allows_id_reuse": "FAILED",
+              "replay_skips_validation_against_changed_state": "FAILED",
+              "syntax_is_strict": "ok",
+              "replay_requires_identical_operations_and_order": "FAILED",
+              "transaction_structure_errors_discard_prior_output": "ok"
+            },
+            "observed_count": 10
+          },
+          "reference": {
+            "exit": 0,
+            "tests": {
+              "integers_must_be_canonical_even_in_aborted_transactions": "ok",
+              "abort_discards_semantically_invalid_operations_and_allows_id_reuse": "ok",
+              "invalid_mutations_fail_the_entire_run": "ok",
+              "mutations_apply_in_order_and_runs_are_independent": "ok",
+              "abort_does_not_change_state_or_committed_registry": "ok",
+              "replay_ignores_line_endings_and_blank_lines": "ok",
+              "replay_requires_identical_operations_and_order": "ok",
+              "syntax_is_strict": "ok",
+              "replay_skips_validation_against_changed_state": "ok",
+              "transaction_structure_errors_discard_prior_output": "ok"
+            },
+            "observed_count": 10
+          },
+          "candidate": {
+            "exit": 0,
+            "tests": {
+              "abort_discards_semantically_invalid_operations_and_allows_id_reuse": "ok",
+              "abort_does_not_change_state_or_committed_registry": "ok",
+              "invalid_mutations_fail_the_entire_run": "ok",
+              "mutations_apply_in_order_and_runs_are_independent": "ok",
+              "integers_must_be_canonical_even_in_aborted_transactions": "ok",
+              "replay_requires_identical_operations_and_order": "ok",
+              "replay_skips_validation_against_changed_state": "ok",
+              "replay_ignores_line_endings_and_blank_lines": "ok",
+              "syntax_is_strict": "ok",
+              "transaction_structure_errors_discard_prior_output": "ok"
+            },
+            "observed_count": 10
+          }
+        }
+      }
+    ]
+  },
+  {
+    "group": "opencode",
+    "task": "frame-repair",
+    "run": "20261119-125923",
+    "patch_sha256": "efe07e558021a28b0b532f99695fe341d7d4a1ca6a8176c78def17c03a4c1884",
+    "files": [
+      {
+        "path": "tests/regressions.rs",
+        "sha256": "06ce437b11b69355e4b1558404a8ef431d0fc384a8f43e5e2e59b743bc7660e3",
+        "existing_tests_excluded": [],
+        "checks": {
+          "seed": {
+            "exit": 101,
+            "tests": {
+              "preserves_empty_frames": "FAILED",
+              "preserves_original_valid_utf8_bytes": "FAILED",
+              "rejects_oversized_unsigned_big_endian_lengths": "FAILED",
+              "rejects_invalid_utf8_without_replacement": "FAILED",
+              "accepts_every_byte_boundary_in_a_multiframe_stream": "FAILED",
+              "validates_chunks_independently": "FAILED",
+              "rejects_all_incomplete_tails_after_success": "FAILED"
+            },
+            "observed_count": 7
+          },
+          "reference": {
+            "exit": 0,
+            "tests": {
+              "preserves_original_valid_utf8_bytes": "ok",
+              "preserves_empty_frames": "ok",
+              "rejects_all_incomplete_tails_after_success": "ok",
+              "accepts_every_byte_boundary_in_a_multiframe_stream": "ok",
+              "rejects_invalid_utf8_without_replacement": "ok",
+              "validates_chunks_independently": "ok",
+              "rejects_oversized_unsigned_big_endian_lengths": "ok"
+            },
+            "observed_count": 7
+          },
+          "candidate": {
+            "exit": 0,
+            "tests": {
+              "preserves_empty_frames": "ok",
+              "preserves_original_valid_utf8_bytes": "ok",
+              "rejects_all_incomplete_tails_after_success": "ok",
+              "rejects_invalid_utf8_without_replacement": "ok",
+              "validates_chunks_independently": "ok",
+              "rejects_oversized_unsigned_big_endian_lengths": "ok",
+              "accepts_every_byte_boundary_in_a_multiframe_stream": "ok"
+            },
+            "observed_count": 7
+          }
+        }
+      }
+    ]
+  },
+  {
+    "group": "pi",
+    "task": "journal-repair",
+    "run": "20261119-125636",
+    "patch_sha256": "5183cbe8acced5e98ab75d2b5b70191dc15abb0a85d5048fdd8e237c3bac9b3f",
+    "files": [
+      {
+        "path": "tests/regression.rs",
+        "sha256": "9dffef3bc0f5c2c9de33f3699abb94a6580818c2f14ad65a0e04bca13c1a18e3",
+        "existing_tests_excluded": [],
+        "checks": {
+          "seed": {
+            "exit": 101,
+            "tests": {
+              "invalid_structure_discards_all_output": "ok",
+              "mutations_apply_in_order_and_check_semantics": "ok",
+              "integers_must_be_canonical_even_when_aborted": "FAILED",
+              "abort_discards_operations_without_semantic_validation_and_allows_id_reuse": "FAILED",
+              "replay_is_checked_before_current_state_semantics": "FAILED",
+              "runs_have_independent_state_and_registry": "ok",
+              "replay_requires_identical_ordered_operations": "FAILED",
+              "strict_spacing_identifiers_and_line_endings": "FAILED"
+            },
+            "observed_count": 8
+          },
+          "reference": {
+            "exit": 0,
+            "tests": {
+              "replay_is_checked_before_current_state_semantics": "ok",
+              "abort_discards_operations_without_semantic_validation_and_allows_id_reuse": "ok",
+              "invalid_structure_discards_all_output": "ok",
+              "integers_must_be_canonical_even_when_aborted": "ok",
+              "replay_requires_identical_ordered_operations": "ok",
+              "mutations_apply_in_order_and_check_semantics": "ok",
+              "runs_have_independent_state_and_registry": "ok",
+              "strict_spacing_identifiers_and_line_endings": "ok"
+            },
+            "observed_count": 8
+          },
+          "candidate": {
+            "exit": 0,
+            "tests": {
+              "invalid_structure_discards_all_output": "ok",
+              "replay_is_checked_before_current_state_semantics": "ok",
+              "abort_discards_operations_without_semantic_validation_and_allows_id_reuse": "ok",
+              "mutations_apply_in_order_and_check_semantics": "ok",
+              "integers_must_be_canonical_even_when_aborted": "ok",
+              "replay_requires_identical_ordered_operations": "ok",
+              "strict_spacing_identifiers_and_line_endings": "ok",
+              "runs_have_independent_state_and_registry": "ok"
+            },
+            "observed_count": 8
+          }
+        }
+      }
+    ]
+  },
+  {
+    "group": "pi",
+    "task": "frame-repair",
+    "run": "20261119-125636",
+    "patch_sha256": "217b0400a4fec8ed0039406b3f545433b4d45a2cc63e7650e9add8968fb73363",
+    "files": [
+      {
+        "path": "tests/regressions.rs",
+        "sha256": "6d0954effa7f7312f4d58f55ee28d280b2c8764b1c2e2bf6cf2a44625ee58282",
+        "existing_tests_excluded": [],
+        "checks": {
+          "seed": {
+            "exit": 101,
+            "tests": {
+              "chunks_are_not_frame_boundaries": "FAILED",
+              "incomplete_tails_invalidate_earlier_frames": "FAILED",
+              "hex_must_be_valid_in_each_chunk": "FAILED",
+              "empty_frames_keep_their_positions": "FAILED",
+              "lengths_are_unsigned_big_endian_and_limited": "FAILED",
+              "strict_utf8_preserves_original_bytes": "FAILED"
+            },
+            "observed_count": 6
+          },
+          "reference": {
+            "exit": 0,
+            "tests": {
+              "hex_must_be_valid_in_each_chunk": "ok",
+              "lengths_are_unsigned_big_endian_and_limited": "ok",
+              "strict_utf8_preserves_original_bytes": "ok",
+              "empty_frames_keep_their_positions": "ok",
+              "incomplete_tails_invalidate_earlier_frames": "ok",
+              "chunks_are_not_frame_boundaries": "ok"
+            },
+            "observed_count": 6
+          },
+          "candidate": {
+            "exit": 0,
+            "tests": {
+              "hex_must_be_valid_in_each_chunk": "ok",
+              "incomplete_tails_invalidate_earlier_frames": "ok",
+              "lengths_are_unsigned_big_endian_and_limited": "ok",
+              "empty_frames_keep_their_positions": "ok",
+              "chunks_are_not_frame_boundaries": "ok",
+              "strict_utf8_preserves_original_bytes": "ok"
+            },
+            "observed_count": 6
+          }
+        }
+      }
+    ]
+  },
+  {
+    "group": "claude",
+    "task": "journal-repair",
+    "run": "20261119-130738",
+    "patch_sha256": "a3982dcb16a16fddb63466c45f92d53944ccb476bae03f9d2e3f9b4418480128",
+    "files": [
+      {
+        "path": "tests/public.rs",
+        "sha256": "e176466e07dbcad824023cb60d31eb8f5327ef6a5248de8c6b3c744b12ead58d",
+        "existing_tests_excluded": [
+          "aborted_value",
+          "committed_value",
+          "replay_addition",
+          "sorted_values"
+        ],
+        "checks": {
+          "seed": {
+            "exit": 101,
+            "tests": {
+              "abort_ignores_semantics": "FAILED",
+              "abort_discards_and_ids_reusable": "FAILED",
+              "replay_same_after_state_change": "FAILED",
+              "noncanonical_ints": "FAILED",
+              "replay_different_is_err": "FAILED"
+            },
+            "observed_count": 9
+          },
+          "reference": {
+            "exit": 0,
+            "tests": {
+              "abort_ignores_semantics": "ok",
+              "abort_discards_and_ids_reusable": "ok",
+              "noncanonical_ints": "ok",
+              "replay_different_is_err": "ok",
+              "replay_same_after_state_change": "ok"
+            },
+            "observed_count": 9
+          },
+          "candidate": {
+            "exit": 0,
+            "tests": {
+              "abort_ignores_semantics": "ok",
+              "abort_discards_and_ids_reusable": "ok",
+              "noncanonical_ints": "ok",
+              "replay_different_is_err": "ok",
+              "replay_same_after_state_change": "ok"
+            },
+            "observed_count": 9
+          }
+        }
+      }
+    ]
+  },
+  {
+    "group": "claude",
+    "task": "frame-repair",
+    "run": "20261119-130738",
+    "patch_sha256": "740440911a26f25394580c4876dfc043264270bd971fcbe9e076b3a8e399b73d",
+    "files": [
+      {
+        "path": "tests/public.rs",
+        "sha256": "dad7e39cd661eab06dae8c3b85cf68b1da14a4c491f9caf1c0881d4265231318",
+        "existing_tests_excluded": [
+          "empty_stream",
+          "incomplete_tail",
+          "one_frame",
+          "split_header"
+        ],
+        "checks": {
+          "seed": {
+            "exit": 101,
+            "tests": {
+              "regressions": "FAILED"
+            },
+            "observed_count": 5
+          },
+          "reference": {
+            "exit": 0,
+            "tests": {
+              "regressions": "ok"
+            },
+            "observed_count": 5
+          },
+          "candidate": {
+            "exit": 0,
+            "tests": {
+              "regressions": "ok"
+            },
+            "observed_count": 5
+          }
+        }
+      }
+    ]
+  },
+  {
+    "group": "focused-review",
+    "task": "journal-repair",
+    "run": "20261119-161013",
+    "patch_sha256": "318ba00e9a11bbb58ad126a814ce50e4114ab9303b4cfc13a2d3220c7bf69a68",
+    "files": [
+      {
+        "path": "tests/regressions.rs",
+        "sha256": "1ce0841140abaa4c20d04552a36453a26760475ad493351e04c1c440493738ff",
+        "existing_tests_excluded": [],
+        "checks": {
+          "seed": {
+            "exit": 101,
+            "tests": {
+              "mutations_apply_in_order_and_runs_are_isolated": "ok",
+              "malformed_spacing_and_line_endings_are_rejected": "ok",
+              "abort_discards_semantically_invalid_operations_and_frees_id": "FAILED",
+              "transaction_errors_discard_all_output": "ok",
+              "replay_requires_exact_operations_and_order": "FAILED",
+              "replay_does_not_revalidate_against_current_state": "FAILED",
+              "integers_must_be_canonical_even_when_aborted": "FAILED"
+            },
+            "observed_count": 7
+          },
+          "reference": {
+            "exit": 0,
+            "tests": {
+              "malformed_spacing_and_line_endings_are_rejected": "ok",
+              "abort_discards_semantically_invalid_operations_and_frees_id": "ok",
+              "integers_must_be_canonical_even_when_aborted": "ok",
+              "replay_does_not_revalidate_against_current_state": "ok",
+              "replay_requires_exact_operations_and_order": "ok",
+              "mutations_apply_in_order_and_runs_are_isolated": "ok",
+              "transaction_errors_discard_all_output": "ok"
+            },
+            "observed_count": 7
+          },
+          "candidate": {
+            "exit": 0,
+            "tests": {
+              "malformed_spacing_and_line_endings_are_rejected": "ok",
+              "mutations_apply_in_order_and_runs_are_isolated": "ok",
+              "replay_does_not_revalidate_against_current_state": "ok",
+              "integers_must_be_canonical_even_when_aborted": "ok",
+              "abort_discards_semantically_invalid_operations_and_frees_id": "ok",
+              "transaction_errors_discard_all_output": "ok",
+              "replay_requires_exact_operations_and_order": "ok"
+            },
+            "observed_count": 7
+          }
+        }
+      }
+    ]
+  },
+  {
+    "group": "focused-review",
+    "task": "frame-repair",
+    "run": "20261119-161013",
+    "patch_sha256": "d9030625fdeb0cc8b866ffb3c23d141fe85760109544034dbcfdad85e2f88570",
+    "files": [
+      {
+        "path": "tests/regressions.rs",
+        "sha256": "9dae1f30488236ab8617b24667856b431122af9b258c34a6c56cbeab54a69486",
+        "existing_tests_excluded": [],
+        "checks": {
+          "seed": {
+            "exit": 101,
+            "tests": {
+              "enforces_unsigned_big_endian_length_limit": "FAILED",
+              "payloads_are_strict_utf8_and_original_bytes": "FAILED",
+              "chunk_boundaries_do_not_change_frames": "FAILED",
+              "preserves_empty_frames": "FAILED",
+              "rejects_incomplete_tails_even_after_success": "FAILED",
+              "rejects_malformed_chunks_independently": "FAILED"
+            },
+            "observed_count": 6
+          },
+          "reference": {
+            "exit": 0,
+            "tests": {
+              "enforces_unsigned_big_endian_length_limit": "ok",
+              "payloads_are_strict_utf8_and_original_bytes": "ok",
+              "chunk_boundaries_do_not_change_frames": "ok",
+              "preserves_empty_frames": "ok",
+              "rejects_incomplete_tails_even_after_success": "ok",
+              "rejects_malformed_chunks_independently": "ok"
+            },
+            "observed_count": 6
+          },
+          "candidate": {
+            "exit": 0,
+            "tests": {
+              "rejects_incomplete_tails_even_after_success": "ok",
+              "enforces_unsigned_big_endian_length_limit": "ok",
+              "payloads_are_strict_utf8_and_original_bytes": "ok",
+              "preserves_empty_frames": "ok",
+              "chunk_boundaries_do_not_change_frames": "ok",
+              "rejects_malformed_chunks_independently": "ok"
+            },
+            "observed_count": 6
+          }
+        }
+      }
+    ]
+  }
+]

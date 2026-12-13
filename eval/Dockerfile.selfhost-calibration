@@ -1,0 +1,6 @@
+FROM sha256:6b6a20d2e0ad33ba93a32585e3024604f99c6ade47e0d948ed29f4e68edcd356
+# Public build/test dependencies only; no auth, host cache, or secret mounts.
+RUN apk add --no-cache cmake make pkgconf python3 openssl perl git
+COPY Cargo.toml Cargo.lock /opt/hrns-fetch/
+RUN mkdir -p /opt/hrns-fetch/src/control && printf 'fn main() {}\n' > /opt/hrns-fetch/src/main.rs && printf 'fn main() {}\n' > /opt/hrns-fetch/src/control/main.rs
+RUN cargo fetch --locked --manifest-path /opt/hrns-fetch/Cargo.toml

@@ -1,0 +1,8 @@
+    #[test]
+    fn p4c3_hidden_escaped_quotes_stay_inside_literals() {
+        assert_eq!(preflight("local s = \"he said \\\"load(x)\\\"\"\nreturn s"), None);
+        assert_eq!(preflight("local s = 'it\\'s load(y)'\nreturn s"), None);
+        assert!(preflight("local s = \"a\\\\\" local f = load('return 1')").unwrap()
+            .contains("unavailable dynamic Lua loader"));
+        assert_eq!(placeholders("local a = 'x\\'{{user}}'"), vec!["{{user}}"]);
+    }

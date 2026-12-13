@@ -1,0 +1,10 @@
+#!/bin/sh
+# cc-rs passes Rust's target spelling; Zig expects aarch64-linux-musl.
+for hrns_arg do
+  shift
+  case "$hrns_arg" in
+    --target=aarch64-unknown-linux-musl) ;;
+    *) set -- "$@" "$hrns_arg" ;;
+  esac
+done
+exec "${HRNS_ZIG:?set HRNS_ZIG to a trusted Zig executable}" cc -target aarch64-linux-musl "$@"

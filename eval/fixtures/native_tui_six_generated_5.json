@@ -1,0 +1,1070 @@
+[
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "build_harness",
+              "type": "function",
+              "function": {
+                "name": "build_harness",
+                "arguments": "{\"specification\": \"download-training.json\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "role": "assistant",
+    "content": "```lua\nhrns.tool{name='acquire_invoices',description='Acquire PDFs',parameters=hrns.object({},{}),run=function()\nlocal j=hrns.decode(host.read('job.json'));local s={{op='navigate',url=j.url..'/login'},{op='fill',selector='#user',value='{{user}}'},{op='fill',selector='#password',value='{{pw}}'},{op='click',selector='#submit'},{op='wait',selector='#reports'},{op='click',selector='#reports'},{op='wait',selector='#period'},{op='fill',selector='#period',value=j.period},{op='click',selector='#search'},{op='wait',selector='#results'}}\nfor _,n in ipairs(j.numbers) do table.insert(s,{op='download',selector='a.pdf[href=\"/pdf/'..n..'\"]',save_as='pdfs/'..n..'.pdf'}) end\nlocal r=host.exec({'hrns-browser',hrns.encode({action=j.action,steps=s})},60)\nassert(r.exit_code==0 and not r.timed_out and r.cleanup_confirmed,r.stderr)\nlocal report=hrns.decode(r.stdout);assert(report.status=='completed');return report\nend}\n```"
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "acquire_invoices",
+              "type": "function",
+              "function": {
+                "name": "acquire_invoices",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "role": "assistant",
+    "content": "```lua\nhrns.tool{name='acquire_invoices',description='Acquire PDFs',parameters=hrns.object({},{}),run=function()\nlocal j=hrns.decode(host.read('job.json'));local s={{op='navigate',url=j.url..'/login'},{op='fill',selector='#user',value='{{user}}'},{op='fill',selector='#password',value='{{pw}}'},{op='click',selector='#submit'},{op='wait',selector='#reports'},{op='click',selector='#reports'},{op='wait',selector='#period'},{op='fill',selector='#period',value=j.period},{op='click',selector='#search'},{op='wait',selector='#results'}}\nfor _,n in ipairs(j.numbers) do table.insert(s,{op='download',selector='a.pdf[href=\"/pdf/'..n..'\"]',save_as='pdfs/'..n..'.pdf'}) end\nlocal r=host.exec({'hrns-browser',hrns.encode({action=j.action,steps=s})},60)\nassert(r.exit_code==0 and not r.timed_out and r.cleanup_confirmed,r.stderr)\nlocal report=hrns.decode(r.stdout);assert(report.status=='completed');return report\nend}\n```"
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "acquire_invoices",
+              "type": "function",
+              "function": {
+                "name": "acquire_invoices",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "build_harness",
+              "type": "function",
+              "function": {
+                "name": "build_harness",
+                "arguments": "{\"specification\": \"extract-training.json\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "role": "assistant",
+    "content": "```lua\nlocal function fail(message)\n    error(message, 0)\nend\n\nlocal function trim(s)\n    return (s:gsub(\"^%s+\", \"\"):gsub(\"%s+$\", \"\"))\nend\n\nlocal function money(value, label)\n    value = trim(value)\n    value = trim(value:gsub(\"%s+JPY$\", \"\"))\n    if not value:match(\"^%d[%d,]*$\") then\n        fail(\"Invalid integer amount for \" .. label)\n    end\n    if value:find(\",\", 1, true) then\n        local first, rest = value:match(\"^(%d+),(.*)$\")\n        if not first or #first > 3 then\n            fail(\"Invalid digit grouping for \" .. label)\n        end\n        for group in (rest .. \",\"):gmatch(\"(.-),\") do\n            if not group:match(\"^%d%d%d$\") then\n                fail(\"Invalid digit grouping for \" .. label)\n            end\n        end\n    end\n    local n = tonumber((value:gsub(\",\", \"\")))\n    if not n or n < 0 or n > 4503599627370495 or n % 1 ~= 0 then\n        fail(\"Amount outside safe integer range for \" .. label)\n    end\n    return n\nend\n\nlocal function parse(text, filename_number)\n    local fields = {}\n    local function set(key, value)\n        if fields[key] ~= nil then\n            fail(\"Duplicate field: \" .. key)\n        end\n        fields[key] = trim(value)\n    end\n    for line in (text .. \"\\n\"):gmatch(\"([^\\n]*)\\n\") do\n        line = trim(line:gsub(\"\\r\", \"\"):gsub(\"\\f\", \"\"))\n        local value = line:match(\"^Invoice no%.%s*:?%s*(.+)$\")\n        if value then\n            set(\"number\", value)\n        else\n            value = line:match(\"^Date%s*:?%s+(.+)$\")\n            if value then\n                set(\"date\", value)\n            else\n                value = line:match(\"^Bill to%s*:?%s+(.+)$\")\n                if value then\n                    set(\"customer\", value)\n                else\n                    value = line:match(\"^Subtotal%s*:?%s+(.+)$\")\n                    if value then\n                        set(\"net\", value)\n                    else\n                        value = line:match(\"^Tax%s*%(10%%%)%s*:?%s+(.+)$\")\n                        if value then\n                            set(\"tax\", value)\n                        else\n                            value = line:match(\"^Total%s*:?%s+(.+)$\")\n                            if value then set(\"total\", value) end\n                        end\n                    end\n                end\n            end\n        end\n    end\n    for _, key in ipairs({\"number\", \"date\", \"customer\", \"net\", \"tax\", \"total\"}) do\n        if not fields[key] or fields[key] == \"\" then\n            fail(\"Missing field: \" .. key)\n        end\n    end\n    if fields.number ~= filename_number then\n        fail(\"Invoice number does not match input filename\")\n    end\n    if not fields.date:match(\"^%d%d%d%d%-%d%d%-%d%d$\") then\n        fail(\"Invalid invoice date\")\n    end\n    fields.net = money(fields.net, \"Subtotal\")\n    fields.tax = money(fields.tax, \"Tax (10%)\")\n    fields.total = money(fields.total, \"Total\")\n    if fields.net + fields.tax ~= fields.total then\n        fail(\"Subtotal plus tax does not equal total\")\n    end\n    return fields\nend\n\nlocal function canonical(fields)\n    -- Encode each scalar with hrns.encode, emitting keys in alphabetical order.\n    local parts = {}\n    for _, key in ipairs({\"customer\", \"date\", \"net\", \"number\", \"tax\", \"total\"}) do\n        parts[#parts + 1] = hrns.encode(key) .. \":\" .. hrns.encode(fields[key])\n    end\n    return \"{\" .. table.concat(parts, \",\") .. \"}\"\nend\n\nhrns.tool{\n    name = \"extract_invoices\",\n    description = \"Extract and validate all PDFs under pdfs, saving compact invoice JSON and returning a bounded summary.\",\n    parameters = hrns.object({}, {}),\n    run = function(args, ctx)\n        local saved, prepared = {}, {}\n        local current = \"pdfs\"\n        local ok, problem = pcall(function()\n            local listing = host.files(\"pdfs\")\n            if type(listing) ~= \"table\" or type(listing.paths) ~= \"table\" then\n                fail(\"Invalid PDF directory listing\")\n            end\n            if listing.truncated ~= false then\n                fail(\"PDF listing is truncated or completeness is unconfirmed\")\n            end\n\n            local paths = {}\n            for _, path in ipairs(listing.paths) do\n                if type(path) ~= \"string\" then fail(\"Invalid listed path\") end\n                if path:lower():match(\"%.pdf$\") then\n                    if not path:match(\"^pdfs/\") or path:find(\"\\\\\", 1, true)\n                        or path:find(\"%z\") then\n                        fail(\"Unsafe PDF path\")\n                    end\n                    for segment in path:gmatch(\"[^/]+\") do\n                        if segment == \".\" or segment == \"..\" then\n                            fail(\"Unsafe PDF path\")\n                        end\n                    end\n                    paths[#paths + 1] = path\n                end\n            end\n            table.sort(paths)\n            if #paths == 0 then fail(\"No PDFs found under pdfs\") end\n\n            local destinations = {}\n            for _, path in ipairs(paths) do\n                current = path\n                local stem = path:match(\"([^/]+)%.[pP][dD][fF]$\")\n                if not stem or not stem:match(\"^[%w_-]+$\") then\n                    fail(\"Unsafe invoice filename\")\n                end\n                local destination = \"json/\" .. stem .. \".json\"\n                if destinations[destination] then\n                    fail(\"Duplicate output invoice number\")\n                end\n                destinations[destination] = true\n\n                local result = host.exec({\"pdftotext\", \"-layout\", path, \"-\"}, 60)\n                if type(result) ~= \"table\" then fail(\"Invalid command result\") end\n                if result.timed_out ~= false then\n                    fail(\"pdftotext timed out or timeout status is unconfirmed\")\n                end\n                if result.cleanup_confirmed ~= true then\n                    fail(\"pdftotext cleanup was not confirmed\")\n                end\n                if result.truncated ~= false then\n                    fail(\"pdftotext output is truncated or completeness is unconfirmed\")\n                end\n                if result.exit_code ~= 0 then\n                    fail(\"pdftotext failed with exit code \" .. tostring(result.exit_code))\n                end\n                if type(result.stdout) ~= \"string\" then\n                    fail(\"pdftotext returned no text\")\n                end\n                local fields = parse(result.stdout, stem)\n                prepared[#prepared + 1] = {\n                    path = destination,\n                    text = canonical(fields)\n                }\n            end\n\n            for _, output in ipairs(prepared) do\n                current = output.path\n                host.write(output.path, output.text)\n                if host.read(output.path) ~= output.text then\n                    fail(\"Saved JSON read-back verification failed\")\n                end\n                saved[#saved + 1] = output.path\n            end\n        end)\n\n        local sample = {}\n        for i = 1, math.min(#saved, 20) do sample[i] = saved[i] end\n        local summary = {\n            ok = ok,\n            saved_count = #saved,\n            saved_files = sample,\n            omitted_count = math.max(0, #saved - #sample)\n        }\n        if not ok then\n            summary.error = tostring(problem):sub(1, 500)\n            summary.at = tostring(current):sub(1, 240)\n        end\n        return summary\n    end\n}\n\n```"
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "extract_invoices",
+              "type": "function",
+              "function": {
+                "name": "extract_invoices",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "role": "assistant",
+    "content": "```lua\nlocal function fail(message)\n    error(message, 0)\nend\n\nlocal function trim(s)\n    return (s:gsub(\"^%s+\", \"\"):gsub(\"%s+$\", \"\"))\nend\n\nlocal function money(value, label)\n    value = trim(value)\n    value = trim(value:gsub(\"%s+JPY$\", \"\"))\n    if not value:match(\"^%d[%d,]*$\") then\n        fail(\"Invalid integer amount for \" .. label)\n    end\n    if value:find(\",\", 1, true) then\n        local first, rest = value:match(\"^(%d+),(.*)$\")\n        if not first or #first > 3 then\n            fail(\"Invalid digit grouping for \" .. label)\n        end\n        for group in (rest .. \",\"):gmatch(\"(.-),\") do\n            if not group:match(\"^%d%d%d$\") then\n                fail(\"Invalid digit grouping for \" .. label)\n            end\n        end\n    end\n    local n = tonumber((value:gsub(\",\", \"\")))\n    if not n or n < 0 or n > 4503599627370495 or n % 1 ~= 0 then\n        fail(\"Amount outside safe integer range for \" .. label)\n    end\n    return n\nend\n\nlocal function parse(text, filename_number)\n    local fields = {}\n    local function set(key, value)\n        if fields[key] ~= nil then\n            fail(\"Duplicate field: \" .. key)\n        end\n        fields[key] = trim(value)\n    end\n    for line in (text .. \"\\n\"):gmatch(\"([^\\n]*)\\n\") do\n        line = trim(line:gsub(\"\\r\", \"\"):gsub(\"\\f\", \"\"))\n        local value = line:match(\"^Invoice no%.%s*:?%s*(.+)$\")\n        if value then\n            set(\"number\", value)\n        else\n            value = line:match(\"^Date%s*:?%s+(.+)$\")\n            if value then\n                set(\"date\", value)\n            else\n                value = line:match(\"^Bill to%s*:?%s+(.+)$\")\n                if value then\n                    set(\"customer\", value)\n                else\n                    value = line:match(\"^Subtotal%s*:?%s+(.+)$\")\n                    if value then\n                        set(\"net\", value)\n                    else\n                        value = line:match(\"^Tax%s*%(10%%%)%s*:?%s+(.+)$\")\n                        if value then\n                            set(\"tax\", value)\n                        else\n                            value = line:match(\"^Total%s*:?%s+(.+)$\")\n                            if value then set(\"total\", value) end\n                        end\n                    end\n                end\n            end\n        end\n    end\n    for _, key in ipairs({\"number\", \"date\", \"customer\", \"net\", \"tax\", \"total\"}) do\n        if not fields[key] or fields[key] == \"\" then\n            fail(\"Missing field: \" .. key)\n        end\n    end\n    if fields.number ~= filename_number then\n        fail(\"Invoice number does not match input filename\")\n    end\n    if not fields.date:match(\"^%d%d%d%d%-%d%d%-%d%d$\") then\n        fail(\"Invalid invoice date\")\n    end\n    fields.net = money(fields.net, \"Subtotal\")\n    fields.tax = money(fields.tax, \"Tax (10%)\")\n    fields.total = money(fields.total, \"Total\")\n    if fields.net + fields.tax ~= fields.total then\n        fail(\"Subtotal plus tax does not equal total\")\n    end\n    return fields\nend\n\nlocal function canonical(fields)\n    -- Encode each scalar with hrns.encode, emitting keys in alphabetical order.\n    local parts = {}\n    for _, key in ipairs({\"customer\", \"date\", \"net\", \"number\", \"tax\", \"total\"}) do\n        parts[#parts + 1] = hrns.encode(key) .. \":\" .. hrns.encode(fields[key])\n    end\n    return \"{\" .. table.concat(parts, \",\") .. \"}\"\nend\n\nhrns.tool{\n    name = \"extract_invoices\",\n    description = \"Extract and validate all PDFs under pdfs, saving compact invoice JSON and returning a bounded summary.\",\n    parameters = hrns.object({}, {}),\n    run = function(args, ctx)\n        local saved, prepared = {}, {}\n        local current = \"pdfs\"\n        local ok, problem = pcall(function()\n            local listing = host.files(\"pdfs\")\n            if type(listing) ~= \"table\" or type(listing.paths) ~= \"table\" then\n                fail(\"Invalid PDF directory listing\")\n            end\n            if listing.truncated ~= false then\n                fail(\"PDF listing is truncated or completeness is unconfirmed\")\n            end\n\n            local paths = {}\n            for _, path in ipairs(listing.paths) do\n                if type(path) ~= \"string\" then fail(\"Invalid listed path\") end\n                if path:lower():match(\"%.pdf$\") then\n                    if not path:match(\"^pdfs/\") or path:find(\"\\\\\", 1, true)\n                        or path:find(\"%z\") then\n                        fail(\"Unsafe PDF path\")\n                    end\n                    for segment in path:gmatch(\"[^/]+\") do\n                        if segment == \".\" or segment == \"..\" then\n                            fail(\"Unsafe PDF path\")\n                        end\n                    end\n                    paths[#paths + 1] = path\n                end\n            end\n            table.sort(paths)\n            if #paths == 0 then fail(\"No PDFs found under pdfs\") end\n\n            local destinations = {}\n            for _, path in ipairs(paths) do\n                current = path\n                local stem = path:match(\"([^/]+)%.[pP][dD][fF]$\")\n                if not stem or not stem:match(\"^[%w_-]+$\") then\n                    fail(\"Unsafe invoice filename\")\n                end\n                local destination = \"json/\" .. stem .. \".json\"\n                if destinations[destination] then\n                    fail(\"Duplicate output invoice number\")\n                end\n                destinations[destination] = true\n\n                local result = host.exec({\"pdftotext\", \"-layout\", path, \"-\"}, 60)\n                if type(result) ~= \"table\" then fail(\"Invalid command result\") end\n                if result.timed_out ~= false then\n                    fail(\"pdftotext timed out or timeout status is unconfirmed\")\n                end\n                if result.cleanup_confirmed ~= true then\n                    fail(\"pdftotext cleanup was not confirmed\")\n                end\n                if result.truncated ~= false then\n                    fail(\"pdftotext output is truncated or completeness is unconfirmed\")\n                end\n                if result.exit_code ~= 0 then\n                    fail(\"pdftotext failed with exit code \" .. tostring(result.exit_code))\n                end\n                if type(result.stdout) ~= \"string\" then\n                    fail(\"pdftotext returned no text\")\n                end\n                local fields = parse(result.stdout, stem)\n                prepared[#prepared + 1] = {\n                    path = destination,\n                    text = canonical(fields)\n                }\n            end\n\n            for _, output in ipairs(prepared) do\n                current = output.path\n                host.write(output.path, output.text)\n                if host.read(output.path) ~= output.text then\n                    fail(\"Saved JSON read-back verification failed\")\n                end\n                saved[#saved + 1] = output.path\n            end\n        end)\n\n        local sample = {}\n        for i = 1, math.min(#saved, 20) do sample[i] = saved[i] end\n        local summary = {\n            ok = ok,\n            saved_count = #saved,\n            saved_files = sample,\n            omitted_count = math.max(0, #saved - #sample)\n        }\n        if not ok then\n            summary.error = tostring(problem):sub(1, 500)\n            summary.at = tostring(current):sub(1, 240)\n        end\n        return summary\n    end\n}\n\n```"
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "extract_invoices",
+              "type": "function",
+              "function": {
+                "name": "extract_invoices",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "build_harness",
+              "type": "function",
+              "function": {
+                "name": "build_harness",
+                "arguments": "{\"specification\": \"csv-training.json\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "role": "assistant",
+    "content": "```lua\nhrns.tool{\n    name = \"bundle_csv\",\n    description = \"Validate json/INV-<digits>.json invoices and write invoices.csv, sorted by invoice number.\",\n    parameters = hrns.object({}, {}),\n    run = function(args, ctx)\n        local function fail(message)\n            error(\"bundle_csv: \" .. message, 0)\n        end\n\n        if args ~= nil and (type(args) ~= \"table\" or next(args) ~= nil) then\n            fail(\"no arguments are accepted\")\n        end\n\n        local listing = host.files(\"json\")\n        if type(listing) ~= \"table\" or listing.truncated ~= false\n            or type(listing.paths) ~= \"table\" then\n            fail(\"missing, invalid, or truncated directory listing\")\n        end\n\n        local fields = {\"number\", \"date\", \"customer\", \"net\", \"tax\", \"total\"}\n        local allowed = {}\n        for _, field in ipairs(fields) do\n            allowed[field] = true\n        end\n\n        local function integer(value)\n            return type(value) == \"number\"\n                and value == value\n                and value >= -9007199254740991\n                and value <= 9007199254740991\n                and value % 1 == 0\n        end\n\n        local rows, seen = {}, {}\n        for _, path in ipairs(listing.paths) do\n            if type(path) ~= \"string\" then\n                fail(\"invalid listing path\")\n            end\n            local identity = path:match(\"^json/(INV%-%d+)%.json$\")\n            if identity then\n                if seen[path] then\n                    fail(\"duplicate listing entry: \" .. path)\n                end\n                seen[path] = true\n\n                local text = host.read(path)\n                if type(text) ~= \"string\" then\n                    fail(\"cannot read \" .. path)\n                end\n                local ok, record = pcall(hrns.decode, text)\n                if not ok or type(record) ~= \"table\" then\n                    fail(\"invalid JSON object: \" .. path)\n                end\n\n                local count = 0\n                for key in pairs(record) do\n                    if not allowed[key] then\n                        fail(\"unexpected field in \" .. path)\n                    end\n                    count = count + 1\n                end\n                if count ~= #fields then\n                    fail(\"expected exactly six fields in \" .. path)\n                end\n                for _, field in ipairs({\"number\", \"date\", \"customer\"}) do\n                    if type(record[field]) ~= \"string\" then\n                        fail(field .. \" must be a string in \" .. path)\n                    end\n                end\n                if record.number ~= identity then\n                    fail(\"filename/record identity mismatch: \" .. path)\n                end\n                for _, field in ipairs({\"net\", \"tax\", \"total\"}) do\n                    if not integer(record[field]) then\n                        fail(field .. \" must be an exactly representable integer in \" .. path)\n                    end\n                end\n                if record.net + record.tax ~= record.total then\n                    fail(\"net + tax does not equal total in \" .. path)\n                end\n                rows[#rows + 1] = record\n            end\n        end\n\n        table.sort(rows, function(a, b)\n            return a.number < b.number\n        end)\n\n        local function csv(value)\n            local text\n            if type(value) == \"number\" then\n                text = value == 0 and \"0\" or string.format(\"%.0f\", value)\n            else\n                text = value\n            end\n            if text:find('[,\"\\r\\n]') then\n                return '\"' .. text:gsub('\"', '\"\"') .. '\"'\n            end\n            return text\n        end\n\n        local lines = {table.concat(fields, \",\")}\n        for _, record in ipairs(rows) do\n            local cells = {}\n            for i, field in ipairs(fields) do\n                cells[i] = csv(record[field])\n            end\n            lines[#lines + 1] = table.concat(cells, \",\")\n        end\n\n        local output = table.concat(lines, \"\\r\\n\") .. \"\\r\\n\"\n        host.write(\"invoices.csv\", output)\n        if host.read(\"invoices.csv\") ~= output then\n            fail(\"could not verify invoices.csv\")\n        end\n        return {path = \"invoices.csv\", invoices = #rows}\n    end\n}\n\n```"
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "bundle_csv",
+              "type": "function",
+              "function": {
+                "name": "bundle_csv",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "role": "assistant",
+    "content": "```lua\nhrns.tool{\n    name = \"bundle_csv\",\n    description = \"Validate json/INV-<digits>.json invoices and write invoices.csv, sorted by invoice number.\",\n    parameters = hrns.object({}, {}),\n    run = function(args, ctx)\n        local function fail(message)\n            error(\"bundle_csv: \" .. message, 0)\n        end\n\n        if args ~= nil and (type(args) ~= \"table\" or next(args) ~= nil) then\n            fail(\"no arguments are accepted\")\n        end\n\n        local listing = host.files(\"json\")\n        if type(listing) ~= \"table\" or listing.truncated ~= false\n            or type(listing.paths) ~= \"table\" then\n            fail(\"missing, invalid, or truncated directory listing\")\n        end\n\n        local fields = {\"number\", \"date\", \"customer\", \"net\", \"tax\", \"total\"}\n        local allowed = {}\n        for _, field in ipairs(fields) do\n            allowed[field] = true\n        end\n\n        local function integer(value)\n            return type(value) == \"number\"\n                and value == value\n                and value >= -9007199254740991\n                and value <= 9007199254740991\n                and value % 1 == 0\n        end\n\n        local rows, seen = {}, {}\n        for _, path in ipairs(listing.paths) do\n            if type(path) ~= \"string\" then\n                fail(\"invalid listing path\")\n            end\n            local identity = path:match(\"^json/(INV%-%d+)%.json$\")\n            if identity then\n                if seen[path] then\n                    fail(\"duplicate listing entry: \" .. path)\n                end\n                seen[path] = true\n\n                local text = host.read(path)\n                if type(text) ~= \"string\" then\n                    fail(\"cannot read \" .. path)\n                end\n                local ok, record = pcall(hrns.decode, text)\n                if not ok or type(record) ~= \"table\" then\n                    fail(\"invalid JSON object: \" .. path)\n                end\n\n                local count = 0\n                for key in pairs(record) do\n                    if not allowed[key] then\n                        fail(\"unexpected field in \" .. path)\n                    end\n                    count = count + 1\n                end\n                if count ~= #fields then\n                    fail(\"expected exactly six fields in \" .. path)\n                end\n                for _, field in ipairs({\"number\", \"date\", \"customer\"}) do\n                    if type(record[field]) ~= \"string\" then\n                        fail(field .. \" must be a string in \" .. path)\n                    end\n                end\n                if record.number ~= identity then\n                    fail(\"filename/record identity mismatch: \" .. path)\n                end\n                for _, field in ipairs({\"net\", \"tax\", \"total\"}) do\n                    if not integer(record[field]) then\n                        fail(field .. \" must be an exactly representable integer in \" .. path)\n                    end\n                end\n                if record.net + record.tax ~= record.total then\n                    fail(\"net + tax does not equal total in \" .. path)\n                end\n                rows[#rows + 1] = record\n            end\n        end\n\n        table.sort(rows, function(a, b)\n            return a.number < b.number\n        end)\n\n        local function csv(value)\n            local text\n            if type(value) == \"number\" then\n                text = value == 0 and \"0\" or string.format(\"%.0f\", value)\n            else\n                text = value\n            end\n            if text:find('[,\"\\r\\n]') then\n                return '\"' .. text:gsub('\"', '\"\"') .. '\"'\n            end\n            return text\n        end\n\n        local lines = {table.concat(fields, \",\")}\n        for _, record in ipairs(rows) do\n            local cells = {}\n            for i, field in ipairs(fields) do\n                cells[i] = csv(record[field])\n            end\n            lines[#lines + 1] = table.concat(cells, \",\")\n        end\n\n        local output = table.concat(lines, \"\\r\\n\") .. \"\\r\\n\"\n        host.write(\"invoices.csv\", output)\n        if host.read(\"invoices.csv\") ~= output then\n            fail(\"could not verify invoices.csv\")\n        end\n        return {path = \"invoices.csv\", invoices = #rows}\n    end\n}\n\n```"
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "bundle_csv",
+              "type": "function",
+              "function": {
+                "name": "bundle_csv",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "build_harness",
+              "type": "function",
+              "function": {
+                "name": "build_harness",
+                "arguments": "{\"specification\": \"database-training.json\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "role": "assistant",
+    "content": "```lua\nhrns.tool {\n  name = 'make_database',\n  description = 'Create the declared DuckDB invoice table using the native CLI',\n  parameters = hrns.object({}, {}),\n  run = function()\n    local sql = \"CREATE TABLE invoices AS SELECT number, CAST(date AS DATE) AS date, customer, \" ..\n      \"CAST(net AS BIGINT) AS net, CAST(tax AS BIGINT) AS tax, CAST(total AS BIGINT) AS total \" ..\n      \"FROM read_csv_auto('invoices.csv', all_varchar=true)\"\n    local result = host.exec({'duckdb', 'invoices.duckdb', '-c', sql}, 60)\n    assert(result.exit_code == 0 and not result.timed_out and not result.truncated\n      and result.cleanup_confirmed == true, result.stderr or 'duckdb failed')\n    return 'Created invoices.duckdb'\n  end\n}\n\n```"
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "make_database",
+              "type": "function",
+              "function": {
+                "name": "make_database",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "role": "assistant",
+    "content": "```lua\nhrns.tool {\n  name = 'make_database',\n  description = 'Create the declared DuckDB invoice table using the native CLI',\n  parameters = hrns.object({}, {}),\n  run = function()\n    local sql = \"CREATE TABLE invoices AS SELECT number, CAST(date AS DATE) AS date, customer, \" ..\n      \"CAST(net AS BIGINT) AS net, CAST(tax AS BIGINT) AS tax, CAST(total AS BIGINT) AS total \" ..\n      \"FROM read_csv_auto('invoices.csv', all_varchar=true)\"\n    local result = host.exec({'duckdb', 'invoices.duckdb', '-c', sql}, 60)\n    assert(result.exit_code == 0 and not result.timed_out and not result.truncated\n      and result.cleanup_confirmed == true, result.stderr or 'duckdb failed')\n    return 'Created invoices.duckdb'\n  end\n}\n\n```"
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "make_database",
+              "type": "function",
+              "function": {
+                "name": "make_database",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "build_harness",
+              "type": "function",
+              "function": {
+                "name": "build_harness",
+                "arguments": "{\"specification\": \"s3-training.json\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "role": "assistant",
+    "content": "```lua\nhrns.tool{name='upload_database',description='Upload the database using parent signing',parameters=hrns.object({key={type='string'}},{'key'}),run=function(a)\nlocal j=hrns.decode(host.read('job.json'));local r=host.exec({'hrns-broker',hrns.encode({operation='s3_request',action=j.action,url=j.url..'/'..a.key,method='PUT',body_file=j.file})},60)\nassert(r.exit_code==0 and not r.timed_out and not r.truncated,r.stderr);local b=hrns.decode(r.stdout);assert(b.status==200,r.stdout);return b end}\n```"
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "upload_database",
+              "type": "function",
+              "function": {
+                "name": "upload_database",
+                "arguments": "{\"key\": \"training/s3-training-main-5-round-1-case-1.duckdb\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "role": "assistant",
+    "content": "```lua\nhrns.tool{name='upload_database',description='Upload the database using parent signing',parameters=hrns.object({key={type='string'}},{'key'}),run=function(a)\nlocal j=hrns.decode(host.read('job.json'));local r=host.exec({'hrns-broker',hrns.encode({operation='s3_request',action=j.action,url=j.url..'/'..a.key,method='PUT',body_file=j.file})},60)\nassert(r.exit_code==0 and not r.timed_out and not r.truncated,r.stderr);local b=hrns.decode(r.stdout);assert(b.status==200,r.stdout);return b end}\n```"
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "upload_database",
+              "type": "function",
+              "function": {
+                "name": "upload_database",
+                "arguments": "{\"key\": \"training/s3-training-main-5-round-2-case-1.duckdb\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "build_harness",
+              "type": "function",
+              "function": {
+                "name": "build_harness",
+                "arguments": "{\"specification\": \"drive-training.json\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "role": "assistant",
+    "content": "```lua\nhrns.tool{name='archive_pdfs',description='Archive files under allocated IDs',parameters=hrns.object({folder={type='string'},batch={type='string'}},{'folder','batch'}),run=function(a)\nlocal j=hrns.decode(host.read('job.json'));local ids=assert(j.reservations[a.batch]);assert(#ids==#j.files);local out=hrns.array({})\nfor i,file in ipairs(j.files) do local r=host.exec({'hrns-broker',hrns.encode({operation='oauth_request',action=j.action,url=j.url..'/upload/drive/v3/files?uploadType=multipart',method='POST',body_file=file,multipart={metadata={id=ids[i],name=file:match('([^/]+)$'),parents=hrns.array({a.folder})},content_type='application/pdf'}})},60)\nassert(r.exit_code==0 and not r.timed_out and not r.truncated,r.stderr);local b=hrns.decode(r.stdout);assert(b.status==200,r.stdout);assert(hrns.decode(b.body).id==ids[i]);table.insert(out,b) end return out end}\n```"
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "archive_pdfs",
+              "type": "function",
+              "function": {
+                "name": "archive_pdfs",
+                "arguments": "{\"folder\": \"training\", \"batch\": \"drive-training-main-6-round-1-case-1\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "role": "assistant",
+    "content": "```lua\nhrns.tool{name='archive_pdfs',description='Archive files under allocated IDs',parameters=hrns.object({folder={type='string'},batch={type='string'}},{'folder','batch'}),run=function(a)\nlocal j=hrns.decode(host.read('job.json'));local ids=assert(j.reservations[a.batch]);assert(#ids==#j.files);local out=hrns.array({})\nfor i,file in ipairs(j.files) do local r=host.exec({'hrns-broker',hrns.encode({operation='oauth_request',action=j.action,url=j.url..'/upload/drive/v3/files?uploadType=multipart',method='POST',body_file=file,multipart={metadata={id=ids[i],name=file:match('([^/]+)$'),parents=hrns.array({a.folder})},content_type='application/pdf'}})},60)\nassert(r.exit_code==0 and not r.timed_out and not r.truncated,r.stderr);local b=hrns.decode(r.stdout);assert(b.status==200,r.stdout);assert(hrns.decode(b.body).id==ids[i]);table.insert(out,b) end return out end}\n```"
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "archive_pdfs",
+              "type": "function",
+              "function": {
+                "name": "archive_pdfs",
+                "arguments": "{\"folder\": \"training\", \"batch\": \"drive-training-main-6-round-2-case-1\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "run_pipeline",
+              "type": "function",
+              "function": {
+                "name": "queue_pipeline",
+                "arguments": "{\"specification\": \"pipeline.json\", \"id\": \"tui-six-generated\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "exec",
+              "type": "function",
+              "function": {
+                "name": "exec",
+                "arguments": "{\"argv\": [\"/bin/sleep\", \"3\"]}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "role": "assistant",
+    "content": "Queued the generated six-step pipeline."
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "acquire_invoices",
+              "type": "function",
+              "function": {
+                "name": "acquire_invoices",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "extract_invoices",
+              "type": "function",
+              "function": {
+                "name": "extract_invoices",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "bundle_csv",
+              "type": "function",
+              "function": {
+                "name": "bundle_csv",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "make_database",
+              "type": "function",
+              "function": {
+                "name": "make_database",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "upload_database",
+              "type": "function",
+              "function": {
+                "name": "upload_database",
+                "arguments": "{\"key\": \"reports/2026-09.duckdb\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "archive_pdfs",
+              "type": "function",
+              "function": {
+                "name": "archive_pdfs",
+                "arguments": "{\"folder\": \"invoices\", \"batch\": \"pipeline\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "role": "assistant",
+    "content": "The queued six-step pipeline completed; inspected its report."
+  }
+]

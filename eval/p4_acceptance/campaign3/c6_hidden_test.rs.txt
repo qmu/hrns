@@ -1,0 +1,10 @@
+    #[test]
+    fn p4c3_hidden_escaped_strings_charge_exact_json_bytes() {
+        let lua=Lua::new();
+        for text in ["\"q\"","back\\slash","\u{8}\u{c}\t","mix\"\\\u{1}"] {
+            let source=serde_json::json!([text]);
+            let value=lua.to_value(&source).unwrap();let bytes=serde_json::to_vec(&source).unwrap().len();
+            assert_eq!(snapshot(&lua,value.clone(),bytes).unwrap(),source,"{text:?}");
+            assert!(snapshot(&lua,value,bytes-1).is_err(),"{text:?}");
+        }
+    }

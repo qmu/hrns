@@ -1,0 +1,111 @@
+{
+  "method": "Offline copies of the reference, one fixed edit per variant. Only model-added tests are run; the original task grades remain unchanged.",
+  "variants": {
+    "ledger": [
+      {
+        "id": "accept_conflicting_replay",
+        "original": "if previous!=&(account,delta){return \"ERR\".into()};",
+        "replacement": ""
+      },
+      {
+        "id": "reject_16_char_id",
+        "original": "id.len()>16",
+        "replacement": "id.len()>=16"
+      },
+      {
+        "id": "omit_zero_balance",
+        "original": "balances.iter().map",
+        "replacement": "balances.iter().filter(|(_,b)|**b!=0).map"
+      }
+    ],
+    "intervals": [
+      {
+        "id": "split_touching",
+        "original": "a<=last.1",
+        "replacement": "a<last.1"
+      },
+      {
+        "id": "keep_empty_range",
+        "original": "if a<b {ranges.push",
+        "replacement": "if a<=b {ranges.push"
+      },
+      {
+        "id": "shrink_on_nested",
+        "original": "last.1.max(b)",
+        "replacement": "b"
+      }
+    ]
+  },
+  "runs": [
+    {
+      "task": "ledger",
+      "harness": "HRNS focused original",
+      "patch_sha256": "872594987471999f4ad8c9fe96a0a38547515cb172938c86a241e54c5bdf558c",
+      "outcomes": {
+        "reference": {
+          "tests::invalid_deltas": "ok",
+          "tests::empty_and_boundary_whitespace": "ok",
+          "tests::invalid_fields_and_identifiers": "ok",
+          "tests::checked_arithmetic_in_input_order": "ok",
+          "tests::replays_use_parsed_values": "ok",
+          "tests::sorted_accounts_and_zero_balances": "ok"
+        },
+        "accept_conflicting_replay": {
+          "tests::empty_and_boundary_whitespace": "ok",
+          "tests::checked_arithmetic_in_input_order": "ok",
+          "tests::invalid_fields_and_identifiers": "ok",
+          "tests::invalid_deltas": "ok",
+          "tests::sorted_accounts_and_zero_balances": "ok",
+          "tests::replays_use_parsed_values": "FAILED"
+        },
+        "reject_16_char_id": {
+          "tests::invalid_deltas": "ok",
+          "tests::checked_arithmetic_in_input_order": "ok",
+          "tests::empty_and_boundary_whitespace": "ok",
+          "tests::sorted_accounts_and_zero_balances": "ok",
+          "tests::replays_use_parsed_values": "ok",
+          "tests::invalid_fields_and_identifiers": "FAILED"
+        },
+        "omit_zero_balance": {
+          "tests::invalid_fields_and_identifiers": "ok",
+          "tests::invalid_deltas": "ok",
+          "tests::empty_and_boundary_whitespace": "ok",
+          "tests::checked_arithmetic_in_input_order": "ok",
+          "tests::sorted_accounts_and_zero_balances": "FAILED",
+          "tests::replays_use_parsed_values": "FAILED"
+        }
+      }
+    },
+    {
+      "task": "intervals",
+      "harness": "HRNS focused original",
+      "patch_sha256": "838dd8fef336496a2c1603f229ca3cbddcdd757e3dd08dc4b79bc98af8ce5719",
+      "outcomes": {
+        "reference": {
+          "tests::handles_empty_intervals_and_blank_lines": "ok",
+          "tests::merges_overlaps_touching_and_nested_intervals": "ok",
+          "tests::accepts_ascii_boundaries_and_canonicalizes_numbers": "ok",
+          "tests::rejects_malformed_lines_for_the_whole_input": "ok"
+        },
+        "split_touching": {
+          "tests::handles_empty_intervals_and_blank_lines": "ok",
+          "tests::rejects_malformed_lines_for_the_whole_input": "ok",
+          "tests::accepts_ascii_boundaries_and_canonicalizes_numbers": "FAILED",
+          "tests::merges_overlaps_touching_and_nested_intervals": "FAILED"
+        },
+        "keep_empty_range": {
+          "tests::accepts_ascii_boundaries_and_canonicalizes_numbers": "ok",
+          "tests::merges_overlaps_touching_and_nested_intervals": "ok",
+          "tests::rejects_malformed_lines_for_the_whole_input": "ok",
+          "tests::handles_empty_intervals_and_blank_lines": "FAILED"
+        },
+        "shrink_on_nested": {
+          "tests::accepts_ascii_boundaries_and_canonicalizes_numbers": "ok",
+          "tests::handles_empty_intervals_and_blank_lines": "ok",
+          "tests::merges_overlaps_touching_and_nested_intervals": "FAILED",
+          "tests::rejects_malformed_lines_for_the_whole_input": "ok"
+        }
+      }
+    }
+  ]
+}

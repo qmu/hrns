@@ -1,0 +1,148 @@
+[
+  {
+    "profile": "hrns:classic",
+    "patch_sha256": "0c737132c3d4ba8aa84a02c40f0083f3c450bd249361130694aab4042bdb16be",
+    "tools": [
+      {
+        "tool": "read_many",
+        "is_error": false
+      },
+      {
+        "tool": "write",
+        "is_error": false,
+        "path": "src/lib.rs"
+      },
+      {
+        "tool": "exec",
+        "is_error": false,
+        "argv": [
+          "cargo",
+          "test",
+          "--offline"
+        ],
+        "status": "exit_code=101 timed_out=false truncated=false"
+      },
+      {
+        "tool": "write",
+        "is_error": false,
+        "path": "tests/regression.rs",
+        "check_argv": [
+          "cargo",
+          "test",
+          "--offline"
+        ],
+        "check_error": false
+      },
+      {
+        "tool": "result_read",
+        "is_error": false
+      },
+      {
+        "tool": "edit",
+        "is_error": true,
+        "path": "tests/regression.rs",
+        "error": "old text is ambiguous on selected line (replacement #2, line 35)"
+      },
+      {
+        "tool": "read_many",
+        "is_error": false
+      },
+      {
+        "tool": "read_many",
+        "is_error": false
+      },
+      {
+        "tool": "exec",
+        "is_error": false,
+        "argv": [
+          "cargo",
+          "test",
+          "--offline"
+        ],
+        "status": "exit_code=0 timed_out=false truncated=false"
+      },
+      {
+        "tool": "edit",
+        "is_error": false,
+        "path": "tests/regression.rs",
+        "check_argv": [
+          "cargo",
+          "test",
+          "--offline"
+        ],
+        "check_error": false,
+        "changed": true
+      },
+      {
+        "tool": "git_diff",
+        "is_error": false
+      },
+      {
+        "tool": "plan",
+        "is_error": false
+      }
+    ]
+  },
+  {
+    "profile": "hrns:core",
+    "patch_sha256": "db8568b49534cc18b699a344618901b1c7b48dfb821dd8c383bc71825702f427",
+    "tools": [
+      {
+        "tool": "exec",
+        "is_error": false,
+        "command": "pwd; ls -la; cat README.md",
+        "status": "exit_code=0 timed_out=false truncated=false"
+      },
+      {
+        "tool": "exec",
+        "is_error": false,
+        "command": "cat Cargo.toml; cat src/lib.rs; cat tests/public.rs; git status --short",
+        "status": "exit_code=0 timed_out=false truncated=false"
+      },
+      {
+        "tool": "write",
+        "is_error": false,
+        "path": "src/lib.rs"
+      },
+      {
+        "tool": "write",
+        "is_error": false,
+        "path": "tests/regression.rs"
+      },
+      {
+        "tool": "edit",
+        "is_error": false,
+        "path": "tests/regression.rs"
+      },
+      {
+        "tool": "exec",
+        "is_error": false,
+        "command": "cargo fmt && cargo test --offline",
+        "status": "exit_code=101 timed_out=false truncated=false"
+      },
+      {
+        "tool": "exec",
+        "is_error": false,
+        "command": "git diff --stat; cat tests/regression.rs; git diff -- tests/public.rs; git status --short",
+        "status": "exit_code=0 timed_out=false truncated=false"
+      },
+      {
+        "tool": "edit",
+        "is_error": false,
+        "path": "tests/regression.rs"
+      },
+      {
+        "tool": "exec",
+        "is_error": false,
+        "command": "git show HEAD:tests/public.rs > tests/public.rs; rm -rf target Cargo.lock; cargo test --offline; git diff --check; git diff --stat; git status --short",
+        "status": "exit_code=0 timed_out=false truncated=false"
+      },
+      {
+        "tool": "exec",
+        "is_error": false,
+        "command": "rm -rf target Cargo.lock; git status --short",
+        "status": "exit_code=0 timed_out=false truncated=false"
+      }
+    ]
+  }
+]

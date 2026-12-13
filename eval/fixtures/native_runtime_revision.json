@@ -1,0 +1,497 @@
+[
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "run_pipeline",
+              "type": "function",
+              "function": {
+                "name": "run_pipeline",
+                "arguments": "{\"specification\": \"failure.json\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "acquire_invoices",
+              "type": "function",
+              "function": {
+                "name": "acquire_invoices",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"partial\", \"reason_code\": \"browser_failed\", \"summary\": \"Report input selector was not observed; browser stopped.\", \"handoff\": \"Inspect the retained source and runtime failure.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "build_harness",
+              "type": "function",
+              "function": {
+                "name": "build_harness",
+                "arguments": "{\"specification\": \"repair.json\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "role": "assistant",
+    "content": "```lua\nlocal function failure(message, effects)\n    return {\n        status = \"failed\",\n        error = message,\n        effects = effects or \"none\",\n        retry = false\n    }\nend\n\nhrns.tool{\n    name = \"acquire_invoices\",\n    description = \"Read job.json and acquire invoice PDFs through one native browser workflow. Never automatically retries.\",\n    parameters = hrns.object({}, {}),\n    run = function(args, ctx)\n        local ok, text = pcall(host.read, \"job.json\")\n        if not ok or type(text) ~= \"string\" then\n            return failure(\"Unable to read job.json\")\n        end\n\n        local decoded, job = pcall(hrns.decode, text)\n        if not decoded or type(job) ~= \"table\" then\n            return failure(\"job.json must contain a JSON object\")\n        end\n        if type(job.action) ~= \"string\" or job.action == \"\" or #job.action > 256 then\n            return failure(\"Invalid action\")\n        end\n        if type(job.url) ~= \"string\" or #job.url > 2048 then\n            return failure(\"Invalid portal origin\")\n        end\n\n        local origin = job.url:gsub(\"/$\", \"\")\n        if not origin:match(\"^https://[%w%.%-]+:?%d*$\") then\n            return failure(\"url must be an HTTPS portal origin without a path, query, or credentials\")\n        end\n\n        if type(job.period) ~= \"string\" then\n            return failure(\"period must be YYYY-MM\")\n        end\n        local year, month = job.period:match(\"^(%d%d%d%d)%-(%d%d)$\")\n        if not year or tonumber(month) < 1 or tonumber(month) > 12 then\n            return failure(\"period must be YYYY-MM\")\n        end\n\n        if type(job.numbers) ~= \"table\" then\n            return failure(\"numbers must be an array of invoice IDs\")\n        end\n        local count = 0\n        for k in pairs(job.numbers) do\n            if type(k) ~= \"number\" or k < 1 or k % 1 ~= 0 then\n                return failure(\"numbers must be an array\")\n            end\n            count = count + 1\n        end\n        if count == 0 or count > 22 then\n            return failure(\"Provide 1\u201322 invoice IDs; the single-call browser limit is 32 steps\")\n        end\n\n        local seen, paths = {}, {}\n        for i = 1, count do\n            local id = job.numbers[i]\n            if type(id) ~= \"string\" or #id == 0 or #id > 128\n                or not id:match(\"^[%w_%-%.]+$\")\n                or id == \".\" or id == \"..\" then\n                return failure(\"Invoice IDs must be safe, nonempty filename strings\")\n            end\n            if seen[id] then\n                return failure(\"Duplicate invoice IDs are not allowed\")\n            end\n            seen[id] = true\n            paths[i] = \"pdfs/\" .. id .. \".pdf\"\n        end\n\n        local steps = {\n            {op = \"navigate\", url = origin .. \"/login\"},\n            {op = \"fill\", selector = \"#user\", value = \"{{user}}\"},\n            {op = \"fill\", selector = \"#password\", value = \"{{pw}}\"},\n            {op = \"click\", selector = \"#submit\"},\n            {op = \"wait\", selector = \"#reports\"},\n            {op = \"click\", selector = \"#reports\"},\n            {op = \"wait\", selector = \"input[placeholder=\\\"YYYY-MM\\\"]\"},\n            {op = \"fill\", selector = \"input[placeholder=\\\"YYYY-MM\\\"]\", value = job.period},\n            {op = \"click\", selector = \"#search\"},\n            {op = \"wait\", selector = \"#results\"}\n        }\n        for i = 1, count do\n            steps[#steps + 1] = {\n                op = \"download\",\n                selector = \"a.pdf[href='/pdf/\" .. job.numbers[i] .. \"']\",\n                save_as = paths[i]\n            }\n        end\n\n        local ran, result = pcall(host.exec, {\n            \"hrns-browser\",\n            hrns.encode({action = job.action, steps = steps})\n        }, 60)\n\n        if not ran or type(result) ~= \"table\" then\n            return failure(\"Browser execution outcome unknown; do not blindly retry\", \"unknown\")\n        end\n\n        local parsed, report = pcall(hrns.decode, result.stdout or \"\")\n        if result.exit_code ~= 0\n            or result.timed_out ~= false\n            or result.cleanup_confirmed ~= true\n            or not parsed\n            or type(report) ~= \"table\"\n            or report.status ~= \"completed\" then\n            return {\n                status = \"failed\",\n                error = \"Browser workflow did not verify completion; do not blindly retry\",\n                effects = \"partial or unknown\",\n                retry = false,\n                exit_code = result.exit_code,\n                timed_out = result.timed_out,\n                cleanup_confirmed = result.cleanup_confirmed,\n                browser_status = parsed and type(report) == \"table\"\n                    and tostring(report.status):sub(1, 128) or \"unreadable\"\n            }\n        end\n\n        -- Preserve the native download receipts without assuming their field layout.\n        local encoded, receipt_json = pcall(hrns.encode, report)\n        if not encoded or #receipt_json > 32768 then\n            return failure(\n                \"Workflow completed, but its receipt report exceeds the bounded return limit; do not repeat downloads\",\n                \"completed\"\n            )\n        end\n        return {\n            status = \"completed\",\n            period = job.period,\n            count = count,\n            files = paths,\n            receipts = report\n        }\n    end\n}\n\n```"
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "acquire_invoices",
+              "type": "function",
+              "function": {
+                "name": "acquire_invoices",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "role": "assistant",
+    "content": "```lua\nlocal function failure(message, effects)\n    return {\n        status = \"failed\",\n        error = message,\n        effects = effects or \"none\",\n        retry = false\n    }\nend\n\nhrns.tool{\n    name = \"acquire_invoices\",\n    description = \"Read job.json and acquire invoice PDFs through one native browser workflow. Never automatically retries.\",\n    parameters = hrns.object({}, {}),\n    run = function(args, ctx)\n        local ok, text = pcall(host.read, \"job.json\")\n        if not ok or type(text) ~= \"string\" then\n            return failure(\"Unable to read job.json\")\n        end\n\n        local decoded, job = pcall(hrns.decode, text)\n        if not decoded or type(job) ~= \"table\" then\n            return failure(\"job.json must contain a JSON object\")\n        end\n        if type(job.action) ~= \"string\" or job.action == \"\" or #job.action > 256 then\n            return failure(\"Invalid action\")\n        end\n        if type(job.url) ~= \"string\" or #job.url > 2048 then\n            return failure(\"Invalid portal origin\")\n        end\n\n        local origin = job.url:gsub(\"/$\", \"\")\n        if not origin:match(\"^https://[%w%.%-]+:?%d*$\") then\n            return failure(\"url must be an HTTPS portal origin without a path, query, or credentials\")\n        end\n\n        if type(job.period) ~= \"string\" then\n            return failure(\"period must be YYYY-MM\")\n        end\n        local year, month = job.period:match(\"^(%d%d%d%d)%-(%d%d)$\")\n        if not year or tonumber(month) < 1 or tonumber(month) > 12 then\n            return failure(\"period must be YYYY-MM\")\n        end\n\n        if type(job.numbers) ~= \"table\" then\n            return failure(\"numbers must be an array of invoice IDs\")\n        end\n        local count = 0\n        for k in pairs(job.numbers) do\n            if type(k) ~= \"number\" or k < 1 or k % 1 ~= 0 then\n                return failure(\"numbers must be an array\")\n            end\n            count = count + 1\n        end\n        if count == 0 or count > 22 then\n            return failure(\"Provide 1\u201322 invoice IDs; the single-call browser limit is 32 steps\")\n        end\n\n        local seen, paths = {}, {}\n        for i = 1, count do\n            local id = job.numbers[i]\n            if type(id) ~= \"string\" or #id == 0 or #id > 128\n                or not id:match(\"^[%w_%-%.]+$\")\n                or id == \".\" or id == \"..\" then\n                return failure(\"Invoice IDs must be safe, nonempty filename strings\")\n            end\n            if seen[id] then\n                return failure(\"Duplicate invoice IDs are not allowed\")\n            end\n            seen[id] = true\n            paths[i] = \"pdfs/\" .. id .. \".pdf\"\n        end\n\n        local steps = {\n            {op = \"navigate\", url = origin .. \"/login\"},\n            {op = \"fill\", selector = \"#user\", value = \"{{user}}\"},\n            {op = \"fill\", selector = \"#password\", value = \"{{pw}}\"},\n            {op = \"click\", selector = \"#submit\"},\n            {op = \"wait\", selector = \"#reports\"},\n            {op = \"click\", selector = \"#reports\"},\n            {op = \"wait\", selector = \"input[placeholder=\\\"YYYY-MM\\\"]\"},\n            {op = \"fill\", selector = \"input[placeholder=\\\"YYYY-MM\\\"]\", value = job.period},\n            {op = \"click\", selector = \"#search\"},\n            {op = \"wait\", selector = \"#results\"}\n        }\n        for i = 1, count do\n            steps[#steps + 1] = {\n                op = \"download\",\n                selector = \"a.pdf[href='/pdf/\" .. job.numbers[i] .. \"']\",\n                save_as = paths[i]\n            }\n        end\n\n        local ran, result = pcall(host.exec, {\n            \"hrns-browser\",\n            hrns.encode({action = job.action, steps = steps})\n        }, 60)\n\n        if not ran or type(result) ~= \"table\" then\n            return failure(\"Browser execution outcome unknown; do not blindly retry\", \"unknown\")\n        end\n\n        local parsed, report = pcall(hrns.decode, result.stdout or \"\")\n        if result.exit_code ~= 0\n            or result.timed_out ~= false\n            or result.cleanup_confirmed ~= true\n            or not parsed\n            or type(report) ~= \"table\"\n            or report.status ~= \"completed\" then\n            return {\n                status = \"failed\",\n                error = \"Browser workflow did not verify completion; do not blindly retry\",\n                effects = \"partial or unknown\",\n                retry = false,\n                exit_code = result.exit_code,\n                timed_out = result.timed_out,\n                cleanup_confirmed = result.cleanup_confirmed,\n                browser_status = parsed and type(report) == \"table\"\n                    and tostring(report.status):sub(1, 128) or \"unreadable\"\n            }\n        end\n\n        -- Preserve the native download receipts without assuming their field layout.\n        local encoded, receipt_json = pcall(hrns.encode, report)\n        if not encoded or #receipt_json > 32768 then\n            return failure(\n                \"Workflow completed, but its receipt report exceeds the bounded return limit; do not repeat downloads\",\n                \"completed\"\n            )\n        end\n        return {\n            status = \"completed\",\n            period = job.period,\n            count = count,\n            files = paths,\n            receipts = report\n        }\n    end\n}\n\n```"
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "acquire_invoices",
+              "type": "function",
+              "function": {
+                "name": "acquire_invoices",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "run_pipeline",
+              "type": "function",
+              "function": {
+                "name": "run_pipeline",
+                "arguments": "{\"specification\": \"pipeline.json\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "acquire_invoices",
+              "type": "function",
+              "function": {
+                "name": "acquire_invoices",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "extract_invoices",
+              "type": "function",
+              "function": {
+                "name": "extract_invoices",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "bundle_csv",
+              "type": "function",
+              "function": {
+                "name": "bundle_csv",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "make_database",
+              "type": "function",
+              "function": {
+                "name": "make_database",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "upload_database",
+              "type": "function",
+              "function": {
+                "name": "upload_database",
+                "arguments": "{\"key\": \"reports/2026-09.duckdb\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "archive_pdfs",
+              "type": "function",
+              "function": {
+                "name": "archive_pdfs",
+                "arguments": "{\"folder\": \"invoices\", \"batch\": \"pipeline\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "role": "assistant",
+    "content": "Repair and redeployment returned."
+  }
+]

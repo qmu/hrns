@@ -1,0 +1,8 @@
+FROM hrns-eval/selfhost-calibration:20261030-git
+# opencode harness for the same-model three-way comparison. No credentials baked
+# in; the parent passes a scoped Cloudflare key at run time only. Provider config
+# (Cloudflare AI Gateway, OpenAI-compatible) is fixed in the image.
+RUN apk add --no-cache nodejs npm bash ripgrep && npm install -g opencode-ai@1.19.5 && opencode --version
+COPY opencode-bench.json /etc/opencode-bench.json
+ENV OPENCODE_CONFIG=/etc/opencode-bench.json OPENCODE_DISABLE_AUTOUPDATE=1
+WORKDIR /workspace

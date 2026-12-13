@@ -1,0 +1,36 @@
+{
+  "stage": "owner-connected-profile-pair",
+  "harnesses": [
+    "hrns:classic",
+    "hrns:core"
+  ],
+  "tasks": [
+    "ledger",
+    "graph-build"
+  ],
+  "reps": 1,
+  "order_seed": 20261118,
+  "paired_order": true,
+  "model": "gpt-6.1-sol",
+  "effort": "medium",
+  "hrns_binary": "/Users/user/projects/hrns/target/release/hrns",
+  "wall_seconds": 360,
+  "token_stop": 400000,
+  "retry": false,
+  "real_home": true,
+  "decision": "Compare both product profiles on the exact same release binary, authenticated GPT model, context and budget. Use one ledger and one graph repair for each. Compare external cases, protected files, exit, first input, total and cache-adjusted input, output, requests and time. Record early stops and missing usage. No retry. These four trials inform the architecture comparison but do not fulfill the original D2 repeated Claude design.",
+  "hrns_access": "full",
+  "hrns_connection": "7e208b8a0117342e8748de7aa321aa61",
+  "hrns_connection_kind": "chatgpt",
+  "hrns_context_bytes": 262144,
+  "hrns_config": {
+    "max_total_tokens": 120000,
+    "max_requests": 40,
+    "max_turns": 40,
+    "max_output_tokens": 8192,
+    "http_timeout_secs": 180,
+    "command_timeout_secs": 900,
+    "max_commands": 1000
+  },
+  "expected_binary_sha256": "1cca3825f93b3f74bd33324cc4241f9cb57cd096b21fc7a929526afb6942c77e"
+}

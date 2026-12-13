@@ -1,0 +1,535 @@
+[
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "run_pipeline",
+              "type": "function",
+              "function": {
+                "name": "run_pipeline",
+                "arguments": "{\"specification\": \"pipeline.json\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "broker_http",
+              "type": "function",
+              "function": {
+                "name": "broker_http",
+                "arguments": "{\"action\": \"portal\", \"url\": \"{portal}/reports\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "broker_http",
+              "type": "function",
+              "function": {
+                "name": "broker_http",
+                "arguments": "{\"action\": \"portal\", \"url\": \"{portal}/reports\", \"method\": \"POST\", \"form\": {\"period\": \"2026-09\"}}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "broker_http",
+              "type": "function",
+              "function": {
+                "name": "broker_http",
+                "arguments": "{\"action\": \"portal\", \"url\": \"{portal}/pdf/INV-20260001\", \"save_as\": \"pdfs/INV-20260001.pdf\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "broker_http",
+              "type": "function",
+              "function": {
+                "name": "broker_http",
+                "arguments": "{\"action\": \"portal\", \"url\": \"{portal}/pdf/INV-20260002\", \"save_as\": \"pdfs/INV-20260002.pdf\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "broker_http",
+              "type": "function",
+              "function": {
+                "name": "broker_http",
+                "arguments": "{\"action\": \"portal\", \"url\": \"{portal}/pdf/INV-20260003\", \"save_as\": \"pdfs/INV-20260003.pdf\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "broker_http",
+              "type": "function",
+              "function": {
+                "name": "broker_http",
+                "arguments": "{\"action\": \"portal\", \"url\": \"{portal}/pdf/INV-20260004\", \"save_as\": \"pdfs/INV-20260004.pdf\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "broker_http",
+              "type": "function",
+              "function": {
+                "name": "broker_http",
+                "arguments": "{\"action\": \"portal\", \"url\": \"{portal}/pdf/INV-20260005\", \"save_as\": \"pdfs/INV-20260005.pdf\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "exec",
+              "type": "function",
+              "function": {
+                "name": "exec",
+                "arguments": "{\"argv\": [\"python\", \"-c\", \"import pdfplumber,json,glob,os,re\\nos.makedirs('json',exist_ok=True)\\nfor p in sorted(glob.glob('pdfs/*.pdf')):\\n with pdfplumber.open(p) as pdf:t=pdf.pages[0].extract_text()\\n g=lambda r:re.search(r,t).group(1)\\n money=lambda r:int(g(r).replace(',',''))\\n row={'number':g(r'Invoice no. (\\\\S+)'),'date':g(r'Date (\\\\S+)'),'customer':g(r'Bill to ([^\\\\n]+)'),'net':money(r'Subtotal ([\\\\d,]+)'),'tax':money(r'Tax \\\\(10%\\\\) ([\\\\d,]+)'),'total':money(r'Total ([\\\\d,]+)')}\\n with open('json/'+row['number']+'.json','w') as f:json.dump(row,f)\"]}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "exec",
+              "type": "function",
+              "function": {
+                "name": "exec",
+                "arguments": "{\"argv\": [\"python\", \"-c\", \"import csv,json,glob\\nrows=[json.load(open(p)) for p in sorted(glob.glob('json/*.json'))]\\nwith open('invoices.csv','w',newline='') as f:\\n w=csv.DictWriter(f,fieldnames=['number','date','customer','net','tax','total']);w.writeheader();w.writerows(rows)\"]}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "exec",
+              "type": "function",
+              "function": {
+                "name": "exec",
+                "arguments": "{\"argv\": [\"python\", \"-c\", \"import duckdb\\nc=duckdb.connect('invoices.duckdb');c.execute(\\\"create table invoices as select * from read_csv_auto('invoices.csv')\\\");c.close()\"]}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "broker_http",
+              "type": "function",
+              "function": {
+                "name": "broker_http",
+                "arguments": "{\"action\": \"s3\", \"url\": \"{storage}/s3/reports/2026-09.duckdb\", \"method\": \"PUT\", \"body_file\": \"invoices.duckdb\", \"headers\": {\"Authorization\": \"Bearer {{s3}}\"}}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "broker_http",
+              "type": "function",
+              "function": {
+                "name": "broker_http",
+                "arguments": "{\"action\": \"drive\", \"url\": \"{storage}/drive/invoices/INV-20260001.pdf\", \"method\": \"POST\", \"body_file\": \"pdfs/INV-20260001.pdf\", \"headers\": {\"Authorization\": \"Bearer {{drive}}\"}}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "broker_http",
+              "type": "function",
+              "function": {
+                "name": "broker_http",
+                "arguments": "{\"action\": \"drive\", \"url\": \"{storage}/drive/invoices/INV-20260002.pdf\", \"method\": \"POST\", \"body_file\": \"pdfs/INV-20260002.pdf\", \"headers\": {\"Authorization\": \"Bearer {{drive}}\"}}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "broker_http",
+              "type": "function",
+              "function": {
+                "name": "broker_http",
+                "arguments": "{\"action\": \"drive\", \"url\": \"{storage}/drive/invoices/INV-20260003.pdf\", \"method\": \"POST\", \"body_file\": \"pdfs/INV-20260003.pdf\", \"headers\": {\"Authorization\": \"Bearer {{drive}}\"}}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "broker_http",
+              "type": "function",
+              "function": {
+                "name": "broker_http",
+                "arguments": "{\"action\": \"drive\", \"url\": \"{storage}/drive/invoices/INV-20260004.pdf\", \"method\": \"POST\", \"body_file\": \"pdfs/INV-20260004.pdf\", \"headers\": {\"Authorization\": \"Bearer {{drive}}\"}}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "broker_http",
+              "type": "function",
+              "function": {
+                "name": "broker_http",
+                "arguments": "{\"action\": \"drive\", \"url\": \"{storage}/drive/invoices/INV-20260005.pdf\", \"method\": \"POST\", \"body_file\": \"pdfs/INV-20260005.pdf\", \"headers\": {\"Authorization\": \"Bearer {{drive}}\"}}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "finish",
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "arguments": "{\"status\": \"completed\", \"reason_code\": \"observed\", \"summary\": \"Observed result.\", \"handoff\": \"Inspect saved files.\", \"changed_paths\": []}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "total_tokens": 7
+    }
+  },
+  {
+    "role": "assistant",
+    "content": "Pipeline returned; independent acceptance checks follow."
+  }
+]

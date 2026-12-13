@@ -1,0 +1,873 @@
+{
+  "measured_date_jst": "2026-11-22",
+  "assembled_at": "2026-11-22T01:26:31+09:00",
+  "host": "Darwin 23.6.0 arm64",
+  "cargo_version": "1.96.0 (30a34c682 2026-05-25)",
+  "rustc_version": "1.96.0 (ac68faa20 2026-05-25)",
+  "measurement_head": "1d3ff80ad0b99f9e84db3b0a5144bbdd0c1b938c",
+  "head_at_assembly": "1d3ff80ad0b99f9e84db3b0a5144bbdd0c1b938c",
+  "branch_at_start": "housekeeping-20261121",
+  "installed": {
+    "path": "~/.local/bin/hrns",
+    "sha256_during_probes": "4730fd9bf1e03d6650e5001ba3f782d9b06d69deb3534d22aa069008b86b7a15",
+    "size_bytes_during_probes": 9193360,
+    "version": "hrns 0.1.0",
+    "interactive_interface_in_help": true,
+    "receipt_path": "~/.local/share/hrns-installs/4730fd9bf1e03d6650e5001ba3f782d9b06d69deb3534d22aa069008b86b7a15.txt",
+    "receipt_commit": "1d3ff80ad0b99f9e84db3b0a5144bbdd0c1b938c",
+    "sha256_at_assembly": "4730fd9bf1e03d6650e5001ba3f782d9b06d69deb3534d22aa069008b86b7a15"
+  },
+  "working_tree": {
+    "tracked_edits_at_start": [
+      "lua/statusline.lua",
+      "site/guide/tui.md",
+      "src/terminal/connections.rs",
+      "src/terminal/render.rs",
+      "src/terminal/run.rs",
+      "src/terminal/statusline.rs"
+    ],
+    "git_diff_binary_sha256_at_start": "898c432ff58a37c1d14b2971442b26d92afb89193e9a4bdbdd7f383f75eef2f1",
+    "tracked_product_paths_at_assembly": [],
+    "git_diff_binary_sha256_at_assembly_lua_site_src": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "observation": "作業中にも差分が変動。01:04 JST の観測で src/terminal/input.rs が加わり src/terminal/run.rs も変化。3構成を一つの固定ソース版として扱わない。",
+    "observation_0104_jst": {
+      "paths": [
+        "lua/statusline.lua",
+        "site/guide/tui.md",
+        "src/terminal/connections.rs",
+        "src/terminal/input.rs",
+        "src/terminal/render.rs",
+        "src/terminal/run.rs",
+        "src/terminal/statusline.rs"
+      ],
+      "diff_binary_sha256_lua_site_src": "723b9b7855c2c6ce004ab44e75cf5edf223e66873ec0aa183309a731982015ef"
+    },
+    "observation_0126_jst": "集計時には追跡ソースの差分が一時的に見えなくなった。対象ソースの退避・復元・編集は今回の測定では行っていない。",
+    "snapshot_observed_0128_jst": {
+      "local_stash_commit": "1d24d0c814714d23da58616f020b48fadfebd703",
+      "product_diff_matches_0104_sha256": true,
+      "working_tree_product_diff_empty": true
+    }
+  },
+  "release_builds": {
+    "minimum": {
+      "command": [
+        "cargo",
+        "build",
+        "--release",
+        "--bin",
+        "hrns",
+        "--no-default-features",
+        "--target-dir",
+        "<temporary target>"
+      ],
+      "exit": 0,
+      "size_bytes": 1964704,
+      "sha256": "30c3de7e876dd9096b690ff49508ae8a5d91d9f6c2695eb44491074039055c36",
+      "observed_at": "2026-11-22T01:00:49+09:00",
+      "log_sha256": "826d0acf523e250cf41beb5edda2e692b259595043a8c65f0b1025264642038f"
+    },
+    "standard": {
+      "command": [
+        "cargo",
+        "build",
+        "--release",
+        "--bin",
+        "hrns",
+        "--target-dir",
+        "<temporary target>"
+      ],
+      "exit": 0,
+      "size_bytes": 4032128,
+      "sha256": "9885f5e73849c690e331bfffc4fdb08ba50fb8cf3d984156c253341ba3410513",
+      "observed_at": "2026-11-22T01:01:55+09:00",
+      "log_sha256": "c3d74c486439c48ba3284fb5f60524bcc4360b4dd4d3734d850aa7b819893b5f"
+    },
+    "full": {
+      "command": [
+        "cargo",
+        "build",
+        "--release",
+        "--bin",
+        "hrns",
+        "--all-features",
+        "--target-dir",
+        "<temporary target>"
+      ],
+      "exit": 0,
+      "size_bytes": 9193360,
+      "sha256": "7962685f393d542ae1a7c16f874787bbcadc2b135e06992c44974685e890938f",
+      "observed_at": "2026-11-22T01:03:28+09:00",
+      "log_sha256": "b08346fb8834aff8a9d9d11117281af6870a37b34e888dcab1cb059c60c499b1"
+    }
+  },
+  "cargo_tests": {
+    "minimum": {
+      "command": [
+        "cargo",
+        "test",
+        "--no-default-features"
+      ],
+      "exit": 101,
+      "elapsed_seconds": 136.02,
+      "test_binaries_reporting": 1,
+      "passed": 136,
+      "failed": 7,
+      "ignored": 0,
+      "failed_tests": [
+        "provider::tests::worker_budget_uses_the_smaller_live_broker_remainder",
+        "responses::tests::broker_preview_progress_extends_silence_deadline",
+        "responses::tests::broker_previews_arrive_before_final_response",
+        "provider::tests::settled_broker_reply_replaces_repeated_budget_socket_queries",
+        "responses::tests::broker_trickling_a_body_cannot_restart_the_request_timeout",
+        "responses::tests::headless_model_wait_uses_broker_whole_call_cap",
+        "unix_transport::tests::a_full_backlog_does_not_block_and_a_healthy_service_still_works"
+      ],
+      "result_lines": [
+        "test result: FAILED. 136 passed; 7 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.04s"
+      ],
+      "exit_observed_at": "2026-11-22T00:58:32+09:00",
+      "failure_diagnostics": {
+        "provider::tests::worker_budget_uses_the_smaller_live_broker_remainder": {
+          "location": "src/provider.rs:988:48",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "responses::tests::broker_preview_progress_extends_silence_deadline": {
+          "location": "src/responses.rs:347:48",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "responses::tests::broker_previews_arrive_before_final_response": {
+          "location": "src/responses.rs:316:48",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "provider::tests::settled_broker_reply_replaces_repeated_budget_socket_queries": {
+          "location": "src/provider.rs:1024:48",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "responses::tests::broker_trickling_a_body_cannot_restart_the_request_timeout": {
+          "location": "src/responses.rs:461:50",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "responses::tests::headless_model_wait_uses_broker_whole_call_cap": {
+          "location": "src/responses.rs:375:82",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "unix_transport::tests::a_full_backlog_does_not_block_and_a_healthy_service_still_works": {
+          "location": "src/unix_transport.rs:214:50",
+          "explicit_permission_denied": true,
+          "assertion": false
+        }
+      },
+      "explicit_permission_denied_failures": 7,
+      "log_sha256": "ea525ae636479758340d3240917e3ea8624be104d93b531a12a7eb3013478a78"
+    },
+    "standard": {
+      "command": [
+        "cargo",
+        "test"
+      ],
+      "exit": 101,
+      "elapsed_seconds": 177.14,
+      "test_binaries_reporting": 1,
+      "passed": 168,
+      "failed": 7,
+      "ignored": 0,
+      "failed_tests": [
+        "provider::tests::worker_budget_uses_the_smaller_live_broker_remainder",
+        "provider::tests::settled_broker_reply_replaces_repeated_budget_socket_queries",
+        "responses::tests::broker_trickling_a_body_cannot_restart_the_request_timeout",
+        "responses::tests::broker_preview_progress_extends_silence_deadline",
+        "responses::tests::broker_previews_arrive_before_final_response",
+        "responses::tests::headless_model_wait_uses_broker_whole_call_cap",
+        "unix_transport::tests::a_full_backlog_does_not_block_and_a_healthy_service_still_works"
+      ],
+      "result_lines": [
+        "test result: FAILED. 168 passed; 7 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.46s"
+      ],
+      "exit_observed_at": "2026-11-22T01:01:29+09:00",
+      "failure_diagnostics": {
+        "provider::tests::worker_budget_uses_the_smaller_live_broker_remainder": {
+          "location": "src/provider.rs:988:48",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "provider::tests::settled_broker_reply_replaces_repeated_budget_socket_queries": {
+          "location": "src/provider.rs:1024:48",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "responses::tests::broker_trickling_a_body_cannot_restart_the_request_timeout": {
+          "location": "src/responses.rs:461:50",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "responses::tests::broker_preview_progress_extends_silence_deadline": {
+          "location": "src/responses.rs:347:48",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "responses::tests::broker_previews_arrive_before_final_response": {
+          "location": "src/responses.rs:316:48",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "responses::tests::headless_model_wait_uses_broker_whole_call_cap": {
+          "location": "src/responses.rs:375:82",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "unix_transport::tests::a_full_backlog_does_not_block_and_a_healthy_service_still_works": {
+          "location": "src/unix_transport.rs:214:50",
+          "explicit_permission_denied": true,
+          "assertion": false
+        }
+      },
+      "explicit_permission_denied_failures": 7,
+      "log_sha256": "e2247e37e2076694dc0aac28425b3b0fd339cbba77e48d377547d846c9c73c74"
+    },
+    "full": {
+      "command": [
+        "cargo",
+        "test",
+        "--all-features"
+      ],
+      "exit": 101,
+      "elapsed_seconds": 1489.5,
+      "test_binaries_reporting": 1,
+      "passed": 625,
+      "failed": 36,
+      "ignored": 17,
+      "failed_tests": [
+        "controller::gateway::tests::native_http_profile_preserves_path_headers_and_bytes_but_not_cross_protocol_authority",
+        "controller::gateway::tests::responses_route_does_not_discard_native_messages_header_semantics",
+        "controller::gateway::tests::strict_http_parse_keeps_original_json_bytes_and_rejects_ambiguous_json",
+        "controller::gateway::tests::valid_token_header_names_accept_session_affinity_without_loosening_framing",
+        "controller::idle_transport::tests::total_limit_stops_a_continuously_flowing_body",
+        "controller::idle_transport::tests::cloned_agents_reuse_live_connection_and_reconnect_after_idle_close",
+        "controller::inference::tests::direct_anthropic_http_serialization_keeps_effort_and_rejects_summary_before_network",
+        "controller::inference::tests::fan_plan_route_uses_stored_sign_in_on_the_codex_endpoint",
+        "controller::inference::tests::native_messages_http_keeps_original_body_query_beta_and_entire_vendor_stream",
+        "controller::inference::tests::native_messages_http_faults_keep_exposure_and_never_replay_after_restart",
+        "controller::inference::tests::native_messages_full_pipeline_settles_before_releasing_raw_wire",
+        "controller::inference::tests::streamed_body_uses_silence_limit_instead_of_whole_request_limit",
+        "controller::login::tests::complete_loopback_login_recovers_expired_code_and_rejects_account_switch",
+        "controller::login::tests::denied_and_expired_login_explain_how_to_restart_without_changing_the_account",
+        "daemon::tests::queued_exec_return_after_generation_loss_stays_unconfirmed",
+        "daemon::tests::queued_initializer_is_fenced_before_and_during_plugin_loading",
+        "executor::tests::native_stream_frames_deliver_exact_bytes_before_a_valid_final_receipt",
+        "fan::scoped_broker::tests::mismatched_open_grant_is_fenced_without_starting_endpoint",
+        "fan::scoped_broker::tests::lost_scope_open_reply_retains_pre_dispatch_intent_without_retry",
+        "fan::scoped_broker::tests::scoped_endpoint_fences_before_draining_original_requests",
+        "fan::scoped_broker::tests::mismatched_opening_identity_never_closes_the_returned_scope",
+        "fan::scoped_broker::tests::scoped_endpoint_refuses_workspace_endpoint_before_any_scope_open",
+        "fan::scoped_broker::tests::scoped_endpoint_pins_upstream_before_workspace_alias_changes",
+        "fan::scoped_broker::tests::scoped_endpoint_rejects_child_control_and_override_and_hides_identity",
+        "fan::scoped_broker::tests::scoped_endpoint_wrong_closure_retains_private_reference_and_no_accounting",
+        "fan::scoped_broker::tests::scoped_opening_identity_is_private_and_required_for_closure",
+        "fan::scoped_broker::tests::scoped_setup_publication_failure_closes_once_without_dispatch",
+        "provider::tests::settled_broker_reply_replaces_repeated_budget_socket_queries",
+        "provider::tests::worker_budget_uses_the_smaller_live_broker_remainder",
+        "responses::tests::broker_trickling_a_body_cannot_restart_the_request_timeout",
+        "responses::tests::broker_previews_arrive_before_final_response",
+        "responses::tests::broker_preview_progress_extends_silence_deadline",
+        "responses::tests::headless_model_wait_uses_broker_whole_call_cap",
+        "terminal::tests::exec_receipt_reports_command_exit_and_timeout_truthfully",
+        "terminal::tests::private_home_broker_path_still_binds_a_socket",
+        "unix_transport::tests::a_full_backlog_does_not_block_and_a_healthy_service_still_works"
+      ],
+      "result_lines": [
+        "test result: FAILED. 625 passed; 36 failed; 17 ignored; 0 measured; 0 filtered out; finished in 29.42s"
+      ],
+      "exit_observed_at": "2026-11-22T01:26:18+09:00",
+      "failure_diagnostics": {
+        "controller::gateway::tests::native_http_profile_preserves_path_headers_and_bytes_but_not_cross_protocol_authority": {
+          "location": "src/control/gateway.rs:373:140",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "controller::gateway::tests::responses_route_does_not_discard_native_messages_header_semantics": {
+          "location": "src/control/gateway.rs:364:68",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "controller::gateway::tests::strict_http_parse_keeps_original_json_bytes_and_rejects_ambiguous_json": {
+          "location": "src/control/gateway.rs:353:59",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "controller::gateway::tests::valid_token_header_names_accept_session_affinity_without_loosening_framing": {
+          "location": "src/control/gateway.rs:343:90",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "controller::idle_transport::tests::total_limit_stops_a_continuously_flowing_body": {
+          "location": "src/control/idle_transport.rs:109:57",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "controller::idle_transport::tests::cloned_agents_reuse_live_connection_and_reconnect_after_idle_close": {
+          "location": "src/control/idle_transport.rs:87:57",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "controller::inference::tests::direct_anthropic_http_serialization_keeps_effort_and_rejects_summary_before_network": {
+          "location": "src/control/inference.rs:2351:77",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "controller::inference::tests::fan_plan_route_uses_stored_sign_in_on_the_codex_endpoint": {
+          "location": "src/control/inference.rs:2856:67",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "controller::inference::tests::native_messages_http_keeps_original_body_query_beta_and_entire_vendor_stream": {
+          "location": "src/control/inference.rs:1638:75",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "controller::inference::tests::native_messages_http_faults_keep_exposure_and_never_replay_after_restart": {
+          "location": "src/control/inference.rs:1537:79",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "controller::inference::tests::native_messages_full_pipeline_settles_before_releasing_raw_wire": {
+          "location": "src/control/inference.rs:1583:79",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "controller::inference::tests::streamed_body_uses_silence_limit_instead_of_whole_request_limit": {
+          "location": "src/control/inference.rs:2442:79",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "controller::login::tests::complete_loopback_login_recovers_expired_code_and_rejects_account_switch": {
+          "location": "src/control/login.rs:518:13",
+          "explicit_permission_denied": false,
+          "assertion": true
+        },
+        "controller::login::tests::denied_and_expired_login_explain_how_to_restart_without_changing_the_account": {
+          "location": "src/control/login.rs:566:13",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "daemon::tests::queued_exec_return_after_generation_loss_stays_unconfirmed": {
+          "location": "src/daemon/tests.rs:980:9",
+          "explicit_permission_denied": false,
+          "assertion": false
+        },
+        "daemon::tests::queued_initializer_is_fenced_before_and_during_plugin_loading": {
+          "location": "src/daemon/tests.rs:906:9",
+          "explicit_permission_denied": true,
+          "assertion": true
+        },
+        "executor::tests::native_stream_frames_deliver_exact_bytes_before_a_valid_final_receipt": {
+          "location": "src/executor.rs:193:50",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "fan::scoped_broker::tests::mismatched_open_grant_is_fenced_without_starting_endpoint": {
+          "location": "src/fan/scoped_broker/tests.rs:44:184",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "fan::scoped_broker::tests::lost_scope_open_reply_retains_pre_dispatch_intent_without_retry": {
+          "location": "src/fan/scoped_broker/tests.rs:44:184",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "fan::scoped_broker::tests::scoped_endpoint_fences_before_draining_original_requests": {
+          "location": "src/fan/scoped_broker/tests.rs:44:184",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "fan::scoped_broker::tests::mismatched_opening_identity_never_closes_the_returned_scope": {
+          "location": "src/fan/scoped_broker/tests.rs:44:184",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "fan::scoped_broker::tests::scoped_endpoint_refuses_workspace_endpoint_before_any_scope_open": {
+          "location": "src/fan/scoped_broker/tests.rs:44:184",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "fan::scoped_broker::tests::scoped_endpoint_pins_upstream_before_workspace_alias_changes": {
+          "location": "src/fan/scoped_broker/tests.rs:44:184",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "fan::scoped_broker::tests::scoped_endpoint_rejects_child_control_and_override_and_hides_identity": {
+          "location": "src/fan/scoped_broker/tests.rs:44:184",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "fan::scoped_broker::tests::scoped_endpoint_wrong_closure_retains_private_reference_and_no_accounting": {
+          "location": "src/fan/scoped_broker/tests.rs:44:184",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "fan::scoped_broker::tests::scoped_opening_identity_is_private_and_required_for_closure": {
+          "location": "src/fan/scoped_broker/tests.rs:44:184",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "fan::scoped_broker::tests::scoped_setup_publication_failure_closes_once_without_dispatch": {
+          "location": "src/fan/scoped_broker/tests.rs:44:184",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "provider::tests::settled_broker_reply_replaces_repeated_budget_socket_queries": {
+          "location": "src/provider.rs:1024:48",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "provider::tests::worker_budget_uses_the_smaller_live_broker_remainder": {
+          "location": "src/provider.rs:988:48",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "responses::tests::broker_trickling_a_body_cannot_restart_the_request_timeout": {
+          "location": "src/responses.rs:461:50",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "responses::tests::broker_previews_arrive_before_final_response": {
+          "location": "src/responses.rs:316:48",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "responses::tests::broker_preview_progress_extends_silence_deadline": {
+          "location": "src/responses.rs:347:48",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "responses::tests::headless_model_wait_uses_broker_whole_call_cap": {
+          "location": "src/responses.rs:375:82",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "terminal::tests::exec_receipt_reports_command_exit_and_timeout_truthfully": {
+          "location": "src/terminal/tests.rs:1592:5",
+          "explicit_permission_denied": false,
+          "assertion": true
+        },
+        "terminal::tests::private_home_broker_path_still_binds_a_socket": {
+          "location": "src/terminal/tests.rs:1632:74",
+          "explicit_permission_denied": true,
+          "assertion": false
+        },
+        "unix_transport::tests::a_full_backlog_does_not_block_and_a_healthy_service_still_works": {
+          "location": "src/unix_transport.rs:214:50",
+          "explicit_permission_denied": true,
+          "assertion": false
+        }
+      },
+      "other_observations": {
+        "controller::login::tests::complete_loopback_login_recovers_expired_code_and_rejects_account_switch": {
+          "observed": "result.is_err() == true",
+          "expected": "false",
+          "cause": "未確定"
+        },
+        "daemon::tests::queued_exec_return_after_generation_loss_stays_unconfirmed": {
+          "observed": "command did not start",
+          "cause": "未確定"
+        },
+        "terminal::tests::exec_receipt_reports_command_exit_and_timeout_truthfully": {
+          "observed": "  ✗ exec · cargo test · 失敗 · timeout · 出力は一部 · partial",
+          "expected": "  ✗ exec · cargo test · timeout · 出力は一部 · partial",
+          "scope": "作業ツリーの表示文字列の不一致。導入版は未確認。"
+        }
+      },
+      "explicit_permission_denied_failures": 33,
+      "log_sha256": "9a6f76b94b34edf09be3c787077fdf272034e0e451bae34baaa19f5704e7a100"
+    }
+  },
+  "git_edit_guard": {
+    "binary_sha256": "4730fd9bf1e03d6650e5001ba3f782d9b06d69deb3534d22aa069008b86b7a15",
+    "profile": "core",
+    "access": "full",
+    "provider": "fixed fixture",
+    "workspace": "fresh synthetic Git repository per case",
+    "rows": [
+      {
+        "case": "restore_from_HEAD",
+        "command": "git show HEAD:./file > file",
+        "tool_is_error": [
+          false
+        ],
+        "exit": 1,
+        "status": "partial",
+        "reason_code": "worktree_unverified",
+        "user_edit_preserved": false,
+        "implementation_written": false
+      },
+      {
+        "case": "separate_file",
+        "command": "printf 'implementation\n' > implementation",
+        "tool_is_error": [
+          false
+        ],
+        "exit": 0,
+        "status": "completed",
+        "reason_code": null,
+        "user_edit_preserved": true,
+        "implementation_written": true
+      }
+    ]
+  },
+  "lua": {
+    "previous_tree": "98ce24237696ba739e92362c2968d5948b138448",
+    "modules": {
+      "core": {
+        "previous_lines": 1038,
+        "current_lines": 1058
+      },
+      "classic_prompt": {
+        "previous_lines": 103,
+        "current_lines": 103
+      },
+      "model": {
+        "previous_lines": 313,
+        "current_lines": 313
+      },
+      "budget_guidance": {
+        "previous_lines": 127,
+        "current_lines": 127
+      },
+      "archive_results": {
+        "previous_lines": 118,
+        "current_lines": 118
+      },
+      "verify": {
+        "previous_lines": 263,
+        "current_lines": 263
+      },
+      "tools": {
+        "previous_lines": 1368,
+        "current_lines": 1368
+      },
+      "read_many": {
+        "previous_lines": 204,
+        "current_lines": 204
+      },
+      "memory": {
+        "previous_lines": 164,
+        "current_lines": 164
+      },
+      "compaction": {
+        "previous_lines": 522,
+        "current_lines": 522
+      },
+      "subagent": {
+        "previous_lines": 267,
+        "current_lines": 267
+      },
+      "standard": {
+        "previous_lines": 512,
+        "current_lines": 512
+      },
+      "workflow": {
+        "previous_lines": 566,
+        "current_lines": 566
+      },
+      "parent_artifacts": {
+        "previous_lines": 19,
+        "current_lines": 19
+      },
+      "project": {
+        "previous_lines": 88,
+        "current_lines": 88
+      },
+      "patch": {
+        "previous_lines": 121,
+        "current_lines": 121
+      },
+      "tool_routing": {
+        "previous_lines": 64,
+        "current_lines": 64
+      },
+      "resources": {
+        "previous_lines": 102,
+        "current_lines": 102
+      },
+      "decide": {
+        "previous_lines": 114,
+        "current_lines": 114
+      },
+      "flow": {
+        "previous_lines": 205,
+        "current_lines": 205
+      },
+      "fleet": {
+        "previous_lines": 123,
+        "current_lines": 123
+      },
+      "builder": {
+        "previous_lines": 1153,
+        "current_lines": 1153
+      },
+      "pipeline": {
+        "previous_lines": 771,
+        "current_lines": 771
+      }
+    },
+    "profiles": {
+      "default": {
+        "files": [
+          "core",
+          "classic_prompt",
+          "model",
+          "budget_guidance",
+          "archive_results",
+          "verify",
+          "tools",
+          "read_many",
+          "memory",
+          "compaction",
+          "subagent",
+          "standard",
+          "workflow",
+          "parent_artifacts",
+          "project",
+          "patch",
+          "tool_routing",
+          "resources",
+          "decide",
+          "flow",
+          "fleet",
+          "builder",
+          "pipeline"
+        ],
+        "previous_lines": 8325,
+        "current_lines": 8345,
+        "installed_harness_revision": "90da154822aef6a6",
+        "source_fingerprint_matches_installed": true,
+        "effective_profile": "classic",
+        "worker_input_bytes_without_capture": {
+          "body": 31346,
+          "envelope": 23970,
+          "messages": 7376
+        }
+      },
+      "core": {
+        "files": [
+          "core",
+          "model",
+          "tools",
+          "read_many",
+          "compaction"
+        ],
+        "previous_lines": 3445,
+        "current_lines": 3465,
+        "installed_harness_revision": "91ae8c94da4d259d",
+        "source_fingerprint_matches_installed": true,
+        "effective_profile": "core",
+        "worker_input_bytes_without_capture": {
+          "body": 2433,
+          "envelope": 1831,
+          "messages": 602
+        }
+      }
+    },
+    "method": "Fullワーカー、追加設定・秘密中継なし。src/runtime.rs の load_harness と src/config.rs の default_extensions に従う物理行数（空行・コメント込み）。順序と組込み内容を fingerprint で畳んだ値と、固定応答時の run_start.harness_revision を照合。",
+    "tui_statusline_separate": {
+      "previous_tree_lines": 39,
+      "installed_commit_lines": 38,
+      "working_tree_lines_observed": 55,
+      "installed_binary_contains_38_line_source": true
+    }
+  },
+  "request": {
+    "preset": "full",
+    "access": "hermetic",
+    "prompt": "x",
+    "external_model_requests": 0,
+    "fixture_reply": "ok",
+    "method": "空の作業場所、利用者設定なし。tests/request_shape.rs の CAPTURE_PLUGIN で初回 request_ready を取得。ツール配列はキーをソートした空白なし UTF-8 JSON。worker_input_bytes は同じ実行の .hrns/metrics.jsonl。フックなしの値も lua.profiles に記録。",
+    "rows": [
+      {
+        "profile_selection": "default",
+        "exit": 0,
+        "request_ready_count": 1,
+        "message_roles": [
+          "system",
+          "user",
+          "system"
+        ],
+        "tools": 26,
+        "tools_bytes": 23948,
+        "tools_sha256": "d4d82878de4d3c59dc890fb56c7e022055dadefba5216543993c7f2dc2923e64",
+        "system_bytes": [
+          7071,
+          179
+        ],
+        "messages_bytes": 7376,
+        "worker_input_bytes": {
+          "body": 31346,
+          "envelope": 23970,
+          "messages": 7376
+        },
+        "workspace_path_bytes": 105
+      },
+      {
+        "profile_selection": "core",
+        "exit": 0,
+        "request_ready_count": 1,
+        "message_roles": [
+          "system",
+          "user"
+        ],
+        "tools": 5,
+        "tools_bytes": 1809,
+        "tools_sha256": "4453f71f845cb9483a38e1533ff98a3f34cf0b5cb0c3f5e072c43c03873b2622",
+        "system_bytes": [
+          538
+        ],
+        "messages_bytes": 602,
+        "worker_input_bytes": {
+          "body": 2433,
+          "envelope": 1831,
+          "messages": 602
+        },
+        "workspace_path_bytes": 105
+      }
+    ],
+    "received_http_body_bytes": null,
+    "received_http_status": "サンドボックスのため未実施。127.0.0.1 の bind が EPERM。"
+  },
+  "rss": {
+    "idle_peak_tree_kib": null,
+    "status": "サンドボックスのため未実施。eval/footprint.py のプロセスツリー列挙に必要な ps を起動できない。",
+    "ps_error": "operation not permitted: ps",
+    "previous_idle": {
+      "file": "2026-W47-idle-rss-20261118.json",
+      "date": "2026-11-18",
+      "samples_kib": [
+        6560,
+        6224,
+        6176
+      ],
+      "median_kib": 6224,
+      "previous_installed_size_bytes": 8878864
+    },
+    "separate_headless_method": "導入済みFullを各preset、空の作業場所と固定応答で /usr/bin/time -l から起動。終了コードは計測コマンドの値。",
+    "headless_peak": [
+      {
+        "preset": "minimum",
+        "launcher_exit": 1,
+        "completed_fixed_reply": true,
+        "process_peak_rss_bytes": null,
+        "time_permission_denied": true
+      },
+      {
+        "preset": "standard",
+        "launcher_exit": 1,
+        "completed_fixed_reply": true,
+        "process_peak_rss_bytes": null,
+        "time_permission_denied": true
+      },
+      {
+        "preset": "full",
+        "launcher_exit": 1,
+        "completed_fixed_reply": true,
+        "process_peak_rss_bytes": null,
+        "time_permission_denied": true
+      }
+    ]
+  },
+  "pty": {
+    "binary_sha256": "4730fd9bf1e03d6650e5001ba3f782d9b06d69deb3534d22aa069008b86b7a15",
+    "source_scripts": "eval/test_native_terminal.py, eval/test_native_tui_composer.py, eval/test_native_headless.py",
+    "selected_ui_methods": [
+      "test_startup_splash_slash_menu_and_catalog_selection",
+      "test_model_picker_uses_bundled_catalog_without_local_data",
+      "test_fresh_start_does_not_inherit_recalled_context",
+      "test_header_shows_remaining_context_and_weekly_allowance"
+    ],
+    "ui_command_exit": 1,
+    "ui_methods": 4,
+    "ui_errors_including_subtests": 5,
+    "ui_error_location": "eval/native_tui/driver.py Terminal.close(), ps -axo",
+    "ui_error": "PermissionError [Errno 1] Operation not permitted",
+    "full_terminal_suite": "サンドボックスのため未実施",
+    "startup_refusal_case": "test_full_tui_rejects_unresolved_parent_event_state_before_starting_a_worker",
+    "startup_refusal_exit": 0,
+    "startup_refusal_passed": 1,
+    "ui_log_sha256": "ca5e4045cb357d4782b9533407e8c31cdcd5ca56c05227b5699be42d366be99e",
+    "startup_refusal_log_sha256": "abc7fc4068c05f20e3b1ecb1f19ad6da30428c285d70369dd37cffc5a04d92c2"
+  },
+  "model_budget": {
+    "source": "2026-W47-model-usage-through-csv-format-scope.json",
+    "ceiling": 15000000,
+    "reported": 7766360,
+    "reserved_unknown": 7117369,
+    "planning_total": 14883729,
+    "remaining": 116271,
+    "smallest_table_allowance": 200000,
+    "new_registrations": 0,
+    "new_real_runs": 0,
+    "additional_tokens": 0,
+    "regrades": 0
+  },
+  "historical_weekly": {
+    "pdf": "2026-W47-update-20261119-ja.pdf",
+    "pdf_sha256": "12eb6997d4ea0f54c97bfe53a5d4341f0d37e401f5872a7dfcbf153612fe816d",
+    "date": "2026-11-19",
+    "source_end_of_day": "98ce24237696ba739e92362c2968d5948b138448",
+    "four_tasks": {
+      "cases_passed_each": 510,
+      "classic_tokens": 323576,
+      "core_tokens": 86381,
+      "trials_per_task_profile": 1
+    },
+    "compared_binaries": {
+      "eval/replan/connected-20261119-profile-pair/current-results.jsonl": {
+        "sha256": [
+          "1cca3825f93b3f74bd33324cc4241f9cb57cd096b21fc7a929526afb6942c77e"
+        ],
+        "tasks": [
+          "graph-build",
+          "ledger"
+        ]
+      },
+      "eval/replan/connected-20261119-frame-profile-pair/current-results.jsonl": {
+        "sha256": [
+          "fc16d268e4a90b4e9edd0fb064112b79a6223e12ae48382494681b31627b2afc"
+        ],
+        "tasks": [
+          "frame-repair"
+        ]
+      },
+      "eval/replan/connected-20261119-ttl-profile-pair/current-results.jsonl": {
+        "sha256": [
+          "fc16d268e4a90b4e9edd0fb064112b79a6223e12ae48382494681b31627b2afc"
+        ],
+        "tasks": [
+          "ttl-cache"
+        ]
+      }
+    },
+    "cargo_passed": [
+      193,
+      416,
+      1187
+    ],
+    "terminal_passed": 181,
+    "classic_request_fixture": {
+      "path": "tests/fixtures/request_shape/full.json",
+      "tools": 26,
+      "tools_bytes": 23948,
+      "tools_sha256": "d4d82878de4d3c59dc890fb56c7e022055dadefba5216543993c7f2dc2923e64",
+      "first_system_bytes": 7071
+    }
+  },
+  "freeze_guard": {
+    "command": "bash scripts/replan_check_frozen.sh",
+    "result": "replan freeze: PASS"
+  }
+}

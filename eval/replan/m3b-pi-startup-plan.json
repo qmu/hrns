@@ -1,0 +1,21 @@
+{
+  "stage": "M3b",
+  "scene": 2,
+  "purpose": "Pi の採点外起動確認。従来構成と核の起動確認は登録済み。",
+  "harnesses": [
+    "pi"
+  ],
+  "tasks": [
+    "errand:commit"
+  ],
+  "providers": {
+    "pi": "anthropic"
+  },
+  "model": "claude-sonnet-5-5",
+  "effort": "medium",
+  "reps": 1,
+  "hrns_binary": "~/.local/bin/hrns",
+  "wall_seconds": 900,
+  "token_stop": 200000,
+  "retry": false
+}

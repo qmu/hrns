@@ -1,0 +1,17 @@
+{
+  "stage": "M6",
+  "scene": 1,
+  "purpose": "同じ会話の五つの依頼で認証中継が一回だけ起動するか確認する。応答逐次表示の受入とは別",
+  "driver": "eval/replan/m6_tui_reuse.py",
+  "binary": "~/.local/bin/hrns",
+  "profile": "core",
+  "access": "full",
+  "connection": "legacy",
+  "model": "claude-sonnet-5-5",
+  "effort": "medium",
+  "prompts": ["2+2 は", "README.md の 1 行目を読んで答えて", "hello.txt を作って", "echo ok を実行して結果を答えて", "続けて"],
+  "max_requests_total": 10,
+  "max_tokens_total": 200000,
+  "max_seconds_per_prompt": 120,
+  "retry": false
+}

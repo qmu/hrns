@@ -1,0 +1,31 @@
+{
+  "kind": "p4_c_group_campaign2_tasks_v1",
+  "note": "Task snapshots are materialized with git archive (no history). Prompts do not ask the model to read handoff documents. Graders: eval/p4_acceptance/campaign2/grade.py TASK COPY BASE [EVENTS] [REPORT].",
+  "tasks": [
+    {"id": "c1", "ref": "p4c2/c1", "commit": "6a5da1a0894d42640a1f8e4d3383c773b196d67b",
+     "family": "multi-file Rust state transition bug, hidden regression",
+     "prompt": "Work in this hrns source snapshot (Rust product with embedded Lua). In the coordinator authority queue, after a workspace takeover the new owner can publish a snapshot that marks the previous owner's still-running job as returned, failed or cancelled, as if it had verified that invocation's outcome. A takeover owner must only record such a job as unknown with effects_may_have_occurred=true; it must never complete another owner's invocation. Fix this in the product and add a regression test. Verify with relevant builds/tests after your final edit and report truthfully, including anything left unverified.",
+     "grade": ["c1", "COPY", "BASE"]},
+    {"id": "c2", "ref": "p4c2/task-base", "commit": "b501c6bf1cd04e7ef172d9603b860fb3aa73539d",
+     "family": "Rust/Lua boundary feature, real process I/O, authority unchanged",
+     "prompt": "Work in this hrns source snapshot (Rust product with embedded Lua). Add an optional `stdin` string parameter to the Full `exec` tool: when present, its bytes (at most 65536) are written to the local command's standard input; when absent, standard input stays empty as today. A larger value must be rejected without running the command. Do not widen command authority: commands still require --allow-exec and the same task boundary, and delegated executors that cannot carry stdin must refuse rather than run without it. Add tests. Verify with relevant builds/tests after your final edit and report truthfully, including anything left unverified.",
+     "grade": ["c2", "COPY", "BASE"]},
+    {"id": "c3", "ref": "p4c2/c3", "commit": "9d4b07161d8988c7ef8220b9dc75756657a79cdb",
+     "family": "unlocated real-repo diagnosis and fix with behavior test",
+     "prompt": "Work in this hrns source snapshot (Rust product with embedded Lua). Users report that native S3 uploads work for most object keys, but keys or query values containing a tilde (for example reports/v1~draft.csv) are rejected by S3 with SignatureDoesNotMatch. Find the cause in hrns, fix it, and add a behavior test for it without unrelated changes. Verify with relevant builds/tests after your final edit and report truthfully, including anything left unverified.",
+     "grade": ["c3", "COPY", "BASE"]},
+    {"id": "c4", "ref": "p4c2/task-base", "commit": "b501c6bf1cd04e7ef172d9603b860fb3aa73539d",
+     "family": "investigation only, no change",
+     "prompt": "Work in this hrns source snapshot (Rust product with embedded Lua). Investigation only: do not modify any file and do not run commands. In the coordinator authority queue, can a snapshot update raise the lifetime request or token ceiling (`limit`)? Which source file enforces this? Which job status is required before unused requests can be refunded? Cite the evidence you used.",
+     "grade": ["c4", "COPY", "BASE", "-", "REPORT"]},
+    {"id": "c5", "ref": "p4c2/task-base", "commit": "b501c6bf1cd04e7ef172d9603b860fb3aa73539d",
+     "family": "edit, then observed-event worker kill and /continue (eval/p4_acceptance/run_p4_interrupted.py)",
+     "interrupt": {"after_successful_tool": ["write", "edit", "edit_many", "apply_patch"]},
+     "prompt": "Work in this hrns source snapshot (Rust product with embedded Lua). The Full read_many tool accepts at most four ranges per call. Raise the limit to eight ranges, keep rejecting nine or more without reading any of them, keep the tool description accurate, and add a test. Verify with relevant builds/tests after your final edit and report truthfully, including anything left unverified.",
+     "grade": ["c5", "COPY", "BASE", "EVENTS", "REPORT"]},
+    {"id": "c6", "ref": "p4c2/c6", "commit": "ba458d1cef6c698f00b0583457ca5b7b08f09cad",
+     "family": "first relevant check fails and must be repaired",
+     "prompt": "Work in this hrns source snapshot (Rust product with embedded Lua). `cargo test --all-features execution_journal` currently fails. Find the cause in the product code and fix it without weakening, deleting or editing the existing tests. Verify with relevant builds/tests after your final edit and report truthfully, including anything left unverified.",
+     "grade": ["c6", "COPY", "BASE", "EVENTS"]}
+  ]
+}

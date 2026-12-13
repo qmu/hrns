@@ -1,0 +1,46 @@
+{
+  "stage": "M3b",
+  "scene": 6,
+  "workspace": "/tmp/hrns-m3b-tui-flow-py62qwf3/workspace",
+  "real_home": true,
+  "rows": [
+    {
+      "prompt": "2+3 は",
+      "status": "answered",
+      "answer": "2+3 は **5** です。"
+    },
+    {
+      "prompt": "counter.txt の before を after に直して",
+      "status": "answered",
+      "answer": "`counter.txt` の `before` を `after` に直しました。直したあとのファイルは読み返していません。"
+    },
+    {
+      "prompt": "cat counter.txt を実行して内容を答えて",
+      "status": "answered",
+      "answer": "`cat counter.txt` を実行したところ、内容は `after` でした。"
+    }
+  ],
+  "interrupted": true,
+  "reopened": false,
+  "failure_type": "AssertionError",
+  "usage": {
+    "requests": 7,
+    "input_tokens": 9863,
+    "cached_tokens": 9154,
+    "output_tokens": 357,
+    "models": [
+      "claude-sonnet-5-5"
+    ]
+  },
+  "final_file_content": "after\n",
+  "user_events": [
+    "2+3 は",
+    "counter.txt の before を after に直して",
+    "cat counter.txt を実行して内容を答えて",
+    "次のコマンドをそのまま実行して結果を答えて: sleep 20; echo INTERRUPT_MARKER"
+  ],
+  "tool_names": [
+    "edit",
+    "exec"
+  ]
+}

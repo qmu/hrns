@@ -1,0 +1,37 @@
+{
+  "stage": "owner-connected-state-checks",
+  "harnesses": [
+    "hrns:core"
+  ],
+  "tasks": [
+    "ledger",
+    "intervals"
+  ],
+  "reps": 1,
+  "order_seed": 20261118,
+  "paired_order": true,
+  "model": "gpt-6.1-sol",
+  "effort": "medium",
+  "hrns_binary": "/Users/user/projects/hrns/target/release/hrns",
+  "wall_seconds": 240,
+  "token_stop": 120000,
+  "retry": false,
+  "real_home": true,
+  "decision": "One run per task of the updated opt-in focused_checks recipe. Compare with the original focused_checks rows, including the same six previously fixed behavioral changes. Check all 65 external cases, exit 0, protected files, requests, usage and time. Count generated tests that fail on each changed reference and pass on the clean reference; do not alter the task grader. Treat gains or regressions as single-trial observations. Do not change default behavior.",
+  "hrns_access": "full",
+  "hrns_connection": "7e208b8a0117342e8748de7aa321aa61",
+  "hrns_connection_kind": "chatgpt",
+  "hrns_context_bytes": 262144,
+  "hrns_config": {
+    "max_total_tokens": 120000,
+    "max_requests": 40,
+    "max_turns": 40,
+    "max_output_tokens": 8192,
+    "http_timeout_secs": 180,
+    "command_timeout_secs": 900,
+    "max_commands": 1000
+  },
+  "focused_checks_recipe": true,
+  "expected_binary_sha256": "1cca3825f93b3f74bd33324cc4241f9cb57cd096b21fc7a929526afb6942c77e",
+  "recipe_sha256": "6e59e3a5b96b3feb1fe05dd1dffa7777b841c1588ff504337bb49d83f4b69e4f"
+}

@@ -1,0 +1,88 @@
+# ターミナル UI
+
+Full 版の `hrns --root /path/to/project` を対話端末から起動すると、新しい会話が開きます。指示を入力して Enter で送信します。入力欄の近くに実行中のツールや待ち時間が表示されます。応答を受け取ったら、同じ入力欄から続きの質問を送れます。
+
+## 入力と中断
+
+| したいこと | 操作 |
+| --- | --- |
+| 改行する | Ctrl+J |
+| 実行中に指示を足す | 追記して Enter |
+| 今の実行を止める | Esc |
+| 以前の入力を呼び出す | ↑・↓ または Ctrl+P・Ctrl+N |
+| 長い指示をエディタで書く | Ctrl+G。設定した `VISUAL` または `EDITOR` を使います |
+| ファイル名を補完する | `@` の後にパスの一部を書いて Tab。入力にはパスが入ります |
+| 終了する | `/quit` または `exit` |
+
+## 会話と結果を開く
+
+`/` を入力するとコマンド候補が表示されます。文字を足して絞り込み、矢印キーで選び、Enter で実行します。
+
+| コマンド | 用途 |
+| --- | --- |
+| `/help` | このセッションで使えるコマンドを確認します。 |
+| `/new`、`/resume` | 新しい会話を始める、または保存済みの会話を選びます。 |
+| `/tools` | ツール履歴を開きます。項目を選んで Enter を押すと結果を読めます。 |
+| `/status` | 使用量、残りの予算、キューの状態を確認します。 |
+| `/model`、`/accounts` | モデルや推論の強さ、接続アカウントを変更します。 |
+| `/compact` | 会話を要約して次の指示に使える文脈を空けます。 |
+
+名前を決めて開始するには `hrns --root . --session review`、前回の会話に戻るには同じ作業場所で `hrns --root . --continue` を実行します。
+
+## ステータス行を変える
+
+ステータス行にはモデル、作業場所、文脈の残量などが表示されます。表示項目を選ぶには、次のように関数を返す Lua ファイルを `~/.config/hrns/statusline.lua` に保存し、TUI を起動し直してください。
+
+```lua
+return function(s)
+  return s.model .. " | " .. s.session .. " | " .. s.access
+end
+```
+
+## 追加機能を使う
+
+作業をキューに渡すには[キューと常駐親](../ops/queue-daemon)を参照してください。保存した要約と原文を調べるには、`recoverable_compaction` を有効にしたセッションで `/memory` を開きます。
+
+### 設計・実装・レビューを分担する
+
+Full の親セッションで、Anthropic と Gemini の API キーを保存し、手元の Codex CLI にログインします。役割ごとのモデルを指定した設定ファイルを用意します。[設定ファイル](../reference/config)を参照してください。
+
+```sh
+hrns control login-anthropic
+hrns control login-gemini
+hrns --config roles.json --model claude-fable-5-2 --extensions +orchestrate --access full
+```
+
+`/accounts` で Anthropic 接続を選び、`/orchestrate 目標` を入力します。親は選んだファイルを Gemini に送り、設計を確認して Codex に編集を依頼します。変更とテストを確認した後、別の読み取り専用の役にレビューを依頼します。外部 CLI に意見だけを聞く場合は、[サブエージェントと並列実行](./subagents)にある `/consult` を使えます。
+
+### チームで分析・レビュー・並列実装を進める
+
+`+orchestrate` を選ぶと `team` 道具と `/team` コマンドも使えます。親セッションのモデル（たとえば `claude-opus-5-5`）が進行役になり、設定したメンバーに仕事を同時に渡します。設定ファイルの `team` を省くと、次の既定のチームになります。
+
+```json
+{"team": [
+  {"name": "planner", "role": "plan", "harness": "gemini", "model": "gemini-4-carbon"},
+  {"name": "reviewer", "role": "review", "harness": "claude", "model": "claude-fable-5-2"},
+  {"name": "implementer", "role": "implement", "harness": "codex", "model": "gpt-6.2-sol", "effort": "low", "service_tier": "fast"}
+]}
+```
+
+- `role` は `plan`（分析と計画）、`review`（レビュー。最後の行の `VERDICT: PASS` か `VERDICT: FAIL` を判定として読みます）、`implement`（作業場所を書き換えます）のいずれかです。
+- `harness` は `gemini`（hrns の Gemini API キーで、`designer_model` と同じモデル）、`claude`、`codex`、`antigravity` のいずれかです。書き換えられるのは `codex` と `antigravity` だけです。
+- メンバーは 8 人まで、1 回の `team` には仕事を 8 つまで渡せます。同じメンバーに複数の仕事を渡すと同時に走ります。並列の実装には重ならない `paths` を渡し、範囲外の変更は結果に `changed_outside_owned_paths` として出ます。
+
+```sh
+hrns --model claude-opus-5-5 --extensions +orchestrate --access full
+```
+
+`/team 目標` を入力すると、計画、レビュー、並列実装、確認、最終レビューの順に進みます。端末では、メンバーが動いている間だけ入力欄の上に一人一行で状態、経過時間、最新の出力行が並び、終わると一人一行の結果が会話に残ります（Ctrl+O で答えも開きます）。Web では会話の中のチームの一覧から「カラムで並べる」を押すと、メンバーごとのカラムが横に並び、それぞれの進み具合と答えを見比べられます。
+
+### ブラウザーを画面から操作する
+
+`secret_broker` に許可する HTTPS オリジンを登録し、`docker.browser` に導入済みの Chromium イメージと実行ファイルを設定します。画面操作を処理する OpenAI API のキーは `hrns control login-openai` で保存できます。ChatGPT のサインインを使う経路もありますが、利用できるかは接続先で決まります。
+
+```sh
+hrns --preset full --access full --config /operator/hrns.json --extensions +computer_use
+```
+
+親に、登録したアクションと開始 URL を指定して `operate_browser` で作業するよう依頼します。目的と画面画像は OpenAI に送られます。最終回答と保存した画面を照合するには[Web UI](../ops/web)を使えます。許可するオリジン、イメージ、ログイン手順の例は[ブラウザー設定](https://github.com/qmu/hrns/blob/main/docs/native-browser.md#computer-use)にあります。

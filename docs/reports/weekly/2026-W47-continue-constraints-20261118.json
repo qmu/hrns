@@ -1,0 +1,57 @@
+{
+  "method": "Fresh hermetic workspaces seeded with the same persisted multi-turn dialogue per language. The ordinary --continue entry point receives two output-limited fixture summaries and one fixed answer. A request_ready hook observes the final tool-bearing request. No external provider calls.",
+  "before": {
+    "binary": "b32797e01a75c4c803eeafe19f0400a7f0f79b53b256f28061a7918668d53985",
+    "rows": [
+      {
+        "lang": "ja",
+        "exit": 1,
+        "summary_attempts": 2,
+        "fallbacks": 1,
+        "conversation_requests": 0,
+        "initial": false,
+        "amend": false,
+        "latest": false,
+        "tool_calls": 0
+      },
+      {
+        "lang": "en",
+        "exit": 0,
+        "summary_attempts": 2,
+        "fallbacks": 1,
+        "conversation_requests": 1,
+        "initial": false,
+        "amend": false,
+        "latest": false,
+        "tool_calls": 0
+      }
+    ]
+  },
+  "after": {
+    "binary": "a38e90c87fdd31aedfddc36f6c94d6279d78bbc6fda4a64d4f9a62aef8e75ab5",
+    "rows": [
+      {
+        "lang": "ja",
+        "exit": 0,
+        "summary_attempts": 2,
+        "fallbacks": 1,
+        "conversation_requests": 1,
+        "initial": true,
+        "amend": true,
+        "latest": true,
+        "tool_calls": 0
+      },
+      {
+        "lang": "en",
+        "exit": 0,
+        "summary_attempts": 2,
+        "fallbacks": 1,
+        "conversation_requests": 1,
+        "initial": true,
+        "amend": true,
+        "latest": true,
+        "tool_calls": 0
+      }
+    ]
+  }
+}

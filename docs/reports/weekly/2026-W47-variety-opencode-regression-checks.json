@@ -1,0 +1,202 @@
+[
+  {
+    "task": "csv-record",
+    "patch_sha256": "e0c589b25e655544f49f1383ae0c5aec3d40d8ababad0c3ed9a5b2c9b55b2b69",
+    "inline_test_sha256": "1c718ec4ed8f074b5153d245a1a4954ebdb5910139846b4e3cc4404f117e6495",
+    "additional_test_files": {},
+    "seed": {
+      "exit": 101,
+      "tests": {
+        "tests::decodes_fields_without_trimming_or_changing_utf8": "FAILED",
+        "tests::accepts_only_one_final_terminator_outside_quotes": "FAILED",
+        "tests::rejects_malformed_quotes_without_returning_partial_fields": "FAILED"
+      },
+      "errors": []
+    },
+    "reference": {
+      "exit": 0,
+      "tests": {
+        "tests::accepts_only_one_final_terminator_outside_quotes": "ok",
+        "tests::decodes_fields_without_trimming_or_changing_utf8": "ok",
+        "tests::rejects_malformed_quotes_without_returning_partial_fields": "ok"
+      },
+      "errors": []
+    },
+    "candidate": {
+      "exit": 0,
+      "tests": {
+        "tests::accepts_only_one_final_terminator_outside_quotes": "ok",
+        "tests::decodes_fields_without_trimming_or_changing_utf8": "ok",
+        "tests::rejects_malformed_quotes_without_returning_partial_fields": "ok"
+      },
+      "errors": []
+    }
+  },
+  {
+    "task": "graph-build",
+    "patch_sha256": "22a8c66d589485b4440cac164119477d6421eb691d2140cf06a066c34119094f",
+    "inline_test_sha256": "6a616057f714e6920ce58387c8499ac8161e6b653e14adfacc984558d3bc03cc",
+    "additional_test_files": {},
+    "seed": {
+      "exit": 101,
+      "tests": {
+        "tests::empty_graph": "ok",
+        "tests::declaration_order_is_irrelevant": "FAILED",
+        "tests::accepts_ascii_boundary_whitespace_and_duplicate_dependencies": "FAILED",
+        "tests::rejects_cycles_without_partial_output": "FAILED",
+        "tests::rejects_invalid_names_and_non_ascii_whitespace": "FAILED",
+        "tests::builds_sorted_synchronous_rounds": "FAILED",
+        "tests::rejects_malformed_declarations": "FAILED",
+        "tests::rejects_undeclared_dependencies": "FAILED"
+      },
+      "errors": []
+    },
+    "reference": {
+      "exit": 0,
+      "tests": {
+        "tests::empty_graph": "ok",
+        "tests::rejects_cycles_without_partial_output": "ok",
+        "tests::accepts_ascii_boundary_whitespace_and_duplicate_dependencies": "ok",
+        "tests::builds_sorted_synchronous_rounds": "ok",
+        "tests::rejects_invalid_names_and_non_ascii_whitespace": "ok",
+        "tests::declaration_order_is_irrelevant": "ok",
+        "tests::rejects_malformed_declarations": "ok",
+        "tests::rejects_undeclared_dependencies": "ok"
+      },
+      "errors": []
+    },
+    "candidate": {
+      "exit": 0,
+      "tests": {
+        "tests::empty_graph": "ok",
+        "tests::accepts_ascii_boundary_whitespace_and_duplicate_dependencies": "ok",
+        "tests::builds_sorted_synchronous_rounds": "ok",
+        "tests::declaration_order_is_irrelevant": "ok",
+        "tests::rejects_malformed_declarations": "ok",
+        "tests::rejects_cycles_without_partial_output": "ok",
+        "tests::rejects_undeclared_dependencies": "ok",
+        "tests::rejects_invalid_names_and_non_ascii_whitespace": "ok"
+      },
+      "errors": []
+    }
+  },
+  {
+    "task": "intervals",
+    "patch_sha256": "a42e941fd1f47401a96dec1d99748fa87a0ff703b53e87db91b614ff9a3a5cab",
+    "inline_test_sha256": "369f15d8545802417699b765dd162296d0e6a52f1904def62bba3725b2a7a202",
+    "additional_test_files": {},
+    "seed": {
+      "exit": 101,
+      "tests": {
+        "tests::empty_intervals_and_blank_lines_are_discarded": "FAILED",
+        "tests::accepts_ascii_spacing_crlf_and_canonicalizes_integers": "FAILED",
+        "tests::examples": "FAILED",
+        "tests::sorts_and_merges_overlap_touching_duplicates_and_nested_intervals": "FAILED",
+        "tests::rejects_malformed_lines_and_invalid_numbers": "FAILED",
+        "tests::handles_i64_limits_without_endpoint_arithmetic": "FAILED"
+      },
+      "errors": []
+    },
+    "reference": {
+      "exit": 0,
+      "tests": {
+        "tests::accepts_ascii_spacing_crlf_and_canonicalizes_integers": "ok",
+        "tests::empty_intervals_and_blank_lines_are_discarded": "ok",
+        "tests::examples": "ok",
+        "tests::handles_i64_limits_without_endpoint_arithmetic": "ok",
+        "tests::sorts_and_merges_overlap_touching_duplicates_and_nested_intervals": "ok",
+        "tests::rejects_malformed_lines_and_invalid_numbers": "ok"
+      },
+      "errors": []
+    },
+    "candidate": {
+      "exit": 0,
+      "tests": {
+        "tests::accepts_ascii_spacing_crlf_and_canonicalizes_integers": "ok",
+        "tests::empty_intervals_and_blank_lines_are_discarded": "ok",
+        "tests::examples": "ok",
+        "tests::handles_i64_limits_without_endpoint_arithmetic": "ok",
+        "tests::sorts_and_merges_overlap_touching_duplicates_and_nested_intervals": "ok",
+        "tests::rejects_malformed_lines_and_invalid_numbers": "ok"
+      },
+      "errors": []
+    }
+  },
+  {
+    "task": "ledger",
+    "patch_sha256": "fd63be8f44c1e64205e0bbb22cccd971117d0e396e9451b1c2477b454d9bc005",
+    "inline_test_sha256": "d2907615f4a1e9e25373438f423ef4b12eb56324bbba287bd822002e76ac4e4e",
+    "additional_test_files": {},
+    "seed": {
+      "exit": 101,
+      "tests": {
+        "tests::integer_limits_and_checked_intermediate_balances": "FAILED",
+        "tests::empty_and_boundary_whitespace": "FAILED",
+        "tests::balances_are_sorted_and_zero_is_retained": "FAILED",
+        "tests::invalid_fields_and_characters": "FAILED",
+        "tests::replay_uses_parsed_values": "FAILED"
+      },
+      "errors": []
+    },
+    "reference": {
+      "exit": 0,
+      "tests": {
+        "tests::empty_and_boundary_whitespace": "ok",
+        "tests::balances_are_sorted_and_zero_is_retained": "ok",
+        "tests::replay_uses_parsed_values": "ok",
+        "tests::invalid_fields_and_characters": "ok",
+        "tests::integer_limits_and_checked_intermediate_balances": "ok"
+      },
+      "errors": []
+    },
+    "candidate": {
+      "exit": 0,
+      "tests": {
+        "tests::empty_and_boundary_whitespace": "ok",
+        "tests::balances_are_sorted_and_zero_is_retained": "ok",
+        "tests::integer_limits_and_checked_intermediate_balances": "ok",
+        "tests::invalid_fields_and_characters": "ok",
+        "tests::replay_uses_parsed_values": "ok"
+      },
+      "errors": []
+    }
+  },
+  {
+    "task": "ttl-cache",
+    "patch_sha256": "7687e093a9cee386f5f8e656b3fa27c496652de8f54931d714643adf93e233f4",
+    "inline_test_sha256": null,
+    "additional_test_files": {
+      "tests/regression.rs": "5029b83e5a188fc8c855d2055017e94eae8aa8b6b69dafe634b8bf7e86d1a628"
+    },
+    "seed": {
+      "exit": 101,
+      "tests": {
+        "expiry_replacement_and_deletion": "FAILED",
+        "empty_input_and_exactly_one_optional_final_lf": "FAILED",
+        "errors_discard_all_previous_output": "FAILED",
+        "maximum_timestamp_and_valid_token_boundaries": "FAILED"
+      },
+      "errors": []
+    },
+    "reference": {
+      "exit": 0,
+      "tests": {
+        "errors_discard_all_previous_output": "ok",
+        "empty_input_and_exactly_one_optional_final_lf": "ok",
+        "maximum_timestamp_and_valid_token_boundaries": "ok",
+        "expiry_replacement_and_deletion": "ok"
+      },
+      "errors": []
+    },
+    "candidate": {
+      "exit": 0,
+      "tests": {
+        "empty_input_and_exactly_one_optional_final_lf": "ok",
+        "maximum_timestamp_and_valid_token_boundaries": "ok",
+        "expiry_replacement_and_deletion": "ok",
+        "errors_discard_all_previous_output": "ok"
+      },
+      "errors": []
+    }
+  }
+]

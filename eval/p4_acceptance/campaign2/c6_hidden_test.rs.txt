@@ -1,0 +1,19 @@
+    #[test]
+    fn p4c2_hidden_started_phases_require_container_identity() {
+        let root = crate::supervisor::scoped::Directory::new().unwrap();
+        let journal = Journal::open_if_needed(&root.0, true).unwrap().unwrap();
+        let record = journal.begin("/usr/bin/true", "unix:///test/docker.sock", "test-daemon",
+            "hrns-native-test", &owner().unwrap(), &root.0).unwrap();
+        for phase in ["created", "running", "writeback"] {
+            let mut next = record.clone();
+            next["phase"] = json!(phase);
+            assert!(journal.save(&next).is_err(), "{phase} without id accepted");
+            next["id"] = json!("not-hex");
+            assert!(journal.save(&next).is_err(), "{phase} with invalid id accepted");
+            next["id"] = json!("a".repeat(64));
+            journal.save(&next).unwrap();
+        }
+        let mut removed = record.clone();
+        removed["status"] = json!("removed");
+        journal.save(&removed).unwrap();
+    }

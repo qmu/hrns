@@ -1,0 +1,319 @@
+//! In-memory Web entry grants and sessions, scoped to the listener's origin.
+use sha2::{Digest, Sha256};
+use std::time::{Duration, Instant};
+
+use crate::{error::Result, execution_journal::owner};
+
+const ENTRY_LIFETIME: Duration = Duration::from_secs(300);
+pub(super) const SESSION_LIFETIME: Duration = Duration::from_secs(43_200);
+const MAX_SESSIONS: usize = 16;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Audience {
+    Local,
+    External,
+}
+
+type Fingerprint = [u8; 32];
+
+struct Entry {
+    audience: Audience,
+    fingerprint: Fingerprint,
+    expires: Option<Instant>,
+}
+
+struct Session {
+    audience: Audience,
+    fingerprint: Fingerprint,
+    expires: Instant,
+}
+
+pub(super) enum Exchange {
+    Issued(String),
+    Denied,
+    Capacity,
+}
+
+#[derive(Default)]
+pub(super) struct WebAuth {
+    entries: Vec<Entry>,
+    sessions: Vec<Session>,
+}
+
+fn fingerprint(key: &str) -> Option<Fingerprint> {
+    (key.len() == 64
+        && key
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+    .then(|| Sha256::digest(key.as_bytes()).into())
+}
+
+impl WebAuth {
+    pub(super) fn keep_entry(&mut self, audience: Audience, key: &str) -> Result<()> {
+        let fingerprint =
+            fingerprint(key).ok_or_else(|| crate::err!("invalid stored Web entry"))?;
+        self.entries
+            .retain(|entry| entry.audience != audience || entry.expires.is_some());
+        self.entries.push(Entry {
+            audience,
+            fingerprint,
+            expires: None,
+        });
+        Ok(())
+    }
+
+    pub(super) fn issue_link(&mut self, audience: Audience, now: Instant) -> Result<String> {
+        let key = owner()?;
+        self.entries
+            .retain(|entry| entry.audience != audience || entry.expires.is_none());
+        self.entries.push(Entry {
+            audience,
+            fingerprint: Sha256::digest(key.as_bytes()).into(),
+            expires: Some(now + ENTRY_LIFETIME),
+        });
+        Ok(key)
+    }
+
+    pub(super) fn exchange(
+        &mut self,
+        audience: Audience,
+        key: &str,
+        now: Instant,
+    ) -> Result<Exchange> {
+        self.exchange_with(audience, key, now, owner)
+    }
+
+    fn exchange_with(
+        &mut self,
+        audience: Audience,
+        key: &str,
+        now: Instant,
+        generate: impl FnOnce() -> Result<String>,
+    ) -> Result<Exchange> {
+        self.entries
+            .retain(|entry| entry.expires.is_none_or(|expiry| now < expiry));
+        self.sessions.retain(|session| now < session.expires);
+        let Some(fingerprint) = fingerprint(key) else {
+            return Ok(Exchange::Denied);
+        };
+        let Some(index) = self
+            .entries
+            .iter()
+            .position(|entry| entry.audience == audience && entry.fingerprint == fingerprint)
+        else {
+            return Ok(Exchange::Denied);
+        };
+        if self.sessions.len() >= MAX_SESSIONS {
+            return Ok(Exchange::Capacity);
+        }
+        let bearer = generate()?;
+        self.sessions.push(Session {
+            audience,
+            fingerprint: Sha256::digest(bearer.as_bytes()).into(),
+            expires: now + SESSION_LIFETIME,
+        });
+        if self.entries[index].expires.is_some() {
+            self.entries.swap_remove(index);
+        }
+        Ok(Exchange::Issued(bearer))
+    }
+
+    pub(super) fn authorize(
+        &self,
+        audience: Audience,
+        bearer: &str,
+        now: Instant,
+    ) -> Option<Fingerprint> {
+        let fingerprint = fingerprint(bearer)?;
+        self.sessions
+            .iter()
+            .any(|session| {
+                session.audience == audience
+                    && now < session.expires
+                    && session.fingerprint == fingerprint
+            })
+            .then_some(fingerprint)
+    }
+
+    pub(super) fn revoke(&mut self, audience: Audience, fingerprint: Fingerprint) {
+        self.sessions
+            .retain(|session| session.audience != audience || session.fingerprint != fingerprint);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn issued(exchange: Exchange) -> String {
+        match exchange {
+            Exchange::Issued(bearer) => bearer,
+            _ => panic!("expected a session"),
+        }
+    }
+
+    #[test]
+    fn link_is_single_use_and_session_is_scoped_and_revocable() {
+        let now = Instant::now();
+        let mut auth = WebAuth::default();
+        let key = auth.issue_link(Audience::Local, now).unwrap();
+        assert!(matches!(
+            auth.exchange(Audience::External, &key, now).unwrap(),
+            Exchange::Denied
+        ));
+        let bearer = issued(auth.exchange(Audience::Local, &key, now).unwrap());
+        assert!(matches!(
+            auth.exchange(Audience::Local, &key, now).unwrap(),
+            Exchange::Denied
+        ));
+        assert!(auth.authorize(Audience::External, &bearer, now).is_none());
+        let session = auth.authorize(Audience::Local, &bearer, now).unwrap();
+        assert!(
+            auth.authorize(Audience::Local, &bearer, now + SESSION_LIFETIME)
+                .is_none()
+        );
+        auth.revoke(Audience::Local, session);
+        assert!(auth.authorize(Audience::Local, &bearer, now).is_none());
+    }
+
+    #[test]
+    fn capacity_and_random_failure_preserve_pending_entry() {
+        let now = Instant::now();
+        let mut auth = WebAuth::default();
+        let permanent = "a".repeat(64);
+        auth.keep_entry(Audience::Local, &permanent).unwrap();
+        let first = issued(auth.exchange(Audience::Local, &permanent, now).unwrap());
+        for _ in 1..MAX_SESSIONS {
+            issued(auth.exchange(Audience::Local, &permanent, now).unwrap());
+        }
+        let key = auth.issue_link(Audience::Local, now).unwrap();
+        assert!(matches!(
+            auth.exchange(Audience::Local, &key, now).unwrap(),
+            Exchange::Capacity
+        ));
+        assert!(auth.authorize(Audience::Local, &first, now).is_some());
+        auth.revoke(
+            Audience::Local,
+            auth.authorize(Audience::Local, &first, now).unwrap(),
+        );
+        assert!(
+            auth.exchange_with(Audience::Local, &key, now, || Err(crate::err!(
+                "fixture random failure"
+            )))
+            .is_err()
+        );
+        issued(auth.exchange(Audience::Local, &key, now).unwrap());
+    }
+
+    #[test]
+    fn reissue_replaces_only_the_temporary_entry_and_expiry_is_exclusive() {
+        let now = Instant::now();
+        let mut auth = WebAuth::default();
+        let permanent = "a".repeat(64);
+        auth.keep_entry(Audience::Local, &permanent).unwrap();
+        let before = auth.issue_link(Audience::Local, now).unwrap();
+        let after = auth.issue_link(Audience::Local, now).unwrap();
+        let external = auth.issue_link(Audience::External, now).unwrap();
+        assert!(matches!(
+            auth.exchange(Audience::Local, &before, now).unwrap(),
+            Exchange::Denied
+        ));
+        issued(auth.exchange(Audience::External, &external, now).unwrap());
+        assert!(matches!(
+            auth.exchange(Audience::Local, &after, now + ENTRY_LIFETIME)
+                .unwrap(),
+            Exchange::Denied
+        ));
+        issued(
+            auth.exchange(Audience::Local, &permanent, now + ENTRY_LIFETIME)
+                .unwrap(),
+        );
+    }
+}
+
+pub(super) fn startup_key(
+    auth: &mut WebAuth,
+    state: &crate::confined::Confined,
+    audience: Audience,
+    origin: &str,
+    keep: bool,
+) -> Result<String> {
+    use std::io::Read;
+    if !keep {
+        return auth.issue_link(audience, Instant::now());
+    }
+    let name = match audience {
+        Audience::Local => "web-entry-v2-local",
+        Audience::External => "web-entry-v2-external",
+    };
+    let binding = if audience == Audience::Local {
+        ""
+    } else {
+        origin
+    };
+    let key = match state.private_file(name, libc::O_RDONLY) {
+        Ok(file) => {
+            let mut record = String::new();
+            file.take(8193).read_to_string(&mut record)?;
+            let (stored_origin, key) = record
+                .split_once('\n')
+                .ok_or_else(|| crate::err!("invalid stored Web entry"))?;
+            let valid_binding = match audience {
+                Audience::Local => stored_origin.is_empty(),
+                Audience::External => crate::config::web_origin(stored_origin)
+                    .is_ok_and(|normalized| normalized == stored_origin),
+            };
+            if !valid_binding || fingerprint(key).is_none() {
+                bail!("invalid stored Web entry");
+            }
+            if stored_origin == binding {
+                key.to_owned()
+            } else if audience == Audience::External {
+                let key = owner()?;
+                state.write_private(name, format!("{binding}\n{key}").as_bytes())?;
+                key
+            } else {
+                bail!("invalid stored Web entry");
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let key = owner()?;
+            state.write_private(name, format!("{binding}\n{key}").as_bytes())?;
+            key
+        }
+        Err(error) => return Err(error.into()),
+    };
+    auth.keep_entry(audience, &key)?;
+    Ok(key)
+}
+
+pub(super) fn link_output(fd: Option<i32>) -> Result<Option<std::fs::File>> {
+    use std::{
+        io::{self, IsTerminal},
+        os::fd::FromRawFd,
+    };
+    let Some(fd) = fd else {
+        if !io::stderr().is_terminal() {
+            bail!("non-interactive Web startup requires --web-link-fd");
+        }
+        return Ok(None);
+    };
+    // Validate the inherited descriptor before initiating any services.
+    unsafe {
+        let mut metadata: libc::stat = std::mem::zeroed();
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        if flags < 0
+            || flags & libc::O_ACCMODE != libc::O_WRONLY
+            || libc::fstat(fd, &mut metadata) != 0
+            || metadata.st_mode & libc::S_IFMT != libc::S_IFIFO
+        {
+            bail!("--web-link-fd requires a writable pipe");
+        }
+        if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) < 0
+            || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0
+        {
+            return Err(io::Error::last_os_error().into());
+        }
+        Ok(Some(std::fs::File::from_raw_fd(fd)))
+    }
+}

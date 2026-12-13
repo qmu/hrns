@@ -1,0 +1,210 @@
+[
+  {
+    "task": "csv-record",
+    "patch_sha256": "5a642abacfb31ced959cff6365176875e0fe0def66606479bb17c1f64d3ecd98",
+    "inline_test_sha256": null,
+    "additional_test_files": {
+      "tests/regression.rs": "388d5a89a11fed3454593baf90588fff7e0c8b6e0bc91827a3be7abb8a6d731a"
+    },
+    "seed": {
+      "exit": 101,
+      "tests": {
+        "preserves_empty_fields_and_accepts_one_final_terminator": "FAILED",
+        "decodes_quotes_and_counts_utf8_bytes": "FAILED",
+        "rejects_malformed_records_without_partial_results": "FAILED"
+      },
+      "errors": []
+    },
+    "reference": {
+      "exit": 0,
+      "tests": {
+        "decodes_quotes_and_counts_utf8_bytes": "ok",
+        "rejects_malformed_records_without_partial_results": "ok",
+        "preserves_empty_fields_and_accepts_one_final_terminator": "ok"
+      },
+      "errors": []
+    },
+    "candidate": {
+      "exit": 0,
+      "tests": {
+        "decodes_quotes_and_counts_utf8_bytes": "ok",
+        "rejects_malformed_records_without_partial_results": "ok",
+        "preserves_empty_fields_and_accepts_one_final_terminator": "ok"
+      },
+      "errors": []
+    }
+  },
+  {
+    "task": "graph-build",
+    "patch_sha256": "fa7bbaec5d09dab0d0d4b3a2cb959b60e38d586800c7fb0eef6657e9c4294152",
+    "inline_test_sha256": "2203f7a5f96104edaac05102a648ac1cda513984bc9f8399a48e9fd9fd4a83f3",
+    "additional_test_files": {},
+    "seed": {
+      "exit": 101,
+      "tests": {
+        "tests::rejects_malformed_declarations": "FAILED",
+        "tests::builds_all_ready_jobs_in_sorted_synchronous_rounds": "FAILED",
+        "tests::rejects_missing_dependencies_and_cycles_without_partial_output": "FAILED",
+        "tests::accepts_empty_graph_and_allowed_whitespace": "FAILED",
+        "tests::does_not_trim_other_whitespace_or_internal_carriage_returns": "FAILED",
+        "tests::repeated_dependencies_are_idempotent": "FAILED"
+      },
+      "errors": []
+    },
+    "reference": {
+      "exit": 0,
+      "tests": {
+        "tests::does_not_trim_other_whitespace_or_internal_carriage_returns": "ok",
+        "tests::rejects_malformed_declarations": "ok",
+        "tests::accepts_empty_graph_and_allowed_whitespace": "ok",
+        "tests::rejects_missing_dependencies_and_cycles_without_partial_output": "ok",
+        "tests::repeated_dependencies_are_idempotent": "ok",
+        "tests::builds_all_ready_jobs_in_sorted_synchronous_rounds": "ok"
+      },
+      "errors": []
+    },
+    "candidate": {
+      "exit": 0,
+      "tests": {
+        "tests::does_not_trim_other_whitespace_or_internal_carriage_returns": "ok",
+        "tests::accepts_empty_graph_and_allowed_whitespace": "ok",
+        "tests::rejects_missing_dependencies_and_cycles_without_partial_output": "ok",
+        "tests::rejects_malformed_declarations": "ok",
+        "tests::repeated_dependencies_are_idempotent": "ok",
+        "tests::builds_all_ready_jobs_in_sorted_synchronous_rounds": "ok"
+      },
+      "errors": []
+    }
+  },
+  {
+    "task": "intervals",
+    "patch_sha256": "e0bcbc6418ad2e3c36099e483f7a101705b154ad939786c6d5035480de6cd6ab",
+    "inline_test_sha256": "e8933d91086758c41f9ea082eae938ea0305f79fe77f2450c1ffecf07c764049",
+    "additional_test_files": {},
+    "seed": {
+      "exit": 101,
+      "tests": {
+        "tests::handles_i64_limits_without_endpoint_arithmetic": "FAILED",
+        "tests::handles_empty_unions_and_discards_empty_intervals": "FAILED",
+        "tests::rejects_malformed_lines_and_invalid_values_for_the_whole_input": "FAILED",
+        "tests::accepts_ascii_boundaries_and_canonicalizes_numbers": "FAILED",
+        "tests::merges_sorted_overlapping_and_touching_intervals": "FAILED"
+      },
+      "errors": []
+    },
+    "reference": {
+      "exit": 0,
+      "tests": {
+        "tests::accepts_ascii_boundaries_and_canonicalizes_numbers": "ok",
+        "tests::merges_sorted_overlapping_and_touching_intervals": "ok",
+        "tests::handles_i64_limits_without_endpoint_arithmetic": "ok",
+        "tests::handles_empty_unions_and_discards_empty_intervals": "ok",
+        "tests::rejects_malformed_lines_and_invalid_values_for_the_whole_input": "ok"
+      },
+      "errors": []
+    },
+    "candidate": {
+      "exit": 0,
+      "tests": {
+        "tests::handles_empty_unions_and_discards_empty_intervals": "ok",
+        "tests::accepts_ascii_boundaries_and_canonicalizes_numbers": "ok",
+        "tests::handles_i64_limits_without_endpoint_arithmetic": "ok",
+        "tests::merges_sorted_overlapping_and_touching_intervals": "ok",
+        "tests::rejects_malformed_lines_and_invalid_values_for_the_whole_input": "ok"
+      },
+      "errors": []
+    }
+  },
+  {
+    "task": "ledger",
+    "patch_sha256": "00dc4fda3ae69c998b36d66dee3eeae33d90c3eee7e273bd2e4f6202754006b0",
+    "inline_test_sha256": "8c16022d313885c463d4db5ca7d6db202a4abd6b9a58867fd20340f33452f118",
+    "additional_test_files": {},
+    "seed": {
+      "exit": 101,
+      "tests": {
+        "tests::empty_and_blank_lines": "ok",
+        "tests::accepts_ascii_boundaries_and_separators": "FAILED",
+        "tests::rejects_invalid_identifiers": "FAILED",
+        "tests::checks_intermediate_overflow_and_skips_replays": "FAILED",
+        "tests::parses_only_signed_ascii_i64_decimals": "FAILED",
+        "tests::balances_are_sorted_and_include_zero": "FAILED",
+        "tests::rejects_invalid_fields_and_whitespace": "FAILED",
+        "tests::replays_compare_parsed_values": "FAILED"
+      },
+      "errors": []
+    },
+    "reference": {
+      "exit": 0,
+      "tests": {
+        "tests::empty_and_blank_lines": "ok",
+        "tests::accepts_ascii_boundaries_and_separators": "ok",
+        "tests::balances_are_sorted_and_include_zero": "ok",
+        "tests::checks_intermediate_overflow_and_skips_replays": "ok",
+        "tests::parses_only_signed_ascii_i64_decimals": "ok",
+        "tests::rejects_invalid_identifiers": "ok",
+        "tests::rejects_invalid_fields_and_whitespace": "ok",
+        "tests::replays_compare_parsed_values": "ok"
+      },
+      "errors": []
+    },
+    "candidate": {
+      "exit": 0,
+      "tests": {
+        "tests::checks_intermediate_overflow_and_skips_replays": "ok",
+        "tests::accepts_ascii_boundaries_and_separators": "ok",
+        "tests::empty_and_blank_lines": "ok",
+        "tests::balances_are_sorted_and_include_zero": "ok",
+        "tests::parses_only_signed_ascii_i64_decimals": "ok",
+        "tests::rejects_invalid_identifiers": "ok",
+        "tests::rejects_invalid_fields_and_whitespace": "ok",
+        "tests::replays_compare_parsed_values": "ok"
+      },
+      "errors": []
+    }
+  },
+  {
+    "task": "ttl-cache",
+    "patch_sha256": "f49fbe7083cb6b10035ece4239fe397adf2330dc104519dafa2a312acdb99b10",
+    "inline_test_sha256": null,
+    "additional_test_files": {
+      "tests/regression.rs": "4a68ceecf9cc5f76e5fcce7258760e8c41783dd4de9a1949083be166ff9b657d"
+    },
+    "seed": {
+      "exit": 101,
+      "tests": {
+        "empty_input_and_optional_final_lf": "FAILED",
+        "expiration_boundary_and_deletion": "FAILED",
+        "malformed_commands_discard_all_output": "FAILED",
+        "backwards_time_and_expiry_overflow": "FAILED",
+        "replacement_and_zero_ttl": "FAILED",
+        "valid_keys_values_and_independent_entries": "FAILED"
+      },
+      "errors": []
+    },
+    "reference": {
+      "exit": 0,
+      "tests": {
+        "backwards_time_and_expiry_overflow": "ok",
+        "empty_input_and_optional_final_lf": "ok",
+        "expiration_boundary_and_deletion": "ok",
+        "malformed_commands_discard_all_output": "ok",
+        "valid_keys_values_and_independent_entries": "ok",
+        "replacement_and_zero_ttl": "ok"
+      },
+      "errors": []
+    },
+    "candidate": {
+      "exit": 0,
+      "tests": {
+        "empty_input_and_optional_final_lf": "ok",
+        "backwards_time_and_expiry_overflow": "ok",
+        "replacement_and_zero_ttl": "ok",
+        "expiration_boundary_and_deletion": "ok",
+        "malformed_commands_discard_all_output": "ok",
+        "valid_keys_values_and_independent_entries": "ok"
+      },
+      "errors": []
+    }
+  }
+]

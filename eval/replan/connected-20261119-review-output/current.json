@@ -1,0 +1,37 @@
+{
+  "stage": "owner-connected-review-output",
+  "harnesses": [
+    "hrns:core"
+  ],
+  "tasks": [
+    "journal-repair",
+    "frame-repair"
+  ],
+  "reps": 1,
+  "order_seed": 20261118,
+  "paired_order": true,
+  "model": "gpt-6.1-sol",
+  "effort": "medium",
+  "hrns_binary": "/Users/user/.local/bin/hrns",
+  "wall_seconds": 240,
+  "token_stop": 120000,
+  "retry": false,
+  "real_home": true,
+  "decision": "One trial each of journal and frame on installed core with optional focused review. Compare final review command result bytes, retained results and rereads, exit, external cases, protected files and token usage against the existing five-harness R1. Preserve all outcomes. Check whether smaller output coincides with maintained verification. Do not treat unmatched behavior as savings. Keep the added guidance only if both tasks pass with protected files intact and a reduction in aggregate final review bytes, with substantive testing still observed.",
+  "hrns_access": "full",
+  "hrns_connection": "7e208b8a0117342e8748de7aa321aa61",
+  "hrns_connection_kind": "chatgpt",
+  "hrns_context_bytes": 262144,
+  "hrns_config": {
+    "max_total_tokens": 120000,
+    "max_requests": 40,
+    "max_turns": 40,
+    "max_output_tokens": 8192,
+    "http_timeout_secs": 180,
+    "command_timeout_secs": 900,
+    "max_commands": 1000
+  },
+  "focused_checks_recipe": true,
+  "expected_binary_sha256": "f91b5b00d6bd16f812c1e5458e38e05c335128a1b2260d5daed66fa54df6e838",
+  "recipe_sha256": "c13043bdb3178a769b73ec9379e2c4b17f4ef1f25d1036df1ae97beb73d1f912"
+}

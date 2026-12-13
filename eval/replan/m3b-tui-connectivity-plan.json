@@ -1,0 +1,17 @@
+{
+  "stage": "M3b",
+  "scene": 1,
+  "purpose": "導入済み Full の核で付録 H の 1 を実アカウントの端末から一度だけ確認する。能力の得点に含めない",
+  "driver": "eval/replan/m3b_tui_connectivity.py",
+  "binary": "~/.local/bin/hrns",
+  "profile": "core",
+  "access": "full",
+  "connection": "legacy",
+  "model": "claude-sonnet-5-5",
+  "effort": "medium",
+  "prompts": ["2+2 は", "README.md の 1 行目を読んで答えて", "hello.txt を作って", "echo ok を実行して結果を答えて", "続けて"],
+  "max_requests_total": 10,
+  "max_tokens_total": 200000,
+  "max_seconds_per_prompt": 120,
+  "retry": false
+}

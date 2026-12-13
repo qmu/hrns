@@ -1,0 +1,20 @@
+
+    def test_p4c2_takeover_cannot_complete_previous_owner_invocation(self):
+        queued=self.snapshot();self.publish(queued,'queued');running=self.claimed(queued);self.publish(running,'claim',1)
+        self.call('release',generation=1,token=self.grant['token'])
+        second=self.call('acquire','node-b',lease_ms=60000,minimum_generation=0)[0]['result']
+        takeover=copy.deepcopy(running);takeover.update(root='/nodes/b',owner_generation=2,
+            recovery=dict(owner_node_id='node-b',owner_generation=2))
+        for status,extra in (('returned',{}),('returned',dict(effects_may_have_occurred=True)),
+                             ('failed',dict(effects_may_have_occurred=True)),
+                             ('cancelled',dict(effects_may_have_occurred=True))):
+            forged=copy.deepcopy(takeover);forged['jobs'][0].update(status=status,ended_at=3,**extra)
+            self.publish(forged,'takeover',2,node='node-b',grant=second,accepted=False)
+        unknown=copy.deepcopy(takeover);unknown['jobs'][0].update(status='unknown',ended_at=3,effects_may_have_occurred=True,
+            reason='owner lost; do not replay')
+        self.publish(unknown,'takeover',2,node='node-b',grant=second)
+        before=self.record().read_bytes()
+        late=copy.deepcopy(unknown);late['jobs'][0].update(status='returned')
+        self.publish(late,'late-result',3,node='node-b',grant=second,accepted=False)
+        self.assertEqual(self.record().read_bytes(),before)
+

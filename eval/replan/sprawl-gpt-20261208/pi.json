@@ -1,0 +1,23 @@
+{
+  "stage": "sprawl-gpt-20261208",
+  "tasks": [
+    "sprawl-fix"
+  ],
+  "reps": 1,
+  "order_seed": 20261209,
+  "paired_order": true,
+  "model": "gpt-6.1-sol",
+  "effort": "medium",
+  "wall_seconds": 1500,
+  "token_stop": 3000000,
+  "retry": false,
+  "real_home": true,
+  "decision": "sprawl-fix: 41 files, 448 KB of Rust, twelve seeded bugs (six with symptoms in README), 916 hidden cases. Reading the code exceeds hrns's 262,144-byte context, so context management is exercised. hrns, Codex and Pi on GPT at the same time, once each, wall 1500 s. No retry or regrading.",
+  "harnesses": [
+    "pi"
+  ],
+  "hrns_binary": "~/.local/bin/hrns",
+  "providers": {
+    "pi": "openai"
+  }
+}

@@ -1,0 +1,121 @@
+{
+  "method": "Offline reconstruction of historical assistant, user and tool messages. All recorded request byte sizes and soft limits were checked before reconstructing the next input. Resume uses the derived next limit as its fixed context cap with a fresh budget. Two fixed responses, hermetic read-only execution. The control removes only the conversation condition at the two core normalization sites in lua/model.lua. Both arms use the same installed binary. No original benchmark grading or model call.",
+  "binary_sha256": "8c7c0911a582070eaafcf98a16f87921dbfea59b2d43d4df226e93e66d1bf2f8",
+  "rows": [
+    {
+      "trial": "frame-repair-hrns:core-1",
+      "source_sha256": "69b1de59f4e0854a5c859d9b196beed78ce054fbe20d29fe2cf574855b6f3c6a",
+      "verified_prior_request_sizes": 8,
+      "next_message_bytes": 40031,
+      "derived_next_limit": 36600,
+      "control": {
+        "exit": 1,
+        "same_context_error": true,
+        "compactions": 0,
+        "tools": 0,
+        "final": []
+      },
+      "installed": {
+        "exit": 0,
+        "same_context_error": false,
+        "compactions": 1,
+        "tools": 0,
+        "final": [
+          "Offline answer."
+        ]
+      }
+    },
+    {
+      "trial": "journal-repair-hrns:core-1",
+      "source_sha256": "3af579c5c2ad3209a8accac6f82f50ff2eb63cef3eaccc55bba8769ee55b9d89",
+      "verified_prior_request_sizes": 7,
+      "next_message_bytes": 43906,
+      "derived_next_limit": 36844,
+      "control": {
+        "exit": 1,
+        "same_context_error": true,
+        "compactions": 0,
+        "tools": 0,
+        "final": []
+      },
+      "installed": {
+        "exit": 0,
+        "same_context_error": false,
+        "compactions": 1,
+        "tools": 0,
+        "final": [
+          "Offline answer."
+        ]
+      }
+    },
+    {
+      "trial": "journal-repair-hrns:core-2",
+      "source_sha256": "0c63041ab89173e30b2171e89950d79bc876ee962fc085b106542efdbb6bb72e",
+      "verified_prior_request_sizes": 8,
+      "next_message_bytes": 49677,
+      "derived_next_limit": 35071,
+      "control": {
+        "exit": 1,
+        "same_context_error": true,
+        "compactions": 0,
+        "tools": 0,
+        "final": []
+      },
+      "installed": {
+        "exit": 0,
+        "same_context_error": false,
+        "compactions": 1,
+        "tools": 0,
+        "final": [
+          "Offline answer."
+        ]
+      }
+    },
+    {
+      "trial": "ttl-cache-hrns:core-1",
+      "source_sha256": "68e60e488bd8530a9235c14b23d29aaf7df055aff3659c23d8d2e07c2acebe58",
+      "verified_prior_request_sizes": 9,
+      "next_message_bytes": 38104,
+      "derived_next_limit": 36265,
+      "control": {
+        "exit": 1,
+        "same_context_error": true,
+        "compactions": 0,
+        "tools": 0,
+        "final": []
+      },
+      "installed": {
+        "exit": 0,
+        "same_context_error": false,
+        "compactions": 1,
+        "tools": 0,
+        "final": [
+          "Offline answer."
+        ]
+      }
+    },
+    {
+      "trial": "ttl-cache-hrns:core-2",
+      "source_sha256": "49b98fa403f54ce229983f48999fd988725a7d94e428e611a8a2c78f2d36247c",
+      "verified_prior_request_sizes": 7,
+      "next_message_bytes": 38532,
+      "derived_next_limit": 38415,
+      "control": {
+        "exit": 1,
+        "same_context_error": true,
+        "compactions": 0,
+        "tools": 0,
+        "final": []
+      },
+      "installed": {
+        "exit": 0,
+        "same_context_error": false,
+        "compactions": 1,
+        "tools": 0,
+        "final": [
+          "Offline answer."
+        ]
+      }
+    }
+  ]
+}

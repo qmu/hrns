@@ -1,0 +1,83 @@
+[
+  {
+    "task": "intervals",
+    "patch_sha256": "a85e5c41de9639cc10d07aaf0c58854fe42f0399ee79c8d1ed37f304f83127b6",
+    "inline_test_sha256": "9d97e395aeb1a9f68b82ca496ea198c7c3240ce6135a81e56495c978d98cd195",
+    "additional_test_files": {},
+    "seed": {
+      "exit": 101,
+      "tests": {
+        "tests::rejects_malformed_lines_for_the_whole_input": "FAILED",
+        "tests::handles_i64_limits_without_endpoint_arithmetic": "FAILED",
+        "tests::accepts_ascii_boundary_whitespace_and_canonicalizes_numbers": "FAILED",
+        "tests::merges_sorted_overlapping_touching_and_nested_intervals": "FAILED",
+        "tests::empty_intervals_and_blank_lines_are_discarded": "FAILED"
+      },
+      "errors": []
+    },
+    "reference": {
+      "exit": 0,
+      "tests": {
+        "tests::accepts_ascii_boundary_whitespace_and_canonicalizes_numbers": "ok",
+        "tests::empty_intervals_and_blank_lines_are_discarded": "ok",
+        "tests::handles_i64_limits_without_endpoint_arithmetic": "ok",
+        "tests::merges_sorted_overlapping_touching_and_nested_intervals": "ok",
+        "tests::rejects_malformed_lines_for_the_whole_input": "ok"
+      },
+      "errors": []
+    },
+    "candidate": {
+      "exit": 0,
+      "tests": {
+        "tests::empty_intervals_and_blank_lines_are_discarded": "ok",
+        "tests::accepts_ascii_boundary_whitespace_and_canonicalizes_numbers": "ok",
+        "tests::merges_sorted_overlapping_touching_and_nested_intervals": "ok",
+        "tests::handles_i64_limits_without_endpoint_arithmetic": "ok",
+        "tests::rejects_malformed_lines_for_the_whole_input": "ok"
+      },
+      "errors": []
+    }
+  },
+  {
+    "task": "ledger",
+    "patch_sha256": "d1a22c5f1e3ee54c4f791e4e6f4195cfaec03d290a727608ba1deb315c989834",
+    "inline_test_sha256": "2deb519e836424d57c348d8f1033d5ee349fbe36e13b4fed04420c5627ec2209",
+    "additional_test_files": {},
+    "seed": {
+      "exit": 101,
+      "tests": {
+        "tests::decimal_validation_and_limits": "FAILED",
+        "tests::fields_and_identifiers": "FAILED",
+        "tests::examples_and_replays": "FAILED",
+        "tests::sorted_accounts_and_zero_balances": "FAILED",
+        "tests::intermediate_overflow_is_fatal": "FAILED",
+        "tests::whitespace_and_empty_input": "FAILED"
+      },
+      "errors": []
+    },
+    "reference": {
+      "exit": 0,
+      "tests": {
+        "tests::decimal_validation_and_limits": "ok",
+        "tests::intermediate_overflow_is_fatal": "ok",
+        "tests::examples_and_replays": "ok",
+        "tests::sorted_accounts_and_zero_balances": "ok",
+        "tests::fields_and_identifiers": "ok",
+        "tests::whitespace_and_empty_input": "ok"
+      },
+      "errors": []
+    },
+    "candidate": {
+      "exit": 0,
+      "tests": {
+        "tests::decimal_validation_and_limits": "ok",
+        "tests::examples_and_replays": "ok",
+        "tests::fields_and_identifiers": "ok",
+        "tests::sorted_accounts_and_zero_balances": "ok",
+        "tests::whitespace_and_empty_input": "ok",
+        "tests::intermediate_overflow_is_fatal": "ok"
+      },
+      "errors": []
+    }
+  }
+]

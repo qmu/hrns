@@ -1,0 +1,132 @@
+name: security
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo install cargo-audit --locked --version 0.22.1
+      - run: cargo audit
+  npm:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [ui, site]
+    defaults:
+      run:
+        working-directory: ${{ matrix.project }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: |
+          node --input-type=module <<'JS'
+          import { readFileSync } from "node:fs";
+          const lock = JSON.parse(readFileSync("package-lock.json", "utf8"));
+          const packages = Object.entries(lock.packages);
+          const root = lock.packages[""];
+          for (const field of ["dependencies", "devDependencies", "optionalDependencies"]) {
+            for (const [name, spec] of Object.entries(root[field] ?? {})) {
+              if (/^(?:[./]|file:|link:|git|https?:)/.test(spec)) {
+                throw new Error(`Unexpected dependency source: ${name}`);
+              }
+            }
+          }
+          for (const [path, entry] of packages) {
+            if (!path) continue;
+            if (!entry.resolved || new URL(entry.resolved).origin !== "https://registry.npmjs.org" || !entry.integrity) {
+              throw new Error(`Unverifiable dependency source: ${path}`);
+            }
+          }
+          JS
+      - run: npm ci --ignore-scripts
+      - run: npm audit --ignore-scripts --audit-level=high
+      - if: matrix.project == 'ui'
+        run: |
+          npm run tsc
+          output=$(mktemp)
+          trap 'unlink "$output"' EXIT
+          node build.mjs "$output"
+          cmp index.html "$output"
+  container:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [minimum-broker, minimum-http, standard-broker, standard-http]
+        target: [runtime, coding]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s eval -p test_native_container.py
+      - run: |
+          docker build --build-arg "HRNS_PROFILE=$PROFILE" --target "$TARGET" --tag hrns-check .
+          test "$(docker image inspect --format '{{.Config.User}}' hrns-check)" = 65532:65532
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --pids-limit 32 --memory 128m --tmpfs /tmp:rw,nosuid,nodev,size=16m hrns-check --help
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --pids-limit 32 --memory 128m --tmpfs /tmp:rw,nosuid,nodev,size=16m hrns-check \
+            --root /tmp --fixture /opt/hrns/offline.json --no-exec -p 'smoke test'
+        env:
+          PROFILE: ${{ matrix.profile }}
+          TARGET: ${{ matrix.target }}
+      - name: Scan the built image
+        run: |
+          scan=$(mktemp -d)
+          trap 'unlink "$scan/image.tar"; rmdir "$scan"' EXIT
+          docker image save --output "$scan/image.tar" hrns-check
+          docker run --rm --mount "type=bind,src=$scan,dst=/scan,readonly" \
+            aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c \
+            image --input /scan/image.tar --scanners vuln --severity HIGH,CRITICAL --exit-code 1
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: GOBIN="$RUNNER_TEMP" go install github.com/zricethezav/gitleaks/v8@v8.30.0
+      - run: |
+          if [ "$EVENT" = pull_request ]; then
+            range="$BASE_SHA..$HEAD_SHA"
+          elif [ "$EVENT" = workflow_dispatch ]; then
+            range=--all
+          elif [ "$EVENT" = push ] && [ "${GITHUB_REF#refs/tags/}" != "$GITHUB_REF" ]; then
+            # A release tag points at a commit already scanned when it reached a branch.
+            range="$PUSH_HEAD^!"
+          elif [ "$EVENT" = push ] && [ -n "$PUSH_BASE" ] && git cat-file -e "$PUSH_BASE^{commit}" 2>/dev/null; then
+            range="$PUSH_BASE..$PUSH_HEAD"
+          else
+            range="$PUSH_HEAD"
+          fi
+          "$RUNNER_TEMP/gitleaks" git --redact=100 --no-banner --log-opts="$range" .
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BASE: ${{ github.event.before }}
+          PUSH_HEAD: ${{ github.sha }}
+  installer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ruby eval/test_release_workflows.rb
+      - run: sh -n install.sh
+      - run: python3 -m unittest discover -s eval -p test_native_install.py

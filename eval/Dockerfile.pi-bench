@@ -1,0 +1,5 @@
+FROM hrns-eval/selfhost-calibration:20261030-git
+# Pi coding-agent harness for the hrns vs Pi comparison. No credentials baked in;
+# the parent passes a scoped Cloudflare key at run time only.
+RUN apk add --no-cache nodejs npm bash ripgrep && npm install -g @earendil-works/pi-coding-agent@1.3.0 && pi --version
+WORKDIR /workspace

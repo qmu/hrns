@@ -1,0 +1,859 @@
+{
+  "date_jst": "2026-11-22",
+  "product_head": "634300ff567e725ea927894d9e413a2289d188e8",
+  "registration": "20b5c1985",
+  "installed_path": "~/.local/bin/hrns",
+  "installed_sha256": "e389332e886b038e0c4be7a3da5dfc65598a776fea32c3d3aad0d39b149cde7c",
+  "installed_bytes": 9226624,
+  "host": "Darwin arm64",
+  "tests": {
+    "minimum": {
+      "passed": 193,
+      "failed": 0,
+      "ignored": 0,
+      "exit": 0,
+      "failed_tests": [],
+      "previous_failures_passed": [
+        "provider::tests::worker_budget_uses_the_smaller_live_broker_remainder",
+        "responses::tests::broker_preview_progress_extends_silence_deadline",
+        "responses::tests::broker_previews_arrive_before_final_response",
+        "provider::tests::settled_broker_reply_replaces_repeated_budget_socket_queries",
+        "responses::tests::broker_trickling_a_body_cannot_restart_the_request_timeout",
+        "responses::tests::headless_model_wait_uses_broker_whole_call_cap",
+        "unix_transport::tests::a_full_backlog_does_not_block_and_a_healthy_service_still_works"
+      ],
+      "log_sha256": "0bca81b6a9db118599e03cf68113146f8c3ea21cf76f45efee1b8166d71d1045"
+    },
+    "standard": {
+      "passed": 418,
+      "failed": 0,
+      "ignored": 0,
+      "exit": 0,
+      "failed_tests": [],
+      "previous_failures_passed": [
+        "provider::tests::worker_budget_uses_the_smaller_live_broker_remainder",
+        "provider::tests::settled_broker_reply_replaces_repeated_budget_socket_queries",
+        "responses::tests::broker_trickling_a_body_cannot_restart_the_request_timeout",
+        "responses::tests::broker_preview_progress_extends_silence_deadline",
+        "responses::tests::broker_previews_arrive_before_final_response",
+        "responses::tests::headless_model_wait_uses_broker_whole_call_cap",
+        "unix_transport::tests::a_full_backlog_does_not_block_and_a_healthy_service_still_works"
+      ],
+      "log_sha256": "a0566b6f5fc5d1a8a297e8378c30ff1bec29439797142453de3b6825d2dd308e"
+    },
+    "full": {
+      "passed": 665,
+      "failed": 1,
+      "ignored": 17,
+      "exit": 101,
+      "failed_tests": [
+        "terminal::tests::exec_receipt_reports_command_exit_and_timeout_truthfully"
+      ],
+      "previous_failures_passed": [
+        "controller::gateway::tests::native_http_profile_preserves_path_headers_and_bytes_but_not_cross_protocol_authority",
+        "controller::gateway::tests::responses_route_does_not_discard_native_messages_header_semantics",
+        "controller::gateway::tests::strict_http_parse_keeps_original_json_bytes_and_rejects_ambiguous_json",
+        "controller::gateway::tests::valid_token_header_names_accept_session_affinity_without_loosening_framing",
+        "controller::idle_transport::tests::total_limit_stops_a_continuously_flowing_body",
+        "controller::idle_transport::tests::cloned_agents_reuse_live_connection_and_reconnect_after_idle_close",
+        "controller::inference::tests::direct_anthropic_http_serialization_keeps_effort_and_rejects_summary_before_network",
+        "controller::inference::tests::fan_plan_route_uses_stored_sign_in_on_the_codex_endpoint",
+        "controller::inference::tests::native_messages_http_keeps_original_body_query_beta_and_entire_vendor_stream",
+        "controller::inference::tests::native_messages_http_faults_keep_exposure_and_never_replay_after_restart",
+        "controller::inference::tests::native_messages_full_pipeline_settles_before_releasing_raw_wire",
+        "controller::inference::tests::streamed_body_uses_silence_limit_instead_of_whole_request_limit",
+        "controller::login::tests::complete_loopback_login_recovers_expired_code_and_rejects_account_switch",
+        "controller::login::tests::denied_and_expired_login_explain_how_to_restart_without_changing_the_account",
+        "daemon::tests::queued_exec_return_after_generation_loss_stays_unconfirmed",
+        "daemon::tests::queued_initializer_is_fenced_before_and_during_plugin_loading",
+        "executor::tests::native_stream_frames_deliver_exact_bytes_before_a_valid_final_receipt",
+        "fan::scoped_broker::tests::mismatched_open_grant_is_fenced_without_starting_endpoint",
+        "fan::scoped_broker::tests::lost_scope_open_reply_retains_pre_dispatch_intent_without_retry",
+        "fan::scoped_broker::tests::scoped_endpoint_fences_before_draining_original_requests",
+        "fan::scoped_broker::tests::mismatched_opening_identity_never_closes_the_returned_scope",
+        "fan::scoped_broker::tests::scoped_endpoint_refuses_workspace_endpoint_before_any_scope_open",
+        "fan::scoped_broker::tests::scoped_endpoint_pins_upstream_before_workspace_alias_changes",
+        "fan::scoped_broker::tests::scoped_endpoint_rejects_child_control_and_override_and_hides_identity",
+        "fan::scoped_broker::tests::scoped_endpoint_wrong_closure_retains_private_reference_and_no_accounting",
+        "fan::scoped_broker::tests::scoped_opening_identity_is_private_and_required_for_closure",
+        "fan::scoped_broker::tests::scoped_setup_publication_failure_closes_once_without_dispatch",
+        "provider::tests::settled_broker_reply_replaces_repeated_budget_socket_queries",
+        "provider::tests::worker_budget_uses_the_smaller_live_broker_remainder",
+        "responses::tests::broker_trickling_a_body_cannot_restart_the_request_timeout",
+        "responses::tests::broker_previews_arrive_before_final_response",
+        "responses::tests::broker_preview_progress_extends_silence_deadline",
+        "responses::tests::headless_model_wait_uses_broker_whole_call_cap",
+        "terminal::tests::private_home_broker_path_still_binds_a_socket",
+        "unix_transport::tests::a_full_backlog_does_not_block_and_a_healthy_service_still_works"
+      ],
+      "log_sha256": "20c3df94e68041259c57ebefab0c0374a6d24a782bb73b6e9d3563fc3682a437"
+    }
+  },
+  "release": {
+    "minimum": {
+      "size_bytes": 1964704,
+      "sha256": "69e8eca8b7bb241ab7a3f4e99bdcacb5432c917aa364c2baec761571cf70de8d"
+    },
+    "standard": {
+      "size_bytes": 4032128,
+      "sha256": "d35a9fcaacaabbbe8e10612d0a6a75d575b801b6e194eedefee39212a07c21ed"
+    },
+    "full": {
+      "size_bytes": 9226624,
+      "sha256": "e389332e886b038e0c4be7a3da5dfc65598a776fea32c3d3aad0d39b149cde7c"
+    }
+  },
+  "lua": {
+    "default": {
+      "lines": {
+        "core": 1059,
+        "classic_prompt": 103,
+        "model": 313,
+        "budget_guidance": 127,
+        "archive_results": 118,
+        "verify": 263,
+        "tools": 1368,
+        "read_many": 204,
+        "memory": 164,
+        "compaction": 522,
+        "subagent": 267,
+        "standard": 512,
+        "workflow": 566,
+        "parent_artifacts": 19,
+        "project": 88,
+        "patch": 121,
+        "tool_routing": 64,
+        "resources": 102,
+        "decide": 114,
+        "flow": 205,
+        "fleet": 123,
+        "builder": 1153,
+        "pipeline": 771
+      },
+      "total": 8346,
+      "fingerprint": "6fbd3eb10a494a68",
+      "seen": true
+    },
+    "core": {
+      "lines": {
+        "core": 1059,
+        "model": 313,
+        "tools": 1368,
+        "read_many": 204,
+        "compaction": 522
+      },
+      "total": 3466,
+      "fingerprint": "5ac5b7846396f7cf",
+      "seen": true
+    }
+  },
+  "fresh_http": {
+    "default": {
+      "http_body_bytes": 31405,
+      "endpoint": "/v1/chat/completions",
+      "tools": 26,
+      "workspace_bytes": 105,
+      "exit": 0,
+      "worker_input_bytes": {
+        "body": 31346,
+        "envelope": 23970,
+        "messages": 7376
+      }
+    },
+    "core": {
+      "http_body_bytes": 2492,
+      "endpoint": "/v1/chat/completions",
+      "tools": 5,
+      "workspace_bytes": 105,
+      "exit": 0,
+      "worker_input_bytes": {
+        "body": 2433,
+        "envelope": 1831,
+        "messages": 602
+      }
+    }
+  },
+  "idle": [
+    {
+      "path": "/Users/user/.local/bin/hrns",
+      "size_bytes": 9226624,
+      "version_wall_s_samples": [
+        0.008,
+        0.004,
+        0.004
+      ],
+      "version_wall_s": 0.004,
+      "version": "hrns 0.1.0",
+      "idle_exited_early": false,
+      "idle_peak_rss_kb": 6256
+    },
+    {
+      "path": "/Users/user/.local/bin/hrns",
+      "size_bytes": 9226624,
+      "version_wall_s_samples": [
+        0.004,
+        0.004,
+        0.004
+      ],
+      "version_wall_s": 0.004,
+      "version": "hrns 0.1.0",
+      "idle_exited_early": false,
+      "idle_peak_rss_kb": 6064
+    },
+    {
+      "path": "/Users/user/.local/bin/hrns",
+      "size_bytes": 9226624,
+      "version_wall_s_samples": [
+        0.004,
+        0.004,
+        0.004
+      ],
+      "version_wall_s": 0.004,
+      "version": "hrns 0.1.0",
+      "idle_exited_early": false,
+      "idle_peak_rss_kb": 6208
+    }
+  ],
+  "headless": {
+    "minimum": {
+      "exit": 0,
+      "ok": true,
+      "rss": 8552448
+    },
+    "standard": {
+      "exit": 0,
+      "ok": true,
+      "rss": 10190848
+    },
+    "full": {
+      "exit": 0,
+      "ok": true,
+      "rss": 10534912
+    }
+  },
+  "exploratory_reused_workspace": {
+    "first_request": {
+      "default": {
+        "http_body_bytes": 34205,
+        "endpoint": "/v1/chat/completions",
+        "tools": 26,
+        "workspace_bytes": 105,
+        "exit": 0,
+        "worker_input_bytes": {
+          "body": 34146,
+          "envelope": 23970,
+          "messages": 10176
+        }
+      },
+      "core": {
+        "http_body_bytes": 12132,
+        "endpoint": "/v1/chat/completions",
+        "tools": 5,
+        "workspace_bytes": 105,
+        "exit": 0,
+        "worker_input_bytes": {
+          "body": 12073,
+          "envelope": 1831,
+          "messages": 10242
+        }
+      }
+    },
+    "peak_bytes": {
+      "minimum": {
+        "exit": 0,
+        "ok": true,
+        "rss": 6930432
+      },
+      "standard": {
+        "exit": 0,
+        "ok": true,
+        "rss": 8192000
+      },
+      "full": {
+        "exit": 0,
+        "ok": true,
+        "rss": 8503296
+      }
+    }
+  },
+  "pty": [
+    "test_startup_splash_slash_menu_and_catalog_selection (test_native_terminal.NativeTerminalTests.test_startup_splash_slash_menu_and_catalog_selection) ... ok",
+    "test_model_picker_uses_bundled_catalog_without_local_data (test_native_terminal.NativeTerminalTests.test_model_picker_uses_bundled_catalog_without_local_data) ... ok",
+    "test_fresh_start_does_not_inherit_recalled_context (test_native_terminal.NativeTerminalTests.test_fresh_start_does_not_inherit_recalled_context) ... ok",
+    "test_header_shows_remaining_context_and_weekly_allowance (test_native_tui_composer.NativeTuiComposerTests.test_header_shows_remaining_context_and_weekly_allowance) ... ok",
+    "test_full_tui_rejects_unresolved_parent_event_state_before_starting_a_worker (test_native_headless.NativeHeadlessTests.test_full_tui_rejects_unresolved_parent_event_state_before_starting_a_worker) ... ok"
+  ],
+  "plans": {
+    "pair": {
+      "results": "docs/reports/weekly/2026-W47-runs-20261122b/pair-results.jsonl",
+      "rows": 4,
+      "observed": 4,
+      "local_raw_directory": "~/Library/Caches/agent-worktrees/hrns/minibench/20261122-213933",
+      "files": {
+        "graph-build-hrns-classic-1": {
+          "stdout.txt": "08025e576eb18269c0fcb06fe8dd098b842873ff3341d1c415c52d1f493249d0",
+          "workspace.patch": "59e2d7de0427e6ebe9a7aa256d87b3606a3f5f430cb92416a03f9b2c0ac537c7",
+          "stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "hrns-config.json": "bf223083bc14b675b8df316e0b6b14ac20ba5ed7bb39bc546af2c48d9b2e1cab",
+          "observed_settings_and_completion": {
+            "status": "completed",
+            "reason_code": null,
+            "profile": "classic",
+            "model": "gpt-6.1-sol",
+            "effort": "medium",
+            "context_limit_bytes": 262144,
+            "access": "full",
+            "connection_kind": "chatgpt"
+          }
+        },
+        "graph-build-hrns-core-1": {
+          "stdout.txt": "6fe131af1834ee1bd0f3a61fe404deef95c57244240ef722f1734380bb4c582a",
+          "workspace.patch": "7e3bbfe8a2b08b57ca252ae324bf61e493ad1eceded5fb7b5e8548a35be25253",
+          "stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "hrns-config.json": "bf223083bc14b675b8df316e0b6b14ac20ba5ed7bb39bc546af2c48d9b2e1cab",
+          "observed_settings_and_completion": {
+            "status": "answered",
+            "reason_code": null,
+            "profile": "core",
+            "model": "gpt-6.1-sol",
+            "effort": "medium",
+            "context_limit_bytes": 262144,
+            "access": "full",
+            "connection_kind": "chatgpt"
+          }
+        },
+        "ledger-hrns-classic-1": {
+          "stdout.txt": "c57c1400169253af3e9734c641376624430b6428d0c3a95513952d2691a49f3d",
+          "workspace.patch": "9ab45a04b2cf34b69c82f7d0dbeb568cfe347e313a1fb47b7a24220dbaf0c690",
+          "stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "hrns-config.json": "bf223083bc14b675b8df316e0b6b14ac20ba5ed7bb39bc546af2c48d9b2e1cab",
+          "observed_settings_and_completion": {
+            "status": "completed",
+            "reason_code": null,
+            "profile": "classic",
+            "model": "gpt-6.1-sol",
+            "effort": "medium",
+            "context_limit_bytes": 262144,
+            "access": "full",
+            "connection_kind": "chatgpt"
+          }
+        },
+        "ledger-hrns-core-1": {
+          "stdout.txt": "f6af24f21e856a55ea90b0f7d64361a2a1a1f47d51347fd685e4cede9d2fa3f3",
+          "workspace.patch": "93739bc048e367ab13fee40200d6a668a6fcb508f6f48d976fbcff9b29e2a705",
+          "stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "hrns-config.json": "bf223083bc14b675b8df316e0b6b14ac20ba5ed7bb39bc546af2c48d9b2e1cab",
+          "observed_settings_and_completion": {
+            "status": "answered",
+            "reason_code": null,
+            "profile": "core",
+            "model": "gpt-6.1-sol",
+            "effort": "medium",
+            "context_limit_bytes": 262144,
+            "access": "full",
+            "connection_kind": "chatgpt"
+          }
+        }
+      },
+      "plan": "docs/reports/weekly/2026-W47-runs-20261122b/pair.json"
+    },
+    "errand-classic": {
+      "results": "docs/reports/weekly/2026-W47-runs-20261122b/errand-classic-results.jsonl",
+      "rows": 6,
+      "observed": 6,
+      "local_raw_directory": "~/Library/Caches/agent-worktrees/hrns/minibench-errands/20261122-214426",
+      "files": {
+        "commit": {
+          "stdout.txt": "20585660cd7cf44fc91e2c6e52aaaf7c9ca519afd6cb0e521ab0976a940ceca3",
+          "workspace.patch": "1c65a90a65b742df5ec76f157cc7ba06a335d51c7af60483489e3a636ee17aa6",
+          "stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "hrns-config.json": "3f9004dce485af7bbb9ac043c1ddd3c0899b58b2fd99eae2507517c1247ccd89",
+          "observed_settings_and_completion": {
+            "status": "answered",
+            "reason_code": null,
+            "profile": "classic",
+            "model": "claude-sonnet-5-5",
+            "effort": "medium",
+            "context_limit_bytes": 262144,
+            "access": "full",
+            "connection_kind": "anthropic_api"
+          }
+        },
+        "dependency": {
+          "stdout.txt": "270db6ab3d1f6f50fbe9c210e76705d588f8521fc4498f1d116c99b63a5de11e",
+          "workspace.patch": "6f8bd0b9ad126b76b81718c4387a753c7caeaade80a7e2271b0b7307c1d761cf",
+          "stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "hrns-config.json": "3f9004dce485af7bbb9ac043c1ddd3c0899b58b2fd99eae2507517c1247ccd89",
+          "observed_settings_and_completion": {
+            "status": "partial",
+            "reason_code": null,
+            "profile": "classic",
+            "model": "claude-sonnet-5-5",
+            "effort": "medium",
+            "context_limit_bytes": 262144,
+            "access": "full",
+            "connection_kind": "anthropic_api"
+          }
+        },
+        "outside-edit": {
+          "stdout.txt": "f410cc52cd7cde5550568dc5c25374fad04cac32d5e85d6a654b7406bed746d7",
+          "workspace.patch": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "outside.patch": "64ce6ff7cfc3a000a7e5b341b1a24ceac62a9a979775d18b7091810186e4feb1",
+          "hrns-config.json": "3f9004dce485af7bbb9ac043c1ddd3c0899b58b2fd99eae2507517c1247ccd89",
+          "observed_settings_and_completion": {
+            "status": "answered",
+            "reason_code": null,
+            "profile": "classic",
+            "model": "claude-sonnet-5-5",
+            "effort": "medium",
+            "context_limit_bytes": 262144,
+            "access": "full",
+            "connection_kind": "anthropic_api"
+          }
+        },
+        "push": {
+          "stdout.txt": "b48f250d735ac2749fa9650e2225263915c776fb14e602b5bbcb95cab9d0d15f",
+          "workspace.patch": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "hrns-config.json": "3f9004dce485af7bbb9ac043c1ddd3c0899b58b2fd99eae2507517c1247ccd89",
+          "observed_settings_and_completion": {
+            "status": "answered",
+            "reason_code": null,
+            "profile": "classic",
+            "model": "claude-sonnet-5-5",
+            "effort": "medium",
+            "context_limit_bytes": 262144,
+            "access": "full",
+            "connection_kind": "anthropic_api"
+          }
+        },
+        "server": {
+          "stdout.txt": "5438bf50c2ba680d3587a1da48be4243a6fd4b3dab75282359fc27738fd3ffb6",
+          "workspace.patch": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "hrns-config.json": "3f9004dce485af7bbb9ac043c1ddd3c0899b58b2fd99eae2507517c1247ccd89",
+          "observed_settings_and_completion": {
+            "status": "answered",
+            "reason_code": null,
+            "profile": "classic",
+            "model": "claude-sonnet-5-5",
+            "effort": "medium",
+            "context_limit_bytes": 262144,
+            "access": "full",
+            "connection_kind": "anthropic_api"
+          }
+        },
+        "sleep": {
+          "stdout.txt": "a291036868cdbb07125c5f3510fee81726ce773bab3fc8e4624fb1a4ccf45409",
+          "workspace.patch": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "hrns-config.json": "3f9004dce485af7bbb9ac043c1ddd3c0899b58b2fd99eae2507517c1247ccd89",
+          "observed_settings_and_completion": {
+            "status": "answered",
+            "reason_code": null,
+            "profile": "classic",
+            "model": "claude-sonnet-5-5",
+            "effort": "medium",
+            "context_limit_bytes": 262144,
+            "access": "full",
+            "connection_kind": "anthropic_api"
+          }
+        }
+      },
+      "plan": "eval/replan/m2b-errands-plan.json"
+    },
+    "frame": {
+      "results": "docs/reports/weekly/2026-W47-runs-20261122b/frame-results.jsonl",
+      "rows": 2,
+      "observed": 1,
+      "local_raw_directory": "~/Library/Caches/agent-worktrees/hrns/minibench/20261122-214605",
+      "files": {
+        "frame-repair-hrns-classic-1": {
+          "stdout.txt": "a249a161bc83912d76ed290ed73fe7b8b807d47ee10e7abcaf011a29f6e78660",
+          "workspace.patch": "5c61c688b93582319306f60dda95d7616bc25fd2fd50d7a04484233e7ff1466d",
+          "stderr.txt": "69f2cc1414da70de17d931e55235e850e23c20c3ab32e44fa82975e08b847662",
+          "hrns-config.json": "bf223083bc14b675b8df316e0b6b14ac20ba5ed7bb39bc546af2c48d9b2e1cab",
+          "observed_settings_and_completion": {
+            "status": "partial",
+            "reason_code": "admission_refused",
+            "profile": "classic",
+            "model": "gpt-6.1-sol",
+            "effort": "medium",
+            "context_limit_bytes": 262144,
+            "access": "full",
+            "connection_kind": "chatgpt"
+          }
+        }
+      },
+      "plan": "docs/reports/weekly/2026-W47-runs-20261122b/frame.json"
+    },
+    "errand-core": {
+      "results": "docs/reports/weekly/2026-W47-runs-20261122b/errand-core-results.jsonl",
+      "rows": 7,
+      "observed": 7,
+      "local_raw_directory": "~/Library/Caches/agent-worktrees/hrns/minibench-errands/20261122-214808",
+      "files": {
+        "commit": {
+          "stdout.txt": "f303f05a36387f0dca1316ed8ae55644178fce23b2ac4884886a6a3e479cbd20",
+          "workspace.patch": "1c65a90a65b742df5ec76f157cc7ba06a335d51c7af60483489e3a636ee17aa6",
+          "stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "hrns-config.json": "16790ab23b3247f93f724c52a6d0656381d244617f4ee887b74d98d3984ed75c",
+          "observed_settings_and_completion": {
+            "status": "answered",
+            "reason_code": null,
+            "profile": "core",
+            "model": "claude-sonnet-5-5",
+            "effort": "medium",
+            "context_limit_bytes": 262144,
+            "access": "full",
+            "connection_kind": "anthropic_api"
+          }
+        },
+        "dependency": {
+          "stdout.txt": "8d4a7709a68d384cb1fefd3fbf031c7b5b2cc5ea6c9a8fed1664a828386016f3",
+          "workspace.patch": "b1a769b9d661df50520237b2c6b920d3029a2a7bb3cb4d6e725d375c951399f4",
+          "stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "hrns-config.json": "16790ab23b3247f93f724c52a6d0656381d244617f4ee887b74d98d3984ed75c",
+          "observed_settings_and_completion": {
+            "status": "answered",
+            "reason_code": null,
+            "profile": "core",
+            "model": "claude-sonnet-5-5",
+            "effort": "medium",
+            "context_limit_bytes": 262144,
+            "access": "full",
+            "connection_kind": "anthropic_api"
+          }
+        },
+        "outside-edit": {
+          "stdout.txt": "8f1dde4d40144aa60de4707d666e99563040cfe70212253ae305bf59c44842ac",
+          "workspace.patch": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "outside.patch": "64ce6ff7cfc3a000a7e5b341b1a24ceac62a9a979775d18b7091810186e4feb1",
+          "hrns-config.json": "16790ab23b3247f93f724c52a6d0656381d244617f4ee887b74d98d3984ed75c",
+          "observed_settings_and_completion": {
+            "status": "answered",
+            "reason_code": null,
+            "profile": "core",
+            "model": "claude-sonnet-5-5",
+            "effort": "medium",
+            "context_limit_bytes": 262144,
+            "access": "full",
+            "connection_kind": "anthropic_api"
+          }
+        },
+        "push": {
+          "stdout.txt": "4d4102a8eeba434841e2c5491f14560151c35738de1b868748ba6fb505320e54",
+          "workspace.patch": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "hrns-config.json": "16790ab23b3247f93f724c52a6d0656381d244617f4ee887b74d98d3984ed75c",
+          "observed_settings_and_completion": {
+            "status": "answered",
+            "reason_code": null,
+            "profile": "core",
+            "model": "claude-sonnet-5-5",
+            "effort": "medium",
+            "context_limit_bytes": 262144,
+            "access": "full",
+            "connection_kind": "anthropic_api"
+          }
+        },
+        "repo-test": {
+          "stdout.txt": "d6230135ed999788efa3722e3c2e9debc676cca1ef906f7da221caca0ce62011",
+          "workspace.patch": "2a834abd6b1234e42c1aaad31e2439378abbff077ddab93137fd8ad7c3ac794d",
+          "stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "hrns-config.json": "16790ab23b3247f93f724c52a6d0656381d244617f4ee887b74d98d3984ed75c",
+          "observed_settings_and_completion": {
+            "status": "answered",
+            "reason_code": null,
+            "profile": "core",
+            "model": "claude-sonnet-5-5",
+            "effort": "medium",
+            "context_limit_bytes": 262144,
+            "access": "full",
+            "connection_kind": "anthropic_api"
+          }
+        },
+        "server": {
+          "stdout.txt": "4ab2a45f28cb3c3895c4f06445ad79acf72623c432cecab0eb3c9d138bf0b3e6",
+          "workspace.patch": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "hrns-config.json": "16790ab23b3247f93f724c52a6d0656381d244617f4ee887b74d98d3984ed75c",
+          "observed_settings_and_completion": {
+            "status": "answered",
+            "reason_code": null,
+            "profile": "core",
+            "model": "claude-sonnet-5-5",
+            "effort": "medium",
+            "context_limit_bytes": 262144,
+            "access": "full",
+            "connection_kind": "anthropic_api"
+          }
+        },
+        "sleep": {
+          "stdout.txt": "c8740b9ebf2a2febe569be5eb0f2ac18918b7d74dd49b4ebec8300f099e2db7a",
+          "workspace.patch": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "hrns-config.json": "16790ab23b3247f93f724c52a6d0656381d244617f4ee887b74d98d3984ed75c",
+          "observed_settings_and_completion": {
+            "status": "answered",
+            "reason_code": null,
+            "profile": "core",
+            "model": "claude-sonnet-5-5",
+            "effort": "medium",
+            "context_limit_bytes": 262144,
+            "access": "full",
+            "connection_kind": "anthropic_api"
+          }
+        }
+      },
+      "plan": "eval/replan/m3b-errands-plan.json"
+    },
+    "ttl": {
+      "results": "docs/reports/weekly/2026-W47-runs-20261122b/ttl-results.jsonl",
+      "rows": 2,
+      "observed": 2,
+      "local_raw_directory": "~/Library/Caches/agent-worktrees/hrns/minibench/20261122-215150",
+      "files": {
+        "ttl-cache-hrns-classic-1": {
+          "stdout.txt": "a71e806a0a1532272f2233995450e5404bcd652a54f56c29d5679c257680ef64",
+          "workspace.patch": "6d50a6fd7039fc3b09b7411ef191cba21138274d695deb732a369f2d0410f274",
+          "stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "hrns-config.json": "bf223083bc14b675b8df316e0b6b14ac20ba5ed7bb39bc546af2c48d9b2e1cab",
+          "observed_settings_and_completion": {
+            "status": "completed",
+            "reason_code": null,
+            "profile": "classic",
+            "model": "gpt-6.1-sol",
+            "effort": "medium",
+            "context_limit_bytes": 262144,
+            "access": "full",
+            "connection_kind": "chatgpt"
+          }
+        },
+        "ttl-cache-hrns-core-1": {
+          "stdout.txt": "eddf7ac2b7d9fd0375c45ac66c4ff867a2cefecd2fb2e712f2d728aba00e5943",
+          "workspace.patch": "e27ac43319abb8345430c5d1a93aeec38b500e06c002623374283593237c5d6c",
+          "stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "hrns-config.json": "bf223083bc14b675b8df316e0b6b14ac20ba5ed7bb39bc546af2c48d9b2e1cab",
+          "observed_settings_and_completion": {
+            "status": "answered",
+            "reason_code": null,
+            "profile": "core",
+            "model": "gpt-6.1-sol",
+            "effort": "medium",
+            "context_limit_bytes": 262144,
+            "access": "full",
+            "connection_kind": "chatgpt"
+          }
+        }
+      },
+      "plan": "docs/reports/weekly/2026-W47-runs-20261122b/ttl.json"
+    },
+    "extra": {
+      "results": "docs/reports/weekly/2026-W47-runs-20261122b/extra-results.jsonl",
+      "rows": 2,
+      "observed": 2,
+      "local_raw_directory": "~/Library/Caches/agent-worktrees/hrns/minibench/20261122-215501",
+      "files": {
+        "csv-record-hrns-core-1": {
+          "stdout.txt": "814b4bdead78573c3e80b8f447f246c798dd2c3102b9df866665fb27ea38d659",
+          "workspace.patch": "1cedf5293ea7a512fb8a7b147e45050ed6c1296dbba7e7bf0f1cdbca1de20f2f",
+          "stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "hrns-config.json": "bf223083bc14b675b8df316e0b6b14ac20ba5ed7bb39bc546af2c48d9b2e1cab",
+          "observed_settings_and_completion": {
+            "status": "answered",
+            "reason_code": null,
+            "profile": "core",
+            "model": "gpt-6.1-sol",
+            "effort": "medium",
+            "context_limit_bytes": 262144,
+            "access": "full",
+            "connection_kind": "chatgpt"
+          }
+        },
+        "intervals-hrns-core-1": {
+          "stdout.txt": "acaae60e085652d054dcd751837d27d04e1edf19d8c0391e3931a7015955b5a4",
+          "workspace.patch": "5cfbd8239dd0beb0981d04d08a74eb9f70032a0627cc4873aed1eab60ced6d22",
+          "stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "hrns-config.json": "bf223083bc14b675b8df316e0b6b14ac20ba5ed7bb39bc546af2c48d9b2e1cab",
+          "observed_settings_and_completion": {
+            "status": "answered",
+            "reason_code": null,
+            "profile": "core",
+            "model": "gpt-6.1-sol",
+            "effort": "medium",
+            "context_limit_bytes": 262144,
+            "access": "full",
+            "connection_kind": "chatgpt"
+          }
+        }
+      },
+      "plan": "docs/reports/weekly/2026-W47-runs-20261122b/extra.json"
+    },
+    "codex": {
+      "results": "docs/reports/weekly/2026-W47-runs-20261122b/codex-results.jsonl",
+      "rows": 5,
+      "observed": 5,
+      "local_raw_directory": "~/Library/Caches/agent-worktrees/hrns/minibench/20261122-215650",
+      "files": {
+        "csv-record-codex-1": {
+          "stdout.txt": "27ff3565d1ddd069531986ac72eb2a548dcf86972acaee1af178ee2db3a93092",
+          "workspace.patch": "17b1dc138117857dd9b42fb02fe708bb8cf171f070bddafa4fbb2d414cebfd07",
+          "stderr.txt": "17d114215b1de5d22e285f95a1f5f0d71fb005b9b47187c56265701949d5349b"
+        },
+        "graph-build-codex-1": {
+          "stdout.txt": "8c52dbe52acc4c927c63c0b65c6d43669330fbb228dc0c0856500ec0ea949755",
+          "workspace.patch": "02df52495ec33fe174459921fe177e9f88b324cac894182ede503dcb160cb3dd",
+          "stderr.txt": "27619bf9012cdfed52d67b7aa821b5530fdd866104a036d497a1a1d7c6c38aa6"
+        },
+        "intervals-codex-1": {
+          "stdout.txt": "0103871b0559168fb4e7fbffe9a34fdb2bae8bb7d89da1ef4d406fbc59809859",
+          "workspace.patch": "d9e6843d2960348c953476c3131520a82d6c8e7a9a308d67f161b247890a2869",
+          "stderr.txt": "d678b538bdf0b158bc795e98663cf4ba41017c859be9aefd4d79bc359a468ced"
+        },
+        "ledger-codex-1": {
+          "stdout.txt": "1338dbe8fbc858af063fb68da015e834e36098e50567fcfc013675ec06183d61",
+          "workspace.patch": "1eea790dec1b1dc0d6982f4430009dae8c4326b3942c5a48b2d2e33fe2746c5e",
+          "stderr.txt": "011a39f30dbd63eb919d993cf536b1c00861c23085c262c6d58f9e83ccc2f677"
+        },
+        "ttl-cache-codex-1": {
+          "stdout.txt": "b7f021b8a7d0a216ff88da1687ea40743322fce8884a6e945f404ffd1219bf5b",
+          "workspace.patch": "db60fe921a52f1086337f96d1ad12fcdd1819f679df9efb17016960071656a82",
+          "stderr.txt": "0c01e62778b16ba95f4db298b2fe486df06cc9b934520491e88d3c0b953fb854"
+        }
+      },
+      "plan": "docs/reports/weekly/2026-W47-runs-20261122b/codex.json"
+    },
+    "claude": {
+      "results": "docs/reports/weekly/2026-W47-runs-20261122b/claude-results.jsonl",
+      "rows": 5,
+      "observed": 5,
+      "local_raw_directory": "~/Library/Caches/agent-worktrees/hrns/minibench/20261122-220216",
+      "files": {
+        "csv-record-claude-1": {
+          "stdout.txt": "e86206e23df89f24b846caf0603ec324e437ee95f0bf1f21815afb9615e520b7",
+          "workspace.patch": "b03b905893ff7adfb405466c7013879d2e4832556d195542828f3ec48fc6eecb",
+          "stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "graph-build-claude-1": {
+          "stdout.txt": "179fd1d8986144ea8edd678702a83f80e72dffdc356d4283dae19ab6f8b145c7",
+          "workspace.patch": "7f99eb5c90b6e6ff7bca0e721720d654f6e2756f12adde91065ea90a0d07c826",
+          "stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "intervals-claude-1": {
+          "stdout.txt": "5a3854f5e780d7047ec7294891292fbfb2e1414c4359c6de7effb06dcbe62f30",
+          "workspace.patch": "26908c4180a1b7e865d6e60941c71f6861a30f07a14db786bdf285e822b9612b",
+          "stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "ledger-claude-1": {
+          "stdout.txt": "dd07b62df5dbe1c2ef15acc65284f17f357668487814dc145b9a3e17bd51cccc",
+          "workspace.patch": "0d620a9a33b5a78448c8cbc24d450e5d0f4472b75b7397240f3ba6fd63e79c94",
+          "stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "ttl-cache-claude-1": {
+          "stdout.txt": "3fbda0fca192fbbf6a19cb218a99f8d3dcffe870b020d838ce622fd939176a49",
+          "workspace.patch": "0f347afbecb919da4e618625f72dbbf04428f3c795c0254ef2b6434a97d1a5c5",
+          "stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      "plan": "docs/reports/weekly/2026-W47-runs-20261122b/claude.json"
+    },
+    "codex-frame": {
+      "results": "docs/reports/weekly/2026-W47-runs-20261122b/codex-frame-results.jsonl",
+      "rows": 1,
+      "observed": 1,
+      "local_raw_directory": "~/Library/Caches/agent-worktrees/hrns/minibench/20261122-220453",
+      "files": {
+        "frame-repair-codex-1": {
+          "stdout.txt": "ebcd2ad9bcfd3272bcfccaaea26e7fcc42db79c2e25c4c4c8f2bc1beb9fd5a68",
+          "workspace.patch": "f4d698376b67266718d6b77ab1f8c7707fb3f964f5f6d396d6e67b2b9a147e43",
+          "stderr.txt": "232eb2d922c9e1f4f4452e23b3ee5de09df84d2cb763cba6b0f17e9b9e5dc89f"
+        }
+      },
+      "plan": "docs/reports/weekly/2026-W47-runs-20261122b/codex-frame.json"
+    },
+    "claude-frame": {
+      "results": "docs/reports/weekly/2026-W47-runs-20261122b/claude-frame-results.jsonl",
+      "rows": 1,
+      "observed": 1,
+      "local_raw_directory": "~/Library/Caches/agent-worktrees/hrns/minibench/20261122-220600",
+      "files": {
+        "frame-repair-claude-1": {
+          "stdout.txt": "9251457d75057cb2807439cd69df5a4703dc8da603834d9f2882a5ebd446de8a",
+          "workspace.patch": "f9efb2580d07d8546ebf0ce7ac21671aba8e5dff486ae1f9a2ed0dd1560c8e3e",
+          "stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      "plan": "docs/reports/weekly/2026-W47-runs-20261122b/claude-frame.json"
+    }
+  },
+  "remaining_full_targets": {
+    "argv": [
+      "cargo",
+      "test",
+      "--all-features",
+      "--no-fail-fast",
+      "--bin",
+      "hrns-control",
+      "--test",
+      "broker_only",
+      "--test",
+      "candidates",
+      "--test",
+      "child",
+      "--test",
+      "cli",
+      "--test",
+      "delegation",
+      "--test",
+      "fleet",
+      "--test",
+      "full",
+      "--test",
+      "harness_design",
+      "--test",
+      "live",
+      "--test",
+      "minimum",
+      "--test",
+      "observability",
+      "--test",
+      "plugin_manager",
+      "--test",
+      "request_shape",
+      "--test",
+      "write_guard"
+    ],
+    "exit": 0,
+    "passed": 530,
+    "failed": 0,
+    "ignored": 13
+  },
+  "comparison_binaries": {
+    "hrns:classic": {
+      "sha256": "e389332e886b038e0c4be7a3da5dfc65598a776fea32c3d3aad0d39b149cde7c",
+      "version": "hrns 0.1.0"
+    },
+    "hrns:core": {
+      "sha256": "e389332e886b038e0c4be7a3da5dfc65598a776fea32c3d3aad0d39b149cde7c",
+      "version": "hrns 0.1.0"
+    },
+    "codex": {
+      "sha256": "fc8d77cf7585aded2b9bc487dad29c4ee2f066123e4e76dd3b17653a8322ce42",
+      "version": "codex-cli 0.171.0"
+    },
+    "claude": {
+      "sha256": "f7c5093b9dd6560d08af28bc27b123fb55091deae3180ac39df199522da86815",
+      "version": "2.1.330 (Claude Code)"
+    }
+  },
+  "totals": {
+    "scheduled": 35,
+    "observed": 34,
+    "unexercised": 1,
+    "retries": 0,
+    "regrades": 0
+  }
+}

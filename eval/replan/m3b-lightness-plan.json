@@ -1,0 +1,46 @@
+{
+  "what": "既定を小さな核に切り替えてよいかの判定（従来構成と同時比較）",
+  "harnesses": [
+    "hrns:classic",
+    "hrns:core",
+    "pi"
+  ],
+  "tasks": [
+    "ttl-cache",
+    "csv-record",
+    "frame-repair",
+    "journal-repair",
+    "graph-build",
+    "intervals",
+    "ledger"
+  ],
+  "reps": 3,
+  "order_seed": 20261117,
+  "model": "claude-sonnet-5-5",
+  "effort": "medium",
+  "providers": {
+    "pi": "anthropic"
+  },
+  "hrns_binary": "~/.local/bin/hrns",
+  "hrns_access": "full",
+  "hrns_connection": "legacy",
+  "hrns_context_bytes": 524288,
+  "wall_seconds": 900,
+  "token_stop": 4000000,
+  "decision": {
+    "precondition": "core の予算テストと追記のみテストが緑",
+    "quality": "pass(core) >= pass(classic) - 3 かつ classic 3/3 で core 0/3 の課題が無い",
+    "tokens": "課題ごとに合格した回の T の中央値の比 core/classic を取り、両方に合格がある課題が 5 以上あって、その中央値 <= 0.70。全 21 回の T の合計でも core <= classic",
+    "undecidable": "hrns のどちらかで 3 巡がそろわない、または数えられる課題が 5 未満",
+    "reference_only": [
+      "pi の合格数とトークン比",
+      "費用の比",
+      "最初の要求の入力トークン",
+      "要求回数"
+    ],
+    "resolution": "合格率 20 ポイントの低下を約 4 割で見逃す（やり直しを含めると約 6 割）。同じ実力でも約 1 割は不成立になる"
+  },
+  "stage": "M3b",
+  "scene": 5,
+  "hrns_connection_kind": "anthropic_api"
+}

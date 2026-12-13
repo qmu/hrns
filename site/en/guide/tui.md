@@ -1,0 +1,87 @@
+# Terminal interface
+
+Start Full in an interactive terminal with `hrns --root /path/to/project` to open a new conversation. Type an instruction and press Enter. The display near the input shows the active tool or elapsed wait. After a reply, send another message in the same input to continue.
+
+## Enter and interrupt a task
+
+| Action | Input |
+| --- | --- |
+| Insert a newline | Ctrl+J |
+| Steer a running task | Type the additional instruction and press Enter |
+| Stop the current run | Esc |
+| Recall earlier input | Up/Down or Ctrl+P/Ctrl+N |
+| Edit a long prompt | Ctrl+G opens the editor selected by `VISUAL` or `EDITOR` |
+| Complete a file path | Type `@` and part of the path, then press Tab to insert the path |
+| Exit | `/quit` or `exit` |
+
+## Open conversations and results
+
+Type `/` to see command suggestions. Keep typing to filter them, use the arrow keys to select one and press Enter to run it.
+
+| Command | Purpose |
+| --- | --- |
+| `/help` | List the commands available in this session. |
+| `/new`, `/resume` | Start a new conversation or choose a saved one. |
+| `/tools` | Open the tool history. Select an entry and press Enter to read its result. |
+| `/status` | Inspect usage, remaining budgets and queue status. |
+| `/model`, `/accounts` | Change the model, reasoning effort or connection. |
+| `/compact` | Summarize the conversation to free context for the next instruction. |
+
+Use `hrns --root . --session review` to start with a name. Use `hrns --root . --continue` in the same workspace to reopen the last conversation.
+
+## Customize the status line
+
+The status line shows the model, workspace and remaining context. To choose which fields appear, save a Lua function like this in `~/.config/hrns/statusline.lua` and restart the TUI.
+
+```lua
+return function(s)
+  return s.model .. " | " .. s.session .. " | " .. s.access
+end
+```
+
+## Use optional features
+
+See [Queue and daemon](../ops/queue-daemon) to submit work to a queue. To explore saved summaries and original passages, open `/memory` in a session with `recoverable_compaction` enabled.
+
+### Assign design, implementation and review
+
+For a Full parent session, store the Anthropic and Gemini API keys and sign in to your local Codex CLI. Prepare a configuration file selecting a model for each role. See [Configuration](../reference/config).
+
+```sh
+hrns control login-anthropic
+hrns control login-gemini
+hrns --config roles.json --model claude-fable-5-2 --extensions +orchestrate --access full
+```
+
+Choose the Anthropic connection in `/accounts` and enter `/orchestrate GOAL`. The parent sends selected files to Gemini for design, reviews the design and delegates edits to Codex. After inspecting the changes and running checks, it requests a separate read-only review. To get a second opinion without delegating edits, see `/consult` in [Subagents and parallel work](./subagents).
+
+### Analyse, review and implement in parallel as a team
+
+`+orchestrate` also adds the `team` tool and the `/team` command. The parent model (for example `claude-opus-5-5`) leads and hands work to the configured members at once. Without `team` in the configuration, the default team is used:
+
+```json
+{"team": [
+  {"name": "planner", "role": "plan", "harness": "gemini", "model": "gemini-4-carbon"},
+  {"name": "reviewer", "role": "review", "harness": "claude", "model": "claude-fable-5-2"},
+  {"name": "implementer", "role": "implement", "harness": "codex", "model": "gpt-6.2-sol", "effort": "low", "service_tier": "fast"}
+]}
+```
+
+- A reviewer ends with `VERDICT: PASS` or `VERDICT: FAIL`, which is read as its verdict. Only `codex` and `antigravity` members can edit.
+- Up to eight members and eight tasks per `team` call. Give parallel implementers disjoint `paths`; changes outside them are reported as `changed_outside_owned_paths`.
+
+```sh
+hrns --model claude-opus-5-5 --extensions +orchestrate --access full
+```
+
+Enter `/team GOAL` to plan, review, implement in parallel, inspect and run a final review. In the terminal, running members appear one per line above the composer with status, elapsed time and newest output line; each leaves one result line when done (Ctrl+O opens the answer). In the Web UI, press カラムで並べる on the team board to lay out one column per member.
+
+### Operate a browser using screenshots
+
+Register the permitted HTTPS origins in `secret_broker`. Configure an installed Chromium image and its executable in `docker.browser`. Use `hrns control login-openai` to store an OpenAI API key for computer requests. A ChatGPT sign-in route is also available, subject to provider access.
+
+```sh
+hrns --preset full --access full --config /operator/hrns.json --extensions +computer_use
+```
+
+Ask the parent to use `operate_browser` with the configured action and start URL. The goal and screenshots are sent to OpenAI. Use the [web interface](../ops/web) to compare the reported answer with saved screenshots. For origin, image and login-step examples, see [Browser configuration](https://github.com/qmu/hrns/blob/main/docs/native-browser.md#computer-use).

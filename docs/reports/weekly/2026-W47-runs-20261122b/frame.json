@@ -1,0 +1,36 @@
+{
+  "stage": "owner-connected-frame-profile-pair",
+  "harnesses": [
+    "hrns:classic",
+    "hrns:core"
+  ],
+  "tasks": [
+    "frame-repair"
+  ],
+  "reps": 1,
+  "order_seed": 20261118,
+  "paired_order": true,
+  "model": "gpt-6.1-sol",
+  "effort": "medium",
+  "hrns_binary": "~/.local/bin/hrns",
+  "wall_seconds": 360,
+  "token_stop": 240000,
+  "retry": false,
+  "real_home": true,
+  "decision": "W47 single observation per task and client, no retry or regrading.",
+  "hrns_access": "full",
+  "hrns_connection": "7e208b8a0117342e8748de7aa321aa61",
+  "hrns_connection_kind": "chatgpt",
+  "hrns_context_bytes": 262144,
+  "hrns_config": {
+    "max_total_tokens": 120000,
+    "max_requests": 40,
+    "max_turns": 40,
+    "max_output_tokens": 8192,
+    "http_timeout_secs": 180,
+    "command_timeout_secs": 900,
+    "max_commands": 1000
+  },
+  "expected_binary_sha256": "e389332e886b038e0c4be7a3da5dfc65598a776fea32c3d3aad0d39b149cde7c",
+  "baseline_plan": "eval/replan/connected-20261119-frame-profile-pair/current.json"
+}

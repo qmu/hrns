@@ -1,0 +1,39 @@
+name: tiers
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  test:
+    name: Linux / ${{ matrix.tier }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tier: Minimum
+            features: "--no-default-features"
+          - tier: Standard
+            features: ""
+          - tier: Full
+            features: "--all-features"
+    env:
+      # The enrollment fixtures refuse executables over 64 MiB; debug info exceeds that.
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The Linux task sandbox needs an unprivileged mount namespace. Only this
+      # disposable runner is changed.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # rustup's proxy needs this directory; the sandbox exposes it read-only.
+      - run: mkdir -p ~/.rustup/update-hashes
+      - run: cargo build --locked ${{ matrix.features }} --bin hrns
+      - run: cargo test --locked --no-fail-fast ${{ matrix.features }}
+        env:
+          HRNS_TEST_NATIVE_EXECUTABLE: ${{ github.workspace }}/target/debug/hrns

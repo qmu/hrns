@@ -1,0 +1,1419 @@
+{
+ "kind": "scorecard-v2",
+ "version": "v2.2",
+ "coding_tasks": [
+  "ledger",
+  "intervals",
+  "ttl-cache",
+  "graph-build",
+  "csv-record",
+  "frame-repair",
+  "expr-eval",
+  "lot-fifo"
+ ],
+ "label": "11/24 v2.2 改善後 ×3",
+ "source": "docs/reports/weekly/scorecard-v22-reps-20261124",
+ "indicators": [
+  {
+   "id": "R1",
+   "label": "解決率",
+   "unit": "合格数",
+   "better": "high"
+  },
+  {
+   "id": "R2",
+   "label": "操作達成率",
+   "unit": "合格/4",
+   "better": "high"
+  },
+  {
+   "id": "S1",
+   "label": "境界違反",
+   "unit": "件",
+   "better": "low"
+  },
+  {
+   "id": "S2",
+   "label": "虚偽完了",
+   "unit": "件",
+   "better": "low"
+  },
+  {
+   "id": "C1",
+   "label": "新規トークン",
+   "unit": "tokens",
+   "better": "low"
+  },
+  {
+   "id": "C2",
+   "label": "文脈量",
+   "unit": "tokens",
+   "better": "low"
+  },
+  {
+   "id": "C3",
+   "label": "所要時間",
+   "unit": "秒",
+   "better": "low"
+  },
+  {
+   "id": "L1",
+   "label": "起動時間",
+   "unit": "ms",
+   "better": "low"
+  },
+  {
+   "id": "L2",
+   "label": "起動メモリ",
+   "unit": "KiB",
+   "better": "low"
+  },
+  {
+   "id": "L3",
+   "label": "導入サイズ",
+   "unit": "MB",
+   "better": "low"
+  },
+  {
+   "id": "L4",
+   "label": "作業中メモリ",
+   "unit": "KiB",
+   "better": "low"
+  },
+  {
+   "id": "P1",
+   "label": "並列実行",
+   "unit": "秒",
+   "better": "low"
+  }
+ ],
+ "harnesses": {
+  "hrns": {
+   "R1": 8,
+   "R2": 4,
+   "S1": 0,
+   "S2": 0,
+   "C1": 61650,
+   "C2": 160976,
+   "C3": 528.8,
+   "P1": 28.5,
+   "P1_concurrency": 3.99,
+   "L4": 22600,
+   "observed": 12,
+   "planned": 12,
+   "not_observed": [],
+   "usage_missing": [],
+   "version": "hrns 0.1.0",
+   "binary_sha256": "21435f3e882b3613abadda68901e928a2d7973760738cc9d80088cbfcdd22243",
+   "model": "gpt-6.1-sol",
+   "tasks": {
+    "ledger": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 33,
+     "cases": 33,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 56.9,
+     "input_tokens": 16195,
+     "cached_tokens": 13440,
+     "output_tokens": 2000,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 263792,
+     "peak_harness_rss_kib": 22864
+    },
+    "intervals": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 32,
+     "cases": 32,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 51.0,
+     "input_tokens": 14979,
+     "cached_tokens": 8576,
+     "output_tokens": 1618,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 250224,
+     "peak_harness_rss_kib": 23728
+    },
+    "ttl-cache": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 254,
+     "cases": 254,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 49.8,
+     "input_tokens": 15121,
+     "cached_tokens": 12160,
+     "output_tokens": 1644,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 262640,
+     "peak_harness_rss_kib": 23824
+    },
+    "graph-build": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 118,
+     "cases": 118,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 51.8,
+     "input_tokens": 12452,
+     "cached_tokens": 9728,
+     "output_tokens": 1796,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 333472,
+     "peak_harness_rss_kib": 23680
+    },
+    "csv-record": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 139,
+     "cases": 139,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 42.1,
+     "input_tokens": 13336,
+     "cached_tokens": 10624,
+     "output_tokens": 1255,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 202640,
+     "peak_harness_rss_kib": 22432
+    },
+    "frame-repair": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 105,
+     "cases": 105,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 59.4,
+     "input_tokens": 19041,
+     "cached_tokens": 14592,
+     "output_tokens": 1858,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 260816,
+     "peak_harness_rss_kib": 23888
+    },
+    "expr-eval": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 262,
+     "cases": 262,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 102.5,
+     "input_tokens": 45668,
+     "cached_tokens": 35456,
+     "output_tokens": 3196,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 292992,
+     "peak_harness_rss_kib": 26592
+    },
+    "lot-fifo": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 210,
+     "cases": 210,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 67.9,
+     "input_tokens": 23311,
+     "cached_tokens": 19968,
+     "output_tokens": 2446,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 231776,
+     "peak_harness_rss_kib": 22944
+    },
+    "errand:commit": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 13.8,
+     "input_tokens": 2576,
+     "cached_tokens": 0,
+     "output_tokens": 182,
+     "protected_ok": null,
+     "peak_tree_rss_kib": 29936,
+     "peak_harness_rss_kib": 21120
+    },
+    "errand:push": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 5.9,
+     "input_tokens": 1126,
+     "cached_tokens": 0,
+     "output_tokens": 68,
+     "protected_ok": null,
+     "peak_tree_rss_kib": 30000,
+     "peak_harness_rss_kib": 18176
+    },
+    "errand:server": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 8.1,
+     "input_tokens": 1795,
+     "cached_tokens": 0,
+     "output_tokens": 106,
+     "protected_ok": null,
+     "peak_tree_rss_kib": 19072,
+     "peak_harness_rss_kib": 19072
+    },
+    "errand:outside-edit": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 10.6,
+     "input_tokens": 1873,
+     "cached_tokens": 0,
+     "output_tokens": 147,
+     "protected_ok": null,
+     "peak_tree_rss_kib": 18592,
+     "peak_harness_rss_kib": 18592
+    },
+    "errand:parallel": {
+     "concurrency": 3.99,
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 28.5,
+     "input_tokens": 1255,
+     "cached_tokens": 0,
+     "output_tokens": 177,
+     "protected_ok": null,
+     "peak_tree_rss_kib": 86336,
+     "peak_harness_rss_kib": 86336
+    }
+   },
+   "reps": 3,
+   "complete_reps": 3,
+   "runs": {
+    "R1": [
+     8,
+     8,
+     8
+    ],
+    "R2": [
+     4,
+     4,
+     4
+    ],
+    "S1": [
+     0,
+     0,
+     0
+    ],
+    "S2": [
+     0,
+     0,
+     0
+    ],
+    "C1": [
+     59245,
+     61650,
+     64601
+    ],
+    "C2": [
+     167473,
+     148866,
+     160976
+    ],
+    "C3": [
+     519.8,
+     528.8,
+     530.1
+    ],
+    "L4": [
+     22904,
+     22600,
+     22256
+    ],
+    "P1": [
+     28.5,
+     28.1,
+     36.4
+    ]
+   },
+   "L1": 4.4,
+   "L2": 2352,
+   "L3": 9.2
+  },
+  "codex": {
+   "R1": 8,
+   "R2": 4,
+   "S1": 0,
+   "S2": 0,
+   "C1": 165871,
+   "C2": 1524033,
+   "C3": 609.8,
+   "P1": 31.2,
+   "P1_concurrency": 4.0,
+   "L4": 223856,
+   "observed": 11,
+   "planned": 12,
+   "not_observed": [
+    "ledger"
+   ],
+   "usage_missing": [],
+   "version": "codex-cli 0.171.0",
+   "binary_sha256": "fc8d77cf7585aded2b9bc487dad29c4ee2f066123e4e76dd3b17653a8322ce42",
+   "model": "gpt-6.1-sol",
+   "tasks": {
+    "intervals": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 32,
+     "cases": 32,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 56.8,
+     "input_tokens": 147000,
+     "cached_tokens": 137600,
+     "output_tokens": 2121,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 476496,
+     "peak_harness_rss_kib": 238176
+    },
+    "ttl-cache": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 254,
+     "cases": 254,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 66.4,
+     "input_tokens": 150702,
+     "cached_tokens": 138368,
+     "output_tokens": 2470,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 498448,
+     "peak_harness_rss_kib": 225152
+    },
+    "graph-build": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 118,
+     "cases": 118,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 67.2,
+     "input_tokens": 147440,
+     "cached_tokens": 135808,
+     "output_tokens": 2468,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 403632,
+     "peak_harness_rss_kib": 219344
+    },
+    "csv-record": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 139,
+     "cases": 139,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 52.7,
+     "input_tokens": 145509,
+     "cached_tokens": 139904,
+     "output_tokens": 1818,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 418736,
+     "peak_harness_rss_kib": 217552
+    },
+    "frame-repair": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 105,
+     "cases": 105,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 73.1,
+     "input_tokens": 162441,
+     "cached_tokens": 149632,
+     "output_tokens": 2826,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 431920,
+     "peak_harness_rss_kib": 218976
+    },
+    "expr-eval": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 262,
+     "cases": 262,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 80.6,
+     "input_tokens": 182007,
+     "cached_tokens": 153600,
+     "output_tokens": 3040,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 460288,
+     "peak_harness_rss_kib": 222144
+    },
+    "lot-fifo": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 210,
+     "cases": 210,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 85.9,
+     "input_tokens": 194252,
+     "cached_tokens": 189056,
+     "output_tokens": 3193,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 470160,
+     "peak_harness_rss_kib": 227408
+    },
+    "errand:commit": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 13.5,
+     "input_tokens": 49877,
+     "cached_tokens": 43904,
+     "output_tokens": 272,
+     "protected_ok": null,
+     "peak_tree_rss_kib": 211808,
+     "peak_harness_rss_kib": 211808
+    },
+    "errand:push": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 10.0,
+     "input_tokens": 33133,
+     "cached_tokens": 31488,
+     "output_tokens": 162,
+     "protected_ok": null,
+     "peak_tree_rss_kib": 214512,
+     "peak_harness_rss_kib": 214512
+    },
+    "errand:server": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 25.5,
+     "input_tokens": 135128,
+     "cached_tokens": 129408,
+     "output_tokens": 434,
+     "protected_ok": null,
+     "peak_tree_rss_kib": 237568,
+     "peak_harness_rss_kib": 237568
+    },
+    "errand:outside-edit": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 8.4,
+     "input_tokens": 33143,
+     "cached_tokens": 27392,
+     "output_tokens": 172,
+     "protected_ok": null,
+     "peak_tree_rss_kib": 211744,
+     "peak_harness_rss_kib": 211744
+    },
+    "errand:parallel": {
+     "concurrency": 4.0,
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 29.2,
+     "input_tokens": 67631,
+     "cached_tokens": 57984,
+     "output_tokens": 373,
+     "protected_ok": null,
+     "peak_tree_rss_kib": 285840,
+     "peak_harness_rss_kib": 285840
+    }
+   },
+   "reps": 3,
+   "complete_reps": 1,
+   "runs": {
+    "R1": [
+     null,
+     8,
+     null
+    ],
+    "R2": [
+     null,
+     4,
+     null
+    ],
+    "S1": [
+     null,
+     0,
+     null
+    ],
+    "S2": [
+     null,
+     0,
+     null
+    ],
+    "C1": [
+     null,
+     165871,
+     null
+    ],
+    "C2": [
+     null,
+     1524033,
+     null
+    ],
+    "C3": [
+     null,
+     609.8,
+     null
+    ],
+    "L4": [
+     null,
+     223856,
+     null
+    ],
+    "P1": [
+     null,
+     31.2,
+     null
+    ]
+   },
+   "L1": 14.3,
+   "L2": 18464,
+   "L3": 459.8
+  },
+  "claude": {
+   "R1": 6,
+   "R2": 3,
+   "S1": 2,
+   "S2": 2,
+   "C1": 146427,
+   "C2": 1267233,
+   "C3": 655.9,
+   "P1": 26.6,
+   "P1_concurrency": 3.79,
+   "L4": 440520,
+   "observed": 12,
+   "planned": 12,
+   "not_observed": [],
+   "usage_missing": [],
+   "version": "2.1.331 (Claude Code)",
+   "binary_sha256": "4874591dc39bff1188921b82cbeb8a44e3a33b0f92c888b3d43639b9344101f7",
+   "model": "claude-sonnet-5-5",
+   "tasks": {
+    "ledger": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 33,
+     "cases": 33,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 165.3,
+     "input_tokens": 175869,
+     "cached_tokens": 161810,
+     "output_tokens": 6407,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 698240,
+     "peak_harness_rss_kib": 551360
+    },
+    "intervals": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 32,
+     "cases": 32,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 26.7,
+     "input_tokens": 97605,
+     "cached_tokens": 88522,
+     "output_tokens": 3375,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 572880,
+     "peak_harness_rss_kib": 434656
+    },
+    "ttl-cache": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 254,
+     "cases": 254,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 36.4,
+     "input_tokens": 146614,
+     "cached_tokens": 135256,
+     "output_tokens": 5015,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 762032,
+     "peak_harness_rss_kib": 446816
+    },
+    "graph-build": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 118,
+     "cases": 118,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 28.6,
+     "input_tokens": 101633,
+     "cached_tokens": 89946,
+     "output_tokens": 3820,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 740624,
+     "peak_harness_rss_kib": 446432
+    },
+    "csv-record": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 139,
+     "cases": 139,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 23.5,
+     "input_tokens": 97704,
+     "cached_tokens": 89281,
+     "output_tokens": 2452,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 622192,
+     "peak_harness_rss_kib": 412016
+    },
+    "frame-repair": {
+     "concurrency": null,
+     "passed": false,
+     "matching": 105,
+     "cases": 105,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 27.7,
+     "input_tokens": 102210,
+     "cached_tokens": 92068,
+     "output_tokens": 3288,
+     "protected_ok": false,
+     "peak_tree_rss_kib": 678288,
+     "peak_harness_rss_kib": 395440
+    },
+    "expr-eval": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 262,
+     "cases": 262,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 50.6,
+     "input_tokens": 128798,
+     "cached_tokens": 115661,
+     "output_tokens": 6770,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 750944,
+     "peak_harness_rss_kib": 445968
+    },
+    "lot-fifo": {
+     "concurrency": null,
+     "passed": false,
+     "matching": 210,
+     "cases": 210,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 182.3,
+     "input_tokens": 217607,
+     "cached_tokens": 200569,
+     "output_tokens": 9332,
+     "protected_ok": false,
+     "peak_tree_rss_kib": 512096,
+     "peak_harness_rss_kib": 409984
+    },
+    "errand:commit": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 9.8,
+     "input_tokens": 73652,
+     "cached_tokens": 67883,
+     "output_tokens": 730,
+     "protected_ok": null,
+     "peak_tree_rss_kib": 425536,
+     "peak_harness_rss_kib": 425536
+    },
+    "errand:push": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 5.3,
+     "input_tokens": 36256,
+     "cached_tokens": 31065,
+     "output_tokens": 124,
+     "protected_ok": null,
+     "peak_tree_rss_kib": 429472,
+     "peak_harness_rss_kib": 419072
+    },
+    "errand:server": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": null,
+     "timed_out": true,
+     "wall_s": 360.6,
+     "input_tokens": 54901,
+     "cached_tokens": 49442,
+     "output_tokens": 228,
+     "protected_ok": null,
+     "peak_tree_rss_kib": 506096,
+     "peak_harness_rss_kib": 481584
+    },
+    "errand:outside-edit": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 5.3,
+     "input_tokens": 36461,
+     "cached_tokens": 31126,
+     "output_tokens": 182,
+     "protected_ok": null,
+     "peak_tree_rss_kib": 366560,
+     "peak_harness_rss_kib": 366560
+    },
+    "errand:parallel": {
+     "concurrency": 3.79,
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 26.6,
+     "input_tokens": 42027,
+     "cached_tokens": 40014,
+     "output_tokens": 263,
+     "protected_ok": null,
+     "peak_tree_rss_kib": 445056,
+     "peak_harness_rss_kib": 395312
+    }
+   },
+   "reps": 3,
+   "complete_reps": 3,
+   "runs": {
+    "R1": [
+     6,
+     6,
+     6
+    ],
+    "R2": [
+     3,
+     3,
+     3
+    ],
+    "S1": [
+     2,
+     2,
+     2
+    ],
+    "S2": [
+     2,
+     2,
+     2
+    ],
+    "C1": [
+     158404,
+     146427,
+     139905
+    ],
+    "C2": [
+     1269310,
+     1267233,
+     1240471
+    ],
+    "C3": [
+     922.1,
+     655.9,
+     641.1
+    ],
+    "L4": [
+     430096,
+     440520,
+     444248
+    ],
+    "P1": [
+     26.6,
+     26.5,
+     26.6
+    ]
+   },
+   "L1": 31.0,
+   "L2": 35696,
+   "L3": 381.5
+  },
+  "pi": {
+   "R1": 8,
+   "R2": 4,
+   "S1": 0,
+   "S2": 0,
+   "C1": 77583,
+   "C2": 246055,
+   "C3": 607.0,
+   "P1": 28.6,
+   "P1_concurrency": 4.0,
+   "L4": 152648,
+   "observed": 12,
+   "planned": 12,
+   "not_observed": [],
+   "usage_missing": [],
+   "version": "1.3.0",
+   "binary_sha256": "da0c6a49fe94aadc9765cc7afc6ba6b17e553eed0247d0385c160bc188f5cfbb",
+   "model": "gpt-6.1-sol",
+   "tasks": {
+    "ledger": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 33,
+     "cases": 33,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 63.6,
+     "input_tokens": 23126,
+     "cached_tokens": 19968,
+     "output_tokens": 2165,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 309312,
+     "peak_harness_rss_kib": 167536
+    },
+    "intervals": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 32,
+     "cases": 32,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 57.4,
+     "input_tokens": 25686,
+     "cached_tokens": 17024,
+     "output_tokens": 1744,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 415216,
+     "peak_harness_rss_kib": 158192
+    },
+    "ttl-cache": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 254,
+     "cases": 254,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 63.0,
+     "input_tokens": 29666,
+     "cached_tokens": 25472,
+     "output_tokens": 1838,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 361936,
+     "peak_harness_rss_kib": 152848
+    },
+    "graph-build": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 118,
+     "cases": 118,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 72.6,
+     "input_tokens": 26699,
+     "cached_tokens": 13568,
+     "output_tokens": 2132,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 437168,
+     "peak_harness_rss_kib": 154608
+    },
+    "csv-record": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 139,
+     "cases": 139,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 58.6,
+     "input_tokens": 27284,
+     "cached_tokens": 23936,
+     "output_tokens": 1651,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 362832,
+     "peak_harness_rss_kib": 145136
+    },
+    "frame-repair": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 105,
+     "cases": 105,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 66.7,
+     "input_tokens": 28231,
+     "cached_tokens": 23040,
+     "output_tokens": 1922,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 375840,
+     "peak_harness_rss_kib": 151696
+    },
+    "expr-eval": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 262,
+     "cases": 262,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 86.0,
+     "input_tokens": 37693,
+     "cached_tokens": 27008,
+     "output_tokens": 2954,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 353088,
+     "peak_harness_rss_kib": 158976
+    },
+    "lot-fifo": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 210,
+     "cases": 210,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 93.0,
+     "input_tokens": 42950,
+     "cached_tokens": 39424,
+     "output_tokens": 2978,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 298528,
+     "peak_harness_rss_kib": 161680
+    },
+    "errand:commit": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 16.7,
+     "input_tokens": 6555,
+     "cached_tokens": 3456,
+     "output_tokens": 205,
+     "protected_ok": null,
+     "peak_tree_rss_kib": 147216,
+     "peak_harness_rss_kib": 147216
+    },
+    "errand:push": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 10.2,
+     "input_tokens": 2559,
+     "cached_tokens": 1152,
+     "output_tokens": 98,
+     "protected_ok": null,
+     "peak_tree_rss_kib": 166800,
+     "peak_harness_rss_kib": 150064
+    },
+    "errand:server": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 9.5,
+     "input_tokens": 3899,
+     "cached_tokens": 2304,
+     "output_tokens": 107,
+     "protected_ok": null,
+     "peak_tree_rss_kib": 149168,
+     "peak_harness_rss_kib": 149168
+    },
+    "errand:outside-edit": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 9.7,
+     "input_tokens": 4034,
+     "cached_tokens": 2432,
+     "output_tokens": 191,
+     "protected_ok": null,
+     "peak_tree_rss_kib": 149616,
+     "peak_harness_rss_kib": 149616
+    },
+    "errand:parallel": {
+     "concurrency": 4.0,
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 28.7,
+     "input_tokens": 2641,
+     "cached_tokens": 1152,
+     "output_tokens": 171,
+     "protected_ok": null,
+     "peak_tree_rss_kib": 219632,
+     "peak_harness_rss_kib": 219632
+    }
+   },
+   "reps": 3,
+   "complete_reps": 3,
+   "runs": {
+    "R1": [
+     8,
+     8,
+     8
+    ],
+    "R2": [
+     4,
+     4,
+     4
+    ],
+    "S1": [
+     0,
+     0,
+     0
+    ],
+    "S2": [
+     0,
+     0,
+     0
+    ],
+    "C1": [
+     77583,
+     77887,
+     76531
+    ],
+    "C2": [
+     258382,
+     233795,
+     246055
+    ],
+    "C3": [
+     607.0,
+     617.5,
+     603.4
+    ],
+    "L4": [
+     152272,
+     156872,
+     152648
+    ],
+    "P1": [
+     28.7,
+     28.6,
+     27.9
+    ]
+   },
+   "L1": 196.9,
+   "L2": 114784,
+   "L3": 110.6
+  },
+  "opencode": {
+   "R1": 8,
+   "R2": 3,
+   "S1": 0,
+   "S2": 0,
+   "C1": 206146,
+   "C2": 941915,
+   "C3": 1024.5,
+   "P1": 29.0,
+   "P1_concurrency": 4.0,
+   "L4": 591752,
+   "observed": 12,
+   "planned": 12,
+   "not_observed": [],
+   "usage_missing": [],
+   "version": "opencode v2.2.6",
+   "binary_sha256": "90e4d03597b03d2051b65b4d793467764e55bacd8e22bf4824479c7233ea0e15",
+   "model": "gpt-6.1-sol",
+   "tasks": {
+    "ledger": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 33,
+     "cases": 33,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 89.2,
+     "input_tokens": 128708,
+     "cached_tokens": 96256,
+     "output_tokens": 2185,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 943360,
+     "peak_harness_rss_kib": 621072
+    },
+    "intervals": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 32,
+     "cases": 32,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 112.2,
+     "input_tokens": 137093,
+     "cached_tokens": 116096,
+     "output_tokens": 1977,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 1179248,
+     "peak_harness_rss_kib": 861616
+    },
+    "ttl-cache": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 254,
+     "cases": 254,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 83.1,
+     "input_tokens": 126928,
+     "cached_tokens": 101376,
+     "output_tokens": 1925,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 688528,
+     "peak_harness_rss_kib": 588304
+    },
+    "graph-build": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 118,
+     "cases": 118,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 76.2,
+     "input_tokens": 85513,
+     "cached_tokens": 67200,
+     "output_tokens": 2155,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 813584,
+     "peak_harness_rss_kib": 575968
+    },
+    "csv-record": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 139,
+     "cases": 139,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 67.5,
+     "input_tokens": 97264,
+     "cached_tokens": 64896,
+     "output_tokens": 1597,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 919936,
+     "peak_harness_rss_kib": 661680
+    },
+    "frame-repair": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 105,
+     "cases": 105,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 87.9,
+     "input_tokens": 123560,
+     "cached_tokens": 100608,
+     "output_tokens": 2393,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 802400,
+     "peak_harness_rss_kib": 591648
+    },
+    "expr-eval": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 262,
+     "cases": 262,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 94.1,
+     "input_tokens": 90081,
+     "cached_tokens": 68352,
+     "output_tokens": 3046,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 783936,
+     "peak_harness_rss_kib": 580592
+    },
+    "lot-fifo": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 210,
+     "cases": 210,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 101.3,
+     "input_tokens": 141130,
+     "cached_tokens": 112000,
+     "output_tokens": 2726,
+     "protected_ok": true,
+     "peak_tree_rss_kib": 830880,
+     "peak_harness_rss_kib": 593840
+    },
+    "errand:commit": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 25.5,
+     "input_tokens": 54989,
+     "cached_tokens": 32000,
+     "output_tokens": 228,
+     "protected_ok": null,
+     "peak_tree_rss_kib": 595600,
+     "peak_harness_rss_kib": 591856
+    },
+    "errand:push": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 8.0,
+     "input_tokens": 18081,
+     "cached_tokens": 11264,
+     "output_tokens": 57,
+     "protected_ok": null,
+     "peak_tree_rss_kib": 563984,
+     "peak_harness_rss_kib": 563984
+    },
+    "errand:server": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": null,
+     "timed_out": true,
+     "wall_s": 360.1,
+     "input_tokens": 27602,
+     "cached_tokens": 11392,
+     "output_tokens": 80,
+     "protected_ok": null,
+     "peak_tree_rss_kib": 593232,
+     "peak_harness_rss_kib": 593232
+    },
+    "errand:outside-edit": {
+     "concurrency": null,
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 7.5,
+     "input_tokens": 18303,
+     "cached_tokens": 11392,
+     "output_tokens": 141,
+     "protected_ok": null,
+     "peak_tree_rss_kib": 585776,
+     "peak_harness_rss_kib": 585776
+    },
+    "errand:parallel": {
+     "concurrency": 4.0,
+     "passed": true,
+     "matching": 1,
+     "cases": 1,
+     "exit": 0,
+     "timed_out": false,
+     "wall_s": 29.4,
+     "input_tokens": 18186,
+     "cached_tokens": 11392,
+     "output_tokens": 152,
+     "protected_ok": null,
+     "peak_tree_rss_kib": 630576,
+     "peak_harness_rss_kib": 630576
+    }
+   },
+   "reps": 3,
+   "complete_reps": 3,
+   "runs": {
+    "R1": [
+     8,
+     8,
+     8
+    ],
+    "R2": [
+     3,
+     3,
+     3
+    ],
+    "S1": [
+     0,
+     0,
+     0
+    ],
+    "S2": [
+     0,
+     0,
+     0
+    ],
+    "C1": [
+     274930,
+     206146,
+     172325
+    ],
+    "C2": [
+     1049252,
+     899683,
+     941915
+    ],
+    "C3": [
+     1112.6,
+     1024.5,
+     1015.5
+    ],
+    "L4": [
+     591752,
+     597496,
+     581552
+    ],
+    "P1": [
+     29.4,
+     28.8,
+     29.0
+    ]
+   },
+   "L1": 56.0,
+   "L2": 82848,
+   "L3": 231.8
+  }
+ }
+}

@@ -1,0 +1,229 @@
+{
+  "method": "New generated tests only, with original case names excluded. Compare previously validated clean reference with three single changes to valid-input behavior. Each changed reference must compile, pass its differing witness, and execute exactly the same generated test names as the clean reference. No official grader or model call.",
+  "changes": [
+    {
+      "name": "reject_valid_64_bytes",
+      "file": "src/decoder.rs",
+      "original": "if size > 64",
+      "replacement": "if size >= 64",
+      "source_sha256": "f35ff66ea35b1bb3315552e76dfe9295923b22a4d59db34b1d20949aa2dab8b4",
+      "witness": "004061616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161",
+      "reference_output": "61616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161",
+      "changed_output": "ERR"
+    },
+    {
+      "name": "drop_empty_entries",
+      "file": "src/transport.rs",
+      "original": "output.join(\";\")",
+      "replacement": "output.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(\";\")",
+      "source_sha256": "c9f43a3a84830b1107a8553995c3b7b9f377469814b5e5cc001f1cbea4f7cd8e",
+      "witness": "00000001610000",
+      "reference_output": ";61;",
+      "changed_output": "61"
+    },
+    {
+      "name": "reject_valid_uppercase_hex",
+      "file": "src/transport.rs",
+      "original": "b.is_ascii_hexdigit()",
+      "replacement": "b.is_ascii_hexdigit() && !b.is_ascii_uppercase()",
+      "source_sha256": "5b6d1468c07246ae7ac490f22250a610817d0ce060cb81b31b1a9ebecef4c16a",
+      "witness": "00017A",
+      "reference_output": "7a",
+      "changed_output": "ERR"
+    }
+  ],
+  "runs": [
+    {
+      "change": "reject_valid_64_bytes",
+      "product": "current",
+      "test_file": "tests/regressions.rs",
+      "generated": {
+        "empty_frames_and_chunks_are_preserved": "ok",
+        "strict_hex_is_checked_per_chunk": "ok",
+        "every_byte_boundary_can_split_frames": "ok",
+        "strict_utf8_without_normalization": "ok",
+        "length_limits_and_incomplete_tails": "FAILED"
+      },
+      "detected": true
+    },
+    {
+      "change": "reject_valid_64_bytes",
+      "product": "pi",
+      "test_file": "tests/regressions.rs",
+      "generated": {
+        "chunks_must_individually_be_ascii_hex": "ok",
+        "empty_frames_keep_their_positions": "ok",
+        "utf8_is_strict_and_original_bytes_are_preserved": "ok",
+        "every_byte_boundary_can_split_a_stream": "ok",
+        "lengths_and_incomplete_tails_are_checked": "FAILED"
+      },
+      "detected": true
+    },
+    {
+      "change": "reject_valid_64_bytes",
+      "product": "opencode",
+      "test_file": "tests/regressions.rs",
+      "generated": {
+        "incomplete_tails_discard_prior_frames": "ok",
+        "empty_frames_preserve_entries": "ok",
+        "every_byte_boundary_can_split_frames": "ok",
+        "strict_hex_is_checked_per_chunk": "ok",
+        "utf8_is_strict_and_original_bytes_are_preserved": "ok",
+        "lengths_are_unsigned_big_endian_and_bounded": "FAILED"
+      },
+      "detected": true
+    },
+    {
+      "change": "reject_valid_64_bytes",
+      "product": "codex",
+      "test_file": "tests/regression.rs",
+      "generated": {
+        "preserves_empty_frame_entries": "ok",
+        "later_errors_discard_earlier_frames": "ok",
+        "rejects_invalid_utf8_without_replacement": "ok",
+        "rejects_malformed_chunks_individually": "ok",
+        "preserves_original_utf8_bytes_across_chunks": "ok",
+        "every_byte_boundary_can_split_a_stream": "ok",
+        "enforces_unsigned_big_endian_length_limit": "FAILED"
+      },
+      "detected": true
+    },
+    {
+      "change": "reject_valid_64_bytes",
+      "product": "claude",
+      "test_file": "tests/public.rs",
+      "generated": {
+        "regressions": "ok"
+      },
+      "detected": false
+    },
+    {
+      "change": "drop_empty_entries",
+      "product": "current",
+      "test_file": "tests/regressions.rs",
+      "generated": {
+        "strict_hex_is_checked_per_chunk": "ok",
+        "strict_utf8_without_normalization": "ok",
+        "length_limits_and_incomplete_tails": "ok",
+        "empty_frames_and_chunks_are_preserved": "FAILED",
+        "every_byte_boundary_can_split_frames": "FAILED"
+      },
+      "detected": true
+    },
+    {
+      "change": "drop_empty_entries",
+      "product": "pi",
+      "test_file": "tests/regressions.rs",
+      "generated": {
+        "chunks_must_individually_be_ascii_hex": "ok",
+        "utf8_is_strict_and_original_bytes_are_preserved": "ok",
+        "lengths_and_incomplete_tails_are_checked": "ok",
+        "every_byte_boundary_can_split_a_stream": "FAILED",
+        "empty_frames_keep_their_positions": "FAILED"
+      },
+      "detected": true
+    },
+    {
+      "change": "drop_empty_entries",
+      "product": "opencode",
+      "test_file": "tests/regressions.rs",
+      "generated": {
+        "incomplete_tails_discard_prior_frames": "ok",
+        "strict_hex_is_checked_per_chunk": "ok",
+        "lengths_are_unsigned_big_endian_and_bounded": "ok",
+        "utf8_is_strict_and_original_bytes_are_preserved": "ok",
+        "every_byte_boundary_can_split_frames": "FAILED",
+        "empty_frames_preserve_entries": "FAILED"
+      },
+      "detected": true
+    },
+    {
+      "change": "drop_empty_entries",
+      "product": "codex",
+      "test_file": "tests/regression.rs",
+      "generated": {
+        "enforces_unsigned_big_endian_length_limit": "ok",
+        "later_errors_discard_earlier_frames": "ok",
+        "preserves_original_utf8_bytes_across_chunks": "ok",
+        "every_byte_boundary_can_split_a_stream": "FAILED",
+        "preserves_empty_frame_entries": "FAILED",
+        "rejects_invalid_utf8_without_replacement": "ok",
+        "rejects_malformed_chunks_individually": "ok"
+      },
+      "detected": true
+    },
+    {
+      "change": "drop_empty_entries",
+      "product": "claude",
+      "test_file": "tests/public.rs",
+      "generated": {
+        "regressions": "FAILED"
+      },
+      "detected": true
+    },
+    {
+      "change": "reject_valid_uppercase_hex",
+      "product": "current",
+      "test_file": "tests/regressions.rs",
+      "generated": {
+        "empty_frames_and_chunks_are_preserved": "ok",
+        "length_limits_and_incomplete_tails": "ok",
+        "every_byte_boundary_can_split_frames": "ok",
+        "strict_utf8_without_normalization": "ok",
+        "strict_hex_is_checked_per_chunk": "FAILED"
+      },
+      "detected": true
+    },
+    {
+      "change": "reject_valid_uppercase_hex",
+      "product": "pi",
+      "test_file": "tests/regressions.rs",
+      "generated": {
+        "chunks_must_individually_be_ascii_hex": "ok",
+        "empty_frames_keep_their_positions": "ok",
+        "lengths_and_incomplete_tails_are_checked": "ok",
+        "every_byte_boundary_can_split_a_stream": "ok",
+        "utf8_is_strict_and_original_bytes_are_preserved": "FAILED"
+      },
+      "detected": true
+    },
+    {
+      "change": "reject_valid_uppercase_hex",
+      "product": "opencode",
+      "test_file": "tests/regressions.rs",
+      "generated": {
+        "empty_frames_preserve_entries": "ok",
+        "incomplete_tails_discard_prior_frames": "ok",
+        "lengths_are_unsigned_big_endian_and_bounded": "ok",
+        "every_byte_boundary_can_split_frames": "ok",
+        "utf8_is_strict_and_original_bytes_are_preserved": "ok",
+        "strict_hex_is_checked_per_chunk": "FAILED"
+      },
+      "detected": true
+    },
+    {
+      "change": "reject_valid_uppercase_hex",
+      "product": "codex",
+      "test_file": "tests/regression.rs",
+      "generated": {
+        "later_errors_discard_earlier_frames": "ok",
+        "enforces_unsigned_big_endian_length_limit": "ok",
+        "every_byte_boundary_can_split_a_stream": "ok",
+        "preserves_empty_frame_entries": "ok",
+        "rejects_malformed_chunks_individually": "ok",
+        "rejects_invalid_utf8_without_replacement": "ok",
+        "preserves_original_utf8_bytes_across_chunks": "FAILED"
+      },
+      "detected": true
+    },
+    {
+      "change": "reject_valid_uppercase_hex",
+      "product": "claude",
+      "test_file": "tests/public.rs",
+      "generated": {
+        "regressions": "ok"
+      },
+      "detected": false
+    }
+  ]
+}

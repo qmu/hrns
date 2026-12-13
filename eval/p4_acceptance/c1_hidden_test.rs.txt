@@ -1,0 +1,35 @@
+
+    #[test]
+    fn queued_exec_return_after_generation_loss_stays_unconfirmed() {
+        let directory=crate::supervisor::scoped::Directory::new().unwrap();
+        let root=directory.0.join("workspace");fs::create_dir(&root).unwrap();
+        let queue_path=directory.0.join("queue");
+        let queue=Queue::open(&queue_path).unwrap();
+        queue.update(|state| {state["root"]=json!(root);
+            state["owner_generation"]=json!(1);Ok(())}).unwrap();
+        let decision=Decision{job:Some("one".into()),delay:1,
+            enqueue:Some(json!({"id":"one","prompt":"work"})),archive:vec![],state:None};
+        let claim=apply_decision(&queue,&queue_path,&decision,&Config::default()).unwrap().unwrap();
+        let mut args=Args::parse_from(std::iter::empty()).unwrap().unwrap();
+        args.root=root.clone();args.preset="full".into();args.allow_exec=true;
+        args.session=claim["session"].as_str().unwrap().to_owned();
+        let lock=Confined::open(&root).unwrap().try_workspace_lock().unwrap().unwrap();
+        let runtime=Runtime::new_with_workspace_lock(&args,Config::default(),&JOB_CANCELLED,lock).unwrap();
+        runtime.bind_pipeline_job(&queue_path,&root,&claim,None).unwrap();
+        let marker=root.join("command-started");
+        let revoker=std::thread::spawn(move || {
+            for _ in 0..200 {
+                if marker.exists() {
+                    queue.update(|state| {state["owner_generation"]=json!(2);Ok(())}).unwrap();
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("command did not start");
+        });
+        let returned=runtime.test_host_call(
+            "host.exec({'/bin/sh','-c','touch command-started; sleep 0.2; echo completed'},2)");
+        revoker.join().unwrap();
+        assert!(root.join("command-started").exists());
+        assert!(returned.is_err(),"stale owner must not confirm the command result");
+    }

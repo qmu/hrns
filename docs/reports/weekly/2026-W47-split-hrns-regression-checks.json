@@ -1,0 +1,79 @@
+[
+  {
+    "task": "csv-record",
+    "patch_sha256": "4340b6e6f8f0b6b292a800a19c2e16b433abbca78aff7a05ac065871d03e20d2",
+    "inline_test_sha256": null,
+    "additional_test_files": {
+      "tests/regressions.rs": "ec1da66e4c77179349ced8bac9f322140d501a65576279eca321d0aac07eba92"
+    },
+    "seed": {
+      "exit": 101,
+      "tests": {
+        "permits_only_one_final_record_terminator": "FAILED",
+        "rejects_malformed_quotes_without_partial_results": "FAILED",
+        "decodes_quoted_fields_and_utf8_byte_lengths": "FAILED"
+      },
+      "errors": []
+    },
+    "reference": {
+      "exit": 0,
+      "tests": {
+        "rejects_malformed_quotes_without_partial_results": "ok",
+        "decodes_quoted_fields_and_utf8_byte_lengths": "ok",
+        "permits_only_one_final_record_terminator": "ok"
+      },
+      "errors": []
+    },
+    "candidate": {
+      "exit": 0,
+      "tests": {
+        "permits_only_one_final_record_terminator": "ok",
+        "decodes_quoted_fields_and_utf8_byte_lengths": "ok",
+        "rejects_malformed_quotes_without_partial_results": "ok"
+      },
+      "errors": []
+    }
+  },
+  {
+    "task": "graph-build",
+    "patch_sha256": "78f76bb74029fa329c3c617b9abe22f3a0326bdb789d87ce76efe22172e50415",
+    "inline_test_sha256": "070edde5614566f1180296c9f58c7206a7bab301e6d12572d6c694acc0ac93f7",
+    "additional_test_files": {},
+    "seed": {
+      "exit": 101,
+      "tests": {
+        "tests::undeclared_dependencies_and_cycles_return_no_partial_work": "FAILED",
+        "tests::empty_graph_and_allowed_whitespace": "FAILED",
+        "tests::declaration_order_and_repeated_dependencies": "FAILED",
+        "tests::malformed_declarations": "FAILED",
+        "tests::other_whitespace_is_not_trimmed": "FAILED",
+        "tests::synchronous_sorted_rounds": "FAILED"
+      },
+      "errors": []
+    },
+    "reference": {
+      "exit": 0,
+      "tests": {
+        "tests::empty_graph_and_allowed_whitespace": "ok",
+        "tests::other_whitespace_is_not_trimmed": "ok",
+        "tests::malformed_declarations": "ok",
+        "tests::declaration_order_and_repeated_dependencies": "ok",
+        "tests::synchronous_sorted_rounds": "ok",
+        "tests::undeclared_dependencies_and_cycles_return_no_partial_work": "ok"
+      },
+      "errors": []
+    },
+    "candidate": {
+      "exit": 0,
+      "tests": {
+        "tests::other_whitespace_is_not_trimmed": "ok",
+        "tests::synchronous_sorted_rounds": "ok",
+        "tests::malformed_declarations": "ok",
+        "tests::undeclared_dependencies_and_cycles_return_no_partial_work": "ok",
+        "tests::empty_graph_and_allowed_whitespace": "ok",
+        "tests::declaration_order_and_repeated_dependencies": "ok"
+      },
+      "errors": []
+    }
+  }
+]

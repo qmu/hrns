@@ -1,0 +1,13 @@
+# AppArmor profile that lets the hrns binary build its Linux task boundary on
+# hosts with kernel.apparmor_restrict_unprivileged_userns=1 (Ubuntu 24.04+).
+# It grants only user-namespace creation; it does not confine hrns otherwise.
+# Install (administrator): adjust the path, copy to /etc/apparmor.d/hrns, then
+#   apparmor_parser -r /etc/apparmor.d/hrns
+abi <abi/4.0>,
+include <tunables/global>
+
+profile hrns /usr/local/bin/hrns flags=(unconfined) {
+  userns,
+
+  include if exists <local/hrns>
+}

@@ -1,0 +1,2444 @@
+<!doctype html>
+<html lang="ja" data-loading><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
+<title>hrns</title>
+<link rel="icon" href="/favicon.svg">
+<script>
+const hrnsAuth = (() => {
+ const storageKey = "hrns.web.session.v2";
+ const controller = new AbortController();
+ const fragment = new URLSearchParams(location.hash.slice(1));
+ let key = fragment.get("hrns");
+ if (fragment.has("hrns")) history.replaceState(history.state, "", location.pathname + location.search);
+ let bearer, instance, checking;
+ const safeOptions = {credentials:"omit", cache:"no-store", redirect:"error"};
+ const jsonPost = body => ({method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+ const forget = () => { try { sessionStorage.removeItem(storageKey); } catch {} };
+ const screen = message => {
+  document.body.replaceChildren(Object.assign(document.createElement("p"), {textContent:message}));
+  document.documentElement.removeAttribute("data-loading");
+ };
+ const invalidate = message => {
+  bearer = undefined;
+  forget();
+  controller.abort();
+  dispatchEvent(new Event("hrns-auth-ended"));
+  screen(message ?? "起動端末で新しいリンクを開いてください。");
+ };
+ const authenticated = (url, options = {}) => {
+  const headers = new Headers(options.headers);
+  if (!bearer || headers.has("Authorization")) throw new Error("認証が必要です。");
+  headers.set("Authorization", "Bearer " + bearer);
+  const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
+  return fetch(url, {...options, ...safeOptions, headers, signal});
+ };
+ const readInstance = () => fetch("/api/auth/instance", {...safeOptions, signal:controller.signal})
+  .then(async response => response.ok ? (await response.json()).instance : undefined);
+ const verify = async (checkInstance = true) =>
+  (!checkInstance || await readInstance() === instance) && (await authenticated("/api/about")).ok;
+ const ready = (async () => {
+  try {
+   instance = await readInstance();
+   if (!/^[0-9a-f]{64}$/.test(instance)) return false;
+   if (key !== null) {
+    const body = jsonPost({key});
+    key = null;
+    forget();
+    const response = await fetch("/api/auth/exchange", {...body, ...safeOptions});
+    if (!response.ok) return false;
+    const entry = await response.json();
+    if (entry.instance !== instance || !/^[0-9a-f]{64}$/.test(entry.bearer)) return false;
+    bearer = entry.bearer;
+   } else {
+    let saved;
+    try { saved = JSON.parse(sessionStorage.getItem(storageKey)); } catch {}
+    if (saved?.instance !== instance || !/^[0-9a-f]{64}$/.test(saved?.bearer)) return false;
+    bearer = saved.bearer;
+   }
+   if (!await verify(false)) return false;
+   try { sessionStorage.setItem(storageKey, JSON.stringify({instance, bearer})); } catch {}
+   return true;
+  } catch { return false; }
+  finally { key = null; }
+ })();
+ async function request(path, options) {
+  const url = new URL(path, location.origin);
+  if (url.origin !== location.origin || !url.pathname.startsWith("/api/") || url.username || url.password)
+   throw new Error("無効な API アドレスです。");
+  const response = await authenticated(url, options);
+  if (response.status === 403 && bearer) {
+   checking ??= verify().then(valid => { if (!valid) invalidate(); })
+    .catch(() => invalidate()).finally(() => { checking = undefined; });
+   await checking;
+  }
+  return response;
+ }
+ // Opening a new entry in the same tab can change only the fragment.
+ addEventListener("hashchange", () => {
+  if (new URLSearchParams(location.hash.slice(1)).has("hrns")) {
+   document.documentElement.setAttribute("data-loading", "");
+   location.reload();
+  }
+ });
+ addEventListener("pagehide", () => document.documentElement.setAttribute("data-loading", ""));
+ addEventListener("pageshow", event => {
+  if (event.persisted) verify().then(valid => {
+   if (valid) document.documentElement.removeAttribute("data-loading");
+   else invalidate();
+  }).catch(() => invalidate());
+ });
+ function controls() {
+  const box = document.createElement("div");
+  const status = document.createElement("output");
+  status.setAttribute("aria-live", "polite");
+  const button = (label, action) => {
+   const item = document.createElement("button");
+   item.type = "button";
+   item.className = "pm-btn pm-btn-sm";
+   item.textContent = label;
+   item.onclick = action;
+   box.append(item);
+  };
+  button("別タブ用リンクをコピー", async () => {
+   try {
+    const result = await request("/api/auth/link", jsonPost({}));
+    if (!result.ok) throw new Error();
+    const {url} = await result.json();
+    const target = new URL(url);
+    if (target.origin !== location.origin) throw new Error();
+    await navigator.clipboard.writeText(target.href);
+    status.textContent = "リンクをコピーしました。有効期限は5分です。";
+   } catch { status.textContent = "リンクをコピーできませんでした。"; }
+  });
+  button("ログアウト", async () => {
+   const pending = authenticated("/api/auth/logout", {...jsonPost({}), signal:AbortSignal.timeout(3000)}).catch(() => null);
+   bearer = undefined;
+   dispatchEvent(new Event("hrns-auth-ended"));
+   forget();
+   screen("ログアウトしています。");
+   const response = await pending;
+   invalidate(response?.ok ? undefined : "端末の認証情報を消去しました。サーバーでの失効は確認できませんでした。");
+  });
+  box.append(status);
+  document.getElementById("hrns-auth-controls").append(box);
+ }
+ return {ready, request, invalidate, controls};
+})();
+</script>
+<!-- appearance init -->
+<!-- kit style -->
+<style>
+@media (width < 640px) {
+  #sessions-strip .pm-composer-dock {
+    padding-inline: .25rem;
+  }
+  #mobile-bar:has(#mobile-column:not(:empty)) > :is(.pm-doc-trail, .pm-doc-trail-divider) {
+    display: none;
+  }
+}
+</style>
+</head><body>
+<div id="workspace" class="pm-shell pm-no-ring">
+<input class="pm-shell-menu" type="checkbox" id="pm-shell-menu" aria-hidden="true">
+<header id="mobile-bar" class="pm-shell-bar">
+<button id="menu-open" class="pm-shell-menu-btn" type="button" aria-controls="sidebar" aria-expanded="false" aria-label="メニューを開く"></button>
+<a class="pm-shell-bar-brand" href="#">hrns</a><div id="mobile-column" class="pm-strip-bar"></div>
+<!-- scheme toggle -->
+</header>
+<div id="menu-backdrop" class="pm-shell-backdrop" aria-hidden="true"></div>
+<!-- strip start -->
+<div id="sidebar" class="pm-col pm-shell-side">
+<header class="pm-shell-head"><a class="pm-shell-brand" href="#">hrns</a><button id="menu-toggle" class="pm-shell-fold" type="button" aria-controls="workspace-menu" aria-expanded="true" aria-label="サイドバーを折りたたむ"><span></span></button></header>
+<div class="pm-shell-body">
+<!-- sidebar nav -->
+<div id="sidebar-conversations" hidden></div>
+<div id="hrns-auth-controls"></div>
+</div>
+<div class="pm-shell-foot">
+<span id="scheme-label" hidden></span>
+</div>
+</div>
+<div id="view-flow" class="pm-strip-viewport" hidden></div>
+<div id="view-pipelines" class="pm-strip-viewport" hidden></div>
+<div id="view-browser" class="pm-strip-viewport" hidden></div>
+<div id="view-sessions" class="pm-strip-viewport" hidden></div>
+<div id="view-fleet" class="pm-strip-viewport" hidden></div>
+<div id="view-computer" class="pm-strip-viewport" lang="ja" hidden></div>
+</div>
+<footer id="invocation-bar" class="pm-hint" aria-label="実行状態" hidden>
+<span class="invocation-identity"><span id="status-connection" hidden></span><span id="sidebar-model">未設定</span><span id="status-effort" hidden></span><span id="sidebar-access">未設定</span><span id="status-approval">未設定</span><span id="status-context" hidden></span><span id="status-queue" hidden></span></span><span class="invocation-work"><span id="sidebar-root">未設定</span><span id="status" role="status">実行中の仕事なし</span></span></footer>
+</div>
+<div id="trail-storage" hidden>
+<div id="session-conditions" class="pm-stage-top" hidden></div>
+<main id="view-session" class="pm-stage">
+<div class="session-toolbar pm-statusline pm-stage-busy"><div id="gauge" class="pm-statusline-meter"></div><button type="button" id="session-menu-open-narrow" class="pm-btn pm-narrow-only" aria-label="このセッションのメニュー" aria-haspopup="menu" aria-controls="session-menu">…</button>
+</div>
+<div id="session-menu" class="pm-drop" role="menu" aria-label="このセッションのメニュー" hidden>
+<button type="button" role="menuitem" class="pm-drop-item" data-view="diff">変更</button>
+<button type="button" role="menuitem" class="pm-drop-item" data-view="conditions">条件</button>
+<button type="button" role="menuitem" class="pm-drop-item" data-view="status">状況</button>
+<button type="button" role="menuitem" class="pm-drop-item" data-view="plan">計画</button>
+<button type="button" role="menuitem" class="pm-drop-item" data-view="tools">操作履歴</button>
+<button id="session-raw" type="button" role="switch" aria-checked="false" class="pm-switch pm-end pm-drop-item" aria-label="内部の記録を表示"><span class="pm-switch-track"><span class="pm-switch-thumb"></span></span><span class="pm-switch-label">内部の記録<span class="pm-wide-only desktop-switch-suffix">を表示</span></span></button>
+</div>
+<pre id="run-error" class="pm-callout pm-callout-danger" role="status" hidden></pre>
+<pre id="followup-error" class="pm-callout pm-callout-danger" role="status" hidden></pre>
+<pre id="home-banner" class="pm-stage-idle pm-stage-measure pm-banner"></pre>
+<div id="log" class="pm-transcript" tabindex="0" aria-label="セッションの記録"><div id="transcript"></div>
+<section id="live-tail" aria-label="途中経過">
+<div id="conversation-notices" role="log"></div><div id="live-tools" hidden></div>
+<pre id="live-preview" class="pm-pre-wrap" hidden></pre><div id="live-activity" class="pm-hint" role="status"></div>
+</section></div>
+<button id="latest" type="button" class="pm-btn pm-stage-busy pm-float-end" hidden>最新へ</button>
+<div id="command-palette" class="pm-palette" aria-label="コマンド" role="listbox" hidden></div>
+<form id="f" class="pm-composer-dock"><div id="pending-input" class="pm-wrap-full pm-pre-wrap" hidden><span></span> <button type="button" id="cancel-input" class="pm-btn">取消</button></div>
+<h1 id="home-brand" class="pm-stage-idle pm-stage-title pm-stage-measure">hrns</h1>
+<div class="pm-composer pm-stage-measure">
+<textarea class="pm-composer-input" id="prompt" rows="1" aria-label="依頼" placeholder="依頼、または /"></textarea>
+<div class="pm-composer-bar">
+<button id="pick-model" type="button" class="pm-composer-tool" aria-label="モデル">モデル</button>
+<button id="pick-effort" type="button" class="pm-composer-tool" aria-label="推論の強さ">推論</button>
+<button id="toggle-exec" type="button" class="pm-composer-tool">実行</button>
+<span id="composer-root" class="pm-composer-note"></span><span class="pm-composer-gap"></span>
+<button type="button" id="send-now" class="pm-composer-tool" hidden>今すぐ送る</button>
+<button type="button" id="stop" class="pm-composer-stop" disabled>停止</button>
+<button id="session-run" type="submit" class="pm-composer-send">送信</button>
+</div></div><p id="harness-brief" hidden></p><div id="home-recent" class="pm-stage-idle pm-stage-recent pm-stage-measure"></div>
+</form></main>
+<dialog id="model-picker" class="pm-dialog"><h2 class="pm-dialog-title"></h2><div class="pm-actions-list pm-scroll-y"></div><form method="dialog" class="pm-dialog-actions"><button class="pm-btn">閉じる</button></form></dialog>
+<dialog id="ask-modal" class="pm-dialog" aria-labelledby="ask-title"><h2 id="ask-title" class="pm-dialog-title">承認</h2><pre id="ask-text" class="pm-pre-wrap pm-scroll-y"></pre>
+<div class="pm-actions">
+<button type="button" class="pm-btn" data-choice="once">1 一度だけ許可</button>
+<button type="button" class="pm-btn" data-choice="session">2 このセッションで許可</button>
+<button type="button" class="pm-btn" data-choice="deny" autofocus>3 拒否</button>
+</div></dialog>
+<section id="flow-graph">
+<p class="pm-callout pm-callout-note" data-read-only hidden>読み取り専用で起動しています</p>
+<p id="flow-note-status" class="pm-callout pm-callout-note" hidden></p><p id="flow-path" class="pm-hint" hidden></p><p id="flow-dirty" class="pm-hint" hidden>未保存の変更があります</p><div class="pm-actions">
+<button class="pm-btn" id="flow-add-state" type="button">状態を追加</button><button class="pm-btn" id="flow-add-transition" aria-describedby="flow-transition-reason" type="button">遷移を追加</button>
+<button class="pm-btn" id="flow-save" type="button">保存</button><button class="pm-btn" id="flow-reload" type="button">再読み込み</button>
+<span id="flow-status" role="status"></span></div>
+<p id="flow-transition-reason" class="pm-hint" hidden></p>
+<div class="pm-graph"><svg width="900" height="420" id="flow-svg" class="pm-graph-svg" role="group" aria-label="ワークフローの図" viewBox="0 0 900 420"><defs><marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs><g id="flow-edges"></g><g id="flow-nodes"></g></svg></div><p id="flow-scroll-hint" class="pm-hint" hidden>図は横にスクロールできます。</p>
+</section>
+<div id="flow-transition-editor" class="pm-table-wrap"><h3>遷移</h3><p id="flow-transition-editor-reason" class="pm-hint" hidden></p>
+<table id="flow-transitions" class="pm-table" aria-label="遷移"><thead><tr><th>遷移元</th><th>遷移先</th><th>条件</th><th>値</th><th>名前</th><th></th></tr></thead><tbody></tbody></table></div>
+<aside id="flow-editor" class="pm-fill pm-fields" aria-label="状態の編集"><h3 id="flow-editor-title">状態を選んでください</h3>
+<div id="flow-fields" hidden><p id="flow-fields-reason" class="pm-hint" hidden></p>
+<div class="pm-field"><label class="pm-field-label" for="flow-name">状態 ID</label><input class="pm-input" id="flow-name" readonly></div>
+<div class="pm-field"><label class="pm-field-label" for="flow-label">名前</label><input class="pm-input" id="flow-label"></div>
+<label class="pm-field pm-check"><input class="pm-checkbox" type="checkbox" id="flow-start"> <span class="pm-field-label">開始状態</span></label>
+<div class="pm-field"><label class="pm-field-label" for="flow-tools">使える操作（1 行に 1 つ。空欄では使える操作をすべて許可）</label><textarea class="pm-input" aria-describedby="flow-tool-status" id="flow-tools" rows="7" spellcheck="false" placeholder="read&#10;write&#10;browser_run"></textarea><p id="flow-tool-status" class="pm-hint"></p></div>
+<p class="pm-hint">状態でブラウザ操作を使う場合は、操作が読むブラウザ手順を確認できます。</p><button class="pm-btn" id="flow-browser-plans" type="button">ブラウザ手順を開く</button>
+<div class="pm-field"><label class="pm-field-label" for="flow-effort">推論の強さ</label><select class="pm-input" id="flow-effort"><option value="">モデルの既定</option><option value="none">なし</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option><option value="max">最大</option></select></div>
+<div class="pm-field"><label class="pm-field-label" for="flow-context">モデルに渡す文脈の上限（バイト）</label><p class="pm-hint">空欄では親の上限を使います。</p><input class="pm-input" id="flow-context" type="number" min="8192" step="4096"></div>
+<div class="pm-field"><label class="pm-field-label" for="flow-note">メモ</label><textarea class="pm-input" id="flow-note" rows="5"></textarea></div>
+<button id="flow-delete-state" class="pm-btn pm-btn-danger" type="button">状態を削除</button>
+</div></aside>
+<div id="pipeline-library">
+<p class="pm-callout pm-callout-note" data-read-only hidden>読み取り専用で起動しています</p>
+<ul id="pipeline-rows" class="pm-actions-list"></ul>
+<p id="pipeline-list-status" class="pm-hint" role="status"></p>
+<div class="pm-actions"><button class="pm-btn" id="pipeline-new" type="button" disabled>新規パイプライン</button>
+<button class="pm-btn" id="pipeline-refresh" type="button">再読み込み</button></div>
+<p id="pipeline-library-reason" class="pm-hint" hidden></p><select id="pipeline-list" hidden aria-label="保存済みファイル"></select>
+<details class="pm-disclosure"><summary>ファイル名を指定して開く</summary><label class="pm-field"><span class="pm-field-label">ファイル名</span><input class="pm-input" id="pipeline-load-path"></label>
+<button class="pm-btn" id="pipeline-open" type="button">開く</button></details></div>
+<div id="pipeline-graph"><p id="pipeline-graph-reason" class="pm-hint" hidden></p>
+<section><div class="pm-graph"><svg width="900" height="250" id="pipeline-svg" class="pm-graph-svg" role="group" aria-label="パイプラインの図" viewBox="0 0 900 250"><defs><marker id="pipeline-arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs><g id="pipeline-edges"></g><g id="pipeline-nodes"></g></svg></div><p class="pm-hint">番号順に実行します。</p><p id="pipeline-scroll-hint" class="pm-hint" hidden>図は横にスクロールできます。</p><p id="pipeline-edge-legend" class="pm-hint" hidden>実線 = 実行の順番、点線 = 依存・引き継ぎ</p><p id="pipeline-edge-hint" class="pm-hint" hidden>矢印は依存関係と引き継ぎを示します。</p></section>
+<div class="pm-actions pm-align-center pipeline-toolbar pipeline-save-toolbar"><div class="pm-field"><label class="pm-field-label" for="pipeline-path">ファイル名 <span id="pipeline-dirty" class="pm-hint" hidden>・未保存</span></label><input class="pm-input" id="pipeline-path" placeholder="例: pipelines/invoices.json"></div><div class="pm-actions pm-nowrap pipeline-save-actions"><button class="pm-btn" id="pipeline-save" type="button" title="作業場所の JSON ファイルを保存します">保存</button><button class="pm-btn" id="pipeline-run" type="button" aria-describedby="pipeline-run-reason" title="いまのセッションの親で実行します">保存して実行</button><button class="pm-btn" id="pipeline-queue" type="button" aria-describedby="pipeline-queue-reason" title="常時稼働の親に渡します" hidden>保存してキューへ</button></div></div><p id="pipeline-status" class="pm-hint" role="status" hidden></p><p id="pipeline-run-reason" class="pm-hint" hidden></p><p id="pipeline-queue-reason" class="pm-hint" hidden></p>
+<div class="pm-actions pm-align-center pipeline-toolbar"><div class="pm-field" hidden><label class="pm-field-label" for="pipeline-report">過去のステップの結果を図に表示</label><select class="pm-input" id="pipeline-report"><option value="">実行の記録を選ぶ</option></select></div><span id="pipeline-report-status" class="pm-hint" role="status">実行の記録はまだありません。実行するとここで選べます。</span><button class="pm-btn" id="pipeline-reports-refresh" type="button">再読み込み</button></div>
+<div id="pipeline-document" class="pm-actions"><label class="pm-field"><span class="pm-field-label">パイプライン ID</span><input class="pm-input" id="pipeline-id" maxlength="48" required pattern="[A-Za-z0-9_\-]+"></label><label class="pm-field"><span class="pm-field-label">結果フォルダ</span><input class="pm-input" id="pipeline-prefix" required></label><button class="pm-btn" id="pipeline-add" type="button">ステップを追加</button></div>
+</div>
+<form id="pipeline-fields" class="pm-fill" aria-label="ステップの編集"><p id="pipeline-fields-reason" class="pm-hint" hidden></p><h3 id="pipeline-step-title">ステップを選んでください</h3><p class="pm-hint">モデルと実行先は、親に許可された範囲から選びます。</p>
+<div class="pm-field"><label class="pm-field-label" for="pipeline-step-id">ステップ ID</label><input class="pm-input" id="pipeline-step-id" required maxlength="48" pattern="[A-Za-z0-9_\-]+"></div>
+<div class="pm-field"><label class="pm-field-label" for="pipeline-objective">依頼</label><textarea class="pm-input" id="pipeline-objective" required rows="4"></textarea></div>
+<div class="pm-field"><label class="pm-field-label" for="pipeline-model">モデル</label><p class="pm-hint" id="pipeline-model-default">空欄では親のモデルを使います。</p><input class="pm-input" id="pipeline-model" list="pipeline-models"></div><datalist id="pipeline-models"></datalist>
+<div class="pm-field"><label class="pm-field-label" for="pipeline-preset">構成</label><select class="pm-input" id="pipeline-preset"><option value="minimum">最小（minimum）</option><option value="standard">標準（standard）</option><option value="full">完全（full）</option></select></div>
+<div class="pm-field"><label class="pm-field-label" for="pipeline-backend">実行先</label><select class="pm-input" id="pipeline-backend"></select></div>
+<button type="button" id="pipeline-write" role="switch" aria-checked="false" class="pm-switch" aria-label="ファイルの変更を許可"><span class="pm-switch-track"><span class="pm-switch-thumb"></span></span><span class="pm-switch-label">ファイルの変更を許可 · 無効</span></button><button type="button" aria-describedby="pipeline-exec-reason" id="pipeline-exec" role="switch" aria-checked="false" class="pm-switch" aria-label="選んだイメージでコマンドを許可"><span class="pm-switch-track"><span class="pm-switch-thumb"></span></span><span class="pm-switch-label">選んだイメージでコマンドを許可 · 無効</span></button><p id="pipeline-exec-reason" class="pm-hint" hidden></p>
+<div class="pm-field"><label class="pm-field-label" for="pipeline-plugins">Lua プラグイン</label><p class="pm-hint">作業場所内のパスを 1 行に 1 つ書きます。</p><textarea class="pm-input" id="pipeline-plugins" rows="2"></textarea></div>
+<div class="pm-field"><label class="pm-field-label" for="pipeline-after">依存するステップ</label><p class="pm-hint">前のステップの ID を 1 行に 1 つ書きます。</p><p id="pipeline-dependency-warning" class="pm-hint" hidden>ファイルには depends_on があります。この項目名には対応していません。</p><textarea class="pm-input" id="pipeline-after" rows="2"></textarea></div>
+<div class="pm-field"><label class="pm-field-label" for="pipeline-outputs">保存するファイル</label><p class="pm-hint">パスを 1 行に 1 つ書きます。</p><textarea class="pm-input" id="pipeline-outputs" rows="2"></textarea></div>
+<details class="pm-disclosure"><summary>入力、記憶、1 回の実行の上限</summary>
+<fieldset><legend>入力の対応</legend><p class="pm-hint">作業場所や先のステップのファイルを、このステップが読む名前に対応づけます。</p><div id="pipeline-inputs" class="pm-field-grids"></div><button id="pipeline-input-add" class="pm-btn" type="button">入力を追加</button></fieldset>
+<fieldset><legend>引き継ぐ記憶</legend><div id="pipeline-memory" class="pm-field-grids"></div><button id="pipeline-memory-add" class="pm-btn" type="button">記憶を追加</button></fieldset>
+<fieldset><legend>1 回の実行の上限</legend><p id="pipeline-limit-default" class="pm-hint"></p><div id="pipeline-limit-fields"></div>
+<details id="pipeline-other-limits" class="pm-disclosure"><summary>その他（JSON）</summary><label class="pm-field"><span class="pm-field-label">その他の上限</span><textarea class="pm-input" id="pipeline-limits" rows="3"></textarea></label></details></fieldset></details>
+<section id="pipeline-extra" hidden><h4>この画面で扱わない項目</h4><pre></pre></section>
+<div class="pm-actions"><button class="pm-btn" id="pipeline-up" type="button">前へ移動</button><button class="pm-btn" id="pipeline-down" type="button">後ろへ移動</button><button id="pipeline-delete" class="pm-btn pm-btn-danger" type="button">ステップを削除</button></div></form>
+<div id="browser-library">
+<p class="pm-callout pm-callout-note" data-read-only hidden>読み取り専用で起動しています</p>
+<ul id="browser-rows" class="pm-actions-list"></ul>
+<p id="browser-capability" class="pm-callout pm-callout-note" hidden></p><p id="browser-list-status" class="pm-hint" role="status"></p>
+<div class="pm-actions"><button class="pm-btn" id="browser-new" type="button" disabled>新規ブラウザ手順</button>
+<button class="pm-btn" id="browser-refresh" type="button">再読み込み</button></div>
+<p id="browser-library-reason" class="pm-hint" hidden></p><select id="browser-list" hidden aria-label="保存済みファイル"></select>
+<details class="pm-disclosure"><summary>ファイル名を指定して開く</summary><label class="pm-field"><span class="pm-field-label">ファイル名</span><input class="pm-input" id="browser-open-path"></label>
+<button class="pm-btn" id="browser-open" type="button">開く</button></details></div>
+<div id="browser-graph"><p id="browser-graph-reason" class="pm-hint" hidden></p><div class="pm-actions pm-align-base browser-toolbar"><div class="pm-field"><label class="pm-field-label" for="browser-path">ファイル名 <span id="browser-dirty" class="pm-hint" hidden>・未保存</span></label><input class="pm-input" id="browser-path" placeholder="例: browser/invoices.browser.json"></div><div class="pm-field"><label class="pm-field-label" for="browser-action">親の操作名</label><input class="pm-input" id="browser-action" placeholder="例: portal"></div><button class="pm-btn" id="browser-save" type="button">保存</button><button class="pm-btn" id="browser-use" type="button">セッションで使う</button><span id="browser-status" role="status"></span></div>
+<section><div class="pm-graph"><svg width="900" height="220" id="browser-svg" class="pm-graph-svg" role="group" aria-label="ブラウザ手順" viewBox="0 0 900 220"><defs><marker id="browser-arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs><g id="browser-edges"></g><g id="browser-nodes"></g></svg></div><p id="browser-scroll-hint" class="pm-hint" hidden>図は横にスクロールできます。</p><p class="pm-hint">番号順に実行します。シークレットブローカーは、認証情報を親に置いたまま、設定済みの操作を実行する仕組みです。親の操作名には、そこで設定した名前を指定します。「セッションで使う」は実行の依頼文をセッションに用意します。</p><button class="pm-btn" id="browser-add" type="button">操作を追加</button></section></div>
+<form id="browser-fields" class="pm-fill" aria-label="操作の編集"><p id="browser-fields-reason" class="pm-hint" hidden></p><h3 id="browser-step-title">操作を選んでください</h3><label class="pm-field"><span class="pm-field-label">操作</span><select class="pm-input" id="browser-op"><option value="navigate">移動</option><option value="fill">入力</option><option value="click">クリック</option><option value="wait">待機</option><option value="snapshot">記録を取得</option><option value="download">ダウンロード</option></select></label><label class="pm-field"><span class="pm-field-label">URL</span><input class="pm-input" id="browser-url" placeholder="https://example.test/login"></label><label class="pm-field"><span class="pm-field-label">CSS セレクター</span><input class="pm-input" id="browser-selector" placeholder="#submit"></label><label class="pm-field"><span class="pm-field-label">入力値または待機する文字列</span><input class="pm-input" id="browser-value"></label><label class="pm-field"><span class="pm-field-label">ダウンロードの保存先</span><input class="pm-input" id="browser-save-as" placeholder="例: pdfs/invoice.pdf"></label><label class="pm-field"><span class="pm-field-label">セレクターの待機時間（ミリ秒）</span><input class="pm-input" id="browser-timeout" placeholder="15,000 ミリ秒（既定）" type="number" min="1" max="60000"></label><div class="pm-actions"><button class="pm-btn" id="browser-up" type="button">前へ移動</button><button class="pm-btn" id="browser-down" type="button">後ろへ移動</button><button id="browser-delete" class="pm-btn pm-btn-danger" type="button">削除</button></div></form>
+<div id="queue-list-content" class="pm-halves"><div>
+<div class="pm-actions"><button class="pm-btn pm-btn-primary" id="queue-new" type="button" disabled>仕事を渡す</button></div>
+<p class="pm-callout pm-callout-note" data-read-only hidden>読み取り専用で起動しています</p>
+<section><h3>常時稼働の親</h3><p id="queue-status" role="status">読み込み中</p>
+<p id="queue-parent-conditions" class="pm-hint"></p><button class="pm-btn" id="queue-start" type="button" hidden>親を起動する</button>
+<dl id="queue-metrics" class="pm-props"><div id="queue-budget-requests" class="pm-prop"><dt class="pm-prop-label">親の上限（リクエスト）</dt><dd class="pm-prop-control"><span>不明 · 親の状態を確認しています</span></dd></div><div id="queue-budget-tokens" class="pm-prop"><dt class="pm-prop-label">親の上限（トークン）</dt><dd class="pm-prop-control"><span>不明 · 親の状態を確認しています</span></dd></div><div id="queue-usage" class="pm-prop"><dt class="pm-prop-label">記録された使用量</dt><dd class="pm-prop-control"><span>未計測</span></dd></div></dl></section>
+<p id="queue-restriction" class="pm-callout pm-callout-note" hidden></p>
+<p id="queue-message" role="status"></p>
+<details class="pm-disclosure"><summary>エージェントの生成・ID でジョブを開く</summary>
+<p class="pm-hint">「エージェントを生成する」で、目的、反復回数、検証ケース、配置先を記した作業場所の生成の指示ファイル（JSON）を開き、常時稼働の親の条件で動くジョブとして生成を依頼できます。記入例は <code>docs/lua-recipes.md</code> にあります。</p>
+<button class="pm-btn" id="queue-build" type="button" disabled>エージェントを生成する</button>
+<p class="pm-hint">「結果を開く」で、保存済みのキュー記録から指定した ID の状態、使用量、結果を開きます。</p>
+<form id="queue-lookup" class="pm-align-end"><label class="pm-field"><span class="pm-field-label">ID でジョブを探す</span><input class="pm-input" id="queue-find" required maxlength="40" pattern="[A-Za-z0-9_\-]+"></label><button class="pm-btn" type="submit">結果を開く</button></form></details>
+</div><div><section id="queue-panel">
+<div id="queue-jobs"><h3>ジョブ</h3><p id="queue-counts" class="pm-hint"></p>
+<div id="queue-empty" class="pm-hint" hidden><p>ジョブはまだありません。</p></div>
+<ul id="queue-table" class="pm-actions-list"></ul></div>
+
+
+</section>
+<section id="fleet-section"><h3>パイプラインの結果</h3><p id="fleet-status" class="pm-hint" role="status"></p>
+<ul id="fleet-table" class="pm-actions-list"></ul>
+</section>
+</div></div>
+<form id="queue-form" class="pm-fill pm-align-end"><p id="queue-run-conditions" class="pm-callout pm-callout-note"></p><p class="pm-hint">1 回の実行は上限に達すると止まります。親の上限はすべてのジョブで使う合計の予算です。</p><label class="pm-field"><span class="pm-field-label">依頼</span><textarea class="pm-input" id="queue-prompt" rows="5" required placeholder="頼みたい仕事を書く"></textarea></label>
+<label class="pm-field"><span class="pm-field-label">実行を始める時刻（任意）</span><input class="pm-input" id="queue-due" type="datetime-local"></label>
+<details class="pm-disclosure"><summary>詳細</summary><label class="pm-field"><span class="pm-field-label">ジョブ ID</span><input class="pm-input pm-mono" id="queue-id" required maxlength="40" pattern="[A-Za-z0-9_\-]+"></label><p class="pm-hint">同じ ID は二度使えません</p></details>
+<button class="pm-btn pm-btn-primary" id="queue-submit" type="submit">キューに渡す</button><p id="queue-submit-status" role="status"></p></form>
+<section id="harness-queue-panel"><p>保存済みの生成の指示ファイル（JSON）から、子エージェントの生成、訓練、指定がある場合のデプロイをジョブとして実行します。</p>
+<label class="pm-field"><span class="pm-field-label">生成の指示ファイル（JSON）の名前</span><input class="pm-input" id="harness-queue-path" placeholder="例: builder.json"></label>
+<div class="pm-actions"><button class="pm-btn" id="harness-preview" type="button">内容を確認する</button>
+<button class="pm-btn pm-btn-primary" id="harness-submit" aria-describedby="harness-submit-reason" type="button" disabled>生成をキューに渡す</button></div>
+<p id="harness-submit-reason" class="pm-hint">先に内容を確認してください。</p><div id="harness-preview-result" role="status"></div></section>
+<div id="queue-job-content"><dl id="queue-job-summary" class="pm-props"></dl><div id="queue-job-action"></div><p id="queue-job-action-status" class="pm-hint" role="status"></p></div>
+<div id="queue-result-content" class="pm-actions">
+<div id="queue-result" aria-live="polite"></div><button class="pm-btn" id="queue-session" type="button" hidden>セッションを開く</button><button class="pm-btn" id="queue-open-plan" type="button" hidden>修復計画を開く</button><button class="pm-btn" id="queue-followup" type="button" hidden>修復の続きを開く</button><p id="queue-effects" class="pm-callout pm-callout-warning" hidden>再開する前に、失敗したステップの影響を確認してください。発生した影響の取り消しや操作の再実行は自動では行いません。</p><button class="pm-btn" id="queue-repair" type="button" hidden>記録された修復をキューに渡す</button><button class="pm-btn" id="queue-resume" type="button" hidden>影響を確認して残りを再開する</button><span id="queue-repair-status" role="status"></span>
+</div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const api = (path, body) => hrnsAuth.request(path,
+ body ? {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)} : {})
+ .then(r => r.json()).catch(() => ({error:"hrns に接続できません。"}));
+let session = "main", offset = 0, polling, sessionGeneration = 0, lastSessionPoll;
+let sessionNames, sessionTimes = {}, sessionTitles = {}, sessionEvents = [], runStatus = {};
+let sessionError = "", requestError = "", submitting = false, about;
+const sessionLog = $("log");
+let sessionScroll = 0, sessionAnchor, sessionAnchorOffset, showLatestRequest = true;
+const composer = $("f"), promptInput = $("prompt");
+// After a send, follow the conversation to its end until the sent request is drawn.
+let followSent = null;
+function saveSessionScroll() {
+ if (!sessionLog.clientHeight || showLatestRequest || followSent) return;
+ const {top} = sessionLog.getBoundingClientRect();
+ sessionScroll = sessionLog.scrollHeight - sessionLog.clientHeight - sessionLog.scrollTop <= 2 ? Infinity : sessionLog.scrollTop;
+ sessionAnchor = sessionScroll === Infinity ? null :
+  [...sessionLog.querySelectorAll(".recorded-run > *, .raw-event")].find(row => row.getBoundingClientRect().top >= top - 1);
+ sessionAnchorOffset = sessionAnchor && sessionAnchor.getBoundingClientRect().top - top;
+}
+function restoreSessionScroll() {
+ if (!sessionLog.clientHeight) return;
+ if (followSent) {
+  sessionLog.scrollTop = sessionLog.scrollHeight;
+  if ([...sessionLog.querySelectorAll(".run-request")].some(row => row.textContent.includes(followSent))) followSent = null;
+  return;
+ }
+ if (runStatus.active && runStatus.session === session && showLatestRequest) {
+  sessionScroll=Infinity;
+  showLatestRequest=false;
+ }
+ if (showLatestRequest && sessionEvents.length) {
+  const latest=sessionLog.querySelector("[data-latest-run]");
+  const request=latest?.querySelector(".run-request")||latest||sessionLog.firstElementChild;
+  if(request){
+   const offset=request.getBoundingClientRect().top-sessionLog.getBoundingClientRect().top;
+   sessionLog.scrollTop=latest===sessionLog.firstElementChild?0:Math.max(0, sessionLog.scrollTop+offset-1);
+   sessionScroll=sessionLog.scrollTop;
+   showLatestRequest=false;
+   return;
+  }
+ }
+ sessionLog.scrollTop = sessionAnchor?.isConnected ?
+  sessionLog.scrollTop + sessionAnchor.getBoundingClientRect().top - sessionLog.getBoundingClientRect().top - sessionAnchorOffset :
+  Math.min(sessionScroll, sessionLog.scrollHeight);
+}
+function paintLatest() {
+ $("latest").hidden = !runStatus.active || runStatus.session !== session ||
+  sessionLog.scrollHeight - sessionLog.clientHeight - sessionLog.scrollTop <= 3;
+}
+sessionLog.addEventListener("scroll", paintLatest, {passive:true});
+$("latest").onclick = () => {
+ sessionScroll = Infinity;
+ sessionAnchor = null;
+ showLatestRequest = false;
+ restoreSessionScroll();
+ paintLatest();
+};
+const number = n => n.toLocaleString("ja-JP");
+const limitLabel = (requests, tokens, missing) =>
+ `${requests == null ? missing : number(requests)} リクエスト / ${tokens == null ? missing : number(tokens)} トークン`;
+const inheritedModel = () => `親と同じ（${about?.model || "実行するまで不明"}）`;
+const inheritedLimits = () => `親と同じ（${limitLabel(about?.limits?.requests_per_turn, about?.limits?.tokens_per_turn, "不明")}）`;
+const estimateHint = "推定を含みます（モデルが使用量を返さなかったか、報告された使用量を確定できなかったリクエストがあります）";
+const flagGlosses = {
+ preset: {minimum:"最小",standard:"標準",full:"完全"},
+ extension: {memory:"記憶",compaction:"文脈の圧縮",subagent:"子エージェント",standard:"標準の操作",
+  workflow:"作業の進行",parent_artifacts:"親の成果物",project:"プロジェクトの指示",patch:"差分の適用",
+  tool_routing:"操作の振り分け",resources:"リソース",decide:"判定",flow:"ワークフロー",fleet:"キュー",
+  builder:"エージェント生成",pipeline:"パイプライン",computer_use:"画面操作",verify:"検証",
+  broker:"推論の仲介",external_agents:"外部エージェント",orchestrate:"複数のエージェントの指揮",mcp_servers:"MCP サーバー",web_fetch:"ウェブの読み取り"},
+};
+function flagLabel(kind,value) {
+ const gloss=Object.hasOwn(flagGlosses[kind],value)?flagGlosses[kind][value]:null;
+ return gloss?gloss+"（"+value+"）":value;
+}
+const extensionNames = {compaction:"文脈の圧縮", flow:"ワークフロー", pipeline:"パイプライン", browser:"ブラウザ", subagent:"子エージェント", workflow:"作業計画", memory:"記憶", standard:"標準の道具", project:"プロジェクト調査", patch:"差分編集", verify:"検証", computer_use:"画面操作", fleet:"キュー", orchestrate:"分担", external_agents:"外部エージェントへの相談", mcp_servers:"MCP サーバー", web_fetch:"ウェブの読み取り"};
+const formatTokens = n => n >= 10000 ? `${n / 10000} 万` : String(n);
+function accessLabel(level,loopback,glossOnly=false) {
+ const gloss=level==="hermetic"?(loopback===true?"端末内通信・作業場所内":loopback===false?"通信なし・作業場所内":"通信制限・作業場所内"):
+  level==="workspace"?"作業場所への書き込み":level==="full"?"全権限":null;
+ return gloss?(glossOnly?gloss:gloss+"（"+level+"）"):"不明";
+}
+function appendFlags(target, value, list = false) {
+ const run = document.createElement("span");
+ run.className = "flag-value";
+ if (target.classList.contains("pm-prop-control")) target.classList.add("pm-block");
+ const items = list ? value.split(/(?<=、)/) : [value];
+ for (const [index, item] of items.entries()) {
+  if (index) run.append(document.createElement("wbr"));
+  const part = list ? document.createElement("span") : run;
+  if (list) part.className = "pm-inline pm-nowrap flag-list-item";
+  for (const [i, text] of item.split(/（([a-z][a-z_]+)）/).entries()) {
+   if (i % 2 === 0) { part.append(text); continue; }
+   const flag = document.createElement("code");
+   flag.textContent = text;
+   const suffix = document.createElement("span");
+   suffix.className = "pm-inline pm-nowrap flag-id";
+   suffix.append("（", flag, "）");
+   part.append(suffix);
+  }
+  if (list) run.append(part);
+ }
+ target.append(run);
+}
+const commandScope = (level, platform, loopback) => {
+ if (level === "full") return "利用者がアクセスできるパスと通常のネットワーク";
+ if (level !== "hermetic" && level !== "workspace") return "未記録";
+ const files = level === "workspace" && platform === "macos"
+  ? "利用者の権限で読み取り可（管理領域を除く）。書き込みは作業場所と専用一時領域"
+  : platform === "macos"
+   ? "読み取りは作業場所と許可された実行環境。書き込みは作業場所、許可された Cargo 領域と一時領域"
+   : "読み取りは作業場所と許可された実行環境。書き込みは作業場所と一時領域";
+ return files + (loopback ? "。IP 通信はこの端末への接続のみ" : "。IP 通信なし");
+};
+const approvalLabel = () => typeof about?.writes !== "boolean" ? "未設定" :
+ about.approval ?? "なし（確認待ちなしで実行）";
+function accessHint() {
+ if (typeof about?.writes !== "boolean")
+  return about?.error ? "起動情報を確認できません。" : "起動情報を読み込んでいます。";
+ if (!about.writes) return "読み取り専用で起動しています。依頼は送れません。";
+ return (about.approval == null ? "確認待ちなしで実行します。" : "確認の方針は " + about.approval + " です。") +
+  (about.exec ? "" : " コマンドは実行しません。");
+}
+const unknownResult = "不明 · 結果を確認できていません。実行の記録を確認してください。";
+function workStatus(status) {
+ return ({queued:"待機中",pending:"待機中",waiting:"待機中",planned:"待機中",running:"実行中",stopping:"実行中",
+  returned:"完了",completed:"完了",success:"完了",answered:"完了",passed:"完了",deployed:"完了",
+  failed:"失敗",error:"失敗",origin_denied:"失敗",timeout:"失敗",timed_out:"失敗",refused:"失敗",cancelled:"取消",canceled:"取消",stopped:"取消",
+  unrecorded:"未計測"})[status] ?? unknownResult;
+}
+function markLabel(label) {
+ return ({待機中:"○",実行中:"▶",完了:"✓",失敗:"×",取消:"−",未計測:"−"}[label] ?? "?") + " " + label;
+}
+const markedStatus = status => markLabel(workStatus(status));
+function statusLabel(status) {
+ if (status.active) {
+  const state = status.ask ? "承認待ち" : status.stop_requested ? "停止中" : "実行中";
+  const title = sessionTitles[status.session] || (status.session === session ? sessionTitles[session] : "");
+  return state + (title ? "：" + title : "");
+ }
+ if (status.interrupted) return "取消";
+ if (status.exit_code) return "失敗";
+ return status.result_status ? workStatus(status.result_status) : "まだ実行していません";
+}
+function usage(events) {
+ let requests, tokens, estimated = false;
+ for (const event of events) {
+  if (Number.isSafeInteger(event.requests)) requests = event.requests;
+  if (Number.isSafeInteger(event.tokens)) {
+   tokens = event.tokens;
+   estimated = event.estimated_total_tokens != null ? event.estimated_total_tokens > 0 :
+    estimated || event.estimated_usage === true;
+  }
+ }
+ return {requests, tokens, estimated};
+}
+function usageLabel({requests, tokens, estimated}) {
+ if (requests == null && tokens == null) return "未計測";
+ return [
+  requests == null ? "リクエスト 未計測" : number(requests) + "\u00a0リクエスト",
+  tokens == null ? "トークン 未計測" : (estimated ? "約 " : "") + number(tokens) + "\u00a0トークン"
+ ].join(" · ");
+}
+function sessionUsage() {
+ // These counters are cumulative within a worker run and reset at the next run_start.
+ const runs = [[]];
+ for (const e of sessionEvents) {
+  if (e.type === "run_start") runs.push([]);
+  runs.at(-1).push(e);
+ }
+ const total = {};
+ for (const run of runs) {
+  const u = usage(run);
+  if (u.requests != null) total.requests = (total.requests ?? 0) + u.requests;
+  if (u.tokens != null) total.tokens = (total.tokens ?? 0) + u.tokens;
+  total.estimated ||= u.estimated;
+ }
+ return usageLabel(total);
+}
+function paintSessionControls() {
+ const recorded = sessionUsage();
+ const busy = !!runStatus.active || submitting;
+ $("status").textContent = runStatus.active ? statusLabel(runStatus) : "実行中の仕事なし";
+ $("status").title = $("status").textContent;
+ const gauge = $("gauge");
+ const usage = document.createElement("span");
+ const [before, after] = recorded.split("約 ");
+ usage.textContent = before;
+ usage.title = recorded + (after == null ? "" : "。"+estimateHint);
+ if (after != null) {
+  const mark = document.createElement("span");
+  mark.title = estimateHint;
+  mark.textContent = "約 ";
+  usage.append(mark, after);
+ }
+ gauge.replaceChildren(usage);
+ // What hrns itself sends with every request: its instructions and the operations it offers.
+ const start = sessionEvents.findLast?.(event => event.type === "run_start" && typeof event.system === "string");
+ if (start) {
+  const fixed = Math.round((new TextEncoder().encode(start.system).length + new TextEncoder().encode(JSON.stringify(start.tools ?? [])).length) / 4);
+  const own = document.createElement("span");
+  own.className = "pm-hint harness-fixed";
+  own.textContent = `hrns が毎回送る指示と操作 約 ${fixed.toLocaleString("ja-JP")} トークン（操作 ${(start.tools ?? []).length} 件）`;
+  own.title = "システムプロンプトと操作の定義の大きさを 4 バイト = 1 トークンで見積もった値";
+  // One line is enough: the size hrns adds to every request stays in the tooltip.
+  usage.title += "\n" + own.textContent;
+ }
+ if (after != null) {
+  const hint = document.createElement("span");
+  hint.className = "pm-hint";
+  hint.textContent = "約 = 推定を含む";
+  gauge.append(hint);
+ }
+ composer.toggleAttribute("data-running", !!runStatus.active);
+ paintLatest();
+ const otherSession = runStatus.active && runStatus.session !== session;
+ $("session-run").disabled = submitting || otherSession || runStatus.shell || !about || !!about.error;
+ { const replacing = runStatus.active && !runStatus.shell;
+    $("session-run").textContent = replacing ? "追記" : "送信";
+    $("session-run").title = replacing ? "止めずに、次の区切りでモデルへ渡します" : ""; }
+ $("stop").disabled = !runStatus.active || runStatus.stop_requested || otherSession;
+ $("stop").hidden = !runStatus.active || otherSession;
+ const context = sessionEvents.findLast?.(event => Number.isFinite(event.context?.bytes) &&
+  Number.isFinite(event.context.limit))?.context;
+ const contextStatus = $("status-context");
+ contextStatus.hidden = false;
+ contextStatus.textContent = context?.limit > 0 ? "文脈の残り " + Math.max(0, Math.round(100 - context.bytes * 100 / context.limit)) + "%" : "文脈 未計測";
+ const failure = $("run-error"), followup = $("followup-error");
+ const recordedExit = sessionEvents.findLast?.(event => event.type === "run_start" || event.type === "tui_worker_exit")?.type === "tui_worker_exit";
+ const unrecordedExit = runStatus.session === session && !runStatus.active && !recordedExit;
+ const exitStatus = runStatus.exit_signal != null ? "終了シグナル " + runStatus.exit_signal : "終了コード " + runStatus.exit_code;
+ const diagnostic = runStatus.stderr_tail ? " · ワーカーの記録 · " + runStatus.stderr_tail : "";
+ const workerFailure = unrecordedExit && runStatus.exit_code && !runStatus.interrupted
+  ? statusLabel(runStatus) + " · " + exitStatus + diagnostic : "";
+ failure.classList.toggle("pm-callout-danger", !runStatus.interrupted || !!requestError);
+ failure.textContent = requestError || workerFailure;
+ failure.hidden = !failure.textContent;
+ followup.hidden = !runStatus.followup_error;
+ followup.textContent = followup.hidden ? "" : "自動継続の記録 · " + runStatus.followup_error;
+}
+function paintAbout() {
+ for (const note of document.querySelectorAll("[data-read-only]")) note.hidden = about?.writes !== false;
+ const value = v => v == null || v === "" ? "未設定" : v;
+ const root = about?.root;
+ $("sidebar-root").textContent = root ? root.replace(/\/+$/, "").split("/").pop() || "/" : "未設定";
+ $("sidebar-root").title = [root, about?.version && `hrns ${about.version}${about.commit ? ` (${about.commit})` : ""}`].filter(Boolean).join("\n");
+ $("prompt").placeholder = about?.writes === false ? "依頼、または /（読み取り専用）" : "依頼、または /";
+ $("pick-model").textContent = value(about?.model);
+ $("toggle-exec").disabled = about?.writes === false;
+ $("toggle-exec").textContent = about?.exec ? "実行 オン" : "実行 オフ";
+ $("toggle-exec").setAttribute("aria-pressed", String(!!about?.exec));
+ $("pick-effort").textContent = value(about?.effort);
+ const scope = commandScope(about?.command_access, about?.command_platform, about?.command_loopback);
+ const barFacts = [
+  ["sidebar-model", value(about?.model)], ["status-effort", about?.error ? null : about?.effort ?? "既定"],
+  ["sidebar-access", accessLabel(about?.command_access,about?.command_loopback), scope],
+  ["status-approval", about?.writes && about.approval == null ? "確認せずに実行" : approvalLabel(), approvalLabel()]
+ ];
+ for (const [id, label, title] of barFacts) {
+  $(id).hidden = label == null;
+  $(id).textContent = label ?? "";
+  $(id).title = title ?? label ?? "";
+ }
+ const access=$("sidebar-access");
+ access.replaceChildren();
+ appendFlags(access,accessLabel(about?.command_access,about?.command_loopback));
+ const connection = $("status-connection");
+ connection.textContent = about?.connection ?? "";
+ connection.hidden = !connection.textContent;
+ const queue = $("status-queue");
+ queue.textContent = about?.queue === "none" ? "キューなし" : about?.queue ? "キュー接続" : "";
+ queue.hidden = !queue.textContent;
+ const browser = about?.browser_requirements;
+ const notice = $("browser-capability");
+ if (browser) {
+  const missing = [!browser.broker_configured && "シークレットブローカー", !browser.image && "ブラウザイメージ"].filter(Boolean);
+  notice.textContent = missing.length && !about.plugins && !about.custom_tools
+   ? `この起動ではブラウザ手順を実行できません（${missing.join("と")}が未設定）。${about.writes ? "手順の編集と保存はできます。" : "読み取り専用で手順を確認できます。"}`
+   : !about.exec ? "この起動ではコマンド実行の権限がないため、ブラウザ手順を実行できません。"
+   : "ブラウザ手順で設定した操作を使えるかは実行するまで不明です。";
+  notice.hidden = false;
+ }
+ const loaded = new Set(about?.selected_extensions ?? []);
+ const tools = {"tab-fleet": about?.queue && about.queue !== "none", "tab-flow": loaded.has("flow"), "tab-pipelines": loaded.has("pipeline"),
+  "tab-browser": loaded.has("browser") || !!about?.plugins || !!about?.custom_tools, "tab-computer": !!about?.computer_use};
+ for (const [id, on] of Object.entries(tools)) $(id).toggleAttribute("data-off", !on);
+ $("composer-root").textContent = about?.root_display ?? root ?? "";
+ $("home-banner").textContent = `>_ hrns (v${about?.version ?? ""})\n   ${about?.root_display ?? root ?? ""}` + (about?.update ? `\n\n${about.update}` : "");
+ const brief = $("harness-brief");
+ if (about?.model) {
+  const limit = about.limits?.tokens_per_turn;
+  brief.textContent = `${about.root_display ?? root} で、${about.model}（推論 ${about.effort ?? "既定"}）が${about.writes === false ? "読み取り専用" : accessLabel(about.command_access, about.command_loopback, true)}で${about.exec ? "コマンドも実行し" : "コマンドは実行せず"}、結果と失敗をそのまま返します。`
+   + (limit ? `1 回の依頼は ${formatTokens(limit)} トークンまで。` : "")
+   + `読み込んだ拡張: ${[...loaded].map(name => extensionNames[name] ?? name).join("、") || "なし"}。`
+   + (about.unread_instructions ? about.unread_instructions : "");
+ }
+ paintSessionControls();
+ document.dispatchEvent(new Event("hrns-sessions-updated"));
+}
+window.addEventListener("focus", () => { void poll(); });
+let sessionPollingEnded = false;
+addEventListener("hrns-auth-ended", () => {
+ sessionPollingEnded = true;
+ clearInterval(sessionPollTimer);
+ clearTimeout(queueTimer);
+ clearTimeout(fleetTimer);
+ clearTimeout(pipelineReportTimer);
+});
+function poll() {
+ if (sessionPollingEnded) return;
+ if (polling) return polling;
+ polling = pollSession(sessionGeneration).finally(() => { polling = null; });
+ return polling;
+}
+async function pollSession(generation) {
+ const name = session;
+ // Read status first so that a finished run cannot be paired with an older event snapshot.
+ const listing = await api("/api/sessions");
+ if (sessionPollingEnded || generation !== sessionGeneration) return false;
+ const r = await api("/api/events?session=" + name + "&from=" + offset);
+ if (sessionPollingEnded || generation !== sessionGeneration) return false;
+ if (!listing.error) {
+  sessionNames = listing.sessions;
+  sessionTimes = listing.session_times || {};
+  sessionTitles = listing.session_titles || {};
+
+ }
+ sessionError = listing.error ? "セッションの一覧を取得できません。" + listing.error :
+  r.error && (sessionNames?.includes(name) || runStatus.session !== name) ? "セッションの記録を取得できません。" + r.error : "";
+ if (!r.error) {
+  if (r.next < offset) sessionEvents = [];
+  for (const row of r.events) {
+   const e = row.event || row;
+   // A rewind takes the last request and everything after it off the conversation.
+   if (e.type === "rewound") {
+    const last = sessionEvents.map(x => x.type).lastIndexOf("user");
+    if (last >= 0) { sessionEvents.splice(last); sessionEvents = sessionEvents.slice(); }
+    continue;
+   }
+   sessionEvents.push(e);
+   if (e.type === "assistant" && live.preview && (e.message?.content ?? "").endsWith(live.preview)) {
+    live.preview = "";
+    paintLive();
+   }
+   flowEvent(e);
+  }
+  if (selected && !$("view-flow").hidden) refreshFlowTools();
+  offset = r.next;
+ }
+ if (!runStatus.active && live.preview && !r.error) {
+  live.preview = "";
+  paintLive();
+ }
+ lastSessionPoll = generation;
+ paintSessionControls();
+ document.dispatchEvent(new Event("hrns-sessions-updated"));
+ return !!r.events?.length && offset <= 16 * 1024 * 1024;
+}
+function open(name) {
+ session = name;
+ promptInput.value = sessionStorage.getItem(draftKey()) ?? "";
+ recallPosition = null;
+ closePalette();
+ sizeDraft();
+ sessionGeneration++;
+ offset = 0;
+ sessionEvents = [];
+ $("transcript").replaceChildren();
+ requestError = "";
+ $("conversation-notices").replaceChildren();
+ paintLive();
+ sessionScroll = 0;
+ showLatestRequest = true;
+ sessionAnchor = null;
+ paintSessionControls();
+}
+async function syncSession(name, drain) {
+ if (name !== session) open(name);
+ const generation = sessionGeneration;
+ let more = await poll();
+ if (generation !== sessionGeneration) return;
+ if (generation !== lastSessionPoll) more = await poll();
+ while (drain && more && generation === sessionGeneration) more = await poll();
+}
+async function action(path, body, errorId) {
+ const r = await api(path, body);
+ if (r.error) {
+  const error = $(errorId);
+  error.hidden = false;
+  error.textContent = "サーバーの応答 · " + r.error;
+  if (errorId === "run-error") requestError = error.textContent;
+  $("status").textContent = error.textContent;
+ } else {
+  requestError = "";
+  if (path === "/api/run") {
+   runStatus = {active:true, session:body.session};
+   sessionScroll=Infinity;sessionAnchor=null;showLatestRequest=false;
+  }
+  if (path === "/api/stop" && r.stopped && runStatus.active) runStatus.stop_requested = true;
+  paintSessionControls();
+  void poll();
+ }
+ return r;
+}
+async function submit(text = promptInput.value) {
+ if (submitting || !text.trim()) return;
+ submitting = true;
+ paintSessionControls();
+ try {
+  // What MCP App views asked to tell the model goes with an ordinary request (not a command).
+  const context = text.trim().startsWith("/") ? "" : (window.hrns.takeAppContext?.() ?? "");
+  const result = await action("/api/input", {session, text: text + context}, "run-error");
+  if (result.error) return;
+  if (promptInput.value === text) { promptInput.value = ""; promptInput.style.height = ""; }
+  closePalette();
+  sizeDraft();
+  recallPosition = null;
+  for (const effect of result.effects) {
+   if (effect.kind === "notice") {
+    transcriptNotice(effect.text);
+    sessionLog.scrollTop = sessionLog.scrollHeight;
+   }
+   if (effect.kind === "noted") {
+    transcriptUser(effect.text);
+    $("send-now").hidden = false;
+    sessionLog.scrollTop = sessionLog.scrollHeight;
+   }
+   if (effect.kind === "turn_started") {
+    sessionScroll = Infinity;
+    sessionAnchor = null;
+    showLatestRequest = false;
+    followSent = text.trim().slice(0, 40);
+    setTimeout(() => { followSent = null; }, 20000);
+    sessionLog.scrollTop = sessionLog.scrollHeight;
+   }
+   if (effect.kind === "rewound") {
+    // As in the TUI: the request taken off goes back into the composer.
+    transcriptNotice("最後の依頼をセッションから取り除き、入力欄に戻しました。ファイルも戻すには /undo。");
+    promptInput.value = effect.text; sizeDraft(); promptInput.focus();
+   }
+   if (effect.kind === "session_changed") window.hrns.openNewSession(effect.session);
+   if (effect.kind === "view" && effect.view.type === "help") {
+    commands = effect.view.commands;
+    renderPalette("");
+   }
+   if (effect.kind === "view" && ["models", "efforts"].includes(effect.view.type)) {
+    pick(effect.view.type, effect.view.data);
+   }
+   if (effect.kind === "view" && ["status", "plan", "diff", "tools", "memory", "pipeline_report"].includes(effect.view.type)) {
+    window.hrns.openConversationView(effect.view.type, effect.view.data);
+   }
+   if (effect.kind === "view" && effect.view.type === "connections") pickConnections(effect.view.data);
+   if (effect.kind === "view" && effect.view.type === "login") pickLogin(effect.view.reconnect);
+   if (effect.kind === "view" && effect.view.type === "leave") {
+    promptInput.blur();
+    transcriptNotice("このタブを閉じてください。");
+   }
+   if (effect.kind === "view" && effect.view.type === "jobs") window.hrns.openRoot("queue");
+   if (effect.kind === "view" && effect.view.type === "job") {
+    const job = effect.view.data;
+    if (job.parent_start_error) transcriptNotice(job.parent_start_error);
+    if (job.id) void window.hrns.openJob(job.id);
+   }
+   if (effect.kind === "view" && effect.view.type === "report") {
+    try { await navigator.clipboard.writeText(effect.view.text); } catch { transcriptNotice("コピーできませんでした。"); }
+   }
+   if (effect.kind === "view" && effect.view.type === "export") {
+    const {path, text} = effect.view.data;
+    const url = URL.createObjectURL(new Blob([text], {type:"text/plain"}));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = path.split("/").pop();
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    transcriptNotice("セッションを書き出しました · " + path);
+   }
+   if (effect.kind === "view" && effect.view.type === "sessions") {
+    window.hrns.chooseSession();
+   }
+  }
+  if (/^\/(model|effort|exec|accounts)\s/.test(text)) {
+   about = await api("/api/about");
+   paintAbout();
+  }
+ } finally {
+  submitting = false;
+  paintSessionControls();
+ }
+}
+
+const picker = $("model-picker");
+// A modal dialog inside a hidden or re-mounted container renders with no size; keep dialogs on the body.
+for (const dialog of document.querySelectorAll("dialog")) document.body.append(dialog);
+function pickRows(title, rows) {
+ picker.firstElementChild.textContent = title;
+ picker.children[1].replaceChildren(...rows.map(([label, handler]) => rowButton(label, handler)));
+ if (!picker.open) picker.showModal();
+}
+function pickConnections(data) {
+ pickRows("接続", [...data.connections.map(account => [account.label + (account.active ? "（現在）" : ""), () => {
+  picker.close();
+  void submit("/accounts " + account.id);
+ }]), ["ログイン", pickLogin]]);
+}
+function pickLogin(reconnect) {
+ const methods = reconnect
+  ? [["ChatGPT 再接続", "chatgpt-reconnect:" + reconnect]]
+  : [["ChatGPT", "chatgpt"], ["ChatGPT 再接続", "chatgpt-reconnect"], ["Claude Code", "claude-code"], ["Anthropic API", "anthropic"]];
+ pickRows("ログイン", methods.map(([label, kind]) => [label, async () => {
+  picker.close();
+  const result = await action("/api/login", {kind}, "run-error");
+  if (result.error) return;
+  for (const message of result.notices ?? []) transcriptNotice(message);
+  if (result.notices) { about = await api("/api/about"); paintAbout(); }
+ }]));
+}
+function pick(kind, data) {
+ picker.firstElementChild.textContent = kind === "models" ? "モデル" : "推論の強さ";
+ const names = kind === "models" ? data.models : data.names;
+ picker.children[1].replaceChildren(...names.map(name => rowButton(name, () => {
+  picker.close();
+  void submit(kind === "models" ? "/model " + name : "/effort " + name);
+ })));
+ if (kind === "models" && !data.fixed) picker.children[1].append(rowButton("モデル名を入力", () => {
+  picker.close();
+  promptInput.value = "/model ";
+  promptInput.focus();
+  sizeDraft();
+ }));
+ if (!picker.open) picker.showModal();
+}
+$("toggle-exec").onclick = () => submit(about?.exec ? "/exec off" : "/exec on");
+$("pick-model").onclick = () => submit("/model");
+$("pick-effort").onclick = () => submit("/effort");
+
+const draftKey = () => "hrns-draft:" + session;
+function sizeDraft() {
+ if (promptInput.value) sessionStorage.setItem(draftKey(), promptInput.value);
+ else sessionStorage.removeItem(draftKey());
+ promptInput.style.height = "";
+ if (!promptInput.value) return;  // an empty box takes the height its place gives it (home is taller)
+ promptInput.style.height = "auto";
+ promptInput.style.height = Math.min(promptInput.scrollHeight + promptInput.offsetHeight - promptInput.clientHeight, $("view-session").clientHeight * .4 || 160) + "px";
+}
+let recallPosition = null, recalled = [], recallDraft = "";
+async function recall(step) {
+ const name = session, draft = promptInput.value;
+ if (recallPosition === null) {
+  if (step > 0) return;
+  const result = await api("/api/recall?session=" + encodeURIComponent(name));
+  if (name !== session || promptInput.value !== draft || !result.prompts?.length) return;
+  recalled = result.prompts;
+  recallDraft = draft;
+  recallPosition = recalled.length;
+ }
+ recallPosition = Math.max(0, Math.min(recalled.length, recallPosition + step));
+ promptInput.value = recalled[recallPosition] ?? recallDraft;
+ if (recallPosition === recalled.length) recallPosition = null;
+ promptInput.setSelectionRange(0, 0);
+ sizeDraft();
+}
+// Pasting an image, as Ctrl+V in the terminal: it is kept by hrns (never a workspace file) and
+// named in the request as @pasted-….png, attached when sent.
+promptInput.addEventListener("paste", async event => {
+ const file = [...(event.clipboardData?.items ?? [])].find(item => item.type.startsWith("image/"))?.getAsFile();
+ if (!file) return;
+ event.preventDefault();
+ const bitmap = await createImageBitmap(file);
+ const canvas = document.createElement("canvas");
+ canvas.width = bitmap.width; canvas.height = bitmap.height;
+ canvas.getContext("2d").drawImage(bitmap, 0, 0);
+ const data = canvas.toDataURL("image/png").split(",")[1];
+ const result = await api("/api/paste-image", {data});
+ if (!result.name) { transcriptNotice("画像を貼り付けられませんでした: " + (result.error ?? "不明")); return; }
+ const at = promptInput.selectionStart;
+ promptInput.setRangeText("@" + result.name + " ", at, promptInput.selectionEnd, "end");
+ sizeDraft();
+});
+// Dropping files on the composer attaches them: images as @pasted-…, text files as blocks.
+const composerBox = composer.querySelector(".pm-composer");
+const dragging = on => composerBox.toggleAttribute("data-drop", on);
+composerBox.addEventListener("dragover", event => {
+ if (![...(event.dataTransfer?.types ?? [])].includes("Files")) return;
+ event.preventDefault(); event.dataTransfer.dropEffect = "copy"; dragging(true);
+});
+composerBox.addEventListener("dragleave", event => { if (!composerBox.contains(event.relatedTarget)) dragging(false); });
+composerBox.addEventListener("drop", async event => {
+ const files = [...(event.dataTransfer?.files ?? [])];
+ dragging(false);
+ if (!files.length) return;
+ event.preventDefault();
+ for (const file of files) {
+  if (file.size > 5 * 1024 * 1024) { transcriptNotice(file.name + " は 5 MiB を超えるので添付できません"); continue; }
+  const data = await new Promise(resolve => {
+   const reader = new FileReader();
+   reader.onload = () => resolve(String(reader.result).split(",")[1] ?? "");
+   reader.readAsDataURL(file);
+  });
+  const result = await api("/api/attach", {name: file.name, data});
+  if (!result.text) { transcriptNotice("添付できませんでした: " + (result.error ?? file.name)); continue; }
+  const at = promptInput.selectionStart;
+  promptInput.setRangeText(result.text, at, promptInput.selectionEnd, "end");
+ }
+ promptInput.focus();
+ sizeDraft();
+});
+// Ctrl+R, as in the terminal: the newest earlier prompt containing the typed text; again, older.
+let searchQuery = null, searchAt = null;
+async function searchRecall() {
+ const name = session, typed = promptInput.value;
+ if (searchQuery === null || recalled[searchAt] !== typed) {
+  const result = await api("/api/recall?session=" + encodeURIComponent(name));
+  if (name !== session || promptInput.value !== typed) return;
+  recalled = result.prompts ?? [];
+  searchQuery = typed.toLowerCase();
+  searchAt = recalled.length;
+ }
+ for (let index = searchAt - 1; index >= 0; index--) {
+  if (!recalled[index].toLowerCase().includes(searchQuery) || recalled[index] === promptInput.value) continue;
+  searchAt = index;
+  promptInput.value = recalled[index];
+  sizeDraft();
+  return;
+ }
+ transcriptNotice("履歴に一致する依頼はこれ以上ありません。");
+}
+const palette = $("command-palette");
+let commands = [], choices = [], choiceIndex = 0, paletteGeneration = 0;
+function closePalette() {
+ paletteGeneration++;
+ palette.hidden = true;
+}
+function renderPalette(query) {
+ choices = commands.filter(command => command.name.startsWith(query));
+ choiceIndex = Math.max(0, choices.findIndex(command => command.available));
+ paintPalette();
+}
+function paintPalette() {
+ palette.hidden = !choices.length;
+ // On home the list opens over the page, right above the text box, so the box does not move.
+ const home = $("view-session").hasAttribute("data-pm-empty");
+ palette.classList.toggle("pm-palette-over", home);
+ if (home) {
+  const box = composer.querySelector(".pm-composer").getBoundingClientRect(), view = $("view-session").getBoundingClientRect();
+  palette.style.left = box.left - view.left + "px";
+  palette.style.width = box.width + "px";
+  palette.style.bottom = view.bottom - box.top + 8 + "px";
+  palette.style.maxHeight = Math.max(120, box.top - view.top - 24) + "px";
+ } else palette.style.left = palette.style.width = palette.style.bottom = palette.style.maxHeight = "";
+ palette.replaceChildren(...choices.map((command, index) => {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "pm-palette-option";
+  button.setAttribute("role", "option");
+  button.setAttribute("aria-selected", String(index === choiceIndex));
+  button.disabled = !command.available;
+  const name = document.createElement("span"), description = document.createElement("span");
+  name.className = "pm-palette-name";
+  name.textContent = [command.name, command.hint].filter(Boolean).join(" ");
+  description.className = "pm-palette-desc";
+  description.textContent = [command.description, command.reason].filter(Boolean).join(" · ");
+  button.append(name, " ", description);
+  button.onclick = () => chooseCommand(command);
+  return button;
+ }));
+}
+function chooseCommand(command) {
+ if (!command?.available) return;
+ if (command.file !== undefined) {
+  promptInput.setRangeText((/\s/.test(command.file) ? `"${command.file}"` : command.file) + " ", command.start, command.end, "end");
+  sizeDraft();
+  closePalette();
+  promptInput.focus();
+  return;
+ }
+ closePalette();
+ promptInput.focus();
+ // Enter on a fully typed command runs it, as in the terminal; a partial name is completed first.
+ if (command.takes_argument && promptInput.value.trim() !== command.name) {
+  promptInput.value = command.name + " ";
+  sizeDraft();
+ } else {
+  promptInput.value = "";
+  void submit(command.name);
+ }
+}
+promptInput.oninput = async () => {
+ sizeDraft();
+ recallPosition = null;
+ const query = promptInput.value;
+ const end = promptInput.selectionStart;
+ const mention = /(?:^|\s)@([^\s@]*)$/.exec(query.slice(0, end));
+ if (mention) {
+  closePalette();
+  const generation = paletteGeneration;
+  const start = end - mention[1].length;
+  const result = await api("/api/files?q=" + encodeURIComponent(mention[1]));
+  if (generation !== paletteGeneration || promptInput.selectionStart !== end || !result.files?.length) return;
+  choices = result.files.map(file => ({name:file, file, start, end, available:true}));
+  choiceIndex = 0;
+  paintPalette();
+  return;
+ }
+ if (!/^\/[^\s]*$/.test(query)) return closePalette();
+ const generation = ++paletteGeneration;
+ if (commands.length) renderPalette(query);
+ const result = await api("/api/commands?running=" + Number(!!runStatus.active));
+ if (generation === paletteGeneration && Array.isArray(result)) {
+  commands = result;
+  renderPalette(query);
+ }
+};
+promptInput.onkeydown = event => {
+ if (event.isComposing) return;
+ if (event.key === "j" && event.ctrlKey) {
+  event.preventDefault();
+  promptInput.setRangeText("\n", promptInput.selectionStart, promptInput.selectionEnd, "end");
+  sizeDraft();
+  closePalette();
+ } else if (!palette.hidden && ["ArrowUp", "ArrowDown"].includes(event.key)) {
+  event.preventDefault();
+  const step = event.key === "ArrowUp" ? -1 : 1;
+  for (let i = 1; i <= choices.length; i++) {
+   const index = (choiceIndex + choices.length + step * i) % choices.length;
+   if (!choices[index].available) continue;
+   choiceIndex = index;
+   paintPalette();
+   palette.children[index]?.scrollIntoView({block:"nearest"});
+   break;
+  }
+ } else if (!palette.hidden && (event.key === "Tab" || event.key === "Enter") && !event.shiftKey) {
+  event.preventDefault();
+  chooseCommand(choices[choiceIndex]);
+ } else if (event.key === "Tab" && event.shiftKey && !runStatus.active) {
+  // Shift+Tab, as in the terminal: only to read-only; turning commands back on starts a new conversation.
+  event.preventDefault();
+  if (about?.exec) $("toggle-exec").click();
+  else transcriptNotice("いまはコマンドを実行しないモードです。戻すには「実行」ボタン（新しい会話になります）。");
+ } else if (event.ctrlKey && event.key === "r") {
+  event.preventDefault();
+  void searchRecall();
+ } else if ((["ArrowUp", "ArrowDown"].includes(event.key) || event.ctrlKey && ["p", "n"].includes(event.key))
+    && !promptInput.value.slice(0, promptInput.selectionStart).includes("\n")) {
+  event.preventDefault();
+  void recall(["ArrowUp", "p"].includes(event.key) ? -1 : 1);
+ } else if (event.key === "Enter" && !event.shiftKey) {
+  event.preventDefault();
+  composer.requestSubmit();
+ }
+};
+composer.onsubmit = event => { event.preventDefault(); void submit(); };
+$("stop").onclick = () => action("/api/stop", {}, "run-error");
+$("send-now").onclick = () => { $("send-now").hidden = true; action("/api/stop", {send_now: true}, "run-error"); };
+$("cancel-input").onclick = () => action("/api/cancel-input", {}, "run-error");
+
+const dialog = $("ask-modal");
+async function answer(choice) {
+ const number = Number(dialog.dataset.number);
+ if (!number || dialog.dataset.sending) return;
+ dialog.dataset.sending = "true";
+ try {
+  await action("/api/ask", {number, choice}, "run-error");
+ } finally {
+  delete dialog.dataset.sending;
+ }
+}
+dialog.querySelectorAll("[data-choice]").forEach(button => {
+ button.onclick = () => answer(button.dataset.choice);
+});
+dialog.addEventListener("cancel", event => {
+ event.preventDefault();
+ void answer("deny");
+});
+let lastStopEscape = 0;
+document.addEventListener("keydown", event => {
+ if (event.isComposing || event.defaultPrevented) return;
+ if (dialog.open && ["1", "2", "3"].includes(event.key)) {
+  const choice = ["once", "session", "deny"][Number(event.key) - 1];
+  if (!dialog.querySelector(`[data-choice="${choice}"]`).hidden) void answer(choice);
+ } else if (event.ctrlKey && event.key === "l" && !dialog.open) {
+  event.preventDefault();
+  void submit("/clear");
+ } else if (event.key === "Escape" && !dialog.open && !event.repeat) {
+  if (!palette.hidden) closePalette();
+  else if (runStatus.active && runStatus.session === session) {
+   const now = Date.now();
+   if (!promptInput.value || now - lastStopEscape <= 1000) $("stop").click();
+   lastStopEscape = now;
+  }
+ }
+});
+
+let liveCursor = 0, live = {}, liveStarted = Date.now(), shellOutput = null;
+function transcriptNotice(text) {
+ const root = $("conversation-notices");
+ const line = document.createElement("div");
+ line.className = "pm-hint";
+ line.textContent = text;
+ root.append(line);
+ if (root.children.length > 24) root.firstElementChild.remove();
+}
+// A note sent while running reads like any request.
+function transcriptUser(text) {
+ const root = $("conversation-notices");
+ const line = document.createElement("div");
+ line.className = "run-request";
+ line.textContent = text;
+ root.append(line);
+}
+function paintLive() {
+ const visible = runStatus.session === session && runStatus.active;
+ const preview = $("live-preview");
+ preview.textContent = runStatus.session === session ? live.preview ?? "" : "";
+ preview.hidden = !preview.textContent;
+ $("live-activity").textContent = visible ? [Math.floor((Date.now() - liveStarted) / 1000) + " 秒", live.activity].filter(Boolean).join(" · ") : "";
+ const tools = $("live-tools");
+ tools.replaceChildren(...(visible ? live.tools ?? [] : []).map(text => {
+  const line = document.createElement("div");
+  line.textContent = text;
+  return line;
+ }));
+ const pending = $("pending-input");
+ pending.hidden = !visible || !runStatus.pending;
+ pending.firstElementChild.textContent = pending.hidden ? "" : runStatus.pending.slice(0, 160);
+ const ask = visible ? runStatus.ask : null;
+ if (ask && dialog.dataset.number !== String(ask.number)) {
+  dialog.dataset.number = ask.number;
+  $("ask-text").textContent = ask.text;
+  dialog.querySelector('[data-choice="session"]').hidden = !ask.allow_session;
+ }
+ if (ask && !dialog.open) dialog.showModal();
+ if (!ask && dialog.open) dialog.close();
+}
+async function pollLive() {
+ if (sessionPollingEnded) return;
+ try {
+  const result = await api("/api/live?after=" + liveCursor);
+  if (sessionPollingEnded || result.error) return;
+  if (!runStatus.active && result.status.active) liveStarted = Date.now();
+  const changed = result.items.length || runStatus.active !== result.status.active ||
+    runStatus.session !== result.status.session || runStatus.pending !== result.status.pending ||
+    runStatus.ask?.number !== result.status.ask?.number || runStatus.stop_requested !== result.status.stop_requested;
+  runStatus = result.status;
+  if (result.next < liveCursor || result.items[0]?.seq > liveCursor + 1) live = {};
+  liveCursor = result.next;
+  for (const item of result.items) {
+   if (item.kind === "turn_started" || item.kind === "shell_started") { live = {}; liveStarted = Date.now(); }
+   // A new turn records the notes it carries in the conversation itself; drop the live copies.
+   if (item.kind === "turn_started") $("conversation-notices").querySelectorAll(".run-request").forEach(row => row.remove());
+   if (item.kind === "login_url" && /^https:\/\/auth\.openai\.com\//.test(item.data)) {
+    const link = document.createElement("a");
+    link.href = item.data;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = "ChatGPT にログイン";
+    $("conversation-notices").append(link);
+   }
+   if (item.kind === "login_finished") {
+    transcriptNotice(item.data.ok ? "ログインしました。" : "ログインできませんでした。");
+    about = await api("/api/about");
+    paintAbout();
+   }
+   if (item.session === session && item.kind === "shell_started") {
+    shellOutput = document.createElement("pre");
+    const block = document.createElement("section");
+    const title = document.createElement("strong");
+    title.textContent = "! " + item.data;
+    block.append(title, shellOutput);
+    $("conversation-notices").append(block);
+   }
+   if (item.session === session && shellOutput) {
+    if (item.kind === "shell_output") shellOutput.append(document.createTextNode(item.data));
+    if (item.kind === "shell_finished") {
+     const result = item.data;
+     shellOutput.append(document.createTextNode("\n" + [
+      result.error,
+      result.truncated && "出力上限",
+      result.stopped === "timeout" ? "時間切れ" : result.stopped && "停止",
+      !result.error && (result.exit_status == null ? "シグナル " + result.signal : "終了コード " + result.exit_status),
+     ].filter(Boolean).join(" · ")));
+     shellOutput = null;
+     window.hrns?.refreshDiff();
+    }
+   }
+   if (item.kind === "preview") live.preview = ((live.preview ?? "") + item.data).slice(-65536);
+   // Keep the draft visible until the journal delivers the assistant message.
+   if (item.kind === "activity") live.activity = item.data === "応答待ち" ? "モデルの返事を待っています" : item.data;
+   if (item.kind === "tool_end") live.tools = [];
+   if (item.kind === "tool_start" || item.kind === "tool_output") {
+    live.tools = [...(live.tools ?? []), item.data].slice(-6);
+   }
+   if (item.kind === "notice" && item.session === session) transcriptNotice(item.data);
+   if (item.kind === "draft_restore" && item.session === session) {
+    promptInput.value = [item.data, promptInput.value.trim()].filter(Boolean).join("\n\n");
+    sizeDraft();
+    transcriptNotice("まだ渡していない追記を入力欄に戻しました。");
+   }
+   if (item.kind === "turn_finished") {
+    $("send-now").hidden = true;
+    window.hrns?.refreshDiff();
+    live.activity = null;
+    live.tools = [];
+    if (item.data.interrupted) live.preview = "";
+   }
+  }
+  if (runStatus.active && runStatus.session === session) $("live-activity").textContent = [Math.floor((Date.now() - liveStarted) / 1000) + " 秒", live.activity].filter(Boolean).join(" · ");
+  if (changed) {
+   saveSessionScroll();
+   paintLive();
+   restoreSessionScroll();
+   paintSessionControls();
+  }
+  if (result.items.some(item => ["tool_start", "tool_end", "line", "stats", "turn_started", "turn_finished"].includes(item.kind))) {
+   void poll();
+  }
+ } finally {
+  if (!sessionPollingEnded) setTimeout(pollLive, document.hidden ? 300 : 75);
+ }
+}
+async function resolveApproval(name, code, yes) {
+ if (about?.writes === false) return false;
+ const actionText = yes ? "APPROVE" : "DENY";
+ const result = await action("/api/run", {session:name, prompt:actionText + " " + code + " — continue the task."}, "run-error");
+ return !result.error;
+}
+paintAbout();
+const aboutReady = Promise.all([api("/api/about"), api("/api/live?after=0"), api("/api/commands")])
+ .then(([value, snapshot, catalogue]) => {
+ about = value;
+ if (Array.isArray(catalogue)) commands = catalogue;
+ if (snapshot.status?.current_session) open(snapshot.status.current_session);
+ paintAbout();
+});
+void poll();
+const sessionPollTimer = setInterval(poll, 1000);
+void pollLive();
+
+// ---- Workflow view: the control-flow model is always drawable and editable.
+const conditionNames={after_turns:"ターン数",used:"操作を使用",exec_ok:"コマンドが成功",exec_failed:"コマンドが失敗",decision:"モデルの判定",always:"毎回"};
+const CONDS={after_turns:"number",used:"tool",exec_ok:"flag",exec_failed:"flag",decision:"question",always:"flag"};
+let flow=null,selected=null,currentState=null;
+let queueTimer,queueSelected=null,queueSession=null,queueWritable=false,queuePlan=null,queueRepair=null,queueFollowup=null,queueResume=null;
+let harnessPreview=null,harnessQueueWritable=false,queueOverview=null;
+function builderPreviewMessage(message,invalid=false){
+ const field=$("harness-queue-path"),status=$("harness-preview-result");
+ if(invalid){field.setAttribute("aria-invalid","true");field.setAttribute("aria-describedby",status.id)}
+ else{field.removeAttribute("aria-invalid");field.removeAttribute("aria-describedby")}
+ status.className=invalid?"pm-field-error":"pm-hint";
+ status.textContent=message;
+}
+let harnessSubmitting=false;
+function paintHarnessSubmit(){
+ $("harness-submit").disabled=!harnessQueueWritable||!harnessPreview||harnessSubmitting;
+ showReason("harness-submit-reason",!harnessQueueWritable?"この状態ではキューに渡せません。":
+  harnessSubmitting?"生成をキューに渡しています。":!harnessPreview?"先に内容を確認してください。":"");
+}
+$("harness-queue-path").oninput=()=>{harnessPreview=null;paintHarnessSubmit();builderPreviewMessage("")};
+$("harness-preview").onclick=async()=>{const path=$("harness-queue-path").value.trim();harnessPreview=null;paintHarnessSubmit();
+ if(!path){builderPreviewMessage("生成の指示ファイル（JSON）の名前を入力してください。",true);return}
+ const r=await api("/api/harness/preview?path="+encodeURIComponent(path));if($("harness-queue-path").value.trim()!==path)return;
+ if(r.error){builderPreviewMessage("内容を確認できません: "+r.error,true);return}
+ harnessPreview=r;builderPreviewMessage("");
+ $("harness-preview-result").append(props(document.createElement("dl"),[
+  ["目的",r.objective],["ラウンド数",number(r.rounds)],["ケース数",number(r.cases)],
+  ["結果フォルダ",r.output_prefix],["デプロイ先",r.deployment?`${r.deployment.specification} · ステップ ${r.deployment.step}`:"指定なし"],["SHA-256",r.sha256]]));
+ paintHarnessSubmit()};
+$("harness-submit").onclick=async()=>{const preview=harnessPreview;if(!preview||!harnessQueueWritable||harnessSubmitting)return;
+ const id=crypto.randomUUID();harnessSubmitting=true;paintHarnessSubmit();
+ const r=await api("/api/harness/queue",{id,path:preview.path,sha256:preview.sha256});
+ harnessSubmitting=false;harnessPreview=null;paintHarnessSubmit();
+ if(r.error){builderPreviewMessage("生成をキューに渡せません: "+r.error+"。内容を確認し直してください。",true);return}
+ $("harness-submit").dataset.jobId=id;builderPreviewMessage(id+" をキューに渡しました。保存した生成の指示ファイル（JSON）: "+r.snapshot+"。実行時に訓練とデプロイの入力のハッシュを照合します。"+queuedParentMessage(r));
+ harnessPreview=null;$("queue-message").textContent=$("harness-preview-result").textContent;await loadQueue();showQueueResult(id)};
+function queueJobStatus(job) {
+ const outcome = job.status === "returned" ? job.pipeline_outcome || job.agent_outcome || job.harness_outcome || job.status : job.status;
+ return (job.status==="unknown"&&job.recorded_status==="running"
+  ? "? 不明 · 親の稼働が確認できないため、結果を確認できていません。ジョブの結果を確認してください。" : markedStatus(outcome)) +
+  (job.waiting_for_parent_policy ? " · 一致する起動条件の親を待っています" : "") +
+  (job.cancel_requested_at && job.status === "running" ? " · 停止を要求しました" : "");
+}
+function props(list, facts) {
+ list.className = "pm-props";
+ list.replaceChildren(...facts.map(([label, value]) => {
+  const row = document.createElement("div"), dt = document.createElement("dt"), dd = document.createElement("dd");
+  row.className = "pm-prop"; dt.className = "pm-prop-label"; dd.className = "pm-prop-control";
+  dt.textContent = label; dd.textContent = value ?? "未計測"; row.append(dt, dd); return row;
+ }));
+ return list;
+}
+function jobFacts(job) {
+ const usage = jobUsage(job);
+ const date = seconds => seconds == null ? "記録なし" : new Date(seconds * 1000).toLocaleString("ja-JP");
+ return [["状態", queueJobStatus(job)], ["依頼", job.prompt || "記録なし"],
+  ["開始", date(job.started_at)], ["終了", date(job.ended_at)],
+  ["リクエスト", usage ? number(usage.requests) + " リクエスト" : "未計測"],
+  ["トークン", usage ? (usage.estimated ? "約 " : "") + number(usage.tokens) + " トークン" + (usage.complete ? "" : " · 記録の一部") : "未計測"]];
+}
+function goalDetail(job){if(!job.goal||typeof job.goal!=="object")return "";
+ const p=job.goal_progress||{},u=p.usage||{},count=v=>Number.isSafeInteger(v)&&v>=0?number(v):"未計測";
+ const state=job.status==="unknown"?"不明 · 結果を確認できていません。再実行の前に影響を確認してください。":({active:"実行中",waiting:"待機中",claimed_completed:"不明 · 完了の申告があります。結果を確認できていません。実行の記録を確認してください。",blocked:unknownResult,stopped:"取消",unknown:"不明 · 結果を確認できていません。再実行の前に影響を確認してください。"}[p.status]||"未計測");
+ const lines=[`目標: ${state} · ${count(p.iterations)} / ${count(job.goal.max_iterations)} 回`,
+  `目標の使用量: モデル ${count(u.requests)} リクエスト · 判定 ${count(u.decision_calls)} リクエスト · 上限 ${count(job.goal.max_requests)} リクエスト · ${count(u.tokens)} / ${count(job.goal.token_threshold)} トークン（リクエスト前に確認）${u.estimated===true?" · 概算":""}${u.usage_complete===false?" · 記録の一部":""}`];
+ if(p.reason)lines.push(`目標の記録: ${String(p.reason).slice(0,512)}`);
+ const notes=Array.isArray(job.goal_notes)?job.goal_notes:[];
+ if(notes.length){const delivered=job.goal_notes_delivered,known=Number.isSafeInteger(delivered)&&delivered>=0&&delivered<=notes.length;
+  lines.push(`追加情報: ${notes.length} · 受領確認済み ${known?delivered:"未計測"} · 未確認 ${known?notes.length-delivered:"未計測"}`);
+  lines.push("直近 4 件を表示します。本文は各 256 文字までです。");
+  for(let i=Math.max(0,notes.length-4);i<notes.length;i++){const note=notes[i],status=!known?"受領の記録なし":i<delivered?"受領確認済み":job.goal_note_input?.index===i+1?"送信済み · 受領確認待ち":"待機中";
+   const body=typeof note.text==="string"?Array.from(note.text.replace(/[\r\n\t]/g," ").replace(/[\x00-\x1f\x7f]/g,"")).slice(0,256).join(""):"本文の記録なし";
+   lines.push(`  ${status} · ${String(note.id||"ID の記録なし").slice(0,80)}: ${body}`)}
+  lines.push("受領確認は、実行の記録に追加情報が届いたことを示します。理解や依頼の受け入れは別途確認してください。")}
+ return "\n"+lines.join("\n")}
+function jobUsage(job){const u=job?.usage;if(!u||!Number.isSafeInteger(u.requests)||!Number.isSafeInteger(u.tokens)||u.requests<0||u.tokens<0)return null;
+ return {requests:u.requests,tokens:u.tokens,estimated:u.estimated===true,complete:u.usage_complete===true}}
+const queuedParentMessage=r=>r.parent_start_error?` ジョブを保存しました。親を起動できません: ${r.parent_start_error}。原因を確認してから「親を起動する」を押してください。`:"";
+$("queue-start").onclick=async()=>{$("queue-start").disabled=true;$("queue-message").textContent="親を起動しています。";
+ const r=await api("/api/queue/start",{});
+ $("queue-message").textContent=r.error?`親を起動できません: ${r.error}。保存したジョブは待機中です。`:"親を起動しました。準備ができ次第、保存したジョブを実行します。";
+ $("queue-start").disabled=false;await loadQueue()};
+$("queue-id").value=crypto.randomUUID();
+function showQueueResult(id){return window.hrns.openJob(id)}
+function markQueueSelection(id){
+ queueSelected=id;
+ for(const row of document.querySelectorAll("#queue-table [data-job]")){
+  if(row.dataset.job===id)row.setAttribute("aria-current","true");else row.removeAttribute("aria-current");
+ }
+}
+function paintQueueResult(id,r,markdown){
+ if(queueSelected!==id){$("queue-repair-status").textContent="";$("queue-job-action-status").textContent=""}
+ markQueueSelection(id);$("queue-find").value=id;
+ paintQueueJob(r);
+ const plan=Array.isArray(r.repair_plans)?r.repair_plans.at(-1):null;
+ const repairAttempted=Boolean(plan)&&r.repair_suffix_may_have_started!==false;
+ const followups=Array.isArray(r.repair_followups)?r.repair_followups:[];
+ const repairReason={stopped_image:"失敗したステップの分離 Docker イメージを確認できていません",stopped_deployment:"失敗したステップのデプロイを確認できていません",stopped_receipts:"失敗したステップのコマンド記録が不足しています",stopped_publication:"失敗したステップが出力を公開した可能性があります",stopped_command:"失敗したステップのコマンドまたは後片づけを確認できていません",target:"修復先が失敗したステップと一致しません",training_state:"修復の訓練状態を確認できていません",training_result:"修復の訓練に失敗したケースがあります",training_image:"訓練ケースの分離 Docker イメージを確認できていません",training_deployment:"訓練ケースのデプロイを確認できていません",training_receipts:"訓練ケースのコマンド記録が不足しています",training_publication:"訓練ケースの出力を確認できていません",training_command:"訓練ケースのコマンドまたは後片づけを確認できていません",repair_state:"修復の状態を確認できていません",stopped_state:"失敗したステップの状態を確認できていません"}[r.repair_effects_reason];
+ queuePlan=plan?.path?{path:plan.path,sha256:plan.sha256}:null;
+ queueFollowup=followups.find(job=>job.id)?.id||null;
+ queueRepair=queueWritable&&r.status==="returned"&&r.repair_chain_outcome==="plan_ready"&&!repairAttempted&&!followups.length&&plan?.path&&plan?.sha256?{source:id,path:plan.path,sha256:plan.sha256}:null;
+ queueResume=queueWritable&&r.status==="returned"&&["failed","partial","blocked"].includes(r.pipeline_outcome)&&Array.isArray(r.pipeline_reports)&&r.pipeline_reports.length?{source:id,report:r.pipeline_reports.at(-1)}:null;
+ const repairLine=r.repair_suffix_report?`修復の続き: ${workStatus(r.repair_suffix_outcome)} · ${r.repair_suffix_report}`:repairAttempted?"修復の続きが始まったか確認できていません。記録された影響を確認してください。":followups.length?"後続のジョブをキューに渡しました。その結果を確認してください。":plan?`記録された修復: ${plan.path} · SHA-256 ${plan.sha256}。${repairReason?` 自動再開を停止しました: ${repairReason}（${r.repair_effects_reason}）。`:""}`:"";
+ const facts=[["ジョブ ID",r.id??id],...jobFacts(r)];
+ if(r.agent_outcome)facts.push(["エージェントの結果",workStatus(r.agent_outcome)+(r.agent_reason?` · ${r.agent_reason}`:"")]);
+ if(r.pipeline_outcome)facts.push(["パイプラインの結果",workStatus(r.pipeline_outcome)]);
+ if(r.harness_outcome)facts.push(["生成の結果",workStatus(r.harness_outcome)],["採用",r.harness_accepted===true?"採用":r.harness_accepted===false?"不採用":"未計測"]);
+ if(r.harness_deployment_outcome)facts.push(["デプロイ",workStatus(r.harness_deployment_outcome)]);
+ if(r.harness_deployment_report)facts.push(["デプロイの記録",r.harness_deployment_report]);
+ if(r.repair_origin?.job)facts.push(["元のジョブ",r.repair_origin.job]);
+ if(followups.length)facts.push(["後続のジョブ",followups.map(job=>`${job.id} · ${queueJobStatus(job)}${job.reason?` · サーバーの応答: ${job.reason}`:""}`).join("\n")]);
+ const summary=props(document.createElement("dl"),facts);
+ const report=document.createElement("div");
+ const addFacts=(...lines)=>{
+  const content=lines.filter(Boolean).join("\n");
+  if(content){const pre=document.createElement("pre");pre.textContent=content;report.append(pre)}
+ };
+ addFacts(repairLine,goalDetail(r));
+ if(typeof r.response==="string"&&r.response)report.append(markdown(r.response));
+ addFacts(r.error&&"結果の取得に失敗しました: "+r.error,r.reason&&"サーバーの応答: "+r.reason);
+ if(!report.childNodes.length)addFacts("報告はまだありません。");
+ const raw=document.createElement("details"), label=document.createElement("summary"), data=document.createElement("pre");raw.className="pm-disclosure";
+ label.textContent="内部の記録を表示";raw.append(label,data);
+ const paintRaw=()=>{data.textContent=raw.open?JSON.stringify(r,null,2):""};
+ raw.open=!!$("queue-result").querySelector("details")?.open;
+ raw.ontoggle=paintRaw;paintRaw();
+ $("queue-result").replaceChildren(summary,report,raw);
+ $("queue-effects").hidden=!queueRepair&&!queueResume;
+ queueSession=r.session;$("queue-session").hidden=!queueSession;$("queue-open-plan").hidden=!queuePlan;$("queue-followup").hidden=!queueFollowup;$("queue-repair").hidden=!queueRepair;$("queue-resume").hidden=!queueResume;}
+$("queue-session").onclick=()=>{if(queueSession){if(queueSession!==session)open(queueSession);window.hrns.openSession(queueSession)}};
+$("queue-open-plan").onclick=()=>window.hrns.openRepair();
+function paintQueueJob(result){
+ const job=queueOverview?.jobs?.find(job=>job.id===queueSelected);
+ const selected=result?.id?result:job;
+ props($("queue-job-summary"),selected?jobFacts(selected):[]);
+ const button=job&&queueAction(job,queueOverview);
+ $("queue-job-action").replaceChildren(...(button?[button]:[]));
+}
+$("queue-followup").onclick=()=>{if(queueFollowup)showQueueResult(queueFollowup)};
+$("queue-repair").onclick=async()=>{const plan=queueRepair;if(!plan||queueSelected!==plan.source)return;
+ const id=crypto.randomUUID();$("queue-repair").disabled=true;$("queue-repair-status").textContent="記録された修復をキューに渡しています。";
+ try{const r=await api("/api/pipeline/queue",{id,path:plan.path,sha256:plan.sha256,repair_job:plan.source});
+  if(r.error){$("queue-repair-status").textContent=`修復をキューに渡せません: ${r.error}。ID ${id} の保存の有無を確認してください。`;return}
+  if(r.parent_start_error)$("queue-message").textContent=id+queuedParentMessage(r);
+  await showQueueResult(id);await loadQueue();$("queue-repair-status").textContent=`後続のジョブ ${id} をキューに渡しました。`;
+ }finally{$("queue-repair").disabled=false}};
+$("queue-resume").onclick=async()=>{const target=queueResume;if(!target||queueSelected!==target.source)return;
+ const id=crypto.randomUUID();$("queue-resume").disabled=true;$("queue-repair-status").textContent="保存された報告を確認しています。";
+ try{const preview=await api("/api/pipeline/report?path="+encodeURIComponent(target.report));
+  if(preview.error){$("queue-repair-status").textContent="報告を読み込めません: "+preview.error;return}
+  const result=await api("/api/pipeline/resume",{id,report:target.report,sha256:preview.sha256});
+  if(result.error){$("queue-repair-status").textContent=`再開できません: ${result.error}。ID ${id} の保存の有無を確認してください。`;return}
+  if(result.parent_start_error)$("queue-message").textContent=id+queuedParentMessage(result);
+  await showQueueResult(id);await loadQueue();$("queue-repair-status").textContent=`再開するジョブ ${id} をキューに渡しました。親は残りの実行前に影響を確認します。`;
+ }finally{$("queue-resume").disabled=false}};
+$("queue-lookup").onsubmit=e=>{e.preventDefault();showQueueResult($("queue-find").value)};
+$("queue-new").onclick=()=>window.hrns.openQueueForm("new");
+$("queue-build").onclick=()=>window.hrns.openQueueForm("build");
+$("queue-form").onsubmit=async e=>{
+ e.preventDefault();
+ if(!queueWritable)return;
+ const id=$("queue-id").value, job={id,prompt:$("queue-prompt").value}, dueText=$("queue-due").value;
+ if(dueText){
+  const due=Math.floor(new Date(dueText).getTime()/1000);
+  if(!Number.isSafeInteger(due)||due<=Math.floor(Date.now()/1000)){
+   $("queue-submit-status").textContent="未来の時刻を指定してください。";return;
+  }
+  job.not_before=due;
+ }
+ $("queue-submit").disabled=true;
+ $("queue-submit-status").textContent="ジョブをキューに渡しています。";
+ try {
+  const r=await api("/api/queue/enqueue",job);
+  if(r.error){$("queue-submit-status").textContent=`ジョブをキューに渡せません: ${r.error}。ID で保存の有無を確認してください。`;return}
+  $("queue-message").textContent=`${id} をキューに渡しました。${queuedParentMessage(r)}`;
+  $("queue-id").value=crypto.randomUUID();$("queue-prompt").value="";$("queue-due").value="";
+  $("queue-submit-status").textContent="";
+  await window.hrns.openJob(id,false);void loadQueue();
+ } finally { $("queue-submit").disabled=!queueWritable; }
+};
+function paintQueueAccess(r){
+ queueWritable=harnessQueueWritable=!!r.submittable;
+ for(const id of ["queue-new","queue-build","queue-submit","harness-preview"])$(id).disabled=!queueWritable;
+ paintHarnessSubmit();
+ const restriction=$("queue-restriction");
+ restriction.textContent=queueWritable?"":(r.policy_error ? "親の起動条件が一致しません: "+r.policy_error :
+  about?.writes===false ? "読み取り専用で起動しています。" :
+  about?.exec===false ? "コマンド実行なしで起動しています" :
+  r.error||r.reason ? "ジョブを渡せません: "+(r.error||r.reason) : "いまはジョブを渡せません。親の状態を確認してください。");
+ restriction.hidden=!restriction.textContent;
+ for(const id of ["queue-form","harness-queue-panel"]){
+  let note=$(id).querySelector(".queue-form-restriction");
+  if(!note){note=document.createElement("p");note.className="queue-form-restriction pm-callout pm-callout-note";$(id).prepend(note)}
+  note.hidden=restriction.hidden;note.textContent=restriction.textContent;
+ }
+}
+function rowButton(label, handler){
+ const button=document.createElement("button");
+ button.type="button";button.className="pm-action";button.textContent=label;button.onclick=handler;
+ return button;
+}
+let queueReading,lastQueueRows;
+function loadQueue(){
+ if(sessionPollingEnded)return;
+ clearTimeout(queueTimer);
+ if(queueReading)return queueReading;
+ queueReading=readQueue().finally(()=>{
+  queueReading=null;
+  if(!sessionPollingEnded&&!$("view-fleet").hidden)queueTimer=setTimeout(loadQueue,3000);
+ });
+ return queueReading;
+}
+function parentState(r) {
+ if (r.error || !r.configured) return "キューに接続していません。" + (r.error || r.reason ? " サーバーの応答: " + (r.error || r.reason) : "");
+ const state = r.owner_active ? "親は稼働中です。" : r.parent_recovery_starting ? "親を起動しています。" : "親は停止中です。";
+ if (r.policy_error) return state + " 起動条件が一致しません。サーバーの応答: " + r.policy_error;
+ if (!r.writable) return state + (about?.writes === false ? " 読み取り専用です。" : " この起動からはコマンドを実行できません。");
+ if (!r.autostart) return state + " 親の起動は外部で管理します。";
+ if (r.owner_lease_active && !r.owner_active) return state + " 前の親のリースの引き継ぎを待っています。";
+ return state + (r.owner_active || r.parent_recovery_starting ? " この画面を閉じても続けます。" : " 仕事を渡すと起動し、この画面を閉じても続けます。");
+}
+function paintParentState(r) {
+}
+async function readQueue(){
+ const r=await api("/api/queue");
+ await aboutReady;
+ if(sessionPollingEnded)return;
+ queueOverview=r.configured&&!r.error?r:null;
+ const c=r.run_conditions;
+ for(const id of ["queue-run-conditions","queue-parent-conditions"]){
+  const conditions=$(id);
+  conditions.replaceChildren(`常時稼働の親が ${c?.model||"不明"} · `);
+  appendFlags(conditions,accessLabel(c?.command_access,c?.command_loopback));
+  if(c&&Object.hasOwn(c,"effort")) conditions.append(" · 推論の強さ "+(c.effort??"モデルの既定"));
+  conditions.append(` · 1 回 ${limitLabel(c?.requests,c?.tokens,"不明")}で実行します。`);
+ }
+ paintQueueAccess(r);
+ $("queue-start").hidden=!r.writable||!r.autostart||r.owner_active||!(r.jobs||[]).some(job=>job.status==="queued"||job.status==="running");
+ paintParentState(r);
+ $("queue-status").textContent=parentState(r)+
+  (r.owner_active&&r.recovery?.owner_node_id?" · ノード "+r.recovery.owner_node_id:"")+
+  (r.owner_active&&Number.isSafeInteger(r.owner_generation)?" · 世代 "+number(r.owner_generation):"")+
+  (r.error||r.reason?" · サーバーの応答: "+(r.error||r.reason):"")+
+  (r.last_parent_start_error?" · 親を起動できません: "+r.last_parent_start_error:"")+
+  (r.recovery?.status==="blocked"?" · 親の復旧が止まっています。": "")+
+  (r.usage_visibility?.owner_absent_running_jobs?" · 親がいないジョブ " + number(r.usage_visibility.owner_absent_running_jobs) + " 件の使用量を確認できていません。":"");
+ function budget(b,unit,planned){
+  if (b?.limit == null && !r.owner_active && planned != null) return planned === 0 ? "設定なし" : number(planned) + " " + unit;
+  if(b?.limit==null)return r.owner_active===false
+   ?"親が動いていないため不明":"不明 · 上限を確認できていません。親の状態を確認してください。";
+  const reserved=b.limit===0?`上限: 設定なし · ${number(b.reserved)}`:`${number(b.reserved)}/${number(b.limit)}`;
+  return `${reserved} ${unit}（使用または確保） · 返却 ${number(b.refunded||0)} ${unit}`+
+   (b.overshoot?` · 上限を ${number(b.overshoot)} ${unit} 超過`:"")+
+   (b.status==="accounting_blocked"?" · 計数の上限に達したため受付停止":b.status==="exhausted"?` · 上限到達。次のジョブには ${b.next_grant==null?"未計測":number(b.next_grant)} ${unit} が必要です。`:"");
+ }
+ $("queue-budget-requests").querySelector("span").textContent=budget(r.request_budget,"リクエスト",r.startup_limits?.requests);
+ $("queue-budget-tokens").querySelector("span").textContent=budget(r.token_budget,"トークン",r.startup_limits?.tokens);
+ const u=r.usage_totals;
+ $("queue-usage").querySelector("span").textContent=u?`${number(u.recorded_jobs)} 件 · ${u.recorded_jobs===0?"未計測":usageLabel(u)}`+
+  (u.incomplete_jobs||u.unaccounted_requests?" · 記録の一部"+(u.unaccounted_requests==null?"":`（未集計 ${number(u.unaccounted_requests)} リクエスト）`):"")+
+  (u.unreported_jobs?` · 未計測 ${number(u.unreported_jobs)} 件`:"")+
+  (u.historical_unknown?" · 以前の使用量は確認できていません。":"")+" · 請求額は含みません。":"未計測";
+ const jobs=r.jobs||[];
+ const recent=(r.recent_archives||[]).map(job=>({...job,archived:true}));
+ const rows=[...jobs.slice().reverse(),...recent].sort((a,b)=>(b.enqueued_at??b.created_at??b.ended_at??0)-(a.enqueued_at??a.created_at??a.ended_at??0));
+ const counts=new Map();
+ for(const job of jobs){
+  const label=workStatus(job.status==="returned"?(job.pipeline_outcome||job.agent_outcome||job.harness_outcome||job.status):job.status).split(" · ")[0];
+  counts.set(label,(counts.get(label)||0)+1);
+ }
+ $("queue-counts").textContent=[...counts].map(([label,count])=>`${label} ${number(count)} 件`).concat(r.archived_jobs?[`保管済み ${number(r.archived_jobs)} 件（表示 ${number(recent.length)} 件）`]:[]).join(" · ");
+ queueHasRows=!!rows.length;
+ $("queue-empty").hidden=queueHasRows||!queueOverview;
+ paintQueueEmpty();
+ const fingerprint=JSON.stringify(rows);
+ if(fingerprint!==lastQueueRows){
+  lastQueueRows=fingerprint;
+  $("queue-table").replaceChildren(...rows.map(job=>{
+  const row=document.createElement("li"), usage=jobUsage(job);
+  row.dataset.job=job.id;
+  if(job.id===queueSelected)row.setAttribute("aria-current","true");
+  const short=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(job.id)?job.id.slice(0,8)+"…":job.id;
+  const button=rowButton("",()=>window.hrns.openJob(job.id,false));
+  button.title=job.id;
+  for(const line of [queueJobStatus(job)+" · "+short,
+   job.not_before?"実行予定 "+new Date(job.not_before*1000).toLocaleString("ja-JP"):"",
+   usage?usageLabel(usage)+(usage.complete?"":" · 記録の一部"):"未計測",
+   job.archived?"保管済み":""]){
+   if(line){const span=document.createElement("span");span.textContent=line;button.append(span)}
+  }
+   row.append(button);return row;
+  }));
+ }
+ if(queueSelected)await window.hrns.refreshJob();
+}
+function queueAction(job,r){
+ if(!r.writable||about?.writes===false||job.archived||!(job.status==="queued"||(job.status==="running"&&r.owner_active)))return null;
+ const cancel=document.createElement("button");cancel.className="pm-btn pm-btn-danger";cancel.textContent=job.cancel_requested_at?"停止を要求しました":job.status==="queued"?"取消":"停止";cancel.disabled=!!job.cancel_requested_at;
+ cancel.setAttribute("aria-label",(job.status==="queued"?"待機中のジョブを取り消す ":"実行中のジョブに停止を要求する ")+job.id);
+ const status=$("queue-job-action-status");
+ cancel.setAttribute("aria-describedby",status.id);
+ if(cancel.disabled&&!status.textContent)status.textContent="停止を要求済みです。実行の結果を待っています。";
+ cancel.onclick=async()=>{cancel.disabled=true;$("queue-job-action-status").textContent="ジョブの停止を要求しています。";const result=await api("/api/queue/cancel",{id:job.id});$("queue-job-action-status").textContent=result.error?`ジョブ ${job.id} を取り消せません: ${result.error}。結果を確認してください。`:result.status==="stopping"?`ジョブ ${job.id} に停止を要求しました。発生した影響は最終結果で確認してください。`:`ジョブ ${job.id} を実行前に取り消しました。`;await loadQueue()};
+ return cancel}
+let fleetTimer,fleetReading,lastFleetRows;
+function readFleet(){if(!fleetReading)fleetReading=api("/api/fleet").finally(()=>{fleetReading=null});return fleetReading}
+let queueHasRows=false, fleetEmpty=false;
+function paintQueueEmpty(){
+ $("fleet-section").hidden=!!queueOverview&&!queueHasRows&&fleetEmpty;
+}
+async function loadFleet(){
+ if(sessionPollingEnded)return;
+ clearTimeout(fleetTimer);
+ const r=await readFleet();
+ if(sessionPollingEnded||$("view-fleet").hidden)return;
+ if(r.error){fleetEmpty=false;paintQueueEmpty();$("fleet-status").textContent="パイプラインの結果を読み込めません: "+r.error;$("fleet-table").replaceChildren();lastFleetRows=undefined;fleetTimer=setTimeout(loadFleet,3000);return}
+ const fingerprint=JSON.stringify([r.rows,r.truncated,r.unreadable]);
+ if(fingerprint===lastFleetRows){
+  fleetTimer=setTimeout(loadFleet,3000);
+  return;
+ }
+ lastFleetRows=fingerprint;
+ const totals={tokens:0,requests:0,unknown:0,estimated:false,unaccounted:0,hasTokens:false,hasRequests:false};
+ $("fleet-table").replaceChildren(...r.rows.map(x=>{
+  totals.tokens+=x.tokens??0;totals.requests+=x.requests??0;totals.estimated||=x.estimated;
+  totals.hasTokens||=x.tokens!=null;totals.hasRequests||=x.requests!=null;
+  totals.unaccounted+=x.unaccounted_requests??0;if(x.status==="unknown")totals.unknown++;
+  const cells=fleetCells(x), row=document.createElement("li");
+  row.append(rowButton([cells[0],cells[1],cells[4],cells[6],cells[7]].join(" · "),()=>window.hrns.openFleetReport(x.report,x.step_id)));
+  return row;
+ }));
+ $("fleet-status").textContent=r.rows.length?`${number(r.rows.length)} 件 · ${usageLabel({requests:totals.hasRequests?totals.requests:null,tokens:totals.hasTokens?totals.tokens:null,estimated:totals.estimated})} · 不明 ${number(totals.unknown)} 件`:
+  "パイプラインの結果はまだありません。パイプラインを実行すると、ステップごとの結果がここに並びます。";
+ fleetEmpty=!r.rows.length&&!r.truncated&&!r.unreadable;paintQueueEmpty();
+ if(totals.unaccounted)$("fleet-status").textContent+=` · 未集計 ${number(totals.unaccounted)} リクエスト`;
+ if(r.truncated)$("fleet-status").textContent+=r.rows.length?" · 表示上限に達しました。":" · ファイルが多いため、作業場所の一部だけを探しました。";
+ if(r.unreadable)$("fleet-status").textContent+=` · 読み込めない記録 ${number(r.unreadable)} 件`;
+ fleetTimer=setTimeout(loadFleet,3000);
+}
+function fleetCells(x){
+ const planned=x.deployment_requested?"（予定）":"", measured=(value,unit)=>value==null?"未計測":number(value)+" "+unit;
+ const model=x.model??(x.model_inherited?"親のモデル":null);
+ return [x.task,x.checkpoint==="running"&&x.status==="unknown"?"? 不明 · 結果を確認できていません。最後の記録は実行中です。実行の記録を確認してください。":markedStatus(x.status),
+  x.level==null?"記録なし":x.level+planned,x.backend?x.backend+(x.target?" · "+x.target:"")+planned:"記録なし",
+  model==null?"記録なし":model+planned,modelRoutes(x),measured(x.requests,"リクエスト"),
+  (x.estimated&&x.tokens!=null?"約 ":"")+measured(x.tokens,"トークン")+(x.unaccounted_requests?` · 未集計 ${number(x.unaccounted_requests)} リクエスト`:""),
+  measured(x.vmhwm_kib==null?null:x.vmhwm_kib*1024,"バイト"),measured(x.seconds,"秒"),x.error?"サーバーの応答: "+x.error:x.handoff??"記録なし"].map(String);
+}
+function modelRoutes(row){
+ if(row.deployment_requested)return "予定";
+ if(row.requested_models_complete!==true||!Array.isArray(row.requested_models))return "リクエストの経路を確認できていません";
+ return row.requested_models.length ? row.requested_models.slice(0,8).map(value=>typeof value==="string"?Array.from(value).slice(0,64).join(""):"不明").join(" → ")+(row.requested_models.length>8?` · 他 ${number(row.requested_models.length-8)} 件`:""):
+  row.requests===0?"なし":"リクエストの経路を確認できていません";
+}
+let flowEnabled=false,flowEditable=false,flowSaved=false,flowDirty=false;
+function setFlowDirty(dirty){flowDirty=dirty;paintDirty("flow",dirty)}
+let flowToolRecord, flowToolSnapshot, flowToolScan, flowToolError;
+const flowToolCache=new Map();
+function recordedToolNames(event){
+ if(Array.isArray(event.tool_names))return event.tool_names.filter(name=>typeof name==="string");
+ if(Array.isArray(event.tools))return event.tools.flatMap(tool=>tool?.function?.name??tool?.name??[]);
+}
+async function findFlowToolRecord(name,modified){
+ const cached=flowToolCache.get(name);
+ if(cached&&cached.modified===modified)return cached.record;
+ let from=0,record;
+ while(from<=16*1024*1024){
+  const log=await api("/api/events?session="+encodeURIComponent(name)+"&from="+from);
+  if(!Array.isArray(log.events) || log.malformed) throw new Error("セッションの記録を読み取れません。");
+  if(log.next<=from)break;
+  from=log.next;
+  for(const row of log.events){
+   const event=row.event||row;
+   if(event.type!=="run_start" || (event.conditions?.root && event.conditions.root !== about?.root)) continue;
+   const names=recordedToolNames(event);
+   record={name,names:names && new Set(names),at:event.recorded_at_ms,modified};
+  }
+ }
+ if(from>16*1024*1024)throw new Error("セッションの記録が読み取り上限を超えました。");
+ flowToolCache.set(name,{modified,record});
+ return record;
+}
+function refreshFlowTools(){
+ if(flowToolScan)return;
+ flowToolScan=(async()=>{
+  await aboutReady;
+  if(!sessionNames)await poll();
+  if(sessionError && !sessionNames)throw new Error(sessionError);
+  const listing=(sessionNames||[]).map(name=>[name,sessionTimes[name]]);
+  const snapshot=JSON.stringify(listing);
+  if(snapshot===flowToolSnapshot)return;
+  let latest;
+  for(const [name,modified] of listing){
+   if($("view-flow").hidden){flowToolSnapshot=null;return}
+   if(latest?.at&&modified<latest.at)break;
+   const record=await findFlowToolRecord(name,modified);
+   if(record&&(!latest||(record.at??record.modified)>(latest.at??latest.modified)))latest=record;
+  }
+  flowToolRecord=latest;
+  flowToolSnapshot=snapshot;
+  flowToolError=null;
+ })().catch(error=>{flowToolRecord=null;flowToolError=error.message})
+  .finally(()=>{flowToolScan=null;paintFlowTools()});
+}
+function paintFlowTools(){
+ const names=flow?.states[selected]?.tools||[];
+ const status=$("flow-tool-status");
+ if(!flowToolRecord){
+  status.textContent=flowToolError ? "不明 · 結果を確認できていません。セッションの記録を確認してください。 " + flowToolError
+   : flowToolScan ? "直近の実行で使えた操作の記録を探しています。" : "この起動で使える操作は実行するまで不明です。";
+  return;
+ }
+ const {name,names:recorded}=flowToolRecord;
+ const label = `直近の実行（${name}）`;
+ if (!recorded) {
+  status.textContent = label + "で使えた操作は記録から確認できません。セッションの実行の条件を確認してください。";
+  return;
+ }
+ const missing=names.filter(tool=>!recorded.has(tool));
+ status.replaceChildren(missing.length ? label + "で使えた操作にないもの: " + missing.join("、")
+  : label + "で使えた操作 " + number(recorded.size) + " 件と照合しています。",
+  document.createElement("br"), "使えた操作はその実行の条件によって決まります。");
+}
+async function loadFlow(){const r=await api("/api/flow");if(r.error){$("flow-status").textContent="ワークフローを読み込めません: "+r.error;flowControls();return}flowEnabled=!!r.enabled;flowEditable=!!r.editable;flowSaved=!!r.flow;flowPackedPositions.clear();setFlowDirty(false);flow=r.flow||{version:1,name:"新規ワークフロー",start:"explore",states:{explore:{label:"調査",tools:["read","list","search"],x:80,y:80}},transitions:[]};
+ const note=$("flow-note-status");
+ note.hidden=r.enabled!==false;
+ note.textContent="この起動では保存した図を使いません。使うには --web --extensions +flow --flow FILE を指定して起動します。";
+ const path=$("flow-path");path.hidden=!r.path;path.replaceChildren();
+ if(r.path){const code=document.createElement("code");code.textContent=r.path;path.append("定義ファイル ", code, "。作業場所の外に保存します。")}
+ $("flow-status").textContent="";drawFlow()}
+function showReason(id, reason){
+ const note=$(id);
+ note.textContent=reason;
+ note.hidden=!reason;
+}
+function flowControls(){for(const id of ["flow-add-state","flow-add-transition","flow-save","flow-label","flow-start","flow-tools","flow-effort","flow-context","flow-note","flow-delete-state"]){$(id).disabled=!flowEditable}
+ const transition=$("flow-add-transition"), tooFew=Object.keys(flow?.states||{}).length<2;
+ transition.disabled=!flowEditable||tooFew;
+ const reason=!flowEditable?(flow?"読み取り専用で起動しています。":"ワークフローを読み込んでください。"):"";
+ showReason("flow-transition-reason",reason||(tooFew?"先に状態を 2 件以上作ります。":""));
+ showReason("flow-fields-reason",reason);
+ showReason("flow-transition-editor-reason",reason);
+ for(const control of document.querySelectorAll("#flow-transitions select,#flow-transitions input,#flow-transitions button"))control.disabled=!flowEditable||control.dataset.fixedDisabled==="true"}
+function condText(w){const k=Object.keys(w)[0];const v=w[k];return k==="decision"?`判定 ≥ ${v.threshold??0.5}`:k==="after_turns"?`${v} ターン後`:k==="used"?`${v} を使用`:(conditionNames[k]??k)}
+function flowStateLabel(name, state) {
+ return flow.name==="default workflow"&&name==="explore"&&state.label==="Explore"?"調査":state.label||name;
+}
+function graphSize(svg, x, y, width, height){
+ svg.setAttribute("viewBox",`${x} ${y} ${width} ${height}`);
+ svg.setAttribute("width",width);
+ svg.setAttribute("height",height);
+}
+const SVG_NS="http://www.w3.org/2000/svg";
+const NODE_WIDTH=250, NODE_GAP=30, GRAPH_PAD=10;
+function graphNodeHeights(labels){
+ const measure=document.createElement("div");
+ measure.className="pm-graph-measure";
+ measure.style.width=NODE_WIDTH-20+"px";
+ measure.append(...labels.map(graphLabels));
+ $("workspace").append(measure);
+ const heights=[...measure.children].map(body=>body.offsetHeight+20);
+ measure.remove();
+ return heights;
+}
+function graphNodeHeight(labels,minHeight){return Math.max(minHeight,...graphNodeHeights(labels))}
+function graphColumns(svg,gap=NODE_GAP){
+ const available=svg.parentElement.clientWidth;
+ return Math.max(1,Math.floor((available-2*GRAPH_PAD+gap)/(NODE_WIDTH+gap)));
+}
+function graphPositions(count,columns,height,gap=NODE_GAP){
+ return Array.from({length:count},(_,index)=>({
+  x:GRAPH_PAD+index%columns*(NODE_WIDTH+gap),
+  y:GRAPH_PAD+Math.floor(index/columns)*(height+gap),
+ }));
+}
+function graphLayout(svg, count, height, gap=NODE_GAP){
+ const columns=Math.min(Math.max(count,1),graphColumns(svg,gap));
+ graphSize(svg,0,0,2*GRAPH_PAD+columns*NODE_WIDTH+(columns-1)*gap,
+  Math.max(120,2*GRAPH_PAD+Math.ceil(count/columns)*(height+gap)-gap));
+ return graphPositions(count,columns,height,gap);
+}
+function graphBody(group, labels, height, failed=false){
+ const rect=document.createElementNS(SVG_NS,"rect");
+ rect.setAttribute("width",NODE_WIDTH);rect.setAttribute("height",height);
+ if(failed)rect.style.setProperty("--pm-graph-tone","var(--pm-danger-base)");
+ const box=document.createElementNS(SVG_NS,"foreignObject");
+ box.setAttribute("x",10);box.setAttribute("y",9);box.setAttribute("width",NODE_WIDTH-20);box.setAttribute("height",height-17);
+ box.append(graphLabels(labels));group.append(rect,box);
+}
+function graphLabels(labels){
+ const body=document.createElement("div");body.className="pm-graph-body";
+ for(const entry of labels){
+  const line=document.createElement("div");
+  if(typeof entry==="string"){
+   line.textContent=entry;
+   if(entry.startsWith("構成: ")){line.textContent="";appendFlags(line,entry)}
+  }else {
+   const id=document.createElement("span");id.className="pm-graph-id";id.textContent=entry.id;
+   line.append(entry.text,id);
+  }
+  body.append(line);
+ }
+ return body;
+}
+function graphHint(name){
+ const area=$(name+"-svg").parentElement;
+ $(name+"-scroll-hint").hidden=area.scrollWidth<=area.clientWidth;
+}
+function watchGraph(name,draw){
+ const area=$(name+"-svg").parentElement;
+ let previousWidth=0;
+ new ResizeObserver(()=>{
+  const width=area.clientWidth;
+  if(width&&width!==previousWidth){previousWidth=width;draw()}
+  graphHint(name);
+ }).observe(area);
+}
+function graphPoint(svg,event){
+ return new DOMPoint(event.clientX,event.clientY).matrixTransform(svg.getScreenCTM().inverse());
+}
+const flowPackedPositions=new Map();
+function drawFlow(updateEditor=true){if(!flow)return;const nodes=$("flow-nodes"),edges=$("flow-edges");nodes.innerHTML="";edges.innerHTML="";const svg=$("flow-svg"),ns=SVG_NS;
+ const names=Object.keys(flow.states);
+ const labels=names.map(n=>{
+  const st=flow.states[n];
+  return [(flow.start===n?"▶ ":"")+flowStateLabel(n,st),
+   (st.effort?st.effort+" · ":"")+(st.tools?st.tools.length+" 件の操作":"すべての操作")];
+ });
+ const W=NODE_WIDTH,H=graphNodeHeight(labels,56);
+ const columns=graphColumns(svg), defaults=graphPositions(names.length,columns,H);
+ const available=svg.parentElement.clientWidth;
+ // The viewBox is translated below. Node positions and pointer deltas stay in file coordinates.
+ const left=Math.min(...names.map((n,i)=>flow.states[n].x??defaults[i].x));
+ const needsPacking=names.some(n=>flow.states[n].x!=null&&
+  (flow.states[n].x+W+32>available+left));
+ const position=Object.fromEntries(names.map((name,i)=>[
+  name,needsPacking?(flowPackedPositions.get(name)||defaults[i]):{
+   x:flow.states[name].x??defaults[i].x,y:flow.states[name].y??defaults[i].y,
+  }
+ ]));
+ const minX=names.length?Math.min(...names.map(n=>position[n].x-16)):0;
+ const minY=names.length?Math.min(...names.map(n=>position[n].y-
+  ((flow.transitions||[]).some(t=>t.from===n&&t.to===n)?48:16))):0;
+ const maxX=Math.max(minX+W+32,...names.map(n=>position[n].x+W+16)),maxY=Math.max(minY+120,...names.map(n=>position[n].y+H+16));
+ graphSize(svg,minX,minY,maxX-minX,maxY-minY);
+ const pairs={};(flow.transitions||[]).forEach((t,i)=>{const a=position[t.from],b=position[t.to];if(!a||!b)return;const key=t.from+">"+t.to;pairs[key]=(pairs[key]||0)+1;const k=pairs[key]-1;
+  const x1=a.x+W/2,y1=a.y+H/2,x2=b.x+W/2,y2=b.y+H/2;const back=flow.transitions.some(u=>u.from===t.to&&u.to===t.from);const bend=(back?40:0)+k*22;
+  const mx=(x1+x2)/2-(y2-y1)*bend/Math.max(1,Math.hypot(x2-x1,y2-y1)),my=(y1+y2)/2+(x2-x1)*bend/Math.max(1,Math.hypot(x2-x1,y2-y1));
+  const sx=x1+(x2>x1?W/2:x2<x1?-W/2:0),ex=x2+(x2>x1?-W/2:x2<x1?W/2:0),sy=y1+(x2===x1?(y2>y1?H/2:-H/2):0),ey=y2+(x2===x1?(y2>y1?-H/2:H/2):0);
+  const p=document.createElementNS(ns,"path");p.setAttribute("d",t.from===t.to?`M${x1+20},${a.y} c 30 -50 60 -50 40 0`:`M${sx},${sy} Q${mx},${my} ${ex},${ey}`);p.setAttribute("class","pm-graph-edge");p.setAttribute("marker-end","url(#arrow)");p.dataset.transition=i;edges.append(p);
+  const l=document.createElementNS(ns,"text");l.setAttribute("x",mx);l.setAttribute("y",my+(my<(a.y+b.y)/2+H/2?-6:14));l.setAttribute("text-anchor","middle");l.setAttribute("class","pm-graph-label");l.textContent=(t.label?t.label+" · ":"")+condText(t.when);edges.append(l)});
+ names.forEach((n,i)=>{const st=flow.states[n],pos=position[n];const g=document.createElementNS(ns,"g");g.setAttribute("class","pm-graph-node"+(n===selected?" pm-graph-selected":"")+(n===currentState?" pm-graph-current":""));g.setAttribute("transform",`translate(${pos.x},${pos.y})`);g.setAttribute("tabindex","0");g.setAttribute("role","button");g.setAttribute("aria-label","状態 "+n);g.dataset.state=n;if(flowEditable)g.classList.add("pm-graph-drag");
+  graphBody(g, labels[i], H);
+  let drag=null;g.onpointerdown=e=>{if(flowEditable){drag={point:graphPoint(svg,e),x:st.x??pos.x,y:st.y??pos.y};g.setPointerCapture(e.pointerId)}selected=n;nodes.querySelectorAll(".pm-graph-node").forEach(node=>node.classList.toggle("pm-graph-selected",node.dataset.state===n));fillEditor()};
+  g.onpointermove=e=>{if(!drag)return;const point=graphPoint(svg,e);
+   const dx=Math.round(point.x-drag.point.x),dy=Math.round(point.y-drag.point.y);
+   if(!dx&&!dy&&st.x==null&&st.y==null)return;
+   if(st.x===drag.x+dx&&st.y===drag.y+dy)return;
+   setFlowDirty(true);st.x=drag.x+dx;st.y=drag.y+dy;
+   const x=pos.x+dx,y=pos.y+dy;
+   if(needsPacking)flowPackedPositions.set(n,{x,y});
+   g.setAttribute("transform",`translate(${x},${y})`)};
+  g.onpointerup=()=>{if(drag){drag=null;drawFlow()}window.hrns?.editorStep("workflow",n)};
+  g.onpointercancel=()=>{drag=null;drawFlow()};g.onclick=e=>{if(e.detail===0)window.hrns?.editorStep("workflow",n)};g.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();window.hrns?.editorStep("workflow",n)}};nodes.append(g)});
+ if(updateEditor){drawTransitions();fillEditor();flowControls()}graphHint("flow")}
+watchGraph("flow",()=>drawFlow(false));
+function select(n){selected=n;drawFlow()}
+function fillEditor(){const st=selected&&flow.states[selected];$("flow-fields").hidden=!st;$("flow-editor-title").textContent=st?"状態: "+selected:"状態を選んでください";if(!st)return;
+ $("flow-name").value=selected;$("flow-label").value=st.label||"";$("flow-start").checked=flow.start===selected;$("flow-effort").value=st.effort||"";$("flow-context").value=st.context_bytes||"";$("flow-note").value=st.note||"";
+ $("flow-tools").value=st.tools?.join("\n")||"";
+ const effort=$("flow-effort");
+ effort.options[0].textContent="親と同じ（"+(about?.effort??"モデルの既定")+"）";
+ $("flow-context").placeholder=about?.limits?.context_bytes==null?"親と同じ":number(about.limits.context_bytes)+" バイト（既定）";
+ paintFlowTools()}
+$("flow-tools").oninput=e=>{const names=e.target.value.split(/[\n,]/).map(s=>s.trim()).filter(Boolean);
+ if(names.length)flow.states[selected].tools=[...new Set(names)];else delete flow.states[selected].tools;
+ paintFlowTools();
+ setFlowDirty(true)};
+$("flow-tools").onchange=drawFlow;
+$("flow-browser-plans").onclick=()=>hrns.openRoot("browser");
+$("flow-label").oninput=e=>{flow.states[selected].label=e.target.value;drawFlow();$("flow-label").focus()};
+$("flow-start").onchange=e=>{if(e.target.checked)flow.start=selected;drawFlow()};
+$("flow-effort").onchange=e=>{if(e.target.value)flow.states[selected].effort=e.target.value;else delete flow.states[selected].effort;drawFlow()};
+$("flow-context").oninput=e=>{const v=parseInt(e.target.value);if(v>=8192)flow.states[selected].context_bytes=v;else delete flow.states[selected].context_bytes};
+$("flow-note").oninput=e=>{if(e.target.value)flow.states[selected].note=e.target.value;else delete flow.states[selected].note};
+$("flow-delete-state").onclick=()=>{setFlowDirty(true);if(Object.keys(flow.states).length<2)return;delete flow.states[selected];flowPackedPositions.delete(selected);flow.transitions=(flow.transitions||[]).filter(t=>t.from!==selected&&t.to!==selected);if(flow.start===selected)flow.start=Object.keys(flow.states)[0];selected=null;drawFlow();window.hrns.editorStep("workflow")};
+$("flow-add-state").onclick=()=>{setFlowDirty(true);let i=1;while(flow.states["state"+i])i++;const n="state"+i;flow.states[n]={label:"状態 "+i,x:40+(i%3)*300,y:270};select(n);window.hrns.editorStep("workflow",n)};
+$("flow-add-transition").onclick=()=>{setFlowDirty(true);const ns=Object.keys(flow.states);flow.transitions=flow.transitions||[];flow.transitions.push({from:ns[0],to:ns[Math.min(1,ns.length-1)],when:{after_turns:2}});drawFlow();window.hrns.editorStep("workflow",ns[0],flow.transitions.length-1)};
+function drawTransitions(){if(!flow)return;const body=document.querySelector("#flow-transitions tbody");body.innerHTML="";const ns=Object.keys(flow.states);
+ (flow.transitions||[]).forEach((t,i)=>{const tr=document.createElement("tr");tr.hidden=flowTransition!==null&&i!==flowTransition;const sel=(val,opts,id,f)=>{const s=document.createElement("select");s.className="pm-input";s.id=id;s.setAttribute("aria-label",id.endsWith("-from")?"遷移元":id.endsWith("-to")?"遷移先":"条件");opts.forEach(o=>{const op=document.createElement("option");op.value=o;op.textContent=id.endsWith("-when")?(conditionNames[o]??o):o;s.append(op)});s.value=val;s.onchange=()=>{f(s.value);drawFlow();if(selected!==t.from&&selected!==t.to)window.hrns.editorStep("workflow",t.from,i)};return s};
+  const cell=x=>{const td=document.createElement("td");td.append(x);tr.append(td)};const kind=Object.keys(t.when)[0];
+  cell(sel(t.from,ns,`transition-${i}-from`,v=>t.from=v));cell(sel(t.to,ns,`transition-${i}-to`,v=>t.to=v));
+  cell(sel(kind,Object.keys(CONDS),`transition-${i}-when`,v=>{t.when={[v]:CONDS[v]==="number"?2:CONDS[v]==="tool"?"write":CONDS[v]==="question"?{question:"次の状態に進む条件を満たしていますか。",threshold:0.6}:true}}));
+  const val=document.createElement("input");val.className="pm-input";val.id=`transition-${i}-value`;val.setAttribute("aria-label","条件の値");const v=t.when[kind];
+  val.value=CONDS[kind]==="question"?v.question:CONDS[kind]==="flag"?"":v;val.dataset.fixedDisabled=CONDS[kind]==="flag"?"true":"false";
+  val.onchange=()=>{t.when={[kind]:CONDS[kind]==="number"?Math.max(1,parseInt(val.value)||1):CONDS[kind]==="question"?{question:val.value,threshold:v.threshold??0.6}:val.value};drawFlow()};cell(val);
+  if(val.dataset.fixedDisabled==="true"){const reason=document.createElement("small");reason.className="pm-hint";reason.textContent="この条件は値を使いません。";val.after(reason)}
+  const lab=document.createElement("input");lab.className="pm-input";lab.id=`transition-${i}-label`;lab.setAttribute("aria-label","遷移の名前");lab.value=t.label||"";lab.onchange=()=>{t.label=lab.value||undefined;drawFlow()};cell(lab);
+  const del=document.createElement("button");del.type="button";del.id=`transition-${i}-delete`;del.textContent="削除";del.className="pm-btn pm-btn-danger";del.onclick=()=>{setFlowDirty(true);flow.transitions.splice(i,1);drawFlow();window.hrns.editorStep("workflow",selected)};cell(del);body.append(tr)})}
+for(const id of ["flow-graph","flow-editor","flow-transition-editor"]){
+ $(id).addEventListener("input",()=>setFlowDirty(true));$(id).addEventListener("change",()=>setFlowDirty(true));
+}
+$("flow-save").onclick=async()=>{const saved=JSON.stringify(flow);const r=await api("/api/flow",{flow});if(!r.error){if(saved===JSON.stringify(flow))setFlowDirty(false);flowSaved=true}$("flow-status").className=r.error?"pm-callout pm-callout-danger":"pm-hint";$("flow-status").textContent=r.error?("保存できません: "+r.error):flowEnabled?"保存しました。次の実行からこのワークフローを使います。":"保存しました。この起動では使いません。"};
+let flowTransition=null;
+let flowReady;
+$("flow-reload").onclick=async()=>{flowReady=loadFlow();await flowReady;window.hrns.editorChanged("workflow")};
+function flowEvent(e){if(e.type==="flow_definition"){currentState=e.current;if(flowEnabled&&!flowDirty&&!flowSaved){flow=e.flow;$("flow-status").textContent="この実行のワークフローです。保存すると次の実行から使えます。"}}if(e.type==="flow_state")currentState=e.to;if(e.type==="flow_reset")currentState=e.current;if(e.type==="flow_definition"||e.type==="flow_state"||e.type==="flow_reset"){drawFlow();window.hrns?.editorChanged("workflow")}};
+// ---- Pipeline documents: edit the same ordered model consumed by run_pipeline.
+let pipelineSpec=null,pipelineSha=null,pipelineSelected=-1,pipelinePolicy={},pipelineBusy=false,pipelineReportRows=[],pipelineReportTimer,pipelineReportLoading=false,pipelineQueueWritable=false,pipelineQueueConfigured=false,pipelineValidation="";
+function paintDetailStatus(editor,status){
+ for(const detail of document.querySelectorAll(`.editor-detail-status[data-editor="${editor}"]`)){
+  detail.className="pm-compact-only editor-detail-status "+status.className;
+  detail.textContent=status.textContent;
+  detail.hidden=!status.textContent;
+ }
+}
+function pipelineMessage(message,error=false){
+ const status=$("pipeline-status");status.hidden=!message;
+ status.className=error?"pm-callout pm-callout-danger":"pm-hint";
+ status.textContent=message;
+ paintDetailStatus("pipeline",status);
+}
+const pipelineLines=id=>$(id).value.split("\n").filter(line=>line.length);
+function pipelineValidationMessage(error){
+ const field=/unsupported pipeline step field: (.+?) \(step (.+)\)/.exec(error);
+ return field ? `検証できません。ステップ ${field[2]} の項目 ${field[1]} には対応していません。` : "パイプラインを検証できません。";
+}
+function pipelineInvalid(error){
+ pipelineMessage(pipelineValidationMessage(error),true);
+ const detail=document.createElement("details"), label=document.createElement("summary"), raw=document.createElement("pre"), hint=document.createElement("span");detail.className="pm-disclosure";
+ label.title="hrns が受け取ったままの値";
+ hint.className="pm-hint";hint.textContent="（hrns が受け取ったままの値）";
+ label.append("元の文",hint);raw.textContent=error;detail.append(label,raw);
+ $("pipeline-status").append(detail);
+}
+const pipelineLimitFields = {
+ max_turns:["ターン",1,"max_turns","最初のモデル応答と、その後に操作結果を受けて応答を求める反復を数えます。上限のターンが終わると止まります。"],
+ max_requests:["リクエスト",1,"requests_per_turn","モデルへのリクエストを数えます。上限に達すると次のリクエストを送りません。"],
+ max_total_tokens:["トークン",1,"tokens_per_turn","モデルの入出力の合計です。次のリクエストの前に確認するため、最後の応答で超えることがあります。"],
+ context_bytes:["モデルに渡す文脈（バイト）",4096,"context_bytes","モデルに渡す文脈のバイト数です。収まらない文脈を減らせなければ、リクエストの前に止まります。"],
+ tool_output_bytes:["操作の出力（バイト）",256,"tool_output_bytes","一つの操作からモデルに渡す出力のバイト数です。超えた出力を切り詰め、実行を続けます。"],
+ max_tool_calls:["操作の回数",1,"max_tool_calls","モデルの応答 1 回あたりの件数です。上限を超えた操作は実行せず、次の応答で頼み直せます。"],
+};
+for(const [key,[label,min,,help]] of Object.entries(pipelineLimitFields)){
+ const field=document.createElement("label"), title=document.createElement("span"), input=document.createElement("input");
+ field.className="pm-field"; title.className="pm-field-label"; title.textContent=label;
+ input.className="pm-input"; input.id="pipeline-limit-"+key; input.type="number"; input.min=min;
+ const hint=document.createElement("span");hint.className="pm-hint";hint.textContent=help;
+ field.append(title,input,hint);$("pipeline-limit-fields").append(field);
+}
+const pipelineChanged = new Set();
+const pipelineInputSources = new WeakMap();
+function pipelineRow(kind,value){
+ const list=$("pipeline-"+kind), row=document.createElement("div"), remove=document.createElement("button");
+ row.className="pm-field-grid mapping-row"+(kind==="inputs"?" pm-field-grid-3":"");
+ const caption=document.createElement("div"), label=document.createElement("span");
+ caption.className="pm-field-grid-caption mapping-caption";label.className="pm-field-label";
+ const numberRows=()=>[...list.children].forEach((entry,index)=>{
+  entry.querySelector(".mapping-caption span").textContent=(kind==="inputs"?"入力 ":"記憶 ")+number(index+1);
+ });
+ caption.append(label,remove);row.append(caption);
+ if(kind==="inputs")pipelineInputSources.set(row,value);
+ const entries=kind==="inputs" ? [["from","受け取るファイル","例: report.md"],["to","このステップでの名前","例: inputs/report.md"],["step","どのステップから（任意）","例: collect"]] : [["memory","記憶"]];
+ for(const [key,label,placeholder] of entries){
+  const field=document.createElement("label"), input=document.createElement("input");
+  field.className="pm-field"; input.className="pm-input"; input.dataset.key=key;
+  input.value=(kind==="inputs"?value?.[key]:value)??"";
+  if(placeholder)input.placeholder=placeholder;
+  const title = document.createElement("span");
+  title.className = "pm-field-label"; title.textContent = label;
+  field.append(title,input);row.append(field);
+ }
+ remove.className="pm-btn";remove.type="button";remove.textContent="削除";
+ remove.onclick=()=>{row.remove();numberRows();list.dispatchEvent(new Event("input",{bubbles:true}))};
+ list.append(row);label.textContent=(kind==="inputs"?"入力 ":"記憶 ")+number(list.childElementCount);
+}
+for(const [kind,button] of [["inputs","input"],["memory","memory"]])$("pipeline-"+button+"-add").onclick=()=>{
+ pipelineRow(kind);$("pipeline-"+kind).dispatchEvent(new Event("input",{bubbles:true}));
+ $("pipeline-"+kind).lastElementChild.querySelector("input").focus();
+};
+function pipelineRows(kind){
+ return [...$("pipeline-"+kind).children].map(row=>{
+  if(kind==="memory")return row.querySelector("input").value;
+  const original=pipelineInputSources.get(row);
+  const values={...original};
+  for(const input of row.querySelectorAll("input")){
+   const key=input.dataset.key;
+   if(original&&String(original[key]??"")===input.value)continue;
+   if(key==="step"&&!input.value)delete values.step;else values[key]=input.value;
+  }
+  return values;
+ });
+}
+function paintDirty(editor, dirty){
+ $(editor+"-dirty").hidden=!dirty;
+ $(editor+"-save").classList.toggle("pm-btn-primary",dirty);
+ document.dispatchEvent(new Event("hrns-editor-dirty"));
+ if(editor==="flow")return;
+ const path=$(editor+"-path").value;
+ for(const row of $(editor+"-rows").children){
+  const mark=row.querySelector(".row-dirty");
+  if(mark)mark.hidden=!editorDirtyFiles[editor].has(row.dataset.path) && !(dirty&&path===row.dataset.path);
+ }
+}
+const editorDirtyFiles={pipeline:new Set(),browser:new Set()};
+const editorOriginalPath={pipeline:null,browser:null};
+function setDocumentDirty(editor,dirty){
+ const path=editorOriginalPath[editor];
+ if(path){if(dirty)editorDirtyFiles[editor].add(path);else editorDirtyFiles[editor].delete(path)}
+ paintDirty(editor,dirty);
+}
+function markDocumentRow(editor,row,path){
+ row.dataset.path=path;
+ const mark=document.createElement("span");mark.className="pm-hint pm-block row-dirty";
+ mark.textContent="未保存の変更があります";mark.hidden=!editorDirtyFiles[editor].has(path);
+ row.append(mark);
+}
+function pipelineControls(){const disabled=pipelineBusy||!pipelinePolicy.editable;
+ for(const id of ["pipeline-save","pipeline-run","pipeline-add","pipeline-id","pipeline-prefix","pipeline-new"])$(id).disabled=disabled||(id!=="pipeline-new"&&!pipelineSpec);
+
+ const reason=pipelineValidation ? pipelineValidationMessage(pipelineValidation) : !pipelinePolicy.editable ? "読み取り専用です。" : pipelineBusy ? "保存または実行の処理中です。" : !pipelineSpec ? "パイプラインを開いてください。" : "";
+ $("pipeline-run").disabled ||= !!pipelineValidation;
+ $("pipeline-run").title=reason||"いまのセッションの親で実行します";
+ $("pipeline-queue").hidden=!pipelineQueueConfigured&&!pipelineValidation;
+ $("pipeline-queue").disabled=disabled||!pipelineSpec||!pipelineQueueWritable||!!pipelineValidation;
+ $("pipeline-queue").title=reason||(!pipelineQueueWritable?pipelineQueueReason:"常時稼働の親に渡します");
+ const queueReason=$("pipeline-queue-reason");
+ queueReason.hidden=!!pipelineValidation||$("pipeline-queue").hidden||!$("pipeline-queue").disabled;
+ $("pipeline-queue").setAttribute("aria-describedby", pipelineValidation ? "pipeline-run-reason" : queueReason.id);
+ const visibleReason=reason;
+ queueReason.textContent="保存してキューへ · "+(visibleReason||pipelineQueueReason);
+ const runReason=$("pipeline-run-reason");
+ runReason.hidden=!$("pipeline-run").disabled;
+ runReason.textContent=pipelineValidation ? "保存して実行・保存してキューへ: 上の検証結果を解消すると使えます。"
+  : "保存して実行 · "+visibleReason;
+ $("pipeline-path").disabled=disabled||pipelineSha!==null;
+ const editReason=pipelineBusy?"保存または実行の処理中です。":!pipelinePolicy.editable?"この起動では編集できません。":"";
+ showReason("pipeline-library-reason",editReason);
+ document.dispatchEvent(new Event("hrns-editor-dirty"));
+ showReason("pipeline-graph-reason",editReason||(!pipelineSpec?"パイプラインを開いてください。":
+  pipelineSha!==null?"保存済みのファイル名は変更できません。":""));
+ showReason("pipeline-fields-reason",editReason||(pipelineSelected<0?"ステップを選んでください。":""));
+ for(const id of ["pipeline-open","pipeline-refresh","pipeline-list","pipeline-load-path"])$(id).disabled=pipelineBusy;
+ for(const item of $("pipeline-fields").elements)item.disabled=disabled||pipelineSelected<0;
+ if(pipelineSelected>=0){
+  const docker=$("pipeline-backend").value.startsWith("docker:");
+  const reason=disabled?"読み取り専用か保存中です。":!about?.exec?"この起動ではコマンドを実行できません。":!docker?"Docker イメージを選ぶと設定できます。":"";
+  $("pipeline-exec").disabled=!!reason;
+  $("pipeline-exec-reason").textContent=reason;$("pipeline-exec-reason").hidden=!reason;
+ }}
+function pipelineApply(validate=true){if(!pipelineSpec)return false;
+ if(validate && (!$("pipeline-id").checkValidity() || !$("pipeline-prefix").checkValidity())){
+  pipelineMessage("保存できません: パイプライン ID と結果フォルダを入力してください。",true);return false;
+ }
+ pipelineSpec.id=$("pipeline-id").value;pipelineSpec.output_prefix=$("pipeline-prefix").value;
+ if(pipelineSelected<0)return true;
+ if((validate||pipelineChanged.size) && !$("pipeline-fields").checkValidity()){
+  pipelineMessage("保存できません: ステップ ID と依頼を確認してください。",true);return false;
+ }
+ try{
+  const step=pipelineSpec.steps[pipelineSelected],old=step.id,next=$("pipeline-step-id").value;
+  if(old!==next && pipelineSpec.steps.some((s,i)=>i!==pipelineSelected&&s.id===next))throw Error("ステップ ID が重複しています。");
+  const changed=id=>pipelineChanged.has("pipeline-"+id);
+  let limits;
+  if(changed("limits")||Object.keys(pipelineLimitFields).some(key=>changed("limit-"+key))){
+   limits={...step.limits};
+   if(changed("limits")){
+    const extra=JSON.parse($("pipeline-limits").value);
+    if(!extra||typeof extra!=="object"||Array.isArray(extra))throw Error("その他の上限は JSON オブジェクトで入力してください。");
+    limits=Object.fromEntries(Object.entries(limits).filter(([key])=>Object.hasOwn(pipelineLimitFields,key)));
+    for(const [key,value] of Object.entries(extra))if(!Object.hasOwn(pipelineLimitFields,key))limits[key]=value;
+   }
+   for(const key of Object.keys(pipelineLimitFields)){
+    if(!changed("limit-"+key))continue;
+    const value=$("pipeline-limit-"+key).value;
+    if(value==="")delete limits[key];else limits[key]=Number(value);
+   }
+  }
+  if(old!==next)for(const s of pipelineSpec.steps){if(Array.isArray(s.after))s.after=s.after.map(n=>n===old?next:n);if(Array.isArray(s.inputs))for(const item of s.inputs)if(item.step===old)item.step=next}
+  for(const [key,id] of [["id","step-id"],["objective","objective"],["preset","preset"]]){
+   if(changed(id))step[key]=$("pipeline-"+id).value;
+  }
+  for(const key of ["plugins","after","outputs"])if(changed(key))step[key]=pipelineLines("pipeline-"+key);
+  for(const key of ["inputs","memory"])if(changed(key))step[key]=pipelineRows(key);
+  for(const key of ["write","exec"])if(changed(key))step[key]=isOn($("pipeline-"+key));
+  if(changed("model")){if($("pipeline-model").value)step.model=$("pipeline-model").value;else delete step.model}
+  if(limits){if(Object.keys(limits).length)step.limits=limits;else delete step.limits}
+  if(changed("backend")){
+   delete step.image;delete step.remote;const backend=$("pipeline-backend").value;
+   if(backend.startsWith("docker:"))step.image=backend.slice(7);else if(backend.startsWith("ssh:"))step.remote=backend.slice(4);
+  }
+  return true;
+ }catch(error){pipelineMessage("保存できません: "+error.message,true);return false}}
+function pipelineSelect(index){
+ if(index===pipelineSelected)return true;
+ if(pipelineBusy||(pipelinePolicy.editable&&!pipelineApply(false)))return false;
+ pipelineSelected=index;pipelineFields();pipelineDraw();return true;
+}
+const pipelineFormKeys = new Set("id objective model preset remote image write exec plugins after outputs inputs memory limits".split(" "));
+function pipelineFields(){pipelineChanged.clear();const step=pipelineSpec?.steps[pipelineSelected];$("pipeline-step-title").textContent=step?"ステップ "+(pipelineSelected+1)+": "+(step.id||""):"ステップを選んでください";
+ if(!step){pipelineControls();return}
+ const unknown=Object.fromEntries(Object.entries(step).filter(([key])=>!pipelineFormKeys.has(key)));
+ $("pipeline-extra").hidden=!Object.keys(unknown).length;
+ $("pipeline-extra").open=!$("pipeline-extra").hidden;
+ $("pipeline-dependency-warning").hidden=!Object.hasOwn(step,"depends_on");
+ $("pipeline-model-default").textContent="空欄では"+inheritedModel()+"です。";
+ $("pipeline-limit-default").textContent=inheritedLimits()+"。空欄では対応する親の上限を引き継ぎます。";
+ $("pipeline-extra").querySelector("pre").textContent=JSON.stringify(unknown,null,2);
+ const values={"pipeline-step-id":step.id||"","pipeline-objective":step.objective||"","pipeline-model":step.model||"","pipeline-preset":step.preset||"standard",
+  "pipeline-plugins":(Array.isArray(step.plugins)?step.plugins:[]).join("\n"),"pipeline-after":(Array.isArray(step.after)?step.after:[]).join("\n"),"pipeline-outputs":(Array.isArray(step.outputs)?step.outputs:[]).join("\n"),
+  "pipeline-limits":JSON.stringify(Object.fromEntries(Object.entries(step.limits||{}).filter(([key])=>!Object.hasOwn(pipelineLimitFields,key))),null,2)};
+ for(const [id,value] of Object.entries(values))$(id).value=value;
+ $("pipeline-other-limits").open=false;
+ for(const [key,[, , parent]] of Object.entries(pipelineLimitFields)){
+  const input=$("pipeline-limit-"+key), inherited=about?.limits?.[parent];
+  input.value=step.limits?.[key]??"";
+  input.placeholder=inherited==null?"親と同じ":`親と同じ（${number(inherited)}）`;
+ }
+ for(const kind of ["inputs","memory"]){
+  $("pipeline-"+kind).replaceChildren();
+  for(const value of step[kind]||[])pipelineRow(kind,value);
+ }
+ const preset=$("pipeline-preset").selectedOptions[0];
+ for(const option of $("pipeline-preset").options)option.textContent=option.textContent.replace(/（既定）$/,"");
+ if(step.preset==null&&preset)preset.textContent+="（既定）";
+ const backend=$("pipeline-backend");backend.replaceChildren();
+ const options=[["local","この端末"+(step.image==null&&step.remote==null?"（既定）":"")],...(pipelinePolicy.images||[]).map(n=>["docker:"+n,"Docker · "+n]),...(pipelinePolicy.remotes||[]).map(n=>["ssh:"+n,"SSH · "+n])];
+ const selected=step.image?"docker:"+step.image:step.remote?"ssh:"+step.remote:"local";
+ if(!options.some(x=>x[0]===selected))options.push([selected,"未設定 · "+selected]);
+ for(const [value,label] of options){const o=document.createElement("option");o.value=value;o.textContent=label;backend.append(o)}backend.value=selected;
+ setSwitch($("pipeline-write"),step.write!==false,step.write==null);setSwitch($("pipeline-exec"),step.exec??!!step.image,step.exec==null);pipelineControls()}
+watchGraph("pipeline",pipelineDraw);
+function pipelineDraw(){const nodes=$("pipeline-nodes"),edges=$("pipeline-edges");nodes.replaceChildren();edges.replaceChildren();if(!pipelineSpec)return;
+ const ns="http://www.w3.org/2000/svg",svg=$("pipeline-svg"),steps=pipelineSpec.steps;
+ const observations=steps.map(step=>pipelineReportRows.find(r=>r.report===$("pipeline-report").value&&r.step_id===step.id));
+ const labels=steps.map((step,i)=>{
+  const observed=observations[i];
+  const units={max_turns:"ターン",context_bytes:"バイト",tool_output_bytes:"バイト",max_tool_calls:"件"};
+  const limits=Object.entries(step.limits||{}).filter(([key])=>!["max_requests","max_total_tokens"].includes(key)).map(([key,value])=>
+   key+" "+(typeof value==="number"?number(value):value)+(units[key]?" "+units[key]:"")).join(" · ");
+  const explicitRequests=step.limits?.max_requests,explicitTokens=step.limits?.max_total_tokens;
+  const perRun=explicitRequests==null&&explicitTokens==null?inheritedLimits():
+   limitLabel(explicitRequests??about?.limits?.requests_per_turn,explicitTokens??about?.limits?.tokens_per_turn,"不明")+
+   (explicitRequests==null?"（リクエストは親と同じ）":explicitTokens==null?"（トークンは親と同じ）":"");
+  return [`${i+1}. ${step.id}`,"モデル: "+(step.model||inheritedModel()),"構成: "+flagLabel("preset",step.preset||"standard")+(step.preset==null?"（既定）":""),
+   "実行先: "+(step.remote?"SSH "+step.remote:step.image?"Docker":"この端末"),
+   "1 回の実行の上限: "+perRun,
+   ...(limits?[limits]:[]),
+   "ファイルの変更: "+(step.write===false?"読み取り専用":"できる")+(step.write==null?"（既定）":""),
+   ...(Object.keys(step).some(key=>!pipelineFormKeys.has(key))?["未対応の項目あり"]:[]),
+   "実行: "+(observed?pipelineCheckpoint(observed):"記録なし"),
+   ...(observed?["経路: "+modelRoutes(observed)]:[])];
+ });
+ const width=NODE_WIDTH,heights=graphNodeHeights(labels);
+ const pos=graphLayout(svg,steps.length,Math.max(0,...heights),48);
+ const addEdge=(from,to,sequence)=>{
+  const line=document.createElementNS(ns,"path");
+  line.setAttribute("class",sequence?"pm-graph-edge sequence-edge":"pm-graph-edge pm-graph-edge-soft dependency-edge");
+  line.setAttribute("marker-end","url(#pipeline-arrow)");
+  const a=pos[from],b=pos[to];
+  let path;
+  if(sequence&&a.y===b.y)path=`M${a.x+width},${a.y+19} H${b.x}`;
+  else if(to===from+1&&a.y!==b.y){
+   // Use the clear strip above the next row, even if the source card is short.
+   const x=width/2+(sequence?0:12),lane=b.y-(sequence?24:12);
+   path=`M${a.x+x},${a.y+heights[from]} V${lane} H${b.x+x} V${b.y}`;
+  }else path=graphEdge(a,b,width,heights[from],heights[to]);
+  line.setAttribute("d",path);
+  edges.append(line);
+ };
+ for(let i=1;i<steps.length;i++)addEdge(i-1,i,true);
+ steps.forEach((step,i)=>{const observed=observations[i];
+  const dependencies=new Set([...(Array.isArray(step.after)?step.after:[]),...(Array.isArray(step.inputs)?step.inputs.map(input=>input?.step):[])]);
+  for(const from of dependencies){if(!from)continue;const j=steps.findIndex(s=>s.id===from);if(j<0||i===j)continue;
+   addEdge(j,i,false)}
+  const g=document.createElementNS(ns,"g");g.setAttribute("class","pm-graph-node"+(pipelineSelected===i?" pm-graph-selected":""));g.setAttribute("transform",`translate(${pos[i].x},${pos[i].y})`);g.setAttribute("role","button");g.setAttribute("tabindex","0");g.setAttribute("aria-label","ステップ "+(i+1)+": "+step.id);
+  graphBody(g,labels[i],heights[i],observed?.status==="failed");
+  if(observed){const title=document.createElementNS(ns,"title");title.textContent=JSON.stringify({report:observed.report,status:observed.status,requested_models:observed.requested_models,requested_models_complete:observed.requested_models_complete,requests:observed.requests,tokens:observed.tokens,unaccounted_requests:observed.unaccounted_requests,error:observed.error,handoff:observed.handoff});g.append(title)}
+  g.onclick=()=>window.hrns.editorStep("pipelines",i);g.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();window.hrns.editorStep("pipelines",i)}};nodes.append(g)});
+ const hint=$("pipeline-edge-hint"),unsupported=steps.some(step=>Object.hasOwn(step,"depends_on"));
+ const hasDependencies=!!edges.querySelector(".dependency-edge");
+ $("pipeline-edge-legend").hidden=!hasDependencies||steps.length<2;
+ hint.hidden=hasDependencies&&!unsupported;
+ hint.textContent=hasDependencies?"":unsupported?"対応している依存関係はありません":"依存関係はありません";
+ if(unsupported){
+  const key=document.createElement("code");key.textContent="depends_on";
+  hint.append(hasDependencies?"未対応の ":"（未対応の ",key,hasDependencies?" は使われません。":" は使われません）");
+ }
+ graphHint("pipeline")
+}
+function pipelineInstall(spec,sha,path,policy){pipelineDraftDirty=false;editorOriginalPath.pipeline=sha?path:null;pipelineValidation=policy.validation_error||"";pipelineSpec=spec;pipelineSha=sha;pipelinePolicy=policy;pipelineSelected=spec.steps.length?0:-1;
+ $("pipeline-path").value=path;$("pipeline-id").value=spec.id;$("pipeline-prefix").value=spec.output_prefix;
+ $("pipeline-models").replaceChildren();for(const model of policy.models||[]){if(!model)continue;const o=document.createElement("option");o.value=model;$("pipeline-models").append(o)}pipelineReportRows=[];$("pipeline-report").value="";pipelineReportStatus();pipelineFields();pipelineDraw();paintDirty("pipeline",false)}
+function pipelineCheckpoint(row){return row.status==="unknown"&&row.checkpoint==="running"?"? 不明 · 最後の記録は実行中":markedStatus(row.status)}
+async function checkpointCodes(rows){
+ const names=[...new Set(rows.map(row=>row.report))];
+ return new Map(await Promise.all(names.map(async name=>{
+  const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(name));
+  return [name,Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,"0")).join("")];
+ })));
+}
+function pipelineReports(){if(sessionPollingEnded)return;clearTimeout(pipelineReportTimer);if(pipelineReportLoading)return pipelineReportLoading;
+ pipelineReportLoading=(async()=>{try{const r=await readFleet();if(sessionPollingEnded)return;if(r.error){$("pipeline-report-status").textContent="実行の記録を読み込めません: "+r.error;return}
+ const codes=await checkpointCodes(r.rows);
+ if(sessionPollingEnded)return;
+ const path=$("pipeline-path").value,rows=r.rows.filter(row=>row.specification_path===path);
+ const selected=$("pipeline-report").value;
+ pipelineReportRows=rows.map(row=>({...row,code:codes.get(row.report)}));
+ const reports=[...new Set(pipelineReportRows.map(row=>row.report))],list=$("pipeline-report");list.replaceChildren();
+ for(const value of ["",...reports]){const option=document.createElement("option");option.value=value;option.textContent=value||"実行の記録を選ぶ";list.append(option)}
+ if(reports.includes(selected))list.value=selected;
+ pipelineReportStatus(r.truncated);pipelineDraw();window.hrns?.editorChanged("pipelines");
+ }finally{pipelineReportLoading=false;if(!sessionPollingEnded&&!$("view-pipelines").hidden)pipelineReportTimer=setTimeout(pipelineReports,3000)}})();return pipelineReportLoading}
+function pipelineReportStatus(truncated=false){const row=pipelineReportRows.find(r=>r.report===$("pipeline-report").value);
+ $("pipeline-report").parentElement.hidden=!pipelineReportRows.length;
+ $("pipeline-report-status").textContent=(row?(row.specification_matches===true?"保存したファイルと一致します":"保存したファイルと異なるか、ファイルを確認できません")+" · ステップの記録を表示しています。編集中の内容は保存してから反映されます。":pipelineReportRows.length?"実行の記録を選ぶと、ステップごとの状態を図に重ねます。":"実行の記録はまだありません。実行するとここで選べます。")+(truncated?" · 表示上限に達しました。":"")}
+$("pipeline-report").onchange=()=>{pipelineReportStatus();pipelineDraw();window.hrns.editorCheckpoint($("pipeline-report").value)};$("pipeline-reports-refresh").onclick=pipelineReports;
+let pipelineListing,pipelineQueueReason="";
+function pipelineList(){
+ if(pipelineListing)return pipelineListing;
+ pipelineListing=(async()=>{
+  const [r,queue]=await Promise.all([api("/api/pipelines"),api("/api/queue"),aboutReady]);
+  pipelineQueueWritable=!!queue.submittable;pipelineQueueConfigured=!!queue.configured;
+  pipelineQueueReason=queue.policy_error?"親の起動条件が一致しません: "+queue.policy_error:
+   about?.exec===false?"コマンド実行なしで起動しています":
+   "キューに渡せません。常時稼働の親の状態を確認してください。";
+  const list=$("pipeline-list"),selected=list.value;list.replaceChildren();
+  $("pipeline-rows").replaceChildren();
+  $("pipeline-list-status").textContent=r.error?"一覧を読み込めません: "+r.error:(r.truncated?(r.pipelines.length?"一覧の上限に達しました。他のパイプラインはファイル名を指定して開けます。":"作業場所のファイルが多く、パイプラインを探しきれませんでした。ファイル名を指定して開けます。"):r.pipelines.length?"":"保存されたパイプラインはまだありません。「新規パイプライン」で複数のエージェントに渡すステップを定義できます。");
+  if(r.error)return [];
+  if(!pipelineSpec)pipelinePolicy=r;
+  for(const item of r.pipelines){const o=document.createElement("option");o.value=item.path;o.textContent=`${item.path} · ${item.steps} ステップ`;list.append(o)}
+  if(r.pipelines.some(item=>item.path===selected))list.value=selected;
+  $("pipeline-rows").replaceChildren(...r.pipelines.map(item=>{
+   const row=document.createElement("li");
+   row.append(rowButton(item.path+" · "+number(item.steps)+" ステップ",()=>window.hrns.openEditor("pipelines",item.path)));
+   markDocumentRow("pipeline",row,item.path);return row;
+  }));
+  return r.pipelines.map(item=>item.path);
+ })().finally(()=>{pipelineListing=null;pipelineControls()});
+ return pipelineListing;
+}
+async function readPipeline(path){
+ const r=await api("/api/pipeline?path="+encodeURIComponent(path));
+ if(r.error){$("pipeline-list-status").textContent="ファイルを開けません: "+r.error;return null}
+ return ()=>{pipelineInstall(r.specification,r.sha256,r.path,r);setDocumentDirty("pipeline",false);
+  if(r.validation_error)pipelineInvalid(r.validation_error);else pipelineMessage("読み込みました")};
+}
+async function pipelineSave(){if(pipelineBusy||!pipelinePolicy.editable||!pipelineApply())return false;
+ pipelineBusy=true;pipelineControls();try{const r=await api("/api/pipeline",{path:$("pipeline-path").value,specification:pipelineSpec,sha256:pipelineSha});if(r.error){
+  if(r.validation_error)pipelineValidation=r.validation_error;
+  if(pipelineValidation)pipelineInvalid(pipelineValidation);else pipelineMessage("保存できません: "+r.error,true);return false
+ }
+ pipelineValidation="";pipelineSha=r.sha256;pipelineDraftDirty=false;setDocumentDirty("pipeline",false);editorOriginalPath.pipeline=$("pipeline-path").value;window.hrns.editorSaved("pipelines",$("pipeline-path").value);pipelineMessage("保存しました。次の実行からこのパイプラインを使います。");pipelineDraw();return true;
+ }finally{pipelineBusy=false;pipelineControls()}}
+$("pipeline-refresh").onclick=()=>window.hrns.refreshEditor("pipelines");
+$("pipeline-open").onclick=()=>window.hrns.openEditor("pipelines",$("pipeline-load-path").value||$("pipeline-list").value);$("pipeline-list").onchange=()=>$("pipeline-load-path").value="";
+function newPipeline(){pipelineInstall({id:"pipeline",output_prefix:"runs",steps:[{id:"step1",objective:"このステップの依頼を書きます。",preset:"minimum",plugins:[],inputs:[],outputs:[],after:[],memory:[]}]},null,"pipelines/new.json",pipelinePolicy);pipelineMessage("ファイル名と各ステップの依頼を入力してください。");pipelineDraftDirty=true;setDocumentDirty("pipeline",true)}
+$("pipeline-new").onclick=()=>window.hrns.newEditor("pipelines");
+$("pipeline-save").onclick=pipelineSave;$("pipeline-fields").onsubmit=e=>{e.preventDefault();pipelineSave()};
+$("pipeline-run").onclick=async()=>{if(pipelineValidation||!await pipelineSave())return;const path=$("pipeline-path").value;const r=await api("/api/run",{session,prompt:"run_pipeline で仕様 "+JSON.stringify(path)+" を一度だけ実行してください。実際の報告と終了状態を確認してください。仕様は変更しないでください。"});if(r.error)pipelineMessage("実行できません: "+r.error,true);else{open(session);hrns.openRoot("sessions")}};
+$("pipeline-queue").onclick=async()=>{if(pipelineValidation||!pipelineQueueWritable||!await pipelineSave())return;
+ pipelineBusy=true;pipelineControls();const id=crypto.randomUUID();
+ try{const r=await api("/api/pipeline/queue",{id,path:$("pipeline-path").value,sha256:pipelineSha});
+  if(r.error){pipelineMessage("キューに渡せません: "+r.error+"。ID "+id+" の保存の有無を確認してください。",true);return}
+  $("pipeline-queue").dataset.jobId=id;pipelineMessage(id+" をキューに渡しました。保存した仕様: "+r.snapshot+"。実行時に入力とプラグインのハッシュを照合します。"+queuedParentMessage(r));
+  hrns.openRoot("queue");if(r.parent_start_error)$("queue-message").textContent=id+queuedParentMessage(r);showQueueResult(id);
+ }finally{pipelineBusy=false;pipelineControls()}};
+$("pipeline-add").onclick=()=>{if(pipelineBusy||!pipelineApply())return;if(pipelineSpec.steps.length>=16){pipelineMessage("ステップは 16 件まで追加できます。");return}let n=1;while(pipelineSpec.steps.some(s=>s.id==="step"+n))n++;pipelineSpec.steps.push({id:"step"+n,objective:"このステップの依頼を書きます。",preset:"minimum",plugins:[],inputs:[],outputs:[],after:[],memory:[]});pipelineSelected=pipelineSpec.steps.length-1;pipelineFields();pipelineDraw();pipelineMessage("");pipelineEdited()};
+for(const [id,delta] of [["pipeline-up",-1],["pipeline-down",1]])$(id).onclick=()=>{if(pipelineBusy||!pipelineApply())return;const next=pipelineSelected+delta;if(next<0||next>=pipelineSpec.steps.length)return;[pipelineSpec.steps[next],pipelineSpec.steps[pipelineSelected]]=[pipelineSpec.steps[pipelineSelected],pipelineSpec.steps[next]];pipelineSelected=next;pipelineFields();pipelineDraw();pipelineMessage("依存先には前のステップを指定してください。");pipelineEdited()};
+$("pipeline-delete").onclick=()=>{if(pipelineBusy||!pipelineApply())return;pipelineSpec.steps.splice(pipelineSelected,1);pipelineSelected=pipelineSpec.steps.length?Math.min(pipelineSelected,pipelineSpec.steps.length-1):-1;pipelineFields();pipelineDraw();pipelineMessage("削除したステップへの参照を更新してください。");pipelineEdited()};
+function isOn(button){return button.getAttribute("aria-checked")==="true"}
+function setSwitch(button,on,implicit=false){
+ button.setAttribute("aria-checked",String(on));
+ button.querySelector(".pm-switch-label").textContent=button.getAttribute("aria-label")+(on?" · 有効":" · 無効")+(implicit?"（既定）":"");
+}
+for(const id of ["pipeline-write","pipeline-exec"]){
+ const button=$(id);
+ button.onclick=()=>{
+  setSwitch(button,!isOn(button));
+  button.dispatchEvent(new Event("input",{bubbles:true}));
+  button.dispatchEvent(new Event("change",{bubbles:true}));
+ };
+}
+function setPipelineExec(on){
+ if(isOn($("pipeline-exec"))!==on){setSwitch($("pipeline-exec"),on);pipelineChanged.add("pipeline-exec")}
+}
+$("pipeline-backend").onchange=()=>{
+ const docker=$("pipeline-backend").value.startsWith("docker:");
+ if(!docker)setPipelineExec(false);
+ else if(pipelineSpec.steps[pipelineSelected].exec==null&&!pipelineChanged.has("pipeline-exec"))
+  setSwitch($("pipeline-exec"),true,true);
+ pipelineControls();
+};
+$("pipeline-write").onchange=()=>{if(!isOn($("pipeline-write")))setPipelineExec(false)};
+$("pipeline-exec").onchange=()=>{if(isOn($("pipeline-exec"))&&!isOn($("pipeline-write"))){
+ setSwitch($("pipeline-write"),true);pipelineChanged.add("pipeline-write");
+}};
+let pipelineDraftDirty=false;
+function pipelineEdited(){pipelineDraftDirty=true;setDocumentDirty("pipeline",true);window.hrns.editorStep("pipelines",pipelineSelected)}
+function pipelineInput(event){
+ const target=event.target;
+ const group=target.closest("#pipeline-inputs,#pipeline-memory");
+ if(group||target.id)pipelineChanged.add((group||target).id);
+ pipelineDraftDirty=true;setDocumentDirty("pipeline",true);
+ if(pipelineValidation)pipelineInvalid(pipelineValidation);else pipelineMessage("");
+}
+for(const id of ["pipeline-fields","pipeline-document","pipeline-path"]){
+ $(id).addEventListener("input",pipelineInput);
+ $(id).addEventListener("change",pipelineInput);
+}
+// Browser control plans use exactly the JSON accepted by the native browser executor.
+let browserPlan=null,browserSha=null,browserSavedSignature=null,browserSelected=-1,browserBusy=false,browserEditable=false;
+function browserMessage(message,danger=false){
+ const status=$("browser-status");
+ status.className=danger?"pm-callout pm-callout-danger":"pm-hint";
+ status.textContent=message;
+ paintDetailStatus("browser",status);
+}
+const browserSignature=()=>JSON.stringify({path:$("browser-path").value,plan:browserPlan});
+function browserControls(){const off=browserBusy||!browserEditable;
+ for(const id of ["browser-save","browser-add","browser-new","browser-up","browser-down","browser-delete"])$(id).disabled=off||(!browserPlan&&id!=="browser-new");
+ for(const id of ["browser-op","browser-url","browser-selector","browser-value","browser-save-as","browser-timeout","browser-action","browser-path"])$(id).disabled=off||(!browserPlan&&id!=="browser-path");
+ $("browser-open").disabled=browserBusy;$("browser-refresh").disabled=browserBusy;$("browser-use").disabled=!browserPlan||browserBusy||(!browserEditable&&(!browserSha||browserSignature()!==browserSavedSignature));
+ const reason=browserBusy?"保存しています。":!browserEditable?"この起動では編集できません。":"";
+ showReason("browser-library-reason",reason);
+ document.dispatchEvent(new Event("hrns-editor-dirty"));
+ showReason("browser-graph-reason",reason||(!browserPlan?"ブラウザ手順を開いてください。":""));
+ showReason("browser-fields-reason",reason||(!browserPlan?"操作を選んでください。":""));
+}
+const browserFieldKeys = {"browser-url":"url","browser-selector":"selector","browser-value":"value",
+ "browser-save-as":"save_as","browser-timeout":"timeout_ms"};
+const browserChanged=new Set();
+const browserAllowed={navigate:["url"],fill:["selector","value","timeout_ms"],click:["selector","timeout_ms"],
+ wait:["selector","value","timeout_ms"],snapshot:["selector","max_text_chars","timeout_ms"],
+ download:["selector","save_as","timeout_ms"]};
+function browserApply(){
+ if(!browserPlan||browserSelected<0)return true;
+ const step=browserPlan.steps[browserSelected],op=$("browser-op").value;
+ const opChanged=op!==step.op, allowed=browserAllowed[op]||[];
+ if(opChanged){
+  for(const key of browserAllowed[step.op]||[])if(!allowed.includes(key))delete step[key];
+  step.op=op;
+ }
+ for(const [id,key] of Object.entries(browserFieldKeys)){
+  if(!allowed.includes(key)||!(browserChanged.has(id)||opChanged&&!Object.hasOwn(step,key)))continue;
+  const value=$(id).value, optional=key==="timeout_ms"||op==="wait"&&key==="value"||op==="snapshot"&&key==="selector";
+  if(optional&&value==="")delete step[key];else step[key]=key==="timeout_ms"?Number(value):value;
+ }
+ return true;
+}
+function browserFields(){browserChanged.clear();const step=browserPlan?.steps[browserSelected];
+ const title=$("browser-step-title");title.textContent=step?`操作 ${browserSelected+1} · ${browserOperation(step.op)}`:"操作を選んでください";
+ if(step){const id=document.createElement("span");id.className="pm-graph-id";id.textContent="（"+step.op+"）";title.append(id)}
+
+ for(const [id,key] of [["browser-op","op"],["browser-url","url"],["browser-selector","selector"],["browser-value","value"],["browser-save-as","save_as"],["browser-timeout","timeout_ms"]])$(id).value=step?.[key]??"";
+ const op=step?.op;$("browser-url").parentElement.hidden=op!=="navigate";$("browser-selector").parentElement.hidden=!["fill","click","wait","download"].includes(op);
+ $("browser-value").parentElement.hidden=!["fill","wait"].includes(op);$("browser-save-as").parentElement.hidden=op!=="download";
+ $("browser-timeout").parentElement.hidden=!["fill","click","wait","download"].includes(op);browserControls()}
+function graphEdge(a,b,width,height,targetHeight=height){
+ if(a.y===b.y){
+  const y=a.y+height/2,targetY=b.y+targetHeight/2;
+  return a.x<b.x?`M${a.x+width},${y} L${b.x},${targetY}`:`M${a.x},${y} L${b.x+width},${targetY}`;
+ }
+ const down=a.y<b.y;
+ const ax=a.x+width/2,bx=b.x+width/2,ay=a.y+(down?height:0),by=b.y+(down?0:targetHeight),mid=(ay+by)/2;
+ return `M${ax},${ay} V${mid} H${bx} V${by}`;
+}
+const browserOperation = op => [...$("browser-op").options].find(option=>option.value===op)?.textContent??op;
+function browserDraw(){const nodes=$("browser-nodes"),edges=$("browser-edges");nodes.replaceChildren();edges.replaceChildren();if(!browserPlan)return;
+ const ns="http://www.w3.org/2000/svg",svg=$("browser-svg"),steps=browserPlan.steps;
+ const labels=steps.map((step,i)=>[
+  {text:`操作 ${i+1} · ${browserOperation(step.op)}`,id:"（"+step.op+"）"},
+  step.selector||step.url||step.save_as||"",
+ ]);
+ const width=NODE_WIDTH,height=graphNodeHeight(labels,60);
+ const pos=graphLayout(svg,steps.length,height);
+ steps.forEach((step,i)=>{if(i){const a=pos[i-1],b=pos[i],line=document.createElementNS(ns,"path");line.setAttribute("class","pm-graph-edge");line.setAttribute("marker-end","url(#browser-arrow)");line.setAttribute("d",graphEdge(a,b,width,height));edges.append(line)}
+  const g=document.createElementNS(ns,"g");g.setAttribute("class","pm-graph-node"+(browserSelected===i?" pm-graph-selected":""));g.setAttribute("transform",`translate(${pos[i].x},${pos[i].y})`);g.setAttribute("role","button");g.setAttribute("tabindex","0");g.setAttribute("aria-label",`操作 ${i+1} · ${browserOperation(step.op)}（${step.op}）`);
+  graphBody(g,labels[i],height);
+  const select=()=>window.hrns.editorStep("browser",i);g.onclick=select;g.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();select()}};nodes.append(g)});graphHint("browser")}
+watchGraph("browser",browserDraw);
+function browserInstall(plan,sha,path){browserDraftDirty=false;editorOriginalPath.browser=sha?path:null;browserPlan=plan;browserSha=sha;browserSelected=plan.steps.length?0:-1;$("browser-path").value=path;$("browser-action").value=plan.action;browserFields();browserDraw();browserSavedSignature=sha?browserSignature():null;browserControls();paintDirty("browser",false)}
+let browserListing;
+function browserList(){
+ if(browserListing)return browserListing;
+ browserListing=(async()=>{
+  const r=await api("/api/browser/plans"),list=$("browser-list"),selected=list.value;
+  list.replaceChildren();
+  $("browser-rows").replaceChildren();
+  $("browser-list-status").textContent=r.error?"一覧を読み込めません: "+r.error:(r.truncated?(r.plans.length?"一覧の上限に達しました。他のブラウザ手順はファイル名を指定して開けます。":"作業場所のファイルが多く、ブラウザ手順を探しきれませんでした。ファイル名を指定して開けます。"):r.plans.length?"":"保存されたブラウザ手順はまだありません。「新規ブラウザ手順」で最初の手順を保存できます。");
+  if(r.error)return [];
+  browserEditable=!!r.editable;
+  for(const item of r.plans){const option=document.createElement("option");option.value=item.path;option.textContent=`${item.path} · ${item.steps} 件の操作`;list.append(option)}
+  if(r.plans.some(item=>item.path===selected))list.value=selected;
+  $("browser-rows").replaceChildren(...r.plans.map(item=>{
+   const row=document.createElement("li");
+   row.append(rowButton(item.path+" · "+number(item.steps)+" 件の操作",()=>window.hrns.openEditor("browser",item.path)));
+   markDocumentRow("browser",row,item.path);return row;
+  }));
+  return r.plans.map(item=>item.path);
+ })().finally(()=>{browserListing=null;browserControls()});
+ return browserListing;
+}
+async function readBrowser(path){
+ const r=await api("/api/browser/plan?path="+encodeURIComponent(path));
+ if(r.error){$("browser-list-status").textContent="ファイルを開けません: "+r.error;return null}
+ return ()=>{browserInstall(r.plan,r.sha256,r.path);setDocumentDirty("browser",false);browserMessage("読み込みました")};
+}
+async function browserSave(){if(browserBusy||!browserPlan)return false;if(!browserEditable){browserMessage("読み取り専用で起動しています");return false}browserApply();browserPlan.action=$("browser-action").value;browserBusy=true;browserControls();try{const r=await api("/api/browser/plan",{path:$("browser-path").value,plan:browserPlan,sha256:browserSha});if(r.error){browserMessage("保存できません: "+r.error,true);return false}browserSha=r.sha256;browserSavedSignature=browserSignature();browserDraftDirty=false;setDocumentDirty("browser",false);editorOriginalPath.browser=$("browser-path").value;window.hrns.editorSaved("browser",$("browser-path").value);browserMessage("保存しました。「セッションで使う」で依頼を準備できます。");browserDraw();return true}finally{browserBusy=false;browserControls()}}
+$("browser-refresh").onclick=()=>window.hrns.refreshEditor("browser");
+$("browser-open").onclick=()=>window.hrns.openEditor("browser",$("browser-open-path").value||$("browser-list").value);$("browser-list").onchange=()=>$("browser-open-path").value="";
+function newBrowser(){browserInstall({action:"",steps:[{op:"navigate",url:"https://example.test/"}]},null,"browser/new.browser.json");browserMessage("");browserDraftDirty=true;setDocumentDirty("browser",true)}
+$("browser-new").onclick=()=>window.hrns.newEditor("browser");
+$("browser-save").onclick=browserSave;$("browser-fields").onsubmit=e=>{e.preventDefault();browserSave()};$("browser-op").onchange=()=>{browserApply();browserFields();browserDraw();browserMessage("");browserDraftDirty=true;setDocumentDirty("browser",true)};
+$("browser-add").onclick=()=>{if(!browserPlan||browserPlan.steps.length>=32)return;browserApply();browserPlan.steps.push({op:"snapshot"});browserSelected=browserPlan.steps.length-1;browserFields();browserDraw();browserMessage("");browserEdited()};
+for(const [id,delta] of [["browser-up",-1],["browser-down",1]])$(id).onclick=()=>{if(!browserPlan)return;browserApply();const next=browserSelected+delta;if(next<0||next>=browserPlan.steps.length)return;[browserPlan.steps[browserSelected],browserPlan.steps[next]]=[browserPlan.steps[next],browserPlan.steps[browserSelected]];browserSelected=next;browserFields();browserDraw();browserMessage("");browserEdited()};
+$("browser-delete").onclick=()=>{if(!browserPlan||browserPlan.steps.length<=1)return;browserApply();browserPlan.steps.splice(browserSelected,1);browserSelected=Math.min(browserSelected,browserPlan.steps.length-1);browserFields();browserDraw();browserMessage("");browserEdited()};
+$("browser-use").onclick=async()=>{if(!browserPlan||browserBusy)return;browserApply();browserPlan.action=$("browser-action").value;if((!browserSha||browserSignature()!==browserSavedSignature)&&!await browserSave())return;$("prompt").value=`browser_run を plan_path ${JSON.stringify($("browser-path").value)} と plan_sha256 ${JSON.stringify(browserSha)} で一度だけ実行してください。保存した手順に変更があれば、操作を再実行せず停止し、不一致を報告してください。完了したステップを確認し、実際の結果を報告してください。`;hrns.openRoot("sessions");$("prompt").focus()};
+let browserDraftDirty=false;
+function browserEdited(){browserDraftDirty=true;setDocumentDirty("browser",true);window.hrns.editorStep("browser",browserSelected)}
+for(const id of ["browser-fields","browser-action","browser-path"])$(id).addEventListener("input",event=>{browserChanged.add(event.target.id);browserDraftDirty=true;setDocumentDirty("browser",true);browserMessage("")});
+browserControls();pipelineControls();flowReady=loadFlow();
+// Retain raw form values too: invalid JSON and partially edited fields are drafts.
+function retainFields(selector){
+ const values=[...document.querySelectorAll(selector)].map(node=>[node,node.type==="checkbox"?node.checked:node.value]);
+ return ()=>{for(const [node,value] of values){if(node.type==="checkbox")node.checked=value;else node.value=value}};
+}
+function retainPipeline(){
+ if(!pipelineDraftDirty)return null;
+ const spec=pipelineSpec,sha=pipelineSha,path=$("pipeline-path").value,policy={...pipelinePolicy,validation_error:pipelineValidation},index=pipelineSelected,status=$("pipeline-status").textContent;
+ const invalid=$("pipeline-status").classList.contains("pm-callout-danger");
+ const fields=retainFields("#pipeline-fields input, #pipeline-fields select, #pipeline-fields textarea, #pipeline-document input");
+ const changes=[...pipelineChanged], rows=["inputs","memory"].map(kind=>[kind,[...$("pipeline-"+kind).children]]);
+ const write=isOn($("pipeline-write")),exec=isOn($("pipeline-exec"));
+ return ()=>{pipelineInstall(spec,sha,path,policy);pipelineSelected=index;pipelineFields();fields();
+ for(const [kind,children] of rows)$("pipeline-"+kind).replaceChildren(...children);
+ for(const id of changes)pipelineChanged.add(id);
+ setSwitch($("pipeline-write"),write,!pipelineChanged.has("pipeline-write")&&spec.steps[index]?.write==null);
+ setSwitch($("pipeline-exec"),exec,!pipelineChanged.has("pipeline-exec")&&spec.steps[index]?.exec==null);
+ pipelineControls();pipelineDraw();if(invalid&&pipelineValidation)pipelineInvalid(pipelineValidation);else pipelineMessage(status,invalid);
+ pipelineDraftDirty=true;paintDirty("pipeline",true)};
+}
+function retainBrowser(){
+ if(!browserDraftDirty)return null;
+ const original=editorOriginalPath.browser;
+ const plan=browserPlan,sha=browserSha,path=$("browser-path").value,index=browserSelected,signature=browserSavedSignature,status=$("browser-status").textContent;
+ const changes=[...browserChanged];
+ const fields=retainFields("#browser-fields input, #browser-fields select, #browser-action");
+ return ()=>{browserInstall(plan,sha,path);editorOriginalPath.browser=original;browserSelected=index;browserFields();fields();for(const id of changes)browserChanged.add(id);browserDraw();browserSavedSignature=signature;browserMessage(status);browserDraftDirty=true;paintDirty("browser",true)};
+}
+window.hrnsPage={
+ openQueue:()=>{void loadFleet();return loadQueue()}, canQueue:()=>queueWritable&&about?.exec&&about?.writes,
+ readOnly:()=>about?.writes===false, aboutReady:()=>aboutReady, markLabel, markedStatus, invocation:()=>about, syncSession, readFleet, fleetCells, paintQueueResult,
+ editors: {
+  pipelines: {
+   list:pipelineList, read:readPipeline, create:newPipeline, busy:()=>pipelineBusy,
+   steps:()=>pipelineSpec?.steps.map(step=>String(step.id??""))||[], index:()=>pipelineSelected, select:pipelineSelect,
+   retain:retainPipeline, reports:pipelineReports,
+   checkpoints:index=>pipelineReportRows.filter(row=>row.step_id===pipelineSpec?.steps[index]?.id),
+   selectCheckpoint:report=>{$("pipeline-report").value=report;pipelineReportStatus();pipelineDraw()},
+  },
+  browser: {
+   list:browserList, read:readBrowser, create:newBrowser, busy:()=>browserBusy,
+   steps:()=>browserPlan?.steps.map(step=>step.op)||[], index:()=>browserSelected,
+   select:index=>{if(index!==browserSelected){if(browserEditable)browserApply();browserSelected=index;browserFields();browserDraw()}return true},
+   retain:retainBrowser,
+  }
+ },
+ workflow: {
+  ready:()=>flowReady, refreshTools:refreshFlowTools, states:()=>Object.keys(flow?.states||{}),label:name=>flowStateLabel(name,flow.states[name]),
+  transitions:()=> (flow?.transitions||[]).map(t=>({from:t.from,to:t.to,label:t.label})),
+  select:(name,index)=>{flowTransition=index;if(name&&selected!==name)select(name);else {drawTransitions();flowControls()}},
+ },
+ readJob:id=>api("/api/queue/result?id="+encodeURIComponent(id)),
+ accessLabel,flagLabel,appendFlags,
+ readSessionSummary:name=>api("/api/session-summary?session="+encodeURIComponent(name)),
+ saveSessionScroll,restoreSessionScroll,
+ sessionState:()=>({current:session,names:sessionNames,times:sessionTimes,titles:sessionTitles,events:sessionEvents,status:runStatus,
+  label:statusLabel(runStatus),accessHint:accessHint(),usage:sessionUsage()}),
+ estimateHint,
+ submit, resolveApproval, usage, usageLabel,
+ clearQueueSelection:()=>markQueueSelection(null)
+};
+</script>
+<!-- workspace script -->
+</body></html>

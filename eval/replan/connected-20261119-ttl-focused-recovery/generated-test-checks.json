@@ -1,0 +1,68 @@
+{
+  "changes": [
+    {
+      "name": "get_at_expiry",
+      "from_source": "entries.get(name).filter(|(expiry,_)|now < *expiry)",
+      "to_source": "entries.get(name).filter(|(expiry,_)|now <= *expiry)",
+      "witness": "P 0 a 2 yes\nG 2 a",
+      "expected": "MISS",
+      "changed_result": "yes"
+    },
+    {
+      "name": "keep_old_value",
+      "from_source": "entries.insert(name,(expiry,value));",
+      "to_source": "entries.entry(name).or_insert((expiry,value));",
+      "witness": "P 0 a 4 old\nP 1 a 1 new\nG 2 a",
+      "expected": "MISS",
+      "changed_result": "old"
+    },
+    {
+      "name": "retain_deleted_value",
+      "from_source": "entries.remove(name)",
+      "to_source": "entries.get(name)",
+      "witness": "P 0 a 5 x\nD 1 a\nG 2 a",
+      "expected": "HIT\nMISS",
+      "changed_result": "HIT\nx"
+    }
+  ],
+  "trials": [
+    {
+      "product": "HRNS core + focused_checks",
+      "patch_sha256": "246a003e56f701eb3d77599c9574db5d81c2a78aa2e251f896da1bf2cf11bc3e",
+      "new_integration_targets": [],
+      "inline": true,
+      "results": {
+        "candidate": {
+          "tests::empty_input_and_u64_boundary": "ok",
+          "tests::expiry_replacement_and_deletion": "ok",
+          "tests::invalid_input_discards_all_output": "ok"
+        },
+        "seed": {
+          "tests::empty_input_and_u64_boundary": "FAILED",
+          "tests::invalid_input_discards_all_output": "FAILED",
+          "tests::expiry_replacement_and_deletion": "FAILED"
+        },
+        "reference": {
+          "tests::invalid_input_discards_all_output": "ok",
+          "tests::expiry_replacement_and_deletion": "ok",
+          "tests::empty_input_and_u64_boundary": "ok"
+        },
+        "get_at_expiry": {
+          "tests::invalid_input_discards_all_output": "ok",
+          "tests::expiry_replacement_and_deletion": "FAILED",
+          "tests::empty_input_and_u64_boundary": "FAILED"
+        },
+        "keep_old_value": {
+          "tests::invalid_input_discards_all_output": "ok",
+          "tests::empty_input_and_u64_boundary": "ok",
+          "tests::expiry_replacement_and_deletion": "FAILED"
+        },
+        "retain_deleted_value": {
+          "tests::empty_input_and_u64_boundary": "ok",
+          "tests::invalid_input_discards_all_output": "ok",
+          "tests::expiry_replacement_and_deletion": "FAILED"
+        }
+      }
+    }
+  ]
+}

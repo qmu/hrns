@@ -1,0 +1,23 @@
+{
+  "stage": "long-ops-gpt-20261208",
+  "tasks": [
+    "ops-suite"
+  ],
+  "reps": 1,
+  "order_seed": 20261208,
+  "paired_order": true,
+  "model": "gpt-6.1-sol",
+  "effort": "medium",
+  "wall_seconds": 900,
+  "token_stop": 3000000,
+  "retry": false,
+  "real_home": true,
+  "decision": "A long task (ops-suite: ten modules, 267 hidden cases) to see behaviour over many requests. hrns, Codex and Pi on GPT at the same time, once each, wall 900 s. No retry or regrading.",
+  "harnesses": [
+    "pi"
+  ],
+  "hrns_binary": "~/.local/bin/hrns",
+  "providers": {
+    "pi": "openai"
+  }
+}

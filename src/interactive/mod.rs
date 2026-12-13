@@ -1,0 +1,1085 @@
+//! Conversation actions shared by Full front ends.
+use crate::{
+    config::{Args, Config},
+    error::{Context, Result},
+    terminal::{self, Process, WorkerStart},
+};
+pub(crate) mod connections;
+pub(crate) mod live;
+pub(crate) mod models;
+pub(crate) mod queue;
+pub(crate) mod shell;
+pub(crate) mod views;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, io::Write, path::PathBuf, process::Stdio};
+
+fn resolve(
+    args: &mut Args,
+    config: &mut Config,
+) -> Result<(String, Vec<String>, BTreeMap<String, String>)> {
+    use models::{
+        bundled_model_names, preferred_route_model, read_model_history, read_ui_preferences,
+        same_connection_model,
+    };
+    if args.config.is_none() && args.config_fd.is_none() {
+        let saved = read_ui_preferences()?;
+        if config.model.is_empty() && args.model_source == crate::config::ModelSource::None
+            && let Some(model) = saved.model {
+                config.model = model;
+            }
+        if args.effort.is_none() && config.model_options.get("reasoning_effort").is_none()
+            && let Some(effort) = saved.effort {
+                config.model_options["reasoning_effort"] = json!(effort);
+                args.effort = Some(effort);
+            }
+        if args.extensions.is_none()
+            && let Some(extensions) = saved.extensions
+        {
+            let names = extensions.join(",");
+            let parsed = Args::parse_from(
+                [
+                    "--preset".to_owned(),
+                    "full".to_owned(),
+                    "--extensions".to_owned(),
+                    if names.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        names
+                    },
+                ]
+                .into_iter(),
+            )?
+            .context("UI extension selection missing")?;
+            args.extensions = parsed.extensions;
+        }
+    }
+    let mut provider_model: Option<String> = None;
+    let mut connection_models = BTreeMap::new();
+    for model in std::iter::once(config.model.as_str()).chain(
+        config.elastic["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str),
+    ) {
+        let provider = if model.starts_with("claude-") {
+            Some("anthropic")
+        } else if !model.is_empty() {
+            Some("chatgpt")
+        } else {
+            None
+        };
+        if let Some(provider) = provider {
+            connection_models
+                .entry(provider.into())
+                .or_insert_with(|| model.to_owned());
+        }
+    }
+    if config.broker_socket.is_none()
+        && !config.base_url_explicit
+        && !config.fixed_native_broker_policy()
+    {
+        let home = PathBuf::from(std::env::var_os("HOME").context("HOME is required")?);
+        let (mut id, mut directory, mut saved_model) =
+            crate::controller::connections::selection(&home)?;
+        if let Some(requested) = args
+            .connection
+            .as_ref()
+            .filter(|requested| **requested != id)
+        {
+            directory = crate::controller::connections::for_id(&home, requested)?;
+            id = requested.clone();
+            saved_model = None;
+        }
+        // Recover older preferences written for a different connection. Never change the account
+        // to make an incompatible preference work. Explicit command-line/config models stay explicit.
+        let chatgpt = directory.join("account.json").try_exists()?;
+        let anthropic = directory.join("anthropic.json").try_exists()?;
+        provider_model = if id == "claude-code" {
+            Some("claude-default".into())
+        } else if chatgpt && !anthropic {
+            Some(crate::config::DEFAULT_MODEL.into())
+        } else if anthropic && !chatgpt {
+            bundled_model_names("anthropic").into_iter().next()
+        } else {
+            None
+        };
+        if config.model.is_empty() {
+            config.model = saved_model.clone().unwrap_or_default();
+        }
+        if let Some(default) = &provider_model
+            && args.model_source == crate::config::ModelSource::None
+            && args.config.is_none()
+        {
+            let provider = if default.starts_with("claude-") {
+                "anthropic"
+            } else {
+                "chatgpt"
+            };
+            config.model =
+                preferred_route_model(provider, &id, &config.model, saved_model.as_deref())
+                    .unwrap_or(default)
+                    .to_owned();
+        }
+        config.interactive_connection = Some(id);
+    }
+    if config.model.is_empty() {
+        config.model = crate::config::DEFAULT_MODEL.into();
+    }
+    if args.model.is_none() {
+        args.model = Some(config.model.clone());
+    }
+    let broker_model = if config.model.is_empty() {
+        crate::config::DEFAULT_MODEL.to_owned()
+    } else {
+        config.model.clone()
+    };
+    let mut allowed_models = vec![broker_model.clone()];
+    for model in read_model_history()? {
+        if !allowed_models.contains(&model) {
+            allowed_models.push(model);
+        }
+    }
+    if !config.fixed_native_broker_policy() {
+        for model in config.elastic["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+        {
+            if !allowed_models.contains(&model) && allowed_models.len() < 17 {
+                allowed_models.push(model);
+            }
+        }
+    }
+    if let Some(default) = provider_model {
+        allowed_models
+            .retain(|name| name == &broker_model || same_connection_model(&default, name));
+    }
+    // A model switch starts a new broker and a new budget; old names are UI history only.
+    config.session_models = None;
+    Ok((broker_model, allowed_models, connection_models))
+}
+
+pub(crate) const IDLE_COMMANDS: &[&str] = &[
+    "/help",
+    "/status",
+    "/plan",
+    "/model",
+    "/effort",
+    "/tools",
+    "/jobs",
+    "/job",
+    "/queue-note",
+    "/queue",
+    "/pipeline",
+    "/harness",
+    "/new",
+    "/clear",
+    "/resume",
+    "/sessions",
+    "/session",
+    "/approve",
+    "/deny",
+    "/accounts",
+    "/login",
+    "/logout",
+    "/quit",
+    "/exit",
+    "/exec",
+    "/compact",
+    "/undo",
+    "/rewind",
+    "/mcp",
+    "/doctor",
+    "/memory",
+    "/copy",
+    "/export",
+    "/usage",
+    "/cost",
+];
+pub(crate) const RUNNING_COMMANDS: &[&str] = &[
+    "/help",
+    "/status",
+    "/plan",
+    "/tools",
+    "/jobs",
+    "/job",
+    "/queue-note",
+    "/queue",
+];
+
+pub(crate) fn load_lua_commands(args: &Args) -> Result<Vec<(String, String, String)>> {
+    let mut command = crate::spawn::agent(args.access, crate::config::Access::Hermetic)?;
+    command
+        .args(["--preset", "full", "--list-commands", "--root"])
+        .arg(&args.root);
+    if let Some(names) = &args.extensions {
+        command.arg("--extensions").arg(if names.is_empty() {
+            "none".to_owned()
+        } else {
+            names.join(",")
+        });
+    }
+    if args.read_only {
+        command.arg("--read-only");
+    } else if !args.allow_exec {
+        command.arg("--no-exec");
+    }
+    for plugin in &args.plugin {
+        command.arg("--plugin").arg(plugin);
+    }
+    if let Some(path) = &args.lua_dir {
+        command.arg("--lua-dir").arg(path);
+    }
+    let output = command
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()?;
+    if !output.status.success() {
+        bail!("command catalog failed");
+    }
+    let list = crate::json_bounds::parse(&output.stdout)?;
+    Ok(list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| {
+            item["name"] != "orchestrate"
+                || (args.access == crate::config::Access::Full
+                    && !args.read_only
+                    && args.allow_exec)
+        })
+        .filter_map(|item| {
+            Some((
+                format!("/{}", item["name"].as_str()?),
+                item["description"].as_str()?.to_owned(),
+                item["prompt"].as_str()?.to_owned(),
+            ))
+        })
+        .collect::<Vec<_>>())
+        .map(|mut commands| {
+            // MCP servers' prompts, when this conversation uses the servers.
+            if args.access == crate::config::Access::Full && args.selected_extensions().contains(&"mcp_servers") {
+                for command in crate::mcp_client::prompt_commands(&args.root) {
+                    if !commands.iter().any(|c| c.0 == command.0) { commands.push(command); }
+                }
+            }
+            // Claude Code's markdown commands work here too; a built-in or Lua command keeps its name.
+            for command in markdown_commands(&args.root) {
+                if !IDLE_COMMANDS.contains(&command.0.as_str()) && !commands.iter().any(|c| c.0 == command.0) {
+                    commands.push(command);
+                }
+            }
+            commands
+        })
+}
+
+/// `.claude/commands/NAME.md` (workspace, then home) and Codex's `~/.codex/prompts/NAME.md`, as
+/// (/NAME, description, prompt). The description is the front matter's `description:` or the first
+/// line; `$ARGUMENTS` in the body takes what follows the command and `$1`..`$9` its words.
+pub(crate) fn markdown_commands(root: &std::path::Path) -> Vec<(String, String, String)> {
+    let mut found = Vec::new();
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    // The user's own commands come first, so a cloned workspace cannot replace one of the same name.
+    let dirs = [home.as_ref().map(|h| h.join(".claude/commands")), home.as_ref().map(|h| h.join(".codex/prompts")),
+        Some(root.join(".claude/commands"))];
+    for dir in dirs.into_iter().flatten() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let mut entries: Vec<_> = entries.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries.into_iter().take(64) {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(stem) = name.strip_suffix(".md") else { continue };
+            if stem.is_empty() || !stem.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') { continue; }
+            let Ok(text) = std::fs::read_to_string(entry.path()) else { continue };
+            if text.len() > 64 * 1024 { continue; }
+            let (front, body) = match text.strip_prefix("---\n").and_then(|rest| rest.split_once("\n---\n")) {
+                Some((front, body)) => (front, body),
+                None => ("", text.as_str()),
+            };
+            let description = front.lines().find_map(|line| line.strip_prefix("description:")).map(|d| d.trim().trim_matches('"').to_owned())
+                .or_else(|| body.lines().map(str::trim).find(|l| !l.is_empty()).map(|l| l.trim_start_matches('#').trim().chars().take(60).collect()))
+                .unwrap_or_else(|| stem.to_owned());
+            let command = format!("/{stem}");
+            if !found.iter().any(|c: &(String, String, String)| c.0 == command) {
+                found.push((command, description, body.trim().to_owned()));
+            }
+        }
+    }
+    found
+}
+pub(crate) struct Conversation {
+    pub args: Args,
+    pub config: Config,
+    pub queue: Option<crate::daemon::WebQueue>,
+    pub controller: Option<Process>,
+    pub worker_config: Option<PathBuf>,
+    pub broker_model: String,
+    pub allowed_models: Vec<String>,
+    pub connection_models: BTreeMap<String, String>,
+    pub model_explicit: bool,
+    commands: Vec<(String, String, String)>,
+    pub pending_submission: Option<String>,
+}
+
+pub(crate) enum Effect {
+    Notice(String),
+    View(View),
+    SessionChanged(String),
+    TurnStarted { prompt: String, resume: bool },
+    Stopping,
+    Deferred,
+    /// A note for the running worker; the count of notes now waiting.
+    Noted(usize),
+    Shell(String),
+    Queued(String),
+}
+
+pub(crate) enum View {
+    Help,
+    Sessions,
+    Models(Value),
+    Efforts(Value),
+    Status(Value),
+    Plan(Vec<Value>),
+    Diff(Value),
+    Tools(Vec<Value>),
+    Report(String),
+    Export(Value),
+    Jobs(Value),
+    Job(Value),
+    Connections(Value),
+    Login(Option<String>),
+    Leave,
+    Memory(views::MemoryPage),
+    PipelineReport(Value),
+}
+
+impl Conversation {
+    pub fn open(mut args: Args, mut config: Config) -> Result<Self> {
+        let model_explicit = args.model.is_some();
+        let (broker_model, allowed_models, connection_models) = resolve(&mut args, &mut config)?;
+        Ok(Self {
+            worker_config: args.config.clone(),
+            args,
+            config,
+            queue: None,
+            controller: None,
+            broker_model,
+            allowed_models,
+            connection_models,
+            model_explicit,
+            commands: Vec::new(),
+            pending_submission: None,
+        })
+    }
+
+    /// Takes a catalogue loaded elsewhere (the Web loads it off the start path), once.
+    pub fn adopt_catalogue(&mut self, commands: &[(String, String, String)]) {
+        if self.commands.is_empty() { self.commands = commands.to_vec(); }
+    }
+
+    #[allow(dead_code)]
+    pub fn load_catalogue(&mut self) {
+        self.commands = load_lua_commands(&self.args).unwrap_or_else(|error| {
+            eprintln!("Lua コマンドを読み込めませんでした: {error}");
+            Vec::new()
+        });
+    }
+
+    pub fn connection(&self) -> &str {
+        terminal::route_provider(&self.args, &self.config)
+    }
+
+    pub fn select_session(&mut self, name: &str) {
+        if self.args.session != name {
+            self.reset_broker();
+            self.args.session = name.into();
+        }
+    }
+
+    pub fn reset_broker(&mut self) {
+        drop(self.controller.take());
+        self.worker_config = self.args.config.clone();
+    }
+
+    pub fn start(
+        &mut self,
+        prompt: &str,
+        resume: bool,
+        delivery: Option<&[String]>,
+    ) -> Result<WorkerStart> {
+        terminal::start_tui_worker(
+            &mut self.args,
+            &self.config,
+            &self.broker_model,
+            &mut self.controller,
+            &mut self.worker_config,
+            (prompt, resume, delivery),
+        )
+    }
+
+    pub fn catalogue(&self, running: bool) -> Value {
+        let builtins = IDLE_COMMANDS
+            .iter()
+            .copied()
+            .chain(["/continue", "/diff"])
+            .map(|name| {
+                let description = match name {
+                    "/help" => "コマンド一覧",
+                    "/new" | "/clear" => "新しいセッション",
+                    "/session" => "名前でセッションを開く",
+                    "/sessions" | "/resume" => "セッションを選ぶ",
+                    "/continue" => "保存した仕事を続ける",
+                    "/compact" => "セッションを圧縮",
+                    "/undo" => "直近の実行のファイル変更を1回分戻す（/undo list で一覧）",
+                    "/rewind" => "最後の依頼とその後をセッションから取り除く（ファイルは /undo）",
+                    "/mcp" => "MCP サーバーの設定",
+                    "/doctor" => "この作業場所の設定を確かめる",
+                    "/approve" => "承認コードを送る",
+                    "/deny" => "拒否コードを送る",
+                    "/status" => "実行状況",
+                    "/diff" => "変更",
+                    "/plan" => "保存した計画",
+                    "/model" => "モデル選択",
+                    "/effort" => "推論の強さ",
+                    "/tools" => "操作履歴",
+                    "/jobs" => "ジョブ一覧",
+                    "/job" => "ジョブの詳細",
+                    "/queue-note" => "ジョブに追記",
+                    "/queue" => "ジョブを投入",
+                    "/pipeline" => "パイプライン",
+                    "/harness" => "エージェントの生成",
+                    "/accounts" => "接続先を切り替え",
+                    "/login" => "ChatGPT・端末での認証",
+                    "/logout" => "ログアウト",
+                    "/quit" | "/exit" => "ブラウザのタブを閉じる",
+                    "/exec" => "コマンド実行の設定",
+                    "/memory" => "記憶の地図",
+                    "/copy" => "最後の応答をコピー",
+                    "/export" => "セッションを保存・ダウンロード",
+                    "/usage" | "/cost" => "使用量",
+                    _ => "",
+                };
+                let reason = (running && !RUNNING_COMMANDS.contains(&name)
+                    && !matches!(name, "/compact" | "/usage" | "/cost" | "/diff"))
+                    .then_some("実行中は使用できません");
+                let hint = match name {
+                    "/session" => "名前", "/approve" | "/deny" => "コード", "/job" => "ID",
+                    "/queue-note" => "JOB 追加情報", "/queue" => "[--in 10m] 依頼",
+                    "/pipeline" => "[--id NAME] PATH | --repair ID | --resume PATH | --report PATH",
+                    "/harness" => "[--id NAME] PATH", "/model" => "[N | NAME[:effort]]",
+                    "/effort" => "[VALUE]", "/exec" => "on | off", "/memory" => "[NODE_ID|-] [OFFSET] [GENERATION]",
+                    "/export" => "[パス]", "/accounts" => "[ID]", _ => "",
+                };
+                json!({"name":name,"description":description,"hint":hint,"takes_argument":!hint.is_empty(),
+                    "available":reason.is_none(),"reason":reason})
+            });
+        let lua = self
+            .commands
+            .iter()
+            .filter(|(name, _, _)| !IDLE_COMMANDS.contains(&name.as_str()))
+            .map(|(name, description, _)| {
+                json!({"name":name,"description":description,
+                "takes_argument":!matches!(name.as_str(), "/init" | "/review"),"available":!running,
+                "reason":running.then_some("実行中は使用できません")})
+            });
+        Value::Array(builtins.chain(lua).collect())
+    }
+
+    pub(crate) fn set_exec(&mut self, enabled: bool) -> Result<Vec<Effect>> {
+        let mut effects = Vec::new();
+        if enabled && !self.args.allow_exec {
+            let name = terminal::fresh_session_name()?;
+            drop(self.controller.take());
+            self.worker_config = None;
+            self.args.session = name.clone();
+            effects.push(Effect::SessionChanged(name));
+            effects.push(Effect::Notice("◆ hrns  実行権限を広げるため新しいセッションを始めました。前のセッションは /resume で開けます。".into()));
+        }
+        if !enabled && self.args.allow_exec {
+            self.args.core_preserve_exec_schema = true;
+        }
+        if enabled {
+            self.args.core_preserve_exec_schema = false;
+        }
+        self.args.allow_exec = enabled;
+        effects.push(Effect::Notice(
+            if enabled {
+                if self.args.access == crate::config::Access::Full {
+                    "full 権限でローカルコマンド実行を許可しました。"
+                } else {
+                    "hermetic 権限でローカルコマンド実行を許可しました。"
+                }
+            } else {
+                "コマンド実行を無効にしました。"
+            }
+            .into(),
+        ));
+        Ok(effects)
+    }
+
+    pub fn shell_effect(&self, command: &str) -> Effect {
+        if self.args.read_only
+            || !self.args.allow_exec
+            || self.args.access != crate::config::Access::Full
+        {
+            Effect::Notice("シェル実行には --access full とコマンド実行の許可が必要です。".into())
+        } else if command.trim().is_empty() || command.len() > 16384 || command.contains('\0') {
+            Effect::Notice("無効なシェルコマンド".into())
+        } else {
+            Effect::Shell(command.to_owned())
+        }
+    }
+
+    /// Text sent while a turn runs joins the work at its next model request without stopping it.
+    /// If the note cannot be queued, the old behaviour stays: stop and send it as the next request.
+    pub fn steer(&mut self, text: &str) -> Effect {
+        if let Err(reason) = crate::steer::check(&self.args.root, &self.args.session, text) {
+            return Effect::Notice(reason);
+        }
+        match crate::steer::append(&self.args.root, &self.args.session, text) {
+            Ok(waiting) => Effect::Noted(waiting),
+            Err(_) => {
+                self.pending_submission = Some(text.to_owned());
+                Effect::Stopping
+            }
+        }
+    }
+
+    /// Notes the worker never took: they become the next request in the same session.
+    pub fn take_leftover_notes(&self) -> Option<String> {
+        crate::steer::take(&self.args.root, &self.args.session).ok()
+            .and_then(|notes| crate::steer::as_request(&notes))
+    }
+
+    fn submit_pipeline(&self, name: &str, argument: &str) -> Result<Vec<Effect>> {
+        if name == "/pipeline"
+            && let Some(report) = argument.strip_prefix("--report ")
+        {
+            return Ok(vec![Effect::View(View::PipelineReport(
+                queue::pipeline_report_view(&self.args.root, report.trim())?,
+            ))]);
+        }
+        let queue = self
+            .queue
+            .as_ref()
+            .context("ジョブキューは未接続です。--queue DIR で起動してください。")?;
+        let resume = name == "/pipeline" && argument.starts_with("--resume ");
+        let kind = if name == "/harness" {
+            "build"
+        } else if resume {
+            "resume"
+        } else {
+            "pipe"
+        };
+        let (id, path) = queue::job_path(argument, kind)?;
+        if id.is_empty() || path.is_empty() {
+            bail!(
+                "{}",
+                if name == "/harness" {
+                    "使用法: /harness [--id NAME] PATH"
+                } else {
+                    "使用法: /pipeline [--id NAME] PATH、/pipeline --repair JOB_ID、/pipeline --report REPORT_PATH、/pipeline --resume REPORT_PATH"
+                }
+            );
+        }
+        let (code, result, label) = if name == "/harness" {
+            (
+                200,
+                queue::enqueue_harness(&self.args, &self.config, queue, &id, path)?,
+                "ハーネス生成",
+            )
+        } else if resume {
+            let report = path.strip_prefix("--resume ").unwrap_or_default().trim();
+            if report.split_whitespace().count() != 1 {
+                bail!("使用法: /pipeline --resume REPORT_PATH");
+            }
+            let (code, result) =
+                queue::resume_pipeline(&self.args, &self.config, queue, report, &id, None)?;
+            (code, result, "保存済みパイプラインの読み戻しと後続")
+        } else {
+            let (code, result) =
+                queue::enqueue_pipeline(&self.args, &self.config, queue, &id, path)?;
+            (code, result, "パイプライン")
+        };
+        if code != 200 {
+            bail!(
+                "{label}を投入できませんでした: {}",
+                result["error"].as_str().unwrap_or("競合")
+            );
+        }
+        let snapshot = result["snapshot"]
+            .as_str()
+            .map_or(String::new(), |path| format!("固定仕様: {path}。"));
+        Ok(vec![
+            Effect::Notice(format!(
+                "{label} {id} を投入しました。{snapshot}/jobs で状態を確認できます。"
+            )),
+            Effect::Queued(id),
+        ])
+    }
+
+    pub fn submit(&mut self, text: &str, running: bool) -> Result<Vec<Effect>> {
+        let command = text.trim();
+        if command.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (name, argument) = command.split_once(' ').unwrap_or((command, ""));
+        let argument = argument.trim();
+        let effect = match name {
+            "/help" => Effect::View(View::Help),
+            "/status" | "/usage" | "/cost" => {
+                let events = views::journal_tail(&self.args.root, &self.args.session)?.unwrap_or_default();
+                let usage = views::usage(&events).map(|(requests,tokens,estimated)| {
+                    json!({"requests":requests,"tokens":tokens,"estimated":estimated})
+                });
+                Effect::View(View::Status(json!({"connection":self.connection(),"model":self.config.model,
+                    "effort":self.current_effort(),"access":self.args.access.as_str(),"policy":self.config.policy,
+                    "session":self.args.session,"usage":usage,"running":running,
+                    "context_remaining":views::context_remaining(&events),"queue":self.queue.is_some(),
+                    "limits":{"requests":self.config.max_requests,"tokens":self.config.max_total_tokens}})))
+            }
+            "/plan" => Effect::View(View::Plan(views::plan(&self.args.root, &self.args.session)?)),
+            "/queue" => {
+                match queue::enqueue(command, &self.args, &self.config, self.queue.as_ref()) {
+                    Ok((id, message)) => return Ok(vec![Effect::Notice(message), Effect::Queued(id)]),
+                    Err(error) => Effect::Notice(error.to_string()),
+                }
+            }
+            "/queue-note" if self.args.read_only || !self.args.allow_exec => {
+                Effect::Notice("キューへの追記には書き込みとコマンド実行の許可が必要です。".into())
+            }
+            "/queue-note" => Effect::Notice(queue::note(command, self.queue.as_ref())
+                .unwrap_or_else(|error| format!("追加情報を保存できませんでした: {error}"))),
+            "/jobs" | "/job" => match self.queue.as_ref() {
+                None => Effect::Notice("ジョブキューは未接続です。--queue DIR で起動してください。".into()),
+                Some(queue) if name == "/jobs" => Effect::View(View::Jobs(queue.status()?)),
+                Some(_) if argument.is_empty() => Effect::Notice("使用法: /job ID".into()),
+                Some(queue) => Effect::View(View::Job(queue.result(argument)?)),
+            },
+            "/pipeline" | "/harness" if !running => return Ok(self.submit_pipeline(name, argument)
+                .unwrap_or_else(|error| vec![Effect::Notice(error.to_string())])),
+            "/memory" if !running && !self.config.recoverable_compaction =>
+                Effect::Notice("記憶の地図は recoverable_compaction=true で有効になります。".into()),
+            "/memory" if !running => match views::memory(&self.args.root, &self.args.session, command) {
+                Ok(page) => Effect::View(View::Memory(page)),
+                Err(error) => Effect::Notice(format!("記憶を取得できませんでした: {error}")),
+            },
+            "/tools" => Effect::View(View::Tools(views::tools(&self.args.root, &self.args.session)?)),
+            "/copy" if !running => match views::report(&self.args.root, &self.args.session)? {
+                Some(text) => Effect::View(View::Report(text)),
+                None => Effect::Notice("コピーする応答がありません。".into()),
+            },
+            "/export" if !running && self.args.read_only => Effect::Notice("読み取り専用で起動しています。".into()),
+            "/export" if !running => {
+                let body = terminal::saved_transcript_text(&self.args)?;
+                let path = views::export(&self.args.root, &self.args.session, argument, &body)?;
+                Effect::View(View::Export(json!({"path":path,"text":body})))
+            }
+            "/exec" if !running && self.args.read_only => Effect::Notice("読み取り専用で起動しています。".into()),
+            "/exec" if !running => match argument {
+                "on" => return self.set_exec(true),
+                "off" => return self.set_exec(false),
+                _ => Effect::Notice("使用法: /exec on|off".into()),
+            },
+            "/diff" => Effect::View(View::Diff(views::diff(&self.args.root)?)),
+            "/accounts" | "/login" | "/logout" if !running && self.connection_fixed() => {
+                Effect::Notice("この実行の接続は親または設定で固定されています。接続元の認証を変更してください。".into())
+            }
+            "/accounts" if !running && argument.is_empty() => Effect::View(View::Connections(self.connection_list()?)),
+            "/login" if !running => Effect::View(View::Login(None)),
+            "/accounts" | "/logout" if !running && self.args.read_only => Effect::Notice("読み取り専用で起動しています。".into()),
+            "/accounts" if !running && self.chatgpt_needs_login(argument)? =>
+                Effect::View(View::Login(Some(argument.to_owned()))),
+            "/accounts" if !running => return Ok(self.use_connection(argument)?.into_iter().map(Effect::Notice).collect()),
+            "/logout" if !running => Effect::Notice(self.logout()?),
+            "/quit" | "/exit" if !running => Effect::View(View::Leave),
+            "/model" if !running && argument.is_empty() => Effect::View(View::Models(self.model_info())),
+            "/effort" if !running && argument.is_empty() => {
+                let (names, verified) = self.efforts(&self.config.model);
+                Effect::View(View::Efforts(json!({"names":names,"verified":verified,"current":self.current_effort()})))
+            }
+            "/effort" if !running => return Ok(self.set_effort(argument).into_iter().map(Effect::Notice).collect()),
+            "/model" if !running => {
+                self.model_names(false);
+                let selection = self.resolve_model_selection(argument).to_owned();
+                return Ok(match self.choose_model(&selection, &mut None) {
+                    Ok(notices) => notices.into_iter().map(Effect::Notice).collect(),
+                    Err(error) => vec![Effect::Notice(error.to_string())],
+                });
+            }
+            _ if !name.starts_with('/') && !name.starts_with('!') && running => {
+                self.steer(text)
+            }
+            "/compact" if running && self.pending_submission.is_none() => {
+                self.pending_submission = Some("/compact".into());
+                Effect::Deferred
+            }
+            _ if name.starts_with('!') => self.shell_effect(command.strip_prefix('!').unwrap_or_default()),
+            _ if running && (web_builtin(name) || lua_prompt(&self.commands, command).is_some()) =>
+                Effect::Notice("この TUI コマンドは実行中に使えません。".into()),
+            _ if running => Effect::Notice(unknown(command)),
+            "/undo" if argument == "list" => Effect::Notice(match crate::undo::list(&self.args.root) {
+                Ok(runs) if runs.is_empty() => "戻せる変更の記録はありません。".into(),
+                Ok(runs) => format!("記録された実行（新しい順。/undo で 1 を戻します）:\n  {}", runs.join("\n  ")),
+                Err(error) => format!("記録を読めませんでした: {error}"),
+            }),
+            "/undo" => Effect::Notice(undo_notice(&self.args.root)),
+            "/rewind" => match crate::rewind::rewind(&self.args.root, &self.args.session) {
+                Ok(prompt) => Effect::Notice(format!("セッションから取り除きました: {}\nファイルの変更も戻すには /undo を使ってください。",
+                    prompt.chars().take(80).collect::<String>())),
+                Err(error) => Effect::Notice(format!("巻き戻せませんでした: {error}")),
+            },
+            "/mcp" => Effect::Notice(mcp_notice(&self.args)),
+            "/doctor" => Effect::Notice(crate::doctor::report(&self.args.root).join("\n")),
+            "/new" | "/clear" => Effect::SessionChanged(terminal::fresh_session_name()?),
+            "/session" if valid_session(argument) => Effect::SessionChanged(argument.to_owned()),
+            "/session" => Effect::Notice("無効なセッション名".into()),
+            "/init" | "/review" if !self.args.selected_extensions().contains(&"project")
+                && !self.commands.iter().any(|(name, _, _)| name == command) =>
+                Effect::Notice("/init と /review は --extensions +project を指定して新しいセッションを始めると使えます。".into()),
+            "/sessions" | "/resume" => Effect::View(View::Sessions),
+            "/continue" => Effect::TurnStarted { prompt: String::new(), resume: true },
+            "/compact" => Effect::TurnStarted { prompt: "/compact".into(), resume: false },
+            "/approve" | "/deny" if argument.is_empty() => Effect::Notice(format!("{name} コード")),
+            "/approve" | "/deny" => Effect::TurnStarted {
+                prompt: approval_prompt(command).unwrap_or_default(), resume: false,
+            },
+            _ if self.commands.iter().any(|(n, _, p)| n == name && p.starts_with(crate::mcp_client::MCP_PROMPT)) => {
+                let marker = self.commands.iter().find(|(n, _, _)| n == name).map(|c| c.2.clone()).unwrap_or_default();
+                match crate::mcp_client::expand_prompt_command(&self.args.root, &marker, argument) {
+                    Ok(prompt) => Effect::TurnStarted { prompt, resume: false },
+                    Err(error) => Effect::Notice(format!("MCP のプロンプトを取得できませんでした: {error}")),
+                }
+            }
+            _ => match lua_prompt(&self.commands, command) {
+                Some(prompt) => Effect::TurnStarted { prompt, resume: false },
+                None if name.starts_with('/') => Effect::Notice(unknown(command)),
+                None => Effect::TurnStarted { prompt: text.to_owned(), resume: false },
+            },
+        };
+        Ok(vec![effect])
+    }
+}
+
+/// One line when the workspace has instructions this conversation does not read. The core reads a
+/// root AGENTS.md always; a CLAUDE.md alone (Claude Code's file) is read only with the project extension.
+pub(crate) fn unread_instructions_note(args: &crate::config::Args) -> Option<String> {
+    if args.selected_extensions().contains(&"project") || args.root.join("AGENTS.md").is_file() { return None; }
+    args.root.join("CLAUDE.md").is_file().then(||
+        "CLAUDE.md があります。このセッションでは読みません（読ませるには --extensions +project か HRNS_EXTENSIONS=+project）。".to_owned())
+}
+
+#[cfg(test)]
+#[test]
+fn claude_code_markdown_commands_load_with_description_and_arguments() {
+    let dir = std::env::temp_dir().join(format!("hrns-md-commands-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join(".claude/commands")).unwrap();
+    std::fs::write(dir.join(".claude/commands/review-pr.md"), "---\ndescription: Review a pull request\n---\nReview PR $ARGUMENTS carefully.\n").unwrap();
+    std::fs::write(dir.join(".claude/commands/plain.md"), "# Say hello\nSay hello.\n").unwrap();
+    std::fs::write(dir.join(".claude/commands/bad name.md"), "x").unwrap();
+    let commands = markdown_commands(&dir);
+    let names: Vec<&str> = commands.iter().map(|c| c.0.as_str()).collect();
+    assert!(names.contains(&"/review-pr") && names.contains(&"/plain") && !names.iter().any(|n| n.contains(' ')));
+    let review = commands.iter().find(|c| c.0 == "/review-pr").unwrap();
+    assert_eq!(review.1, "Review a pull request");
+    assert_eq!(lua_prompt(&commands, "/review-pr 42").unwrap(), "Review PR 42 carefully.");
+    assert_eq!(commands.iter().find(|c| c.0 == "/plain").unwrap().1, "Say hello");
+    let words = vec![("/pair".to_owned(), String::new(), "Compare $1 with $2 ($ARGUMENTS).".to_owned())];
+    assert_eq!(lua_prompt(&words, "/pair a.rs b.rs").unwrap(), "Compare a.rs with b.rs (a.rs b.rs).");
+    assert_eq!(lua_prompt(&words, "/pair $2 x").unwrap(), "Compare $2 with x ($2 x).", "arguments are not substituted again");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn unread_agents_md_is_noted_only_when_the_project_extension_is_off() {
+    let dir = std::env::temp_dir().join(format!("hrns-agents-note-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let args = |extra: &[&str]| crate::config::Args::parse_from(
+        ["--root", dir.to_str().unwrap()].iter().chain(extra).map(|s| s.to_string())).unwrap().unwrap();
+    assert!(unread_instructions_note(&args(&[])).is_none(), "nothing to read, no note");
+    std::fs::write(dir.join("CLAUDE.md"), "rules").unwrap();
+    assert!(unread_instructions_note(&args(&[])).unwrap().contains("CLAUDE.md"), "CLAUDE.md alone is read only with project");
+    assert!(unread_instructions_note(&args(&["--extensions", "+project"])).is_none());
+    std::fs::write(dir.join("AGENTS.md"), "rules").unwrap();
+    assert!(unread_instructions_note(&args(&[])).is_none(), "the core reads a root AGENTS.md always");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `/mcp`: the servers `.mcp.json` declares and whether this conversation uses them.
+fn mcp_notice(args: &crate::config::Args) -> String {
+    let path = args.root.join(".mcp.json");
+    let declared: Vec<String> = crate::mcp_client::declared_servers(&args.root).ok()
+        .map(|servers| servers.iter().map(|(name, spec)| {
+            let kind = if spec["type"] == "http" { format!("http {}", spec["url"].as_str().unwrap_or("?")) }
+                else { format!("stdio {}", spec["command"].as_str().unwrap_or("?")) };
+            let only = spec["tools"].as_array().map(|names| format!("（道具: {}）",
+                names.iter().filter_map(|n| n.as_str()).collect::<Vec<_>>().join(", "))).unwrap_or_default();
+            let off = if spec["disabled"] == true || spec["enabled"] == false { "（止めています）" } else { "" };
+            format!("  {name}: {kind}{only}{off}")
+        }).collect())
+        .unwrap_or_default();
+    let selected = args.selected_extensions().contains(&"mcp_servers");
+    let full = args.access == crate::config::Access::Full;
+    let mut text = if declared.is_empty() {
+        format!("{}・~/.hrns/mcp.json・~/.codex/config.toml のどれにも MCP サーバーの設定がありません。", path.display())
+    } else {
+        format!("MCP サーバー（{}・~/.hrns/mcp.json・~/.codex/config.toml）:\n{}", path.display(), declared.join("\n"))
+    };
+    if selected && full && !declared.is_empty() {
+        // Start them once now, so the answer says which servers work and which do not.
+        match crate::mcp_client::start(&args.root) {
+            Ok((servers, tools, problems)) => {
+                for server in &servers {
+                    let count = tools.iter().filter(|t| t.name.starts_with(&format!("mcp__{}__", server.name))).count();
+                    text.push_str(&format!("\n  {}: 起動できました（道具 {count} 個）", server.name));
+                }
+                for problem in problems { text.push_str(&format!("\n  使えません: {problem}")); }
+            }
+            Err(error) => text.push_str(&format!("\n  .mcp.json を読めません: {error}")),
+        }
+    }
+    text.push_str(if selected && full { "\nこのセッションでは使います（道具名は mcp__サーバー名__道具名）。" }
+        else { "\nこのセッションでは使いません。使うには --access full と --extensions +mcp_servers（または HRNS_EXTENSIONS=+mcp_servers）で起動してください。" });
+    text
+}
+
+/// `/undo`: put back what the last run changed through write/edit, as one notice.
+fn undo_notice(root: &std::path::Path) -> String {
+    match crate::undo::restore(root) {
+        Ok(lines) if lines.is_empty() => "戻す変更はありません（記録された write・edit の変更がありません）。".into(),
+        Ok(lines) => {
+            let mut text = String::from("直近の実行1回分のファイル変更を戻しました（もう一度 /undo でさらに前の実行）。");
+            for line in lines {
+                let line = line.replacen("restored: ", "元に戻した: ", 1).replacen("removed: ", "削除した（実行が作ったファイル）: ", 1)
+                    .replacen("not restored: ", "戻さなかった: ", 1).replace("(changed after the run)", "（実行のあとに変更されています）")
+                    .replace("(too large to keep)", "（大きすぎて保存していません）").replace("(not readable as text)", "（文字として読めません）").replace("(changed by a command)", "（コマンドが変更したため戻せません）").replace("(a command's later change is undone too)", "（あとからコマンドが加えた変更も消えます）").replace("(earlier text missing)", "（元の中身の記録が見つかりません）").replace("(deleted by a command)", "（コマンドが消したファイル）");
+                text.push_str("\n  ");
+                text.push_str(&line);
+            }
+            text.push_str("\nコマンドによる変更は作業場所が小さい時だけ戻します。セッションは巻き戻していません。");
+            text
+        }
+        Err(error) => format!("戻せませんでした: {error}"),
+    }
+}
+
+fn web_builtin(name: &str) -> bool {
+    IDLE_COMMANDS.contains(&name) || matches!(name, "/continue" | "/diff")
+}
+
+pub(crate) fn valid_session(name: &str) -> bool {
+    crate::storage::valid_name(name)
+        && name.len() <= 48
+        && !matches!(name, "memory" | "metrics" | "witness")
+}
+
+pub(crate) fn unknown(command: &str) -> String {
+    use crate::terminal_frame::{clip, safe};
+    format!(
+        "{} というコマンドはありません。/help で一覧を確認できます。",
+        clip(&safe(command), 40)
+    )
+}
+
+pub(crate) fn lua_prompt(commands: &[(String, String, String)], command: &str) -> Option<String> {
+    let (name, rest) = command.split_once(' ').unwrap_or((command, ""));
+    let (_, _, prompt) = commands.iter().find(|item| item.0 == name)?;
+    let rest = rest.trim();
+    let positional = (1..=9).any(|n| prompt.contains(&format!("${n}")));
+    if prompt.contains("$ARGUMENTS") || positional {
+        // One pass over the body, so a `$1` inside the user's own arguments is not substituted again.
+        let words: Vec<&str> = rest.split_whitespace().collect();
+        let mut text = String::new();
+        let mut body = prompt.as_str();
+        while let Some(at) = body.find('$') {
+            text.push_str(&body[..at]);
+            let after = &body[at + 1..];
+            if let Some(tail) = after.strip_prefix("ARGUMENTS") { text.push_str(rest); body = tail; }
+            else if let Some(digit) = after.chars().next().and_then(|c| c.to_digit(10)).filter(|d| (1..=9).contains(d)) {
+                text.push_str(words.get(digit as usize - 1).copied().unwrap_or("")); body = &after[1..];
+            } else { text.push('$'); body = after; }
+        }
+        text.push_str(body);
+        return Some(text);
+    }
+    Some(if rest.is_empty() {
+        prompt.clone()
+    } else {
+        format!("{prompt}\n\nArguments: {rest}")
+    })
+}
+
+pub(crate) fn approval_prompt(command: &str) -> Option<String> {
+    command
+        .strip_prefix("/approve ")
+        .map(|code| format!("APPROVE {code} — continue the task."))
+        .or_else(|| {
+            command
+                .strip_prefix("/deny ")
+                .map(|code| format!("DENY {code} — continue the task."))
+        })
+}
+
+pub(crate) struct Question {
+    pub number: u64,
+    pub text: String,
+    pub hash: String,
+    pub allow_session: bool,
+}
+
+impl Question {
+    pub fn parse(value: &Value) -> Result<Self> {
+        let number = value["number"]
+            .as_u64()
+            .filter(|n| *n > 0)
+            .context("invalid ask number")?;
+        let command = value["command"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 8192)
+            .context("invalid ask command")?;
+        let reason = value["reason"]
+            .as_str()
+            .filter(|s| s.len() <= 4096)
+            .context("invalid ask reason")?;
+        let mcp = value["kind"] == "mcp";
+        let visible = |text: &str| {
+            text.chars()
+                .map(|c| {
+                    // A command shows every control character; an MCP server's message keeps its line breaks.
+                    if c.is_control() && !(mcp && c == '\n') {
+                        format!("{c:?}")
+                    } else {
+                        c.to_string()
+                    }
+                })
+                .collect::<String>()
+        };
+        let text = if mcp {
+            format!("MCP サーバーの依頼:\n{}\n説明:\n{}", visible(command), visible(reason))
+        } else {
+            format!("実行コマンド:\n{}\nモデルの説明:\n{}", visible(command), visible(reason))
+        };
+        let hash = format!("{:x}", Sha256::digest(text.as_bytes()));
+        Ok(Self {
+            number,
+            text,
+            hash,
+            allow_session: value["allow_session"] == true,
+        })
+    }
+}
+
+pub(crate) fn answer_ask(
+    args: &Args,
+    process: Option<&mut Process>,
+    number: u64,
+    hash: &str,
+    choice: &str,
+) -> Result<Option<Box<dyn std::error::Error + Send + Sync>>> {
+    let event = json!({"type":"tui_ask_answer","number":number,
+        "display_sha256":hash,"choice":choice,"session":args.session});
+    let recorded = (|| -> Result<()> {
+        let state = crate::confined::Confined::private_state(&args.root)?;
+        let mut file = state.private_file(
+            "witness.jsonl",
+            libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND,
+        )?;
+        let mut encoded = serde_json::to_vec(&event)?;
+        encoded.push(b'\n');
+        file.write_all(&encoded)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    let reply = if recorded.is_ok() { choice } else { "deny" };
+    if let Some(input) = process.and_then(|process| process.ask_input.as_ref()) {
+        let mut input = input
+            .lock()
+            .map_err(|_| crate::err!("TUI worker input poisoned"))?;
+        serde_json::to_writer(&mut *input, &json!({"number":number,"choice":reply}))?;
+        input.write_all(b"\n")?;
+        input.flush()?;
+    }
+    Ok(recorded.err())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Text sent while a turn runs is a note: the work is not stopped, nothing waits as a
+    /// replacement request, and what the worker never took comes back as one next request.
+    #[test]
+    fn text_sent_while_running_is_a_note_not_a_stop() {
+        let root = crate::supervisor::scoped::Directory::new().unwrap();
+        let args = Args::parse_from(["--preset", "full", "--root", &root.0.to_string_lossy(), "--read-only",
+            "--session", "s"].map(str::to_owned).into_iter()).unwrap().unwrap();
+        let mut conversation = Conversation {
+            args, config: Config::default(), queue: None, controller: None, worker_config: None,
+            broker_model: String::new(), model_explicit: false, allowed_models: Vec::new(),
+            connection_models: BTreeMap::new(), commands: Vec::new(), pending_submission: None,
+        };
+        assert!(matches!(conversation.submit("use tabs", true).unwrap()[..], [Effect::Noted(1)]));
+        assert!(matches!(conversation.submit("and keep tests", true).unwrap()[..], [Effect::Noted(2)]));
+        assert!(conversation.pending_submission.is_none());
+        assert!(matches!(&conversation.submit(&"x".repeat(crate::steer::NOTE_BYTES + 1), true).unwrap()[..],
+            [Effect::Notice(_)]));
+        assert_eq!(conversation.take_leftover_notes().as_deref(), Some("use tabs\n\nand keep tests"));
+        assert_eq!(conversation.take_leftover_notes(), None);
+    }
+
+    #[test]
+    fn every_terminal_command_has_a_web_disposition() {
+        let root = crate::supervisor::scoped::Directory::new().unwrap();
+        let args = Args::parse_from(
+            [
+                "--preset".to_owned(),
+                "full".to_owned(),
+                "--root".to_owned(),
+                root.0.to_string_lossy().into_owned(),
+                "--read-only".to_owned(),
+                "--fixture".to_owned(),
+                "offline.json".to_owned(),
+            ]
+            .into_iter(),
+        )
+        .unwrap()
+        .unwrap();
+        let mut conversation = Conversation {
+            args,
+            config: Config::default(),
+            queue: None,
+            controller: None,
+            worker_config: None,
+            broker_model: String::new(),
+            model_explicit: false,
+            allowed_models: Vec::new(),
+            connection_models: BTreeMap::new(),
+            commands: Vec::new(),
+            pending_submission: None,
+        };
+        for (running, names) in [(false, IDLE_COMMANDS), (true, RUNNING_COMMANDS)] {
+            let catalogue = conversation.catalogue(running);
+            for &name in names {
+                let entry = catalogue
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|entry| entry["name"] == name)
+                    .unwrap();
+                let effects = conversation.submit(name, running).unwrap();
+                assert_eq!(effects.len(), 1, "{name}");
+                assert_ne!(entry["reason"], "Web では未対応", "{name}");
+                assert!(
+                    !matches!(&effects[0], Effect::Notice(text) if text.contains("コマンドはありません")),
+                    "{name}"
+                );
+            }
+        }
+    }
+}

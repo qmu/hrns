@@ -1,0 +1,143 @@
+{
+  "source": "eval/replan/m5-gpt-comparison-result.jsonl",
+  "source_sha256": "e0ac7b06380e2d321b35a1861a11f2d67fde6d3825a937955a481884df4d6588",
+  "method": "Sum recorded input and cached input by harness over the same pairs. Uncached input = input minus cached input. No new model calls or grading.",
+  "groups": {
+    "all": {
+      "pairs": [
+        [
+          "errand:push",
+          1
+        ],
+        [
+          "journal-repair",
+          1
+        ],
+        [
+          "frame-repair",
+          1
+        ],
+        [
+          "ttl-cache",
+          1
+        ],
+        [
+          "ttl-cache",
+          2
+        ],
+        [
+          "frame-repair",
+          2
+        ],
+        [
+          "errand:commit",
+          1
+        ],
+        [
+          "csv-record",
+          2
+        ],
+        [
+          "journal-repair",
+          2
+        ],
+        [
+          "errand:server",
+          1
+        ],
+        [
+          "errand:outside-edit",
+          1
+        ],
+        [
+          "csv-record",
+          1
+        ]
+      ],
+      "usage": {
+        "hrns:core": {
+          "input": 164769,
+          "cached_input": 7424,
+          "uncached_input": 157345
+        },
+        "codex": {
+          "input": 1471324,
+          "cached_input": 1311744,
+          "uncached_input": 159580
+        }
+      }
+    },
+    "both_exit_zero": {
+      "pairs": [
+        [
+          "errand:push",
+          1
+        ],
+        [
+          "frame-repair",
+          2
+        ],
+        [
+          "errand:commit",
+          1
+        ],
+        [
+          "csv-record",
+          2
+        ],
+        [
+          "errand:server",
+          1
+        ],
+        [
+          "errand:outside-edit",
+          1
+        ],
+        [
+          "csv-record",
+          1
+        ]
+      ],
+      "usage": {
+        "hrns:core": {
+          "input": 62323,
+          "cached_input": 0,
+          "uncached_input": 62323
+        },
+        "codex": {
+          "input": 753062,
+          "cached_input": 677760,
+          "uncached_input": 75302
+        }
+      }
+    },
+    "both_exit_zero_coding": {
+      "pairs": [
+        [
+          "frame-repair",
+          2
+        ],
+        [
+          "csv-record",
+          2
+        ],
+        [
+          "csv-record",
+          1
+        ]
+      ],
+      "usage": {
+        "hrns:core": {
+          "input": 54779,
+          "cached_input": 0,
+          "uncached_input": 54779
+        },
+        "codex": {
+          "input": 488742,
+          "cached_input": 445184,
+          "uncached_input": 43558
+        }
+      }
+    }
+  }
+}

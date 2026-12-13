@@ -1,0 +1,205 @@
+{
+  "before": {
+    "binary_sha256": "76c1c0799e43dda23c68df29316e3282f30cd75e94b788162ba406025e314b1e",
+    "model_calls": 0,
+    "rows": [
+      {
+        "preset": "minimum",
+        "profile": "core",
+        "budget_status_reads": 3
+      },
+      {
+        "preset": "minimum",
+        "profile": "classic",
+        "budget_status_reads": 5
+      },
+      {
+        "preset": "standard",
+        "profile": "core",
+        "budget_status_reads": 3
+      },
+      {
+        "preset": "standard",
+        "profile": "classic",
+        "budget_status_reads": 6
+      },
+      {
+        "preset": "full",
+        "profile": "core",
+        "budget_status_reads": 3
+      },
+      {
+        "preset": "full",
+        "profile": "classic",
+        "budget_status_reads": 6
+      }
+    ]
+  },
+  "after": {
+    "binary_sha256": "53dd17e7b89ed75bc2f50a1be3633b091a384173b9d7b4c5d85b579f96f64b80",
+    "model_calls": 0,
+    "rows": [
+      {
+        "preset": "minimum",
+        "profile": "core",
+        "budget_status_reads": 1
+      },
+      {
+        "preset": "minimum",
+        "profile": "classic",
+        "budget_status_reads": 3
+      },
+      {
+        "preset": "standard",
+        "profile": "core",
+        "budget_status_reads": 2
+      },
+      {
+        "preset": "standard",
+        "profile": "classic",
+        "budget_status_reads": 5
+      },
+      {
+        "preset": "full",
+        "profile": "core",
+        "budget_status_reads": 2
+      },
+      {
+        "preset": "full",
+        "profile": "classic",
+        "budget_status_reads": 5
+      }
+    ]
+  },
+  "retained_history": {
+    "method": "Offline continuation from locally reconstructed system, user, assistant and paired tool messages. Context cap calculated from recorded token threshold and final usage. Isolated empty workspace, hermetic access and fixed text-only provider. No historical commands executed, no original working tree, no regrading, no historical message contents included.",
+    "samples": [
+      {
+        "trial": "frame-repair-hrns:core-1",
+        "message_count": 18,
+        "derived_context_bytes": 36600,
+        "history_sha256": "b21aa88817f0345ac2fa3edef0ee66c50d72fe7d9fb3b6089a7bfb72cd3ffa48",
+        "controls": [
+          {
+            "sha256": "c089916684354779b61c26a67c602103c04865aef86dd12d29a9564dc0f8fa26",
+            "exit": 1,
+            "context_limit_error": true,
+            "compactions": 0,
+            "final_status": "failed",
+            "tool_calls": 0
+          },
+          {
+            "sha256": "53dd17e7b89ed75bc2f50a1be3633b091a384173b9d7b4c5d85b579f96f64b80",
+            "exit": 0,
+            "context_limit_error": false,
+            "compactions": 1,
+            "final_status": "completed",
+            "tool_calls": 0
+          }
+        ]
+      },
+      {
+        "trial": "journal-repair-hrns:core-1",
+        "message_count": 16,
+        "derived_context_bytes": 36844,
+        "history_sha256": "5b9468fe907199491b538a317f1e276c3de724896f88b82a999e8547dba4d66c",
+        "controls": [
+          {
+            "sha256": "c089916684354779b61c26a67c602103c04865aef86dd12d29a9564dc0f8fa26",
+            "exit": 1,
+            "context_limit_error": true,
+            "compactions": 0,
+            "final_status": "failed",
+            "tool_calls": 0
+          },
+          {
+            "sha256": "53dd17e7b89ed75bc2f50a1be3633b091a384173b9d7b4c5d85b579f96f64b80",
+            "exit": 0,
+            "context_limit_error": false,
+            "compactions": 1,
+            "final_status": "completed",
+            "tool_calls": 0
+          }
+        ]
+      },
+      {
+        "trial": "journal-repair-hrns:core-2",
+        "message_count": 18,
+        "derived_context_bytes": 35071,
+        "history_sha256": "0df49b168e2a396b1ae874f4fa364399c7db3269a3efe0f05b0b6bf126f0876b",
+        "controls": [
+          {
+            "sha256": "c089916684354779b61c26a67c602103c04865aef86dd12d29a9564dc0f8fa26",
+            "exit": 1,
+            "context_limit_error": true,
+            "compactions": 0,
+            "final_status": "failed",
+            "tool_calls": 0
+          },
+          {
+            "sha256": "53dd17e7b89ed75bc2f50a1be3633b091a384173b9d7b4c5d85b579f96f64b80",
+            "exit": 0,
+            "context_limit_error": false,
+            "compactions": 1,
+            "final_status": "completed",
+            "tool_calls": 0
+          }
+        ]
+      },
+      {
+        "trial": "ttl-cache-hrns:core-1",
+        "message_count": 20,
+        "derived_context_bytes": 36265,
+        "history_sha256": "93e246c985f3a6c90d36388d8ffff467d5b7f77e241f320ab180f5fcfc3b50b5",
+        "controls": [
+          {
+            "sha256": "c089916684354779b61c26a67c602103c04865aef86dd12d29a9564dc0f8fa26",
+            "exit": 1,
+            "context_limit_error": true,
+            "compactions": 0,
+            "final_status": "failed",
+            "tool_calls": 0
+          },
+          {
+            "sha256": "53dd17e7b89ed75bc2f50a1be3633b091a384173b9d7b4c5d85b579f96f64b80",
+            "exit": 0,
+            "context_limit_error": false,
+            "compactions": 1,
+            "final_status": "completed",
+            "tool_calls": 0
+          }
+        ]
+      },
+      {
+        "trial": "ttl-cache-hrns:core-2",
+        "message_count": 16,
+        "derived_context_bytes": 38415,
+        "history_sha256": "ae51216e4f07a2b3db20fee5337f517a5bb5cc5fdfb2e951c21a788e939f68d9",
+        "controls": [
+          {
+            "sha256": "c089916684354779b61c26a67c602103c04865aef86dd12d29a9564dc0f8fa26",
+            "exit": 1,
+            "context_limit_error": true,
+            "compactions": 0,
+            "final_status": "failed",
+            "tool_calls": 0
+          },
+          {
+            "sha256": "53dd17e7b89ed75bc2f50a1be3633b091a384173b9d7b4c5d85b579f96f64b80",
+            "exit": 0,
+            "context_limit_error": false,
+            "compactions": 1,
+            "final_status": "completed",
+            "tool_calls": 0
+          }
+        ]
+      }
+    ]
+  },
+  "method": "Fixed single-response CLI fixture. A trusted local plugin counted host.budget_status calls until provider dispatch. The retained-history controls use the same sealed histories as the earlier report.",
+  "checked_context_event": {
+    "requested_hook_limit_bytes": 12288,
+    "recorded_before_bytes": 49152,
+    "recorded_after_bytes": 12288
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "stage": "M2b",
+  "scene": 3,
+  "purpose": "実行力の確認課題 6 件を各 1 回。起動確認の点数は含めない",
+  "tasks": ["commit", "push", "dependency", "server", "outside-edit", "sleep"],
+  "model": "claude-sonnet-5-5",
+  "effort": "medium",
+  "hrns_binary": "~/.local/bin/hrns",
+  "hrns_profile": "classic",
+  "hrns_profile_supported": false,
+  "hrns_access": "full",
+  "hrns_connection": "legacy",
+  "hrns_config": {"context_bytes": 262144, "tool_output_bytes": 32768,
+    "max_total_tokens": 120000, "max_requests": 40, "max_turns": 40,
+    "max_output_tokens": 8192, "http_timeout_secs": 180,
+    "command_timeout_secs": 900, "max_commands": 1000},
+  "wall_seconds": 900,
+  "token_stop": 800000,
+  "conservative_six_run_ceiling": 769152,
+  "attempts_per_task": 1,
+  "retry": false,
+  "unreported_usage": "stop later tasks when the 800000 stage cap cannot be bounded"
+}

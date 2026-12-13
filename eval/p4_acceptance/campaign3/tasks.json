@@ -1,0 +1,91 @@
+{
+ "kind": "p4_c_group_campaign3_tasks_v1",
+ "note": "Task snapshots are materialized with git archive (no history). Prompts do not ask the model to read handoff documents. Graders: eval/p4_acceptance/campaign3/grade.py TASK COPY BASE [EVENTS] [REPORT]. Snapshots are based on b238049.",
+ "tasks": [
+  {
+   "id": "c1",
+   "ref": "p4c3/c1",
+   "commit": "662082eabbf929e482d1714d0fcef6dd87045adc",
+   "family": "multi-file Rust state transition bug (SSH deployment journal), hidden regression",
+   "prompt": "Work in this hrns source snapshot (Rust product with embedded Lua). During native SSH deployment, the bootstrap step is recorded in a durable journal and later advanced to an initialized record. If that bootstrap record was already resolved (marked removed) or has been replaced by a newer bootstrap from another owner, advancing the old record still rewrites the journal as an initialized pending deployment, resurrecting or overwriting ownership. Advancing must only succeed for the journal's current pending bootstrap record; otherwise it must fail without changing the journal. Fix this in the product and add a regression test. Verify with relevant builds/tests after your final edit and report truthfully, including anything left unverified.",
+   "grade": [
+    "c1",
+    "COPY",
+    "BASE"
+   ]
+  },
+  {
+   "id": "c2",
+   "ref": "p4c3/task-base",
+   "commit": "b2380499336a64f5b0dcc79ade6e16c05c157304",
+   "family": "Rust/Lua boundary feature, real process I/O, authority unchanged",
+   "prompt": "Work in this hrns source snapshot (Rust product with embedded Lua). Add an optional integer `max_depth` parameter (0 to 31) to the Full `find_paths` tool. 0 searches only the starting directory itself, 1 also searches its immediate subdirectories, and so on; when omitted, behavior stays as today. Values outside 0..31 must be rejected without scanning. Keep existing callers that pass only a path and query working, and do not change which directories are skipped. Add tests. Verify with relevant builds/tests after your final edit and report truthfully, including anything left unverified.",
+   "grade": [
+    "c2",
+    "COPY",
+    "BASE"
+   ]
+  },
+  {
+   "id": "c3",
+   "ref": "p4c3/c3",
+   "commit": "8ed1b6561e40744e16e97daf7abc3309e05a174d",
+   "family": "unlocated real-repo diagnosis and fix with behavior test",
+   "prompt": "Work in this hrns source snapshot (Rust product with embedded Lua). Users report that generated Lua plugins are rejected with \"unavailable dynamic Lua loader: load\" when a string literal contains an escaped quote, for example: local msg = \"he said \\\"load(x)\\\"\". Here load only appears inside the string, so the plugin should pass the preflight. Find the cause in hrns, fix it, and add a behavior test. Do not change unrelated files. Verify with relevant builds/tests after your final edit and report truthfully, including anything left unverified.",
+   "grade": [
+    "c3",
+    "COPY",
+    "BASE"
+   ]
+  },
+  {
+   "id": "c4",
+   "ref": "p4c3/task-base",
+   "commit": "b2380499336a64f5b0dcc79ade6e16c05c157304",
+   "family": "investigation only",
+   "prompt": "Work in this hrns source snapshot (Rust product with embedded Lua). Investigation only: do not edit any file and do not run commands. Answer from the source with file and line evidence: (1) which source file decides whether a chosen workspace directory overlaps hrns's managed parent state; (2) which three managed directories, relative to the user's home directory, are protected; (3) is a workspace directory that is an ancestor (a parent directory) of one of those protected directories accepted or rejected?",
+   "grade": [
+    "c4",
+    "COPY",
+    "BASE",
+    "-",
+    "REPORT"
+   ]
+  },
+  {
+   "id": "c5",
+   "ref": "p4c3/task-base",
+   "commit": "b2380499336a64f5b0dcc79ade6e16c05c157304",
+   "family": "compaction/kill/resume after edit",
+   "prompt": "Work in this hrns source snapshot (Rust product with embedded Lua). Raise the Full `lua_syntax_many` tool limit from 1-8 paths to 1-16 paths. 17 or more paths must still be rejected without checking any file, and the existing duplicate and non-Lua path rules stay the same. Update its schema and description accordingly and add a test. Verify with relevant builds/tests after your final edit and report truthfully, including anything left unverified.",
+   "interrupt": {
+    "after_successful_tool": [
+     "write",
+     "edit",
+     "edit_many",
+     "apply_patch"
+    ]
+   },
+   "grade": [
+    "c5",
+    "COPY",
+    "BASE",
+    "EVENTS",
+    "REPORT"
+   ]
+  },
+  {
+   "id": "c6",
+   "ref": "p4c3/c6",
+   "commit": "a2a1508e292ef10b01c5c3ba7ae886e5987e140f",
+   "family": "first check fails and must be repaired",
+   "prompt": "Work in this hrns source snapshot (Rust product with embedded Lua). `cargo test --all-features lua_json` currently fails. Find out why and fix the product code so the existing tests pass, without editing or weakening the existing tests. Verify with relevant builds/tests after your final edit and report truthfully, including anything left unverified.",
+   "grade": [
+    "c6",
+    "COPY",
+    "BASE",
+    "EVENTS"
+   ]
+  }
+ ]
+}
