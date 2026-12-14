@@ -33,7 +33,18 @@ GPT-6.2 Sol (Fast) implements in parallel.
   - One Rust dispatch for all MCP operations.
   - Phases in this order: freeze contracts, authorization boundary, MCP context economy, Skills over MCP with the
     approval UI, rebuilding built-in Lua, third-party isolation.
+- Phase 1 (done, no behaviour change): `src/forms` defines the six forms. The loader records every Lua source it
+  runs in `hrns._load_record`. A pure resolver reproduces that order exactly on every golden case: 6 in Minimum,
+  21 in Standard, 30 in Full.
+- Astra returned "no-go" on the Phase 2 design v3. Phase 2 is now split into slices:
+  - 2A: MCP origin and single dispatch.
+  - 2B: approvals.
+  - 2C: child authority.
+  Phase 3 follows 2A, and Phase 4 follows 2B (lead decision 8).
 
 ## Verification
+
+- Phase 1: `cargo test` passed in Minimum, Standard only, default and Full, run one after another, with 0
+  failures (228, 463, 481 and 1,339 tests). The request-shape fixtures and Cargo files are unchanged.
 
 ## Follow-ups
