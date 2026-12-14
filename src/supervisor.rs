@@ -25,6 +25,13 @@ use std::{
 
 const FRAME_LIMIT: usize = 1024 * 1024;
 
+fn child_extension_selection(extensions: &[String]) -> String {
+    let names: Vec<_> = extensions.iter().map(String::as_str)
+        .filter(|name| !matches!(*name, "memory" | "skills"))
+        .collect();
+    if names.is_empty() { "none".into() } else { names.join(",") }
+}
+
 // Project parent-generated broker metadata rather than copying response JSON.
 // A child may quote arbitrary tool output; only this parent-side receipt enters
 // durable pipeline recovery, and it is an observation, never replay authority.
@@ -345,16 +352,7 @@ impl Supervisor {
             command.arg("--plugin").arg(plugin);
         }
         if let Some(extensions) = &self.extensions {
-            let names: Vec<_> = extensions
-                .iter()
-                .filter(|name| name.as_str() != "memory")
-                .cloned()
-                .collect();
-            command.arg("--extensions").arg(if names.is_empty() {
-                "none".into()
-            } else {
-                names.join(",")
-            });
+            command.arg("--extensions").arg(child_extension_selection(extensions));
         }
         unsafe {
             command.pre_exec(move || {
@@ -755,6 +753,15 @@ impl Drop for Guard {
 #[cfg(test)]
 mod receipt_tests {
     use super::*;
+
+    #[test]
+    fn delegated_tasks_omit_memory_and_skills_from_extension_selection() {
+        assert_eq!(
+            child_extension_selection(&["memory", "workflow", "skills", "compaction"].map(str::to_owned)),
+            "workflow,compaction",
+        );
+        assert_eq!(child_extension_selection(&["skills", "memory"].map(str::to_owned)), "none");
+    }
 
     #[cfg(feature = "full")]
     #[test]

@@ -178,7 +178,7 @@ impl Args {
             access: Access::Hermetic,
             access_explicit: false,
             launched_by_hrns: std::env::var_os(crate::spawn::LAUNCHED).is_some(),
-            parent_pid_marker: false,
+            parent_pid_marker: std::env::var_os("HRNS_PARENT_PID").is_some(),
             json: false,
             rpc: false,
             list_tools: false,
@@ -230,6 +230,7 @@ impl Args {
                 "--tui-queue-worker" => a.tui_queue_worker = Some(value()?.into()),
                 "--tui-queue-policy" => a.tui_queue_policy = Some(value()?),
                 "--tui-ask-worker" => a.tui_ask_worker = true,
+                "--ui-skills" => a.ui_skills = true,
                 "--no-queue-autostart" => a.queue_autostart = false,
                 "--web-port" => a.web_port = value()?.parse().context("invalid Web port")?,
                 "--web-origin" => a.web_origin = Some(web_origin(&value()?)?),
@@ -311,6 +312,7 @@ impl Args {
                         bail!("--extensions may be specified only once");
                     }
                     let names = value()?;
+                    a.skills_declined = names == "none";
                     #[cfg(feature = "full")]
                     {
                         a.extensions_selection = Some(names.clone());
@@ -436,10 +438,14 @@ impl Args {
                 if names.iter().any(|name| !name.starts_with('+') && !name.starts_with('-')) {
                     bail!("use either signed or absolute extension names");
                 }
-                let mut selected:Vec<String>=a.default_extensions().into_iter().map(str::to_owned).collect();
+                let mut selected: Vec<String> = a.default_extensions().into_iter()
+                    .filter(|name| *name != "skills").map(str::to_owned).collect();
                 for change in names {
                     let (sign,name)=change.split_at(1);
                     if name.is_empty() || !Self::known_extension(name) {bail!("unknown built-in extension");}
+                    if name == "skills" {
+                        a.skills_declined = sign == "-";
+                    }
                     if sign=="+" && !selected.iter().any(|entry|entry==name) {selected.push(name.to_owned());}
                     if sign=="-" {selected.retain(|entry|entry!=name);}
                 }
@@ -457,6 +463,10 @@ impl Args {
                 bail!("built-in extensions require the standard build feature; use --plugin for external Lua");
             }
             a.extensions=Some(names);
+        }
+        if a.task.is_some() && a.extensions.as_ref()
+            .is_some_and(|names| names.iter().any(|name| name == "skills")) {
+            bail!("child tasks cannot load the skills extension");
         }
         if a.core_preserve_exec_schema && (a.allow_exec || a.read_only) {
             bail!("--core-exec-schema requires core with commands newly disabled");
@@ -521,6 +531,11 @@ impl Args {
         if a.tui_ask_worker && (!cfg!(feature="full") || !a.launched_by_hrns || !a.print || !a.json || a.task.is_some()
             || a.web || a.daemon.is_some() || a.web_queue.is_some() || a.rpc) {
             bail!("invalid Full TUI ask worker context");
+        }
+        if a.ui_skills && (!cfg!(feature = "full") || !a.launched_by_hrns
+            || !(a.print || a.compact) || !a.json || a.task.is_some()
+            || a.web || a.daemon.is_some() || a.web_queue.is_some() || a.rpc) {
+            bail!("invalid Full UI skills worker context");
         }
         if !a.queue_autostart && a.web_queue.is_none() && !a.web {
             bail!("--no-queue-autostart requires a Full TUI queue or Web mode");
@@ -610,25 +625,42 @@ impl Args {
     #[cfg(feature = "standard")]
     pub fn selected_extensions(&self) -> Vec<&str> {
         if let Some(names) = &self.extensions {
-            return names.iter().map(String::as_str).collect();
+            let mut names: Vec<_> = names.iter().map(String::as_str).collect();
+            if self.ui_skills && self.skills_ui_wanted() && !names.contains(&"skills") {
+                names.push("skills");
+            }
+            return names;
         }
         self.default_extensions()
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(not(feature = "full"), allow(dead_code))]
     pub(crate) fn skills_ui_wanted(&self) -> bool {
-        false
+        self.preset != "minimum" && !self.skills_declined
     }
 
     #[cfg(feature = "standard")]
-    #[allow(unused_variables)]
     pub(crate) fn skills_enabled(&self, config: &Config) -> bool {
-        self.preset != "minimum" && self.task.is_none() && self.selected_extensions().contains(&"skills")
+        self.preset != "minimum"
+            && !self.list_commands
+            && self.daemon.is_none()
+            && self.task.is_none()
+            && !self.parent_pid_marker
+            && (!self.launched_by_hrns || self.ui_skills)
+            && config.environment_command.is_empty()
+            && config.executor_socket.is_none()
+            && !config.executor_stdio
+            && !config.parent_stdio
+            && self.selected_extensions().contains(&"skills")
     }
 
-    #[allow(dead_code)]
     pub(crate) fn extensions_explicit(&self) -> bool {
-        self.extensions.is_some()
+        self.extensions.as_ref().is_some_and(|names| {
+            // A skills-only opt-in or opt-out must not expose other modules' tools.
+            !self.skills_declined && !names.iter().any(|name| name == "skills")
+                || !names.iter().map(String::as_str).filter(|name| *name != "skills")
+                    .eq(self.default_extensions().into_iter().filter(|name| *name != "skills"))
+        })
     }
 
     fn known_extension(name:&str)->bool {
@@ -639,9 +671,13 @@ impl Args {
 
     fn default_extensions(&self)->Vec<&str> {
         if !cfg!(feature = "standard") || self.preset == "minimum" {return vec![];}
-        if self.read_only || (!self.allow_exec && !self.core_preserve_exec_schema) {
+        let mut names = if self.read_only || (!self.allow_exec && !self.core_preserve_exec_schema) {
             vec!["compaction", "standard"]
-        } else {vec!["compaction"]}
+        } else {vec!["compaction"]};
+        if self.ui_skills && self.skills_ui_wanted() {
+            names.push("skills");
+        }
+        names
     }
 }
 
@@ -1850,6 +1886,56 @@ mod elastic_tests {
         assert!(Config::load(&parse(&["-p","go"])).unwrap().automatic_native_compaction);
         let classic=Args::parse_from(["--profile","classic"].into_iter().map(str::to_owned)).unwrap_err();
         assert!(classic.to_string().contains("classic profile was removed"));
+    }
+
+    #[cfg(feature = "standard")]
+    #[test]
+    fn skills_selection_preserves_default_tool_visibility_and_ui_opt_out() {
+        for (selection, declined, explicit) in [
+            ("+skills", false, false),
+            ("-skills", true, false),
+            ("-skills,+skills", false, false),
+            ("+skills,-skills", true, false),
+            ("none", true, true),
+            ("+skills,+workflow", false, true),
+            ("compaction,standard", false, true),
+        ] {
+            let mut args = Args::parse_from(
+                ["--preset", "standard", "--read-only", "--extensions", selection]
+                    .map(str::to_owned).into_iter(),
+            ).unwrap().unwrap();
+            assert_eq!(args.skills_declined, declined, "{selection}");
+            assert_eq!(args.extensions_explicit(), explicit, "{selection}");
+            args.ui_skills = true;
+            assert_eq!(args.skills_ui_wanted(), !declined, "{selection}");
+            assert_eq!(args.selected_extensions().contains(&"skills"), !declined, "{selection}");
+            assert_eq!(args.extensions_explicit(), explicit, "{selection}");
+        }
+    }
+
+    #[cfg(feature = "standard")]
+    #[test]
+    fn skills_gate_refuses_indirect_execution_routes_command_listing_and_queue_jobs() {
+        let mut args = Args::parse_from(
+            ["--preset", "standard", "--extensions", "+skills"].map(str::to_owned).into_iter(),
+        ).unwrap().unwrap();
+        args.launched_by_hrns = false;
+        args.parent_pid_marker = false;
+        let local = Config::default();
+        assert!(args.skills_enabled(&local));
+        for remote in [
+            Config { environment_command: vec!["env".into()], ..Config::default() },
+            Config { executor_socket: Some("/executor.sock".into()), ..Config::default() },
+            Config { executor_stdio: true, ..Config::default() },
+            Config { parent_stdio: true, ..Config::default() },
+        ] {
+            assert!(!args.skills_enabled(&remote));
+        }
+        args.list_commands = true;
+        assert!(!args.skills_enabled(&local));
+        args.list_commands = false;
+        args.daemon = Some("/queue".into());
+        assert!(!args.skills_enabled(&local));
     }
 
     #[test]
