@@ -1603,6 +1603,13 @@ fn register_candidate(ctx: &HostContext<'_>) -> Result<Option<Rc<RefCell<crate::
     Ok(candidate_gate)
 }
 
+fn record_load(lua: &Lua, name: &str) {
+    // Observing a load must not change its result, including for custom Lua harnesses.
+    let _ = lua.globals().raw_get::<Table>("hrns")
+        .and_then(|hrns| hrns.raw_get::<Table>("_load_record"))
+        .and_then(|record| record.raw_push(name));
+}
+
 fn load_builtin(lua: &Lua, args: &Args, revision: u64, name: &str, embedded: &str) -> Result<u64> {
     let custom_source;
     let source = if let Some(dir) = &args.lua_dir {
@@ -1612,7 +1619,14 @@ fn load_builtin(lua: &Lua, args: &Args, revision: u64, name: &str, embedded: &st
         embedded
     };
     let revision = fingerprint(revision, name, source);
+    // Core creates the hrns table. Prepare the array before core runs, then attach it.
+    let load_record = if name == "core" { lua.create_table().ok() } else { None };
     lua.load(source).set_name(name).set_mode(mlua::chunk::ChunkMode::Text).exec().map_err(external)?;
+    if let Some(record) = load_record {
+        let _ = lua.globals().raw_get::<Table>("hrns")
+            .and_then(|hrns| hrns.raw_set("_load_record", record));
+    }
+    record_load(lua, name);
     Ok(revision)
 }
 
@@ -1718,6 +1732,7 @@ fn load_harness(lua: &Lua, args: &Args, config: &Config, flow: Option<String>,
         spec.set("id", "~append_system_prompt").map_err(external)?;
         spec.set("text", text).map_err(external)?;
         prompt.call::<()>(spec).map_err(external)?;
+        record_load(lua, "append_system_prompt");
     }
     // Tools registered from here on were selected explicitly; core shows them.
     lua.globals().get::<Table>("hrns").and_then(|hrns|hrns.set("plugins_loading",true)).map_err(external)?;
@@ -1730,6 +1745,7 @@ fn load_harness(lua: &Lua, args: &Args, config: &Config, flow: Option<String>,
         revision=fingerprint(revision,"policy:ask_when_needed",source);
         lua.load(source).set_name("policy:ask_when_needed")
             .set_mode(mlua::chunk::ChunkMode::Text).exec().map_err(external)?;
+        record_load(lua, "recipe:ask_when_needed");
     }
     // Locked first: an explicit --plugin stays the last word for this invocation.
     #[cfg(feature = "standard")]
@@ -1738,6 +1754,7 @@ fn load_harness(lua: &Lua, args: &Args, config: &Config, flow: Option<String>,
         revision = fingerprint(revision, &label, &text);
         load_declared_plugin(lua, &text, &label)
             .map_err(|error| crate::err!("locked plugin '{name}' failed to load: {error}; `hrns plugin rollback` or `hrns plugin remove` repairs this"))?;
+        record_load(lua, &format!("locked:{name}"));
     }
     for plugin in &args.plugin {
         #[cfg(feature = "full")]
@@ -1749,6 +1766,7 @@ fn load_harness(lua: &Lua, args: &Args, config: &Config, flow: Option<String>,
         let text = read_bounded(plugin, 256 * 1024)?;
         revision = fingerprint(revision, &plugin.to_string_lossy(), &text);
         load_declared_plugin(lua, &text, &plugin.to_string_lossy())?;
+        record_load(lua, &format!("plugin:{}", plugin.display()));
     }
     #[cfg(feature = "full")]
     if args.preset == "full"
@@ -1766,6 +1784,7 @@ fn load_harness(lua: &Lua, args: &Args, config: &Config, flow: Option<String>,
                 .set_mode(mlua::chunk::ChunkMode::Text)
                 .exec()
                 .map_err(external)?;
+            record_load(lua, "recipe:browser");
         }
     }
     if let Some(text) = flow {
@@ -1785,6 +1804,7 @@ fn load_harness(lua: &Lua, args: &Args, config: &Config, flow: Option<String>,
             let load: mlua::Function = flow.get("load")?;
             load.call::<()>(text.clone()).map_err(external)?;
             revision = fingerprint(revision, "operator-flow", &text);
+            record_load(lua, "operator-flow");
         }
     }
     Ok(revision)
@@ -1819,6 +1839,7 @@ fn policy_surface(lua: &Lua) -> mlua::Result<Vec<(String, mlua::Value)>> {
         for pair in table.pairs::<mlua::Value, mlua::Value>() {
             let (key, value) = pair?;
             let key = match key { mlua::Value::String(s) => s.to_string_lossy().to_string(), other => format!("{other:?}") };
+            if prefix == "hrns" && key == "_load_record" { continue; }
             entries.push((format!("{prefix}.{key}"), value));
         }
     }
@@ -1877,6 +1898,7 @@ fn install_live_plugin(ctx: &HostContext<'_>, path: &str, mut revision: u64, can
         instructions,
         initialization_ceiling,
     )?;
+    record_load(lua, "live");
     Ok(())
 }
 
@@ -2310,7 +2332,9 @@ impl Runtime {
         revision.hash(&mut hash);crate::daemon::goal_policy_source().hash(&mut hash);QUANTUM.hash(&mut hash);
         self.lua.load("assert(hrns.tools.goal==nil,'native goal mode cannot duplicate a supplied goal tool')").exec()?;
         self.lua.load(crate::daemon::goal_policy_source()).set_name("@builtin/goal.lua").exec()?;
+        record_load(&self.lua, "goal");
         self.lua.load(QUANTUM).set_name("@builtin/goal_quantum.lua").exec()?;
+        record_load(&self.lua, "goal_quantum");
         host.set("harness_revision",format!("{:016x}",hash.finish()))?;
         host.set("native_goal_budget",self.lua.create_function(move |lua,()| {
             let now=std::time::Instant::now();

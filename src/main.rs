@@ -47,6 +47,7 @@ mod coordinator;
 #[cfg(feature = "full")]
 mod coordinator_rpc;
 mod config;
+mod forms;
 mod spawn;
 mod effort;
 mod confined;
