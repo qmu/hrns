@@ -309,6 +309,10 @@ pub(super) fn start_with_queue_delivery(args:&Args,config:Option<&PathBuf>,promp
         .arg("--root")
         .arg(&args.root);
     if prompt != "/compact" {cmd.arg("--tui-ask-worker");}
+    let ui_skills = args.skills_ui_wanted();
+    if ui_skills {
+        cmd.arg("--ui-skills");
+    }
     // Compaction is not queue work: it takes no queue context or control pipe.
     let queue_config = if prompt == "/compact" { None } else { queue_config };
     if let (Some(path),Some(policy))=(&args.tui_queue_worker,&args.tui_queue_policy)
@@ -350,11 +354,15 @@ pub(super) fn start_with_queue_delivery(args:&Args,config:Option<&PathBuf>,promp
         cmd.arg("--lua-dir").arg(p);
     }
     if let Some(names) = &args.extensions {
-        cmd.arg("--extensions").arg(if names.is_empty() {
-            "none".into()
+        let selection = if names.is_empty() {
+            // A signed removal can leave no other modules while still allowing UI skills.
+            if ui_skills { "skills".into() } else { "none".into() }
+        } else if args.skills_declined && !args.extensions_explicit() {
+            "-skills".into()
         } else {
             names.join(",")
-        });
+        };
+        cmd.arg("--extensions").arg(selection);
     }
     if let Some(p) = &args.candidate_validator {
         cmd.arg("--candidate-validator").arg(p);

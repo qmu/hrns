@@ -252,7 +252,7 @@ fn register_mode_values(ctx: &HostContext<'_>, tool_image_present: bool) -> Resu
     if args.skills_enabled(config) {
         skills_host::register(ctx.lua, host, args, config)?;
     }
-    host.set("extensions_explicit", args.extensions.is_some()).map_err(external)?;
+    host.set("extensions_explicit", args.extensions_explicit()).map_err(external)?;
     host.set("core_exec_schema", args.core_preserve_exec_schema).map_err(external)?;
     // Coding-agent behaviour (verification, truthful completion, batched tools) is not UI: Standard has it too.
     host.set("coding_agent", args.preset != "minimum").map_err(external)?;
@@ -296,6 +296,10 @@ fn register_mode_values(ctx: &HostContext<'_>, tool_image_present: bool) -> Resu
         host.set("take_notes", ctx.lua.create_function(move |_, ()| {
             Ok(crate::steer::take(&root, &session).unwrap_or_default())
         }).map_err(external)?).map_err(external)?;
+    } else if !child && args.compact && args.ui_skills && args.skills_enabled(config) {
+        // Keep the prompt worker's module revision during compaction and leave pending notes queued.
+        host.set("take_notes", ctx.lua.create_function(|_, ()| Ok(Vec::<String>::new()))
+            .map_err(external)?).map_err(external)?;
     }
     Ok(())
 }
@@ -1681,7 +1685,9 @@ fn load_harness(lua: &Lua, args: &Args, config: &Config, flow: Option<String>,
             ("web_fetch", include_str!("../lua/web_fetch.lua")),
         ];
         for name in args.selected_extensions() {
-            if name == "verify" {continue;}
+            if name == "verify" || (name == "skills" && !args.skills_enabled(config)) {
+                continue;
+            }
             #[cfg(feature = "full")]
             if name == "broker" && !has_secret_broker {
                 continue;
@@ -1699,7 +1705,7 @@ fn load_harness(lua: &Lua, args: &Args, config: &Config, flow: Option<String>,
     }
     // Only a worker of the person's own Full TUI or Web takes notes added while it runs.
     #[cfg(feature = "full")]
-    if args.tui_ask_worker && lua.globals().get::<Table>("host").and_then(|host| host.get::<mlua::Value>("take_notes"))
+    if lua.globals().get::<Table>("host").and_then(|host| host.get::<mlua::Value>("take_notes"))
         .map_err(external)?.is_function() {
         revision = load_builtin(lua, args, revision, "steer", include_str!("../lua/steer.lua"))?;
     }
