@@ -560,7 +560,7 @@ fn changing_an_inherited_value_invalidates_discovery() {
                 .unwrap();
             assert!(output.status.success(), "{output:?}");
             let catalogue: Value =
-                serde_json::from_slice(&fs::read(root.join(".hrns/mcp-cache/tools.json")).unwrap())
+                serde_json::from_slice(&fs::read(root.join(".hrns/mcp-cache/tools-v3.json")).unwrap())
                     .unwrap();
             assert_ne!(previous, catalogue["digest"]);
             previous = catalogue["digest"].clone();
@@ -583,7 +583,7 @@ fn cached_tool_must_be_presented_before_its_server_is_contacted() {
             vec![call("shown", "mcp__alpha__model_only", json!({}))],
             "Warm the discovery cache.", None, "warm");
         assert!(!result(&events, "shown").contains("binding"));
-        let cache = root.join(".hrns/mcp-cache/tools.json");
+        let cache = root.join(".hrns/mcp-cache/tools-v3.json");
         let catalogue = fs::read(&cache).unwrap();
 
         let started = workspace.0.join("started");
@@ -702,5 +702,24 @@ time.sleep(30)
         for pid in &left { unsafe { libc::kill(**pid, libc::SIGKILL); } }
         assert!(left.is_empty(), "MCP processes survived worker death: {left:?}");
         assert_eq!(ids[0], ids[2], "stdio server must lead its own process group");
+    });
+}
+
+#[test]
+fn resource_only_server_is_cached_without_listing_tools() {
+    with_workspace(|workspace, root| {
+        fs::write(root.join(".mcp.json"), json!({
+            "mcpServers":{"alpha":server(&["--resources-only"])}
+        }).to_string()).unwrap();
+        let request = || vec![call("read", "mcp_read_resource", json!({"server":"alpha","uri":"note://readme"}))];
+        let (events, stderr) = run_session(workspace, root, request(), "Read.", None, "cold");
+        assert!(!stderr.contains("server not used"), "{stderr}");
+        assert!(result(&events, "read").contains("The counter starts at zero."));
+        let saved: Value = serde_json::from_slice(&fs::read(root.join(".hrns/mcp-cache/tools-v3.json")).unwrap()).unwrap();
+        assert_eq!(saved["version"], 3);
+        assert_eq!(saved["servers"][0]["offers_resources"], true);
+        assert_eq!(saved["servers"][0]["model_tools"], 0);
+        let (events, _) = run_session(workspace, root, request(), "Read.", None, "warm");
+        assert!(result(&events, "read").contains("The counter starts at zero."));
     });
 }

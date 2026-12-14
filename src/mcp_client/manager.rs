@@ -5,7 +5,7 @@ use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 const MAX_LIVE: usize = 16;
-const MAX_STARTING: usize = 4;
+pub(super) const MAX_STARTING: usize = 4;
 // A runtime remembers resolved bindings even after eviction. Bound that history
 // across configuration edits as well as the number of live connections.
 const MAX_REMEMBERED_ORIGINS: usize = 64;

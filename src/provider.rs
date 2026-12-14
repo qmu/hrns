@@ -552,6 +552,8 @@ impl Provider {
                 }
             }
         }
+        #[cfg(feature = "full")]
+        if let Some(exposure) = mcp_exposure { exposure.confirm()?; }
         let estimated = request_size + serde_json::to_vec(message)?.len();
         let (used,estimated_usage,input)=completion_usage(&result["usage"],estimated,
             result["_hrns_estimated_usage"]==true);

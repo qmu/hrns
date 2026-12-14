@@ -583,14 +583,14 @@ class NativeWebTests(unittest.TestCase):
                 kept = list((Path(tmp) / ".hrns" / "mcp-oauth").glob("*.json"))
                 self.assertEqual(len(kept), 1)
                 self.assertEqual(stat.S_IMODE(kept[0].stat().st_mode), 0o600)
-                after = run()
+                after = run("signed-in")
                 self.assertEqual(after.returncode, 0, after.stderr.decode())
                 self.assertIn("token good-token", after.stdout.decode())
                 self.assertNotIn("good-token", after.stderr.decode())
                 # An expired token is refreshed.
                 record = json.loads(kept[0].read_text()); record["expires_at"] = 1; kept[0].write_text(json.dumps(record))
                 self.assertEqual(received.read_text().splitlines(), ["tools/call"])
-                old = run()
+                old = run("signed-in")
                 self.assertEqual(old.returncode, 0, old.stderr.decode())
                 self.assertEqual(received.read_text().splitlines(), ["tools/call"])
                 refreshed = run("refreshed")
@@ -739,7 +739,7 @@ for line in sys.stdin:
             self.assertIn("elicitation=decline", out)
             self.assertIn("MCP progress 3/4 almost", run.stderr.decode())
             # The changed tool list drops the kept one, so the next run lists the tools again.
-            self.assertEqual(json.loads((root / ".hrns" / "mcp-cache" / "tools.json").read_text()), {})
+            self.assertEqual(json.loads((root / ".hrns" / "mcp-cache" / "tools-v3.json").read_text()), {})
 
     def test_mcp_call_that_runs_out_of_time_is_cancelled_at_the_server(self):
         with tempfile.TemporaryDirectory(prefix="hrns-mcp-cancel-") as tmp:
@@ -816,19 +816,19 @@ for line in sys.stdin:
             (served / "note.txt").write_text("served lazily\n")
             started = Path(tmp) / "started.log"
             (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"self": {"command": "/bin/sh",
-                "args": ["-c", f"echo start >> {started}; exec {BIN} mcp --root {served}"]}}}))
+                "args": ["-c", f"echo start >> {started}; exec {BIN} mcp --root {served}"], "tools": ["read"]}}}))
             env = {"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp}
-            def run(fixture_rows):
+            def run(fixture_rows, session="main"):
                 fixture = Path(tmp) / "fixture.json"
                 fixture.write_text(json.dumps(fixture_rows))
                 return subprocess.run([str(BIN), "-p", "Go.", "--root", str(root), "--fixture", str(fixture),
-                                       "--access", "full", "--extensions", "+mcp_servers", "--json"],
+                                       "--access", "full", "--extensions", "+mcp_servers", "--json", "--session", session],
                                       env=env, capture_output=True, timeout=120)
             plain = [{"role": "assistant", "content": "No tools."}]
             first = run(plain)
             self.assertEqual(first.returncode, 0, first.stderr.decode())
             self.assertEqual(started.read_text().count("start"), 1)
-            self.assertTrue((root / ".hrns" / "mcp-cache" / "tools.json").exists())
+            self.assertTrue((root / ".hrns" / "mcp-cache" / "tools-v3.json").exists())
             # The kept list is used: a turn that calls no MCP tool starts no server.
             second = run(plain)
             self.assertEqual(second.returncode, 0, second.stderr.decode())
@@ -841,24 +841,24 @@ for line in sys.stdin:
             self.assertIn("served lazily", third.stdout.decode())
             self.assertEqual(started.read_text().count("start"), 2)
             # A tool the server no longer has fails and drops the kept list, so the next run lists again.
-            cache = root / ".hrns" / "mcp-cache" / "tools.json"
+            cache = root / ".hrns" / "mcp-cache" / "tools-v3.json"
             kept = json.loads(cache.read_text())
             kept["tools"].append({**kept["tools"][0], "tool": "ghost", "name": "mcp__self__ghost",
                                   "description": "", "schema": {"type": "object"}})
             cache.write_text(json.dumps(kept))
             ghost = run([{"role": "assistant", "content": None, "tool_calls": [{"id": "g1", "type": "function",
                             "function": {"name": "mcp__self__ghost", "arguments": "{}"}}]},
-                         {"role": "assistant", "content": "Tried."}])
+                         {"role": "assistant", "content": "Tried."}], "cache-probe")
             self.assertEqual(ghost.returncode, 0, ghost.stderr.decode())
             self.assertEqual(json.loads(cache.read_text()), {})
-            run(plain)
+            run(plain, "cache-refresh")
             self.assertNotIn("ghost", cache.read_text())
             self.assertIn("mcp__self__read", cache.read_text())
             # A changed declaration is started again to list its tools.
             (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"self": {"command": "/bin/sh",
-                "args": ["-c", f"echo start >> {started}; exec {BIN} mcp --root {served}"], "timeout_secs": 60}}}))
+                "args": ["-c", f"echo start >> {started}; exec {BIN} mcp --root {served}"], "tools": ["read"], "timeout_secs": 60}}}))
             before = started.read_text().count("start")
-            fourth = run(plain)
+            fourth = run(plain, "changed-config")
             self.assertEqual(fourth.returncode, 0, fourth.stderr.decode())
             self.assertEqual(started.read_text().count("start"), before + 1)
 
@@ -869,7 +869,7 @@ for line in sys.stdin:
             root.mkdir(); served.mkdir()
             (served / "note.txt").write_text("served by the MCP server\n")
             (root / ".mcp.json").write_text(json.dumps({"mcpServers": {
-                "self": {"command": str(BIN), "args": ["mcp", "--root", str(served)]},
+                "self": {"command": str(BIN), "args": ["mcp", "--root", str(served)], "tools": ["read"]},
                 "broken": {"command": str(Path(tmp) / "missing-program")}}}))
             fixture = Path(tmp) / "fixture.json"
             fixture.write_text(json.dumps([
@@ -895,7 +895,11 @@ for line in sys.stdin:
             slow = {}
             for name in ("one", "two"):  # each hrns mcp holds its own workspace lock
                 (Path(tmp) / name).mkdir()
-                slow[name] = {"command": "/bin/sh", "args": ["-c", f"sleep 2; exec {BIN} mcp --root {Path(tmp) / name}"]}
+                slow[name] = {
+                    "command": "/bin/sh",
+                    "args": ["-c", f"sleep 2; exec {BIN} mcp --root {Path(tmp) / name}"],
+                    "tools": ["read", "list" if name == "one" else "write"],
+                }
             (root / ".mcp.json").write_text(json.dumps({"mcpServers": slow}))
             started = time.monotonic()
             listed = subprocess.run([str(BIN), "--list-tools", "--root", str(root), "--access", "full", "--extensions", "+mcp_servers"],
@@ -1136,7 +1140,7 @@ for line in sys.stdin:
             root.mkdir(); served.mkdir()
             (Path(tmp) / ".codex").mkdir()
             (Path(tmp) / ".codex" / "config.toml").write_text(
-                f'model = "gpt-x"\n\n[mcp_servers.fromcodex]\ncommand = "{BIN}"\nargs = ["mcp", "--root", "{served}"]\n')
+                f'model = "gpt-x"\n\n[mcp_servers.fromcodex]\ncommand = "{BIN}"\nargs = ["mcp", "--root", "{served}", "--read-only"]\n')
             listed = subprocess.run([str(BIN), "--list-tools", "--root", str(root), "--access", "full", "--extensions", "+mcp_servers"],
                                     env={"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp}, capture_output=True, timeout=60)
             self.assertEqual(listed.returncode, 0, listed.stderr.decode())

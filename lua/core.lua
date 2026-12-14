@@ -302,16 +302,18 @@ function h.new_state(id, system, project)
   return { version = 1, id = id, system = system, project_instructions = project,
     custom_system = custom_system or nil,
     core_prompt_context = context,
+    mcp_disclosure = not host.task_mode and not custom_system and h.mcp_disclosure or nil,
     harness_revision = host.harness_revision,
     messages = h.array({ { role = "system", content = system } }) }
 end
 
-function h.refresh_project_instructions(state)
+function h.refresh_project_instructions(state, refresh_mcp)
   -- Keep the saved workspace snapshot; only refresh a parent's generated prompt.
   if host.task_mode or (state.depth or 0) ~= 0 or state.custom_system
     or state.project_instructions == nil then return end
   local context = workspace_context()
-  if state.harness_revision == host.harness_revision and state.core_prompt_context == context then return end
+  if state.mcp_disclosure and not refresh_mcp and state.core_prompt_context == context then return end
+  if not refresh_mcp and state.harness_revision == host.harness_revision and state.core_prompt_context == context then return end
   local first = state.messages[1]
   if first and first.role == "system" and first.content == state.system
     and state.system:find("You are hrns, a coding agent.", 1, true) == 1 then
@@ -391,7 +393,9 @@ function h.load_state()
       table.insert(state.messages, { role = "tool", tool_call_id = id, content = content })
     end
   end
-  h.refresh_project_instructions(state)
+  local refresh_mcp = (state.mcp_disclosure ~= nil) ~= (h.mcp_disclosure ~= nil)
+  state.mcp_disclosure = h.mcp_disclosure
+  h.refresh_project_instructions(state, refresh_mcp)
   if state.harness_revision and state.harness_revision ~= host.harness_revision then
     local notice = "Harness scripts changed from " .. state.harness_revision .. " to " .. host.harness_revision
       .. ". Consult the current tool schemas and instructions; previous tool behavior may have changed."
@@ -414,8 +418,10 @@ function h.execute(call, state, allowed, request_finish)
   local ctx
   local ok, result = pcall(function()
     host.check()
+    local call_id = call.id
     local name = call["function"].name
-    local tool = assert(h.tools[name], "unknown tool: " .. name)
+    local tool = h.tools[name]
+    if not tool then error(h.missing_tool and h.missing_tool(name) or "unknown tool: " .. name) end
     assert(visible(name), "tool unavailable in core profile")
     assert(not allowed or allowed[name], "tool unavailable to this agent")
     assert(not state.native_final_bookkeeping_only or (tool.finish_bookkeeping == true
@@ -450,7 +456,7 @@ function h.execute(call, state, allowed, request_finish)
     end
     local finish=request_finish;if invoked_as then finish=nil end
     ctx = { state = state, depth = state.depth or 0,
-      allowed = allowed, finish = finish, invoked_as=invoked_as }
+      allowed = allowed, finish = finish, invoked_as=invoked_as, call_id=call_id }
     return tool.run(args, ctx)
   end)
   host.check()

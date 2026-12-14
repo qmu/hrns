@@ -875,49 +875,243 @@ fn register_web_fetch(ctx: &HostContext<'_>) -> Result<()> {
 /// The tools of the external MCP servers in `.mcp.json`, for a root run started with `--access full`
 /// that selected the `mcp_servers` extension. Connections belong to this runtime.
 #[cfg(feature = "full")]
-fn register_mcp_servers(ctx: &HostContext<'_>, servers: std::sync::Arc<crate::mcp_client::McpConnectionManager>) -> Result<()> {
+fn register_mcp_servers(
+    ctx: &HostContext<'_>,
+    servers: std::sync::Arc<crate::mcp_client::McpConnectionManager>,
+) -> Result<()> {
+    use crate::forms::{
+        DisclosurePolicy, McpDisclosure,
+        builtin::{MCP_BUDGET, MCP_DISCLOSURE, mcp_disclosure_policy},
+    };
     use crate::mcp_client as client;
-    use crate::mcp_security::{dispatcher::{Caller, Scope}, sanitize};
-    let HostContext { lua, host, args, config, owner, child, provider, .. } = *ctx;
-    if child || args.access != crate::config::Access::Full || !args.selected_extensions().contains(&"mcp_servers") {
+    use crate::mcp_security::{
+        dispatcher::{Caller, Scope},
+        sanitize,
+    };
+    let HostContext {
+        lua,
+        host,
+        args,
+        config,
+        owner,
+        child,
+        provider,
+        storage,
+        ..
+    } = *ctx;
+    if child
+        || args.read_only
+        || args.access != crate::config::Access::Full
+        || !args.selected_extensions().contains(&"mcp_servers")
+    {
         return Ok(());
     }
     let scope = Scope::session(args, Caller::Model)?;
     let root = scope.root.clone();
-    let saved = servers.cached_catalogue(&root);
-    let from_kept_list = saved.is_some();
-    let tools = match saved {
-        Some(tools) => tools,
-        None => {
-            let (catalogue, origins, problems) = servers.discover(&scope)?;
-            for problem in &problems { eprintln!("hrns: MCP server not used: {problem}"); }
-            if problems.is_empty() && let Ok(digest) = client::declared_digest(&root)
-                && origins.iter().all(|origin| client::verify_origin(&root, origin).is_ok()) {
-                client::keep_tools(&root, &digest, &catalogue);
+    let session = storage.load(&args.session)?;
+    let frozen = session
+        .as_ref()
+        .and_then(|state| state.get("mcp_disclosure"));
+    let need_inventory = frozen.is_none_or(|plan| plan["mode"] == "deferred");
+    let (inventory, from_kept_list, discovery_failed) = if need_inventory {
+        if let Some(cached) = servers.cached_catalogue(&root) {
+            (cached, true, false)
+        } else {
+            let (catalogue, problems) = servers.discover(&scope)?;
+            for problem in &problems {
+                eprintln!("hrns: MCP server not used: {problem}");
             }
-            catalogue
+            if problems.is_empty()
+                && let Ok(digest) = client::declared_digest(&root)
+                && catalogue
+                    .servers
+                    .iter()
+                    .all(|server| client::verify_origin(&root, &server.origin).is_ok())
+            {
+                if let Err(error) = client::keep_tools(&root, &digest, &catalogue) {
+                    eprintln!("hrns: MCP catalogue was not cached: {error}");
+                }
+            }
+            (catalogue, false, !problems.is_empty())
         }
+    } else {
+        (client::Inventory::default(), true, false)
     };
-    let tools = Rc::new(tools);
-    provider.borrow_mut().mcp_exposure = Some(client::ModelExposure {
-        scope: scope.clone(), catalogue: tools.clone(),
-    });
-    let (catalogue, listing_scope) = (tools.clone(), scope.clone());
-    host.set("mcp_tools", lua.create_function(move |lua, ()| {
-        let bindings = if catalogue.is_empty() { Default::default() } else {
-            crate::mcp_security::dispatcher::tool_bindings(&listing_scope).map_err(external)?
-        };
-        let listed: Vec<Value> = catalogue.values().filter(|entry| entry.tool.for_model
-            && bindings.get(&entry.tool.name).is_none_or(|old| *old == entry.digest()))
+    if inventory.limited {
+        eprintln!("hrns: MCP catalogue reached its configured bounds");
+    }
+
+    let (plan, eager) = if let Some(plan) = frozen {
+        let mode = plan["mode"]
+            .as_str()
+            .context("invalid saved MCP disclosure")?;
+        if !matches!(mode, "inactive" | "resources_only" | "eager" | "deferred")
+            || !plan["has_resources"].is_boolean()
+            || !plan["prompt"].is_string()
+        {
+            bail!("invalid saved MCP disclosure");
+        }
+        let entries = plan["entries"]
+            .as_array()
+            .context("invalid saved MCP tool definitions")?;
+        if entries.len() > MCP_BUDGET.max_eager_tools || mode != "eager" && !entries.is_empty() {
+            bail!("invalid saved MCP tool definitions");
+        }
+        let eager = entries
+            .iter()
             .map(|entry| {
-                let tool = &entry.tool;
-                json!({"name":tool.name,"description":tool.description,"parameters":tool.schema})
-            }).collect();
-        lua.to_value(&listed)
-    }).map_err(external)?).map_err(external)?;
-    for read in [false, true] {
+                let entry = client::Entry::from_snapshot(entry)
+                    .context("invalid saved MCP tool definition")?;
+                Ok((entry.tool.name.clone(), entry))
+            })
+            .collect::<Result<client::Catalogue>>()?;
+        (plan.clone(), eager)
+    } else {
+        let resources = inventory
+            .servers
+            .iter()
+            .any(|server| server.offers_resources);
+        let candidates = || {
+            inventory
+                .tools
+                .values()
+                .filter(|entry| entry.tool.for_model)
+        };
+        let bytes = candidates()
+            .map(|entry| {
+                json!({"type":"function","function":entry.definition()})
+                    .to_string()
+                    .len()
+                    + 1
+            })
+            .sum();
+        let policy = mcp_disclosure_policy(config.mcp_disclosure.as_deref());
+        if config.mcp_disclosure.as_deref() == Some("eager")
+            && inventory.servers.iter().any(|server| server.tools_limited)
+        {
+            bail!("MCP eager disclosure refused: the tool catalogue reached its safety limit");
+        }
+        let mode = crate::forms::resolver::evaluate_mcp_disclosure(
+            policy,
+            MCP_BUDGET,
+            candidates().count(),
+            bytes,
+            resources,
+        )
+        .map_err(|error| err!("MCP disclosure refused: {error}"))?;
+        let mut prompt = String::new();
+        let mode = match mode {
+            McpDisclosure::Inactive => "inactive",
+            McpDisclosure::ResourcesOnly => "resources_only",
+            McpDisclosure::Eager => "eager",
+            McpDisclosure::Deferred => {
+                let rows: Vec<_> = inventory
+                    .servers
+                    .iter()
+                    .map(|server| {
+                        (
+                            server.origin.server_id.clone(),
+                            server.model_tools,
+                            server.offers_resources,
+                        )
+                    })
+                    .collect();
+                let DisclosurePolicy::Adaptive(threshold) = MCP_DISCLOSURE else {
+                    unreachable!()
+                };
+                prompt = client::search::directory(&rows, threshold.max_summary_prompt_bytes - 1);
+                "deferred"
+            }
+        };
+        let tools = if mode == "eager" {
+            candidates()
+                .map(|entry| (entry.tool.name.clone(), entry.clone()))
+                .collect::<client::Catalogue>()
+        } else {
+            client::Catalogue::new()
+        };
+        let saved: Vec<_> = tools.values().map(client::Entry::snapshot).collect();
+        (
+            json!({"mode":mode, "has_resources":resources, "prompt":prompt, "entries":saved,
+            "resource_discovery_failed":!resources && discovery_failed}),
+            tools,
+        )
+    };
+
+    let eager = Rc::new(eager);
+    let deferred = plan["mode"] == "deferred";
+    let has_resources = plan["has_resources"] == true;
+    let search_exposures = Rc::new(client::SearchExposures::default());
+    provider.borrow_mut().mcp_exposure = Some(client::ModelExposure {
+        scope: scope.clone(),
+        eager: eager.clone(),
+        search: search_exposures.clone(),
+    });
+    let exposed: Vec<_> = eager.values().map(client::Entry::definition).collect();
+    host.set(
+        "mcp_plan",
+        lua.create_function(move |lua, ()| Ok((lua.to_value(&plan)?, lua.to_value(&exposed)?)))?,
+    )?;
+
+    let index = if deferred {
+        let index = Rc::new(client::search::SearchIndex::new(inventory.tools.values()));
+        let (search, claim, search_scope) = (index.clone(), owner.clone(), scope.clone());
+        let cap = config.tool_output_bytes;
+        host.set(
+            "mcp_search",
+            lua.create_function(
+                move |_,
+                      (query, server, cursor, limit, call_id, depth, permits): (
+                    String,
+                    Option<String>,
+                    Option<String>,
+                    Option<usize>,
+                    String,
+                    u32,
+                    mlua::Function,
+                )| {
+                    if depth != 0 {
+                        return Err(external("MCP search requires the root session"));
+                    }
+                    claim.check().map_err(external)?;
+                    let bindings = crate::mcp_security::dispatcher::tool_bindings(&search_scope)
+                        .map_err(external)?;
+                    let query = client::search::Query {
+                        text: &query,
+                        server: server.as_deref(),
+                        cursor: cursor.as_deref(),
+                        limit: limit.unwrap_or(5),
+                    };
+                    let page = search
+                        .page(
+                            &query,
+                            cap,
+                            |target| {
+                                permits
+                                    .call::<bool>(format!("mcp:{target}"))
+                                    .unwrap_or(false)
+                            },
+                            |entry| entry.is_deferred_callable(&bindings),
+                        )
+                        .map_err(external)?;
+                    search_exposures
+                        .stage(&search_scope, &call_id, &page, &search)
+                        .map_err(external)?;
+                    Ok(page.text)
+                },
+            )?,
+        )?;
+        Some(index)
+    } else {
+        None
+    };
+    for read in [false, true].into_iter().filter(|_| has_resources) {
         let (servers, scope, claim) = (servers.clone(), scope.clone(), owner.clone());
-        let name = if read { "mcp_resource_read" } else { "mcp_resource_list" };
+        let name = if read {
+            "mcp_resource_read"
+        } else {
+            "mcp_resource_list"
+        };
         host.set(name, lua.create_function(move |lua, (server_name, uri): (Option<String>, Option<String>)| {
             claim.check().map_err(external)?;
             let mut scope = scope.clone();
@@ -950,52 +1144,117 @@ fn register_mcp_servers(ctx: &HostContext<'_>, servers: std::sync::Arc<crate::mc
         }).map_err(external)?).map_err(external)?;
     }
     let claim = owner.clone();
-    let images_root = (config.parent_stdio || config.broker_stdio || config.broker_socket.is_some()).then(|| args.root.clone());
+    let images_root =
+        (config.parent_stdio || config.broker_stdio || config.broker_socket.is_some())
+            .then(|| args.root.clone());
     let config_tool_output_bytes = config.tool_output_bytes;
-    host.set("mcp_call", lua.create_function(move |lua, (name, arguments): (String, mlua::Value)| {
-        claim.check().map_err(external)?;
-        let entry = tools.get(&name).filter(|entry| entry.tool.for_model)
-            .ok_or_else(|| external("unknown MCP tool"))?;
-        let tool = &entry.tool;
-        let arguments: Value = crate::lua_json::snapshot(lua, arguments, crate::lua_json::MAX_BYTES).map_err(external)?;
-        let result = servers.call_bound(&scope, &name, entry, arguments.clone())
-            .inspect_err(|_| if from_kept_list { client::forget_tools(&root) })
-            .map_err(external)?;
-        let server_name = &entry.origin.server_id;
-        let (mut body, images) = crate::mcp_client::rendered(&result);
-        let tag = if result["isError"] == true { "mcp-tool-error" } else { "mcp-tool-result" };
-        let mut prefix = sanitize::opening(tag, server_name, &[("tool", &tool.tool)]) + "\n";
-        let suffix = format!("\n</{tag}>");
-        // Leave room for the page header and body even with the smallest output budget.
-        if prefix.len() + suffix.len() > config_tool_output_bytes - 144 {
-            prefix = sanitize::opening(tag, server_name, &[]) + "\n";
-        }
-        let mut trailer = String::new();
-        // MCP Apps: a tool with a view keeps it (HTML, input, result) for the Web, which shows it to the user.
-        let mut app_id = None;
-        if let Some(uri) = &tool.ui {
-            let kept = servers.read_app_view(&scope, &entry.origin, uri)
-                .and_then(|read| client::app_html(&read))
-                .and_then(|(html, ui)| client::keep_app(&scope, &entry.origin, &tool.tool, uri,
-                    &html, &ui, (&arguments, &result)));
-            match kept {
-                Ok(id) => {
-                    app_id = Some(id);
-                    trailer.push_str("\n[This tool has an interactive view in hrns Web.]");
-                },
-                Err(error) => eprintln!("hrns: MCP view of {} not shown: {error}", tool.name),
-            }
-        }
-        // Images come along only on routes whose tool results carry them; otherwise they are named.
-        for (media, data) in images {
-            match images_root.as_deref().and_then(|root| crate::prompt_images::keep_tool_image(root, &media, &data)) {
-                Some(marker) => { trailer.push_str("\nAn image the tool returned is attached.\n"); trailer.push_str(&marker); }
-                None => body.push_str(&format!("\n[{} image returned; not shown on this route]", sanitize::line(&media, 128))),
-            }
-        }
-        claim.check().map_err(external)?;
-        Ok((body, app_id, prefix, suffix, trailer))
-    }).map_err(external)?).map_err(external)?;
+    let call_name = if deferred {
+        "mcp_call_deferred"
+    } else {
+        "mcp_call"
+    };
+    host.set(
+        call_name,
+        lua.create_function(
+            move |lua, (name, arguments, depth): (String, mlua::Value, u32)| {
+                if depth != 0 {
+                    return Err(external("MCP tools require the root session"));
+                }
+                claim.check().map_err(external)?;
+                let entry = if let Some(index) = &index {
+                    index.entry(&name)
+                } else {
+                    eager.get(&name)
+                }
+                .filter(|entry| entry.tool.for_model)
+                .ok_or_else(|| external("unknown MCP tool"))?;
+                let tool = &entry.tool;
+                let arguments: Value = crate::lua_json::snapshot(
+                    lua,
+                    arguments,
+                    if deferred {
+                        64 * 1024
+                    } else {
+                        crate::lua_json::MAX_BYTES
+                    },
+                )
+                .map_err(external)?;
+                let result = if deferred {
+                    servers.call_deferred_bound(&scope, &name, entry, arguments.clone())
+                } else {
+                    servers.call_bound(&scope, &name, entry, arguments.clone())
+                }
+                .inspect_err(|_| {
+                    if !deferred && from_kept_list {
+                        client::forget_tools(&root)
+                    }
+                })
+                .map_err(external)?;
+                let server_name = &entry.origin.server_id;
+                let (mut body, images) = crate::mcp_client::rendered(&result);
+                let tag = if result["isError"] == true {
+                    "mcp-tool-error"
+                } else {
+                    "mcp-tool-result"
+                };
+                let mut prefix =
+                    sanitize::opening(tag, server_name, &[("tool", &tool.tool)]) + "\n";
+                let suffix = format!("\n</{tag}>");
+                // Leave room for the page header and body even with the smallest output budget.
+                if prefix.len() + suffix.len() > config_tool_output_bytes - 144 {
+                    prefix = sanitize::opening(tag, server_name, &[]) + "\n";
+                }
+                let mut trailer = String::new();
+                // MCP Apps: a tool with a view keeps it (HTML, input, result) for the Web, which shows it to the user.
+                let mut app_id = None;
+                if let Some(uri) = &tool.ui {
+                    let kept = servers
+                        .read_app_view(&scope, &entry.origin, uri)
+                        .and_then(|read| client::app_html(&read))
+                        .and_then(|(html, ui)| {
+                            client::keep_app(
+                                &scope,
+                                &entry.origin,
+                                &tool.tool,
+                                uri,
+                                &html,
+                                &ui,
+                                (&arguments, &result),
+                            )
+                        });
+                    match kept {
+                        Ok(id) => {
+                            app_id = Some(id);
+                            trailer.push_str("\n[This tool has an interactive view in hrns Web.]");
+                        }
+                        Err(error) => {
+                            eprintln!("hrns: MCP view of {} not shown: {error}", tool.name)
+                        }
+                    }
+                }
+                // Images come along only on routes whose tool results carry them; otherwise they are named.
+                for (media, data) in images {
+                    match images_root
+                        .as_deref()
+                        .and_then(|root| crate::prompt_images::keep_tool_image(root, &media, &data))
+                    {
+                        Some(marker) => {
+                            trailer.push_str("\nAn image the tool returned is attached.\n");
+                            trailer.push_str(&marker);
+                        }
+                        None => body.push_str(&format!(
+                            "\n[{} image returned; not shown on this route]",
+                            sanitize::line(&media, 128)
+                        )),
+                    }
+                }
+                claim.check().map_err(external)?;
+                Ok((body, app_id, prefix, suffix, trailer))
+            },
+        )
+        .map_err(external)?,
+    )
+    .map_err(external)?;
     Ok(())
 }
 

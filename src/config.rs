@@ -746,6 +746,8 @@ pub struct Config {
     pub memory_decay: bool,
     pub context_bytes: usize,
     pub tool_output_bytes: usize,
+    #[cfg(feature = "full")]
+    pub mcp_disclosure: Option<String>,
     pub file_bytes: usize,
     pub lua_memory_bytes: usize,
     pub lua_instructions: u64,
@@ -841,6 +843,8 @@ impl Default for Config {
             memory_decay: false,
             context_bytes: 48 * 1024,
             tool_output_bytes: 8 * 1024,
+            #[cfg(feature = "full")]
+            mcp_disclosure: None,
             file_bytes: 1024 * 1024,
             lua_memory_bytes: 32 * 1024 * 1024,
             lua_instructions: 100_000_000,
@@ -1197,6 +1201,11 @@ impl Config {
                         .ok_or_else(|| crate::err!("automatic_native_compaction must be boolean"))?; }
                     "context_bytes" => number!(context_bytes),
                     "tool_output_bytes" => number!(tool_output_bytes),
+                    #[cfg(feature = "full")]
+                    "mcp_disclosure" => match value.as_str() {
+                        Some(mode @ ("adaptive" | "eager" | "deferred")) => c.mcp_disclosure = Some(mode.into()),
+                        _ => bail!("mcp_disclosure must be adaptive, eager, or deferred"),
+                    },
                     "file_bytes" => number!(file_bytes),
                     "lua_memory_bytes" => number!(lua_memory_bytes),
                     "lua_instructions" => number!(lua_instructions),
@@ -1391,6 +1400,8 @@ impl Config {
         if self.verifier_timeout_secs != 900 {
             value["verifier_timeout_secs"] = json!(self.verifier_timeout_secs);
         }
+        #[cfg(feature = "full")]
+        if let Some(mode) = &self.mcp_disclosure { value["mcp_disclosure"] = json!(mode); }
         if let Some(policy)=&self.policy {value["policy"]=json!(policy);}
         value
     }
@@ -2167,6 +2178,25 @@ mod elastic_tests {
         assert_eq!(narrowed.tool_output_bytes, 8192);
         std::fs::write(&path, r#"{"context_bytes":16384,"tool_output_bytes":16384}"#).unwrap();
         assert!(Config::load(&args).is_err(), "explicit oversized output must fail");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(feature = "full")]
+    #[test]
+    fn mcp_disclosure_override_round_trips_and_rejects_invalid_values() {
+        assert!(Config::default().to_json().get("mcp_disclosure").is_none());
+        let path = std::env::temp_dir().join(format!("hrns-mcp-disclosure-{}.json", std::process::id()));
+        let args = Args::parse_from(["--config".to_owned(), path.to_string_lossy().into_owned()].into_iter())
+            .unwrap().unwrap();
+        for mode in ["adaptive", "eager", "deferred", "unexpected"] {
+            std::fs::write(&path, json!({"mcp_disclosure":mode}).to_string()).unwrap();
+            let loaded = Config::load(&args);
+            if mode == "unexpected" {
+                assert!(loaded.err().unwrap().to_string().contains("mcp_disclosure"));
+            } else {
+                assert_eq!(loaded.unwrap().to_json()["mcp_disclosure"], mode);
+            }
+        }
         std::fs::remove_file(path).unwrap();
     }
 

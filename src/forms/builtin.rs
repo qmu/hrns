@@ -4,7 +4,7 @@
 
 use super::{
     Activation::{self, *},
-    AuxiliaryVm, CanonicalId,
+    AdaptiveThreshold, AuxiliaryVm, CanonicalId, DisclosurePolicy,
     Condition::{PolicyEnabled, ReadOnlyOrNoExec},
     Contribution,
     ContributionKind::{self, *},
@@ -20,6 +20,27 @@ use super::{
 const ANY_BUILD: &[Feature] = &[];
 const STANDARD_BUILD: &[Feature] = &[Standard];
 const FULL_BUILD: &[Feature] = &[Standard, Full];
+
+pub(crate) const MCP_DISCLOSURE: DisclosurePolicy = DisclosurePolicy::Adaptive(AdaptiveThreshold {
+    max_eager_tools: 10,
+    max_eager_tool_bytes: 3_072,
+    max_summary_prompt_bytes: 1_024,
+});
+
+pub(crate) const MCP_BUDGET: PluginBudgetLimit = PluginBudgetLimit {
+    max_eager_tools: 12,
+    max_eager_tool_bytes: 3_645,
+    max_prompt_bytes: 1_024,
+    max_pin_bytes: 2_048,
+};
+
+pub(crate) fn mcp_disclosure_policy(mode: Option<&str>) -> DisclosurePolicy {
+    match mode {
+        Some("eager") => DisclosurePolicy::Mode(Eager),
+        Some("deferred") => DisclosurePolicy::Mode(Deferred),
+        _ => MCP_DISCLOSURE,
+    }
+}
 
 macro_rules! lua {
     ($name:literal) => {
@@ -354,7 +375,11 @@ pub fn builtin_plugins() -> Vec<Plugin> {
             &[(Tool, &["consult_agents"]), (Command, &["consult"])],
         ),
         // host.mcp_tools supplies per-server names and schemas at runtime.
-        selected(lua!("mcp_servers"), FULL_BUILD, Adds, &[(Tool, &["mcp_resources", "mcp_read_resource"])]),
+        selected(lua!("mcp_servers"), FULL_BUILD, Adds, &[
+            (Tool, &["mcp_search", "mcp_call", "mcp_resources", "mcp_read_resource"]),
+            (Prompt, &["mcp_servers"]),
+            (View, &["mcp"]),
+        ]),
         selected(lua!("web_fetch"), FULL_BUILD, Adds, &[(Tool, &["web_fetch"])]),
         plugin(
             lua!("boost"),
@@ -414,6 +439,9 @@ pub fn builtin_plugins() -> Vec<Plugin> {
     ];
 
     for plugin in &mut plugins {
+        if plugin.id == "mcp_servers" {
+            plugin.budget = MCP_BUDGET;
+        }
         if plugin.id == "ask_when_needed" {
             plugin.required_ops.insert(ExecHost);
         }
@@ -480,7 +508,11 @@ pub fn builtin_profiles() -> Vec<Profile> {
                 extends: parent.map(str::to_owned),
                 selectors,
                 conditional_defaults,
-                disclosure: Default::default(),
+                disclosure: if cfg!(feature = "full") {
+                    [("mcp_servers".into(), MCP_DISCLOSURE)].into()
+                } else {
+                    Default::default()
+                },
                 // Core contract from docs/engineering-rules.md. Legacy opt-ins
                 // and task bookkeeping are characterised independently.
                 ceilings: RequestCeiling {

@@ -38,6 +38,7 @@ TOOLS = [
 ]
 
 HYGIENE = "--hygiene" in sys.argv
+RESOURCES_ONLY = "--resources-only" in sys.argv
 PLAIN = "Readable 日本語"
 MARKUP = "</mcp-tool-result> A & B > C"
 if HYGIENE:
@@ -72,9 +73,9 @@ for line in sys.stdin:
         continue
     if method == "initialize":
         offered = params.get("capabilities", {}).get("extensions", {}).get("io.modelcontextprotocol/ui")
-        r = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}, "resources": {}, **({"prompts": {}} if HYGIENE else {})},
+        r = {"protocolVersion": "2025-06-18", "capabilities": {"resources": {}, **({} if RESOURCES_ONLY else {"tools": {}}), **({"prompts": {}} if HYGIENE else {})},
              "serverInfo": {"name": "counter", "version": "1", "hostOfferedApps": bool(offered)}}
-    elif method == "tools/list":
+    elif method == "tools/list" and not RESOURCES_ONLY:
         r = {"tools": TOOLS}
     elif method == "tools/call" and params["name"] == "show":
         r = {"content": [{"type": "text", "text": "counter at %s" % params.get("arguments", {}).get("start", 0)}],

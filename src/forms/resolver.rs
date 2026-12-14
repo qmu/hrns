@@ -1,5 +1,5 @@
 use super::{
-    Activation, BudgetLedger, BudgetMetric, Catalogue, Condition, ContributionKind, DisclosureMode,
+    Activation, BudgetLedger, BudgetMetric, Catalogue, Condition, ContributionKind, DisclosureMode, DisclosurePolicy, McpDisclosure, PluginBudgetLimit,
     MeasuredBudgets, Origin, Plugin, PluginKind, PluginSelector, Profile, ResolutionError,
     ResolutionInput, SessionPlan,
 };
@@ -36,6 +36,9 @@ pub fn resolve(
                 .iter()
                 .map(|(id, mode)| (id.as_str(), *mode)),
         );
+    }
+    if let Some(policy) = input.mcp_disclosure_override {
+        disclosure.insert("mcp_servers", policy);
     }
     for selector in &input.selectors {
         selection.apply(selector);
@@ -149,7 +152,7 @@ pub fn resolve(
 
 fn build_plan(
     profile: &Profile,
-    disclosure: &BTreeMap<&str, DisclosureMode>,
+    disclosure: &BTreeMap<&str, DisclosurePolicy>,
     ordered: Vec<&Plugin>,
 ) -> ResolutionResult<(SessionPlan, Catalogue)> {
     let mut plan = SessionPlan {
@@ -158,6 +161,7 @@ fn build_plan(
         plugins: Vec::new(),
         eager_tools: Vec::new(),
         prompt_ids: Vec::new(),
+        disclosure: BTreeMap::new(),
         budget: BudgetLedger {
             ceilings: profile.ceilings,
             ..BudgetLedger::default()
@@ -168,6 +172,10 @@ fn build_plan(
     for plugin in ordered {
         plan.ordered_modules.extend(load_records(plugin).map(str::to_owned));
         plan.plugins.push(plugin.id.clone());
+        let policy = disclosure.get(plugin.id.as_str());
+        if let Some(policy) = policy {
+            plan.disclosure.insert(plugin.id.clone(), *policy);
+        }
         plan.budget
             .per_plugin_limits
             .insert(plugin.id.clone(), plugin.budget);
@@ -215,15 +223,18 @@ fn build_plan(
             }
 
             let mut contribution = declaration.clone();
-            if let Some(mode) = disclosure.get(plugin.id.as_str()) {
+            if let Some(DisclosurePolicy::Mode(mode)) = policy {
                 contribution.disclosure = *mode;
             }
+            let dynamic = plugin.id == "mcp_servers" || matches!(policy, Some(DisclosurePolicy::Adaptive(_)));
             match kind {
-                Tool if contribution.disclosure == DisclosureMode::Eager => {
+                Tool if !dynamic && contribution.disclosure == DisclosureMode::Eager => {
                     plan.eager_tools.push(contribution.id.clone());
                 }
-                Prompt => plan.prompt_ids.push(contribution.id.clone()),
-                Tool | Command | Hook | Policy | View => {}
+                Prompt if !dynamic && contribution.disclosure == DisclosureMode::Eager => {
+                    plan.prompt_ids.push(contribution.id.clone());
+                }
+                Tool | Prompt | Command | Hook | Policy | View => {}
             }
             catalogue
                 .contributions
@@ -495,6 +506,37 @@ fn load_order<'a>(plugins: &[&'a Plugin]) -> ResolutionResult<Vec<&'a Plugin>> {
 }
 
 #[allow(dead_code)]
+pub(crate) fn evaluate_mcp_disclosure(
+    policy: DisclosurePolicy,
+    budget: PluginBudgetLimit,
+    tool_count: usize,
+    eager_tool_bytes: usize,
+    resources: bool,
+) -> ResolutionResult<McpDisclosure> {
+    if tool_count == 0 {
+        return Ok(if resources { McpDisclosure::ResourcesOnly } else { McpDisclosure::Inactive });
+    }
+    let eager = match policy {
+        DisclosurePolicy::Adaptive(threshold) => {
+            tool_count <= threshold.max_eager_tools && eager_tool_bytes <= threshold.max_eager_tool_bytes
+        }
+        DisclosurePolicy::Mode(mode) => mode == DisclosureMode::Eager,
+    };
+    if !eager {
+        return Ok(McpDisclosure::Deferred);
+    }
+    let (resource_count, resource_bytes) = if resources { (2, 573) } else { (0, 0) };
+    check_budget(
+        Some("mcp_servers"),
+        [
+            (BudgetMetric::EagerTools, budget.max_eager_tools, tool_count + resource_count),
+            (BudgetMetric::EagerToolBytes, budget.max_eager_tool_bytes, eager_tool_bytes + resource_bytes),
+        ],
+    )?;
+    Ok(McpDisclosure::Eager)
+}
+
+#[allow(dead_code)]
 pub fn verify_budgets(plan: &SessionPlan, measured: &MeasuredBudgets) -> ResolutionResult<()> {
     use BudgetMetric::{EagerToolBytes, EagerTools, PinBytes, PromptBytes};
 
@@ -520,7 +562,7 @@ pub fn verify_budgets(plan: &SessionPlan, measured: &MeasuredBudgets) -> Resolut
     }
 
     let limit = plan.budget.ceilings;
-    let usage = measured.request;
+    let usage = measured.core;
     check_budget(
         None,
         [
@@ -583,6 +625,7 @@ mod tests {
 
     fn input(selectors: Vec<PluginSelector>) -> ResolutionInput {
         ResolutionInput {
+            mcp_disclosure_override: None,
             profile_name: "test".into(),
             selectors,
             features: Default::default(),
@@ -957,6 +1000,30 @@ mod tests {
     }
 
     #[test]
+    fn adaptive_disclosure_thresholds_and_explicit_overrides() {
+        use super::super::builtin::{MCP_BUDGET, MCP_DISCLOSURE};
+        use super::super::{DisclosurePolicy, McpDisclosure};
+        let evaluate = |policy, tools, bytes, resources| {
+            evaluate_mcp_disclosure(policy, MCP_BUDGET, tools, bytes, resources)
+        };
+        for (tools, bytes, resources, expected) in [
+            (0, 0, false, McpDisclosure::Inactive),
+            (0, 0, true, McpDisclosure::ResourcesOnly),
+            (10, 3072, true, McpDisclosure::Eager),
+            (11, 2000, false, McpDisclosure::Deferred),
+            (4, 3073, false, McpDisclosure::Deferred),
+        ] {
+            assert_eq!(evaluate(MCP_DISCLOSURE, tools, bytes, resources), Ok(expected));
+        }
+        let eager = DisclosurePolicy::Mode(DisclosureMode::Eager);
+        assert_eq!(evaluate(eager, 11, 2000, false), Ok(McpDisclosure::Eager));
+        assert!(evaluate(eager, 13, 2000, false).is_err());
+        assert!(evaluate(eager, 4, 3073, true).is_err());
+        let deferred = DisclosurePolicy::Mode(DisclosureMode::Deferred);
+        assert_eq!(evaluate(deferred, 1, 200, false), Ok(McpDisclosure::Deferred));
+    }
+
+    #[test]
     fn derives_disclosure_and_verifies_only_measured_budgets() {
         let mut a = plugin("a", &[]);
         a.contributions.push(tool("a:inspect", "inspect"));
@@ -972,7 +1039,7 @@ mod tests {
         let mut profile = profile("test");
         profile
             .disclosure
-            .insert("a".into(), DisclosureMode::Deferred);
+            .insert("a".into(), DisclosurePolicy::Mode(DisclosureMode::Deferred));
         let (plan, catalogue) = resolve(&selected(&["a", "b"]), &[a, b], &[profile]).unwrap();
         assert_eq!(plan.eager_tools, [CanonicalId("b:work".into())]);
         assert_eq!(plan.prompt_ids, [CanonicalId("b:prompt".into())]);
@@ -993,7 +1060,7 @@ mod tests {
                 },
             )]
             .into(),
-            request: BudgetUsage {
+            core: BudgetUsage {
                 eager_tools: 2,
                 eager_tool_bytes: 24,
                 prompt_bytes: 16,
@@ -1001,7 +1068,7 @@ mod tests {
             },
         };
         assert_eq!(verify_budgets(&plan, &measured), Ok(()));
-        measured.request.eager_tool_bytes += 1;
+        measured.core.eager_tool_bytes += 1;
         assert_eq!(
             verify_budgets(&plan, &measured),
             Err(ResolutionError::BudgetExceeded {

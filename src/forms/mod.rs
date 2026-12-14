@@ -143,6 +143,24 @@ mod parity {
 
     #[cfg(feature = "full")]
     #[test]
+    fn full_build_resolves_mcp_policy_for_headless_presets() {
+        for preset in ["minimum", "standard", "full"] {
+            for selected in [false, true] {
+                let mut argv = vec!["--preset", preset, "--access", "full", "-p", "x"];
+                if selected {
+                    argv.extend(["--extensions", "+mcp_servers"]);
+                }
+                let args = parse(&argv);
+                let input = legacy::resolution_input(&args, &Config::default(), &HostServices::new());
+                let (plan, _) = resolver::resolve(&input, &builtin::builtin_plugins(), &builtin::builtin_profiles()).unwrap();
+                assert_eq!(plan.disclosure.get("mcp_servers").copied(),
+                    selected.then_some(builtin::MCP_DISCLOSURE));
+            }
+        }
+    }
+
+    #[cfg(feature = "full")]
+    #[test]
     fn host_results_control_full_loader_overlays() {
         let argv = [
             "--preset",

@@ -9,6 +9,7 @@ use crate::mcp_security::{
     dispatcher::{self, Caller, Exchange, Mention, Operation, Origin, Scope},
     sanitize,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, ffi::OsString, fs::File};
 use std::io::{Read, Write};
@@ -18,6 +19,10 @@ use std::os::unix::net::UnixStream;
 
 mod frame;
 mod manager;
+pub(crate) mod search;
+mod validate;
+#[cfg(test)]
+mod economy_tests;
 pub(crate) use manager::McpConnectionManager;
 pub(crate) mod process;
 use frame::{MAX_FRAME_BYTES, MAX_QUEUED_FRAMES};
@@ -31,8 +36,21 @@ use ureq::unversioned::{
         RustlsConnector, TcpConnector, Transport},
 };
 
-const MAX_SERVERS: usize = 8;
-const MAX_TOOLS: usize = 64;
+const LEGACY_MAX_SERVERS: usize = 8;
+const MAX_SERVERS: usize = 64;
+const MAX_TOOLS_PER_SERVER: usize = 128;
+const MAX_RESOURCE_OR_PROMPT_ITEMS: usize = 64;
+const MAX_TOTAL_TOOLS: usize = 2_048;
+const MAX_CATALOGUE_BYTES: usize = 3 * 1024 * 1024;
+const MAX_CATALOGUE_NODES: usize = 128 * 1024;
+// Additional workspace programs need the approval boundary from Phase 2B.
+fn selected_servers(declared: &serde_json::Map<String, Value>) -> impl Iterator<Item = (&String, &Value)> {
+    declared.iter().enumerate()
+        .filter(|(index, (_, spec))| *index < LEGACY_MAX_SERVERS
+            || matches!(spec["_hrns_config_source"].as_str(), Some("codex" | "user")))
+        .map(|(_, pair)| pair)
+        .take(MAX_SERVERS)
+}
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 /// The MCP revision hrns asks for first, and the ones it can also speak when a server names them.
 const PROTOCOL: &str = "2025-11-25";
@@ -78,7 +96,7 @@ impl Drop for Server {
 }
 
 /// A tool as the model sees it: `mcp__SERVER__TOOL`, with the server's own description and schema.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Tool {
     pub server: usize, pub tool: String, pub name: String, pub description: String, pub schema: Value,
     /// MCP Apps: the `ui://` resource that shows this tool's result, and who may call it
@@ -176,7 +194,7 @@ struct Binding {
 impl Binding {
     fn current(root: &Path, name: &str, refresh: bool) -> Result<Self> {
         let declared = declared_servers(root)?;
-        let (name, spec) = declared.iter().take(MAX_SERVERS).find(|(key, _)| *key == name)
+        let (name, spec) = selected_servers(&declared).find(|(key, _)| *key == name)
             .context("MCP server is no longer configured")?;
         Self::new(root, name, spec, refresh)
     }
@@ -574,18 +592,36 @@ impl Server {
         result
     }
 
-    fn tools(&mut self, scope: &Scope) -> Result<Vec<Value>> {
+    fn tools(&mut self, scope: &Scope) -> Result<(Vec<Value>, bool)> {
+        // Explicit resource/prompt-only servers need no tool listing. Retain
+        // interoperability with servers that return empty capability maps.
+        if self.offers.get("tools").is_none() && (self.offers.get("resources").is_some()
+            || self.offers.get("prompts").is_some()) {
+            return Ok((Vec::new(), false));
+        }
         let mut tools = Vec::new();
+        let mut bytes = 0;
         let mut cursor = Value::Null;
         for _ in 0..8 {
             let params = if cursor.is_null() { json!({}) } else { json!({"cursor":cursor}) };
-            let page = self.request(scope, Operation::ToolsList, params, START_TIMEOUT)?;
-            tools.extend(page["tools"].as_array().cloned().unwrap_or_default());
-            cursor = page["nextCursor"].clone();
-            if cursor.is_null() || tools.len() >= MAX_TOOLS { break; }
+            let mut reply = self.request(scope, Operation::ToolsList, params, START_TIMEOUT)?;
+            let page = reply.as_object_mut().context("invalid MCP tools/list page: expected an object")?;
+            cursor = page.get_mut("nextCursor").map(Value::take).unwrap_or(Value::Null);
+            if !cursor.is_null() && !cursor.is_string() {
+                bail!("invalid MCP tools/list nextCursor: expected a string");
+            }
+            let listed = page.get_mut("tools").and_then(Value::as_array_mut)
+                .context("invalid MCP tools/list page: expected a tools array")?;
+            for value in std::mem::take(listed) {
+                bytes += serde_json::to_vec(&value)?.len();
+                if tools.len() == MAX_TOOLS_PER_SERVER || bytes > MAX_CATALOGUE_BYTES {
+                    return Ok((tools, true));
+                }
+                tools.push(value);
+            }
+            if cursor.is_null() { return Ok((tools, false)); }
         }
-        tools.truncate(MAX_TOOLS);
-        Ok(tools)
+        Ok((tools, true))
     }
 
     /// The prompts a server offers, as (name, description, argument names in order).
@@ -593,9 +629,9 @@ impl Server {
         // Only a server that offers prompts is asked (one that does not may never answer).
         if self.offers.get("prompts").is_none() { return Ok(vec![]); }
         let page = self.request(scope, Operation::PromptsList, json!({}), START_TIMEOUT)?;
-        Ok(page["prompts"].as_array().into_iter().flatten().take(MAX_TOOLS).filter_map(|p| {
+        Ok(page["prompts"].as_array().into_iter().flatten().take(MAX_RESOURCE_OR_PROMPT_ITEMS).filter_map(|p| {
             let name = identifier(&p["name"])?;
-            let args = p["arguments"].as_array().into_iter().flatten().take(MAX_TOOLS).filter_map(|a| identifier(&a["name"])).collect();
+            let args = p["arguments"].as_array().into_iter().flatten().take(MAX_RESOURCE_OR_PROMPT_ITEMS).filter_map(|a| identifier(&a["name"])).collect();
             Some((name, sanitize::line(p["description"].as_str().unwrap_or(""), 512), args))
         }).collect())
     }
@@ -622,12 +658,12 @@ impl Server {
                 if uri.len() > 512 { continue; }
                 listed.push((uri.to_owned(), r["name"].as_str().unwrap_or("").to_owned(),
                     r["description"].as_str().unwrap_or("").to_owned(), r["mimeType"].as_str().unwrap_or("").to_owned()));
-                if listed.len() == MAX_TOOLS { break; }
+                if listed.len() == MAX_RESOURCE_OR_PROMPT_ITEMS { break; }
             }
             cursor = page["nextCursor"].clone();
-            if cursor.is_null() || listed.len() >= MAX_TOOLS { break; }
+            if cursor.is_null() || listed.len() >= MAX_RESOURCE_OR_PROMPT_ITEMS { break; }
         }
-        listed.truncate(MAX_TOOLS);
+        listed.truncate(MAX_RESOURCE_OR_PROMPT_ITEMS);
         Ok(listed)
     }
 
@@ -1306,7 +1342,6 @@ pub(crate) fn prompt_commands(root: &Path) -> Vec<(String, String, String)> {
     let mut commands = Vec::new();
     for server_name in names {
         let Ok((origin, prompts)) = manager.with(&scope, &server_name, None, false, |server| {
-            server.allowed_tools(&scope, &Value::Null)?;
             Ok((server.origin.clone(), server.prompts(&scope)?))
         }) else { continue };
         for (name, description, args) in prompts {
@@ -1398,7 +1433,7 @@ pub(crate) fn declared_servers(root: &Path) -> Result<serde_json::Map<String, Va
     Ok(servers)
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Entry {
     pub(crate) origin: Origin,
     pub(crate) tool: Tool,
@@ -1415,17 +1450,20 @@ impl Entry {
 pub(crate) type Catalogue = std::collections::BTreeMap<String, Entry>;
 
 fn catalogue(origins: &[Origin], tools: Vec<Tool>) -> Catalogue {
-    tools.into_iter().filter_map(|mut tool| {
-        let origin = origins.get(tool.server)?.clone();
+    let mut entries = Catalogue::new();
+    for mut tool in tools {
+        let Some(origin) = origins.get(tool.server) else { continue };
         tool.server = 0;
-        Some((tool.name.clone(), Entry { origin, tool }))
-    }).collect()
+        tool.name = unique_name(&tool.name, |name| entries.contains_key(name));
+        entries.insert(tool.name.clone(), Entry { origin: origin.clone(), tool });
+    }
+    entries
 }
 
 /// Cache only catalogs whose effective bindings are still current.
 fn declared_origins(root: &Path) -> Result<Vec<Origin>> {
     let declared = declared_servers(root)?;
-    declared.iter().take(MAX_SERVERS)
+    selected_servers(&declared)
         .filter(|(_, spec)| spec["disabled"] != true && spec["enabled"] != false)
         .map(|(name, spec)| {
             let binding = Binding::new(root, name, spec, false)?;
@@ -1439,53 +1477,141 @@ pub(crate) fn declared_digest(root: &Path) -> Result<String> {
     Ok(dispatcher::digest(&serde_json::to_vec(&declared_origins(root)?)?))
 }
 
-impl McpConnectionManager {
-    pub(crate) fn cached_catalogue(&self, root: &Path) -> Option<Catalogue> {
-        let origins = declared_origins(root).ok()?;
-        let digest = dispatcher::digest(&serde_json::to_vec(&origins).ok()?);
-        let tools = cached_tools(root, &digest)?;
-        self.remember(&origins).ok()?;
-        Some(tools)
-    }
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub(crate) struct ServerOffers {
+    pub(crate) origin: Origin,
+    pub(crate) offers_resources: bool,
+    pub(crate) offers_prompts: bool,
+    pub(crate) model_tools: usize,
+    pub(crate) app_only_tools: usize,
+    pub(crate) tools_limited: bool,
 }
 
-const TOOL_CACHE: &str = "tools.json";
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Inventory {
+    pub(crate) tools: Catalogue,
+    pub(crate) servers: Vec<ServerOffers>,
+    pub(crate) limited: bool,
+}
+
+const TOOL_CACHE: &str = "tools-v3.json";
 
 fn tool_cache(root: &Path) -> Result<crate::confined::Confined> {
     crate::confined::Confined::private_state(root)?.private_subdirectory("mcp-cache", false)
 }
 
-pub(crate) fn cached_tools(root: &Path, digest: &str) -> Option<Catalogue> {
-    let state = tool_cache(root).ok()?;
-    let mut text = String::new();
-    state.private_file(TOOL_CACHE, libc::O_RDONLY | libc::O_NONBLOCK).ok()?
-        .take(MAX_FRAME_BYTES as u64).read_to_string(&mut text).ok()?;
-    let saved: Value = serde_json::from_str(&text).ok()?;
-    if saved["version"] != 2 || saved["digest"] != digest { return None; }
-    saved["tools"].as_array()?.iter().map(|t| {
+impl Entry {
+    fn deferred_digest(&self) -> String {
+        let t = &self.tool;
+        dispatcher::digest(json!(["hrns.mcp.deferred.v1", self.origin, t.tool, t.description, t.schema,
+            t.ui, t.for_model, t.for_app]).to_string().as_bytes())
+    }
+
+    pub(crate) fn is_deferred_callable(&self, bindings: &BTreeMap<String, String>) -> bool {
+        self.tool.for_model
+            && bindings.get(&format!("mcp:{}", search::target_id(self)))
+                .is_none_or(|digest| *digest == self.deferred_digest())
+            && validate::check_schema(&self.tool.schema).is_ok()
+    }
+
+    pub(crate) fn definition(&self) -> Value {
+        let tool = &self.tool;
+        json!({"name":tool.name,
+            "description":if tool.description.is_empty() { format!("MCP tool {}", tool.name) } else { tool.description.clone() },
+            "parameters":tool.schema})
+    }
+
+    pub(crate) fn snapshot(&self) -> Value {
+        let t = &self.tool;
+        json!({"origin":self.origin, "tool":t.tool, "name":t.name, "description":t.description,
+            "schema":t.schema,"ui":t.ui,"for_model":t.for_model,"for_app":t.for_app})
+    }
+
+    pub(crate) fn from_snapshot(t: &Value) -> Option<Self> {
         let origin: Origin = serde_json::from_value(t["origin"].clone()).ok()?;
+        if !valid_name(&origin.server_id) { return None; }
         let tool = Tool {
-            server: 0, tool: t["tool"].as_str()?.to_owned(), name: t["name"].as_str()?.to_owned(),
+            server: 0, tool: identifier(&t["tool"])?, name: t["name"].as_str()?.to_owned(),
             description: t["description"].as_str()?.to_owned(), schema: t["schema"].clone(),
             ui: t["ui"].as_str().map(str::to_owned), for_model: t["for_model"].as_bool()?,
             for_app: t["for_app"].as_bool()?,
         };
-        Some((tool.name.clone(), Entry { origin, tool }))
-    }).collect()
+        Some(Self { origin, tool })
+    }
+}
+
+fn nodes(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => 1 + items.iter().map(nodes).sum::<usize>(),
+        Value::Object(items) => 1 + items.values().map(nodes).sum::<usize>(),
+        _ => 1,
+    }
+}
+
+#[derive(Default)]
+struct CatalogueBudget {
+    tools: usize,
+    bytes: usize,
+    nodes: usize,
+}
+
+impl CatalogueBudget {
+    fn reserve(&mut self, entry: &Entry) -> bool {
+        let definition = entry.snapshot();
+        let bytes = definition.to_string().len() + 1;
+        let nodes = nodes(&definition);
+        if self.tools >= MAX_TOTAL_TOOLS || self.bytes + bytes > MAX_CATALOGUE_BYTES
+            || self.nodes + nodes > MAX_CATALOGUE_NODES { return false; }
+        self.tools += 1;
+        self.bytes += bytes;
+        self.nodes += nodes;
+        true
+    }
+}
+
+impl McpConnectionManager {
+    pub(crate) fn cached_catalogue(&self, root: &Path) -> Option<Inventory> {
+        let origins = declared_origins(root).ok()?;
+        let digest = dispatcher::digest(&serde_json::to_vec(&origins).ok()?);
+        let inventory = cached_tools(root, &digest)?;
+        if !inventory.servers.iter().all(|server| origins.contains(&server.origin)) { return None; }
+        self.remember(&origins).ok()?;
+        Some(inventory)
+    }
+}
+
+pub(crate) fn cached_tools(root: &Path, digest: &str) -> Option<Inventory> {
+    let mut bytes = Vec::new();
+    tool_cache(root).ok()?.private_file(TOOL_CACHE, libc::O_RDONLY | libc::O_NONBLOCK).ok()?
+        .take(MAX_FRAME_BYTES as u64 + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > MAX_FRAME_BYTES { return None; }
+    let saved: Value = serde_json::from_slice(&bytes).ok()?;
+    if saved["version"] != 3 || saved["digest"] != digest
+        || saved["expanded"] != true { return None; }
+    let servers: Vec<ServerOffers> = serde_json::from_value(saved["servers"].clone()).ok()?;
+    if servers.len() > MAX_SERVERS { return None; }
+
+    let mut tools = Catalogue::new();
+    let mut budget = CatalogueBudget::default();
+    for value in saved["tools"].as_array()? {
+        let entry = Entry::from_snapshot(value)?;
+        if !servers.iter().any(|server| server.origin == entry.origin)
+            || !budget.reserve(&entry)
+            || tools.insert(entry.tool.name.clone(), entry).is_some() { return None; }
+    }
+    Some(Inventory { tools, servers, limited: saved["limited"].as_bool()? })
 }
 
 pub(crate) fn forget_tools(root: &Path) {
     if let Ok(state) = tool_cache(root) { let _ = state.write_private(TOOL_CACHE, b"{}"); }
 }
 
-pub(crate) fn keep_tools(root: &Path, digest: &str, tools: &Catalogue) {
-    let listed: Vec<Value> = tools.values().map(|Entry { origin, tool: t }| json!({
-        "origin":origin, "tool":t.tool, "name":t.name, "description":t.description,
-        "schema":t.schema,"ui":t.ui,"for_model":t.for_model,"for_app":t.for_app
-    })).collect();
-    if let Ok(state) = tool_cache(root) {
-        let _ = state.write_private(TOOL_CACHE, &serde_json::to_vec(&json!({"version":2,"digest":digest,"tools":listed})).unwrap_or_default());
-    }
+pub(crate) fn keep_tools(root: &Path, digest: &str, inventory: &Inventory) -> Result<()> {
+    let listed: Vec<_> = inventory.tools.values().map(Entry::snapshot).collect();
+    let bytes = serde_json::to_vec(&json!({"version":3,"digest":digest,
+        "expanded":true,"servers":inventory.servers,"limited":inventory.limited,"tools":listed}))?;
+    if bytes.len() > MAX_FRAME_BYTES { bail!("MCP catalogue exceeds cache limit"); }
+    tool_cache(root)?.write_private(TOOL_CACHE, &bytes)
 }
 
 #[cfg(test)]
@@ -1507,39 +1633,53 @@ fn start_for_model(scope: &Scope, binding: Binding) -> Result<Server> {
 
 
 fn append_tools(name: &str, index: usize, listed: Vec<Value>, tools: &mut Vec<Tool>) {
+    let mut occurrences = BTreeMap::new();
+    for tool in &listed {
+        if let Some(name) = tool["name"].as_str() {
+            *occurrences.entry(name.to_owned()).or_insert(0usize) += 1;
+        }
+    }
     for tool in listed {
         let Some(tool_name) = identifier(&tool["name"]) else { continue };
+        if occurrences[&tool_name] != 1 {
+            eprintln!("hrns: {}", sanitize::label(name, &format!("tool {tool_name} skipped: duplicate tool name"), 512));
+            continue;
+        }
         let Ok(schema) = sanitize::schema(&tool["inputSchema"]) else {
             eprintln!("hrns: {}", sanitize::label(name, &format!("tool {tool_name} skipped: unsafe or oversized schema"), 512));
             continue;
         };
-        let mut exposed_name = exposed(name, &tool_name);
-        let mut n = 2;
-        while tools.iter().any(|t| t.name == exposed_name) {
-            let suffix = format!("_{n}");
-            exposed_name = format!("{}{suffix}", exposed(name, &tool_name).chars().take(64 - suffix.len()).collect::<String>());
-            n += 1;
-        }
         let (ui, for_model, for_app) = tool_ui(&tool);
-        tools.push(Tool { server: index, tool: tool_name, name: exposed_name,
+        tools.push(Tool { server: index, tool: tool_name.clone(), name: exposed(name, &tool_name),
             description: sanitize::label(name, tool["description"].as_str().unwrap_or(""), 512),
             schema, ui, for_model, for_app });
     }
 }
 
+fn unique_name(name: &str, contains: impl Fn(&str) -> bool) -> String {
+    if !contains(name) { return name.to_owned(); }
+    for n in 2.. {
+        let suffix = format!("_{n}");
+        let candidate = format!("{}{suffix}", &name[..name.len().min(64 - suffix.len())]);
+        if !contains(&candidate) { return candidate; }
+    }
+    unreachable!()
+}
+
 impl Server {
-    fn allowed_tools(&mut self, scope: &Scope, only: &Value) -> Result<Vec<Value>> {
-        let mut listed = self.tools(scope)?;
+    fn allowed_tools(&mut self, scope: &Scope, only: &Value) -> Result<(Vec<Value>, bool)> {
+        let (mut listed, limited) = self.tools(scope)?;
         if let Some(only) = only.as_array() {
             listed.retain(|tool| tool["name"].is_string() && only.contains(&tool["name"]));
         }
-        Ok(listed)
+        Ok((listed, limited))
     }
 
     fn catalogue_tools(&mut self, scope: &Scope) -> Result<Vec<Tool>> {
         let binding = Binding::current(&scope.root, &self.name, false)?;
         if binding.origin != self.origin { bail!("MCP connection binding changed"); }
-        let listed = self.allowed_tools(scope, &binding.spec["tools"])?;
+        let (listed, limited) = self.allowed_tools(scope, &binding.spec["tools"])?;
+        if limited { bail!("MCP tool list exceeds the per-server catalogue limit"); }
         let mut tools = Vec::new();
         append_tools(&self.name, 0, listed, &mut tools);
         Ok(tools)
@@ -1547,9 +1687,10 @@ impl Server {
 }
 
 pub(crate) fn enabled_server_names(root: &Path) -> Result<Vec<String>> {
-    Ok(declared_servers(root)?.into_iter().take(MAX_SERVERS)
+    let declared = declared_servers(root)?;
+    Ok(selected_servers(&declared)
         .filter(|(name, spec)| valid_name(name) && spec["disabled"] != true && spec["enabled"] != false)
-        .map(|(name, _)| name).collect())
+        .map(|(name, _)| name.clone()).collect())
 }
 
 impl McpConnectionManager {
@@ -1583,7 +1724,9 @@ impl McpConnectionManager {
                 let list = |server: &mut Server| -> Result<_> {
                     let binding = Binding::current(&scope.root, &server.name, false)?;
                     if binding.origin != server.origin { bail!("MCP connection binding changed"); }
-                    Ok((server.origin.clone(), server.allowed_tools(scope, &binding.spec["tools"])?))
+                    let (tools, limited) = server.allowed_tools(scope, &binding.spec["tools"])?;
+                    if limited { bail!("MCP tool list exceeds the per-server catalogue limit"); }
+                    Ok((server.origin.clone(), tools))
                 };
                 let listed = if name == server.name { list(server) }
                     else { self.with(scope, &name, None, false, list) };
@@ -1603,65 +1746,307 @@ impl McpConnectionManager {
             other => other,
         }
     }
+
+    pub(crate) fn call_deferred_bound(&self, scope: &Scope, target: &str, expected: &Entry, arguments: Value)
+        -> Result<Value> {
+        let checked = (|| -> Result<()> {
+            match dispatcher::tool_bindings(scope)?.get(&format!("mcp:{target}")) {
+                Some(previous) if previous == &expected.deferred_digest() => {}
+                Some(_) => bail!("MCP tool binding changed since search"),
+                None => bail!("MCP tool was not presented to the model"),
+            }
+            validate::validate_arguments(&expected.tool.schema, &arguments)?;
+            verify_origin(&scope.root, &expected.origin)
+        })();
+        if let Err(error) = checked {
+            return dispatcher::refuse(scope, &expected.origin, Operation::ToolCall, &expected.tool.tool, error);
+        }
+        let mut validated = false;
+        let result = self.with(scope, &expected.origin.server_id, Some(&expected.origin), true, |server| {
+            let current = server.catalogue_tools(scope)?.into_iter().find(|tool| tool.tool == expected.tool.tool)
+                .map(|tool| Entry { origin: server.origin.clone(), tool });
+            if !current.is_some_and(|entry| entry.tool.for_model && entry.deferred_digest() == expected.deferred_digest()) {
+                forget_tools(&scope.root);
+                bail!("MCP tool binding changed since search");
+            }
+            validated = true;
+            server.call_raw(scope, &expected.tool.tool, arguments)
+        });
+        match result {
+            Err(error) if !validated => dispatcher::refuse(scope, &expected.origin, Operation::ToolCall, &expected.tool.tool, error),
+            other => other,
+        }
+    }
+}
+
+type Exposure = (Origin, String, Option<String>);
+
+#[derive(Default)]
+pub(crate) struct SearchExposures {
+    pending: std::cell::RefCell<BTreeMap<String, (String, Vec<Exposure>)>>,
+    matching: std::cell::RefCell<Vec<Exposure>>,
+}
+
+impl SearchExposures {
+    pub(crate) fn stage(
+        &self,
+        scope: &Scope,
+        call_id: &str,
+        page: &search::Page,
+        index: &search::SearchIndex,
+    ) -> Result<()> {
+        if call_id.is_empty() || call_id.len() > 256 {
+            bail!("invalid MCP search call ID");
+        }
+        let entries: Vec<_> = page
+            .displayed
+            .iter()
+            .filter_map(|target| {
+                let entry = index.entry(target)?;
+                Some((
+                    entry.origin.clone(),
+                    format!("mcp:{target}"),
+                    page.targets
+                        .contains(target)
+                        .then(|| entry.deferred_digest()),
+                ))
+            })
+            .collect();
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let mut pending = self.pending.borrow_mut();
+        if pending.len() >= 64 && !pending.contains_key(call_id) {
+            bail!("too many MCP search pages awaiting model delivery");
+        }
+        // Persist provenance before returning any page that can enter saved
+        // history. The separate callable binding only follows confirmed delivery.
+        let origins: Vec<_> = entries.iter()
+            .map(|(origin, name, _)| (origin, name.as_str(), None))
+            .collect();
+        dispatcher::note_exposure(scope, &origins)?;
+        pending.insert(
+            call_id.to_owned(),
+            (dispatcher::digest(page.text.as_bytes()), entries),
+        );
+        Ok(())
+    }
+
+    fn record(&self, body: &Value) {
+        let mut matching = self.matching.borrow_mut();
+        matching.clear();
+        let pending = self.pending.borrow();
+        if pending.is_empty() {
+            return;
+        }
+        let mut calls = std::collections::BTreeSet::new();
+        for message in body["messages"].as_array().into_iter().flatten() {
+            if message["role"] == "assistant" {
+                for call in message["tool_calls"].as_array().into_iter().flatten() {
+                    let Some(id) = call["id"].as_str() else {
+                        continue;
+                    };
+                    if call["function"]["name"] == "mcp_search" {
+                        calls.insert(id);
+                    } else {
+                        calls.remove(id);
+                    }
+                }
+            } else if message["role"] == "tool"
+                && let Some(id) = message["tool_call_id"].as_str()
+                && calls.remove(id)
+                && let Some((hash, entries)) = pending.get(id)
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|text| dispatcher::digest(text.as_bytes()) == *hash)
+            {
+                matching.extend(entries.iter().cloned());
+            }
+        }
+    }
+
+    fn confirm(&self, scope: &Scope) -> Result<()> {
+        let matching = self.matching.take();
+        let exposed: Vec<_> = matching
+            .iter()
+            .filter_map(|(origin, name, digest)| {
+                Some((origin, name.as_str(), Some(digest.as_ref()?.clone())))
+            })
+            .collect();
+        dispatcher::note_exposure(scope, &exposed)?;
+        // Both delivered and omitted pages are one-shot candidates for a
+        // successful continuation. They never persist across workers.
+        self.pending.borrow_mut().clear();
+        Ok(())
+    }
 }
 
 pub(crate) struct ModelExposure {
     pub(crate) scope: Scope,
-    pub(crate) catalogue: std::rc::Rc<Catalogue>,
+    pub(crate) eager: std::rc::Rc<Catalogue>,
+    pub(crate) search: std::rc::Rc<SearchExposures>,
 }
 
 impl ModelExposure {
     pub(crate) fn record(&self, body: &Value) -> Result<()> {
-        let exposed: Vec<_> = body["tools"].as_array().into_iter().flatten().filter_map(|tool| {
-            let name = tool["function"]["name"].as_str()?;
-            let entry = self.catalogue.get(name).filter(|entry| entry.tool.for_model)?;
-            Some((&entry.origin, name, entry.digest()))
-        }).collect();
-        dispatcher::note_exposure(&self.scope, &exposed)
+        let exposed: Vec<_> = body["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|tool| {
+                let name = tool["function"]["name"].as_str()?;
+                let entry = self.eager.get(name).filter(|entry| entry.tool.for_model)?;
+                (tool["function"] == entry.definition())
+                    .then(|| (&entry.origin, name, Some(entry.digest())))
+            })
+            .collect();
+        dispatcher::note_exposure(&self.scope, &exposed)?;
+        self.search.record(body);
+        Ok(())
+    }
+
+    pub(crate) fn confirm(&self) -> Result<()> {
+        self.search.confirm(&self.scope)
     }
 }
 
+type Discovery = (ServerOffers, Vec<Tool>, Option<String>);
+
 /// Dispatch catalogue discovery separately for each enabled server.
 impl McpConnectionManager {
-    pub(crate) fn discover(&self, scope: &Scope) -> Result<(Catalogue, Vec<Origin>, Vec<String>)> {
+    pub(crate) fn discover(&self, scope: &Scope) -> Result<(Inventory, Vec<String>)> {
         let declared = declared_servers(&scope.root)?;
-        if !declared.is_empty() { dispatcher::prepare_scope(scope)?; }
+        if !declared.is_empty() {
+            dispatcher::prepare_scope(scope)?;
+        }
         let mut names = Vec::new();
         let mut problems = Vec::new();
-        for (name, spec) in declared.iter().take(MAX_SERVERS) {
-            if spec["disabled"] == true || spec["enabled"] == false { continue; }
-            if !valid_name(name) { problems.push("invalid MCP server name".into()); continue; }
+        for (name, spec) in selected_servers(&declared) {
+            if spec["disabled"] == true || spec["enabled"] == false {
+                continue;
+            }
+            if !valid_name(name) {
+                problems.push("invalid MCP server name".into());
+                continue;
+            }
             names.push(name);
         }
-        let (mut origins, mut tools) = (Vec::new(), Vec::new());
-        std::thread::scope(|threads| {
-            let pending: Vec<_> = names.into_iter().map(|name| (name, threads.spawn(move || {
-                let binding = self.resolve_binding(scope, name, None, false)?;
-                let policy = binding.spec["tools"].clone();
-                self.with_binding(scope, binding, false, |server| {
-                    Ok((server.origin.clone(), server.allowed_tools(scope, &policy)?))
-                })
-            }))).collect();
-            for (name, handle) in pending {
-                match handle.join().unwrap_or_else(|_| Err(err!("server start panicked"))) {
-                    Ok((origin, listed)) => {
-                        append_tools(name, origins.len(), listed, &mut tools);
-                        origins.push(origin);
+        let mut inventory = Inventory {
+            limited: selected_servers(&declared).count() < declared.len(),
+            ..Inventory::default()
+        };
+        let mut budget = CatalogueBudget::default();
+        let workers = names.len().min(manager::MAX_STARTING);
+        let (submit, jobs) = std::sync::mpsc::sync_channel::<(
+            &str,
+            std::sync::mpsc::SyncSender<Result<Discovery>>,
+        )>(workers);
+        let jobs = std::sync::Mutex::new(jobs);
+        let mut collect = |name: &str, reply: Receiver<Result<Discovery>>| {
+            let discovered = reply
+                .recv()
+                .unwrap_or_else(|_| Err(err!("MCP discovery worker stopped")));
+            match discovered {
+                Ok((mut server, tools, enumeration_error)) => {
+                    if let Some(error) = enumeration_error {
+                        problems.push(format!("{name}: MCP tool list unavailable: {error}"));
                     }
-                    Err(error) => problems.push(format!("{name}: {error}")),
+                    for mut tool in tools {
+                        tool.name =
+                            unique_name(&tool.name, |name| inventory.tools.contains_key(name));
+                        let entry = Entry {
+                            origin: server.origin.clone(),
+                            tool,
+                        };
+                        if !budget.reserve(&entry) {
+                            server.tools_limited = true;
+                            break;
+                        }
+                        server.model_tools += usize::from(entry.tool.for_model);
+                        server.app_only_tools +=
+                            usize::from(!entry.tool.for_model && entry.tool.for_app);
+                        inventory.tools.insert(entry.tool.name.clone(), entry);
+                    }
+                    inventory.limited |= server.tools_limited;
+                    inventory.servers.push(server);
+                }
+                Err(error) => problems.push(format!("{name}: {error}")),
+            }
+        };
+        std::thread::scope(|threads| {
+            for _ in 0..workers {
+                let jobs = &jobs;
+                threads.spawn(move || {
+                    loop {
+                        let job = jobs.lock().unwrap().recv();
+                        let Ok((name, reply)) = job else { break };
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            self.discover_server(scope, name)
+                        }))
+                        .unwrap_or_else(|_| Err(err!("server start panicked")));
+                        let _ = reply.send(result);
+                    }
+                });
+            }
+            let mut pending = std::collections::VecDeque::new();
+            for name in names {
+                if crate::CANCELLED.load(Ordering::Relaxed) {
+                    break;
+                }
+                let (reply, result) = std::sync::mpsc::sync_channel(1);
+                if submit.send((name, reply)).is_err() {
+                    break;
+                }
+                pending.push_back((name.as_str(), result));
+                // Keep at most one result per worker in flight. Fold results
+                // in server order so names and catalogue limits are deterministic.
+                if pending.len() == workers {
+                    let (name, result) = pending.pop_front().unwrap();
+                    collect(name, result);
                 }
             }
+            drop(submit);
+            for (name, result) in pending {
+                collect(name, result);
+            }
         });
-        if declared.len() > MAX_SERVERS { problems.push(format!("only the first {MAX_SERVERS} servers are used")); }
-        Ok((catalogue(&origins, tools), origins, problems))
+        if crate::CANCELLED.load(Ordering::Relaxed) {
+            bail!("MCP catalogue discovery cancelled");
+        }
+        Ok((inventory, problems))
+    }
+
+    fn discover_server(&self, scope: &Scope, name: &str) -> Result<Discovery> {
+        let binding = self.resolve_binding(scope, name, None, false)?;
+        let policy = binding.spec["tools"].clone();
+        self.with_binding(scope, binding, false, |server| {
+            let ((listed, limited), problem) = match server.allowed_tools(scope, &policy) {
+                Ok(listed) => (listed, None),
+                Err(error) => ((Vec::new(), false), Some(error.to_string())),
+            };
+            let mut tools = Vec::new();
+            if !limited {
+                append_tools(name, 0, listed, &mut tools);
+            }
+            let offers = ServerOffers {
+                origin: server.origin.clone(),
+                offers_resources: server.offers.get("resources").is_some(),
+                offers_prompts: server.offers.get("prompts").is_some(),
+                model_tools: 0,
+                app_only_tools: 0,
+                tools_limited: limited,
+            };
+            Ok((offers, tools, problem))
+        })
     }
 }
 
 pub(crate) fn diagnostic(root: &Path) -> Result<(Vec<(String, usize)>, Vec<String>)> {
-    let (catalogue, origins, problems) = McpConnectionManager::default().discover(&Scope::catalogue(root)?)?;
-    Ok((origins.into_iter().map(|origin| {
-        let count = catalogue.values().filter(|entry| entry.origin == origin).count();
-        (origin.server_id, count)
+    let (catalogue, mut problems) = McpConnectionManager::default().discover(&Scope::catalogue(root)?)?;
+    if catalogue.limited { problems.push("MCP catalogue reached its configured bounds".into()); }
+    Ok((catalogue.servers.into_iter().map(|server| {
+        let count = catalogue.tools.values().filter(|entry| entry.origin == server.origin).count();
+        (server.origin.server_id, count)
     }).collect(), problems))
 }
 
@@ -2019,7 +2404,7 @@ mod tests {
         assert!(transport.transmit_output(1, timeout).is_err());
 
         let second = Origin::bind("second", &json!(["fixture"])).unwrap();
-        dispatcher::note_exposure(&scope, &[(&second, "mcp__second__show", dispatcher::digest(b"fixture tool"))]).unwrap();
+        dispatcher::note_exposure(&scope, &[(&second, "mcp__second__show", Some(dispatcher::digest(b"fixture tool")))]).unwrap();
         assert!(dispatcher::session_origins(&scope).unwrap().contains(&second));
 
         let guard = File::options().read(true).write(true).open(path).unwrap();

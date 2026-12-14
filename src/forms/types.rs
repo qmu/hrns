@@ -93,6 +93,27 @@ pub enum DisclosureMode {
     ManualOnly,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AdaptiveThreshold {
+    pub max_eager_tools: usize,
+    pub max_eager_tool_bytes: usize,
+    pub max_summary_prompt_bytes: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisclosurePolicy {
+    Mode(DisclosureMode),
+    Adaptive(AdaptiveThreshold),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum McpDisclosure {
+    Inactive,
+    ResourcesOnly,
+    Eager,
+    Deferred,
+}
+
 /// Operations and authority facts used for selection in Phase 1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum OperationKind {
@@ -130,7 +151,7 @@ pub struct Profile {
     pub extends: Option<String>,
     pub selectors: Vec<PluginSelector>,
     pub conditional_defaults: Vec<(Condition, Vec<PluginId>)>,
-    pub disclosure: BTreeMap<PluginId, DisclosureMode>,
+    pub disclosure: BTreeMap<PluginId, DisclosurePolicy>,
     pub ceilings: RequestCeiling,
 }
 
@@ -236,6 +257,7 @@ pub type HostServices = BTreeSet<String>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolutionInput {
     pub profile_name: String,
+    pub mcp_disclosure_override: Option<DisclosurePolicy>,
     /// Applied in the order supplied by the user.
     pub selectors: Vec<PluginSelector>,
     pub features: FeatureSet,
@@ -255,6 +277,7 @@ pub struct SessionPlan {
     pub plugins: Vec<PluginId>,
     pub eager_tools: Vec<CanonicalId>,
     pub prompt_ids: Vec<CanonicalId>,
+    pub disclosure: BTreeMap<PluginId, DisclosurePolicy>,
     pub budget: BudgetLedger,
 }
 
@@ -295,7 +318,8 @@ pub struct BudgetUsage {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MeasuredBudgets {
     pub per_plugin: BTreeMap<PluginId, BudgetUsage>,
-    pub request: BudgetUsage,
+    /// Core usage excludes selected extension contributions.
+    pub core: BudgetUsage,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

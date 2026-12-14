@@ -89,6 +89,11 @@ pub fn resolution_input(args: &Args, config: &Config, services: &HostServices) -
     }
 
     ResolutionInput {
+        #[cfg(not(feature = "full"))]
+        mcp_disclosure_override: None,
+        #[cfg(feature = "full")]
+        mcp_disclosure_override: config.mcp_disclosure.as_deref()
+            .map(|mode| super::builtin::mcp_disclosure_policy(Some(mode))),
         profile_name: args.preset.clone(),
         selectors,
         features,

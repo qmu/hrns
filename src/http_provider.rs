@@ -91,7 +91,7 @@ fn complete_with_key(
     Ok(value)
 }
 
-fn with_model_options(config:&Config,mut body:Value)->Value {
+pub(crate) fn with_model_options(config:&Config,mut body:Value)->Value {
     body["model"] = json!(config.model);
     body[&config.max_tokens_parameter] = json!(config.max_output_tokens);
     body["stream"] = json!(false);

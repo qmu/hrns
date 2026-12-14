@@ -421,7 +421,7 @@ pub(crate) fn tool_bindings(scope: &Scope) -> Result<BTreeMap<String, String>> {
     Ok(session_state(&dir)?.tools)
 }
 
-pub(crate) fn note_exposure(scope: &Scope, entries: &[(&Origin, &str, String)]) -> Result<()> {
+pub(crate) fn note_exposure(scope: &Scope, entries: &[(&Origin, &str, Option<String>)]) -> Result<()> {
     if entries.is_empty() {
         return Ok(());
     }
@@ -443,18 +443,15 @@ pub(crate) fn note_exposure(scope: &Scope, entries: &[(&Origin, &str, String)]) 
             target: Some(name),
             deadline: Instant::now(),
         };
-        if state
-            .tools
-            .get(name)
-            .is_some_and(|previous| previous != entry_digest)
-        {
-            audit(&dir, &exchange, "refused")?;
-            bail!("MCP tool binding for the exposed name changed");
+        let previous = state.tools.get(name);
+        if state.origins.contains(origin) && (entry_digest.is_none() || previous == entry_digest.as_ref()) {
+            continue;
         }
-        audit(&dir, &exchange, "recorded")?;
+        let conflict = entry_digest.as_ref().is_some_and(|digest| previous.is_some_and(|old| old != digest));
+        audit(&dir, &exchange, if conflict { "refused" } else { "recorded" })?;
         changed |= state.origins.insert(origin.clone());
-        if !state.tools.contains_key(name) {
-            state.tools.insert(name.to_owned(), entry_digest.clone());
+        if previous.is_none() && let Some(digest) = entry_digest {
+            state.tools.insert(name.to_owned(), digest.clone());
             changed = true;
         }
     }
