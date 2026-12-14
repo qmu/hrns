@@ -406,3 +406,57 @@ fn approval_store_accepts_shared_hrns_state_that_others_cannot_write() {
     std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o775)).unwrap();
     assert!(store::Store::at(&home.0, false).is_err());
 }
+
+
+#[test]
+fn interactive_parent_lease_only_authorizes_its_own_session_and_lifetime() {
+    let home = Home::new();
+    let workspace = workspace_digest(&home.0).unwrap();
+    let store = store::Store::at(&home.0, true).unwrap().unwrap();
+    let lease = store.start_session(&workspace, "main").unwrap();
+    let nonce = lease.nonce().to_owned();
+    assert!(store.live_session(&workspace, "main", &nonce, now()).unwrap());
+    assert!(!store.live_session(&workspace, "other", &nonce, now()).unwrap());
+    drop(lease);
+    assert!(!store.live_session(&workspace, "main", &nonce, now()).unwrap());
+}
+
+#[test]
+fn interactive_dialog_rederives_the_cli_proposal_and_rejects_changed_content() {
+    use crate::interactive::Question;
+    use serde_json::json;
+
+    let home = Home::new();
+    let file = home.0.join(".mcp.json");
+    let configure = |port| std::fs::write(&file, json!({"mcpServers":{"alpha":{
+        "type":"http","url":format!("http://127.0.0.1:{port}/mcp")
+    }}}).to_string()).unwrap();
+    configure(12345);
+    let proposal = cli::workspace_proposal(&home.0, "alpha").unwrap();
+    let message = json!({"number":1,"kind":"approval","subject_kind":"workspace_mcp_server",
+        "target_name":"alpha","expected_sha256":proposal.binding_sha256});
+    let question = Question::parse(&home.0, &message).unwrap();
+    assert!(question.text.contains(&proposal.binding_sha256));
+    assert!(question.text.contains("http://127.0.0.1:12345/mcp"));
+    let pending = question.approval.unwrap();
+    let expected = serde_json::to_value(proposal).unwrap();
+    assert_eq!(pending.display()["summary"], expected["summary"]);
+    let store = store::Store::at(&home.0, true).unwrap().unwrap();
+    let session = interactive::Session::start_in(&store, workspace_digest(&home.0).unwrap(), "main").unwrap();
+    assert!(pending.decide_in(&store, &home.0, "other", &session, "persistent", "test").is_err());
+    pending.decide_in(&store, &home.0, "main", &session, "deny", "test").unwrap();
+    assert!(store.records().unwrap().records.is_empty());
+    assert!(!session.can_prompt(pending.digest()));
+    pending.decide_in(&store, &home.0, "main", &session, "session", "test").unwrap();
+    pending.decide_in(&store, &home.0, "main", &session, "persistent", "test").unwrap();
+    let rows = store.records().unwrap().records;
+    assert_eq!(rows.iter().map(|row| row.scope.kind()).collect::<Vec<_>>(), ["session", "persistent"]);
+    assert!(rows.iter().all(|row| row.binding_sha256 == pending.digest()));
+    let mut forged = message.clone();
+    forged["expected_sha256"] = json!("0".repeat(64));
+    assert!(Question::parse(&home.0, &forged).is_err());
+    configure(12346);
+    assert!(pending.decide_in(&store, &home.0, "main", &session, "persistent", "test").is_err());
+    assert_eq!(store.records().unwrap().records.len(), 2);
+    assert!(Question::parse(&home.0, &message).is_err());
+}

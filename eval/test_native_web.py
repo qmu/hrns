@@ -1,5 +1,6 @@
 """Offline native Web acceptance. Python is the test driver, never the product server."""
 import copy
+from contextlib import closing
 import hashlib
 import http.client
 import http.server
@@ -97,13 +98,13 @@ def user_mcp_config(home):
     return path
 
 
-def approve_workspace_mcp(home, root, name):
+def approve_workspace_mcp(home, root, name, *, binary=BIN):
     env = {"HOME": str(Path(home).resolve()), "PATH": "/usr/bin:/bin"}
     target = ["mcp", name, "--root", str(root)]
-    shown = subprocess.run([str(BIN), "approvals", "show", *target, "--json"],
+    shown = subprocess.run([str(binary), "approvals", "show", *target, "--json"],
                            env=env, capture_output=True, text=True, check=True, timeout=20)
     digest = json.loads(shown.stdout)["binding_sha256"]
-    approved = subprocess.run([str(BIN), "approvals", "approve", *target, "--yes", digest],
+    approved = subprocess.run([str(binary), "approvals", "approve", *target, "--yes", digest],
                               env=env, capture_output=True, text=True, timeout=20)
     if approved.returncode != 0:
         raise AssertionError(f"approval failed: {approved.stderr.strip()}")
@@ -208,6 +209,19 @@ class Server:
         if code != 200:
             raise AssertionError((code, value))
         return value
+
+    def wait_for_ask(self):
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            ask = self.api("/api/sessions")["status"].get("ask")
+            if ask:
+                return ask
+            time.sleep(.03)
+        raise AssertionError("workspace approval was not presented")
+
+    def answer_approval(self, ask, choice):
+        return self.api("/api/ask", {"number": ask["number"], "choice": choice,
+                                    "binding_sha256": ask["binding_sha256"]})
 
     def done(self):
         deadline = time.monotonic() + 12
@@ -384,6 +398,189 @@ class McpOAuthConcurrencyTests(unittest.TestCase):
 
 
 class NativeWebTests(unittest.TestCase):
+    def test_approval_management_requires_the_target_session_and_live_lease(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            flags = ("--access", "full", "--extensions", "+mcp_servers")
+            with closing(Server(tmp, [], flags)) as owner:
+                (owner.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"alpha": {
+                    "command": "hrns", "args": ["mcp", "--root", "."], "tools": ["list"]}}}))
+                owner.api("/api/mcp/refresh", {"session": "main"})
+                owner.answer_approval(owner.wait_for_ask(), "session")
+                owner.done()
+                record, = owner.api("/api/approvals?session=main")["records"]
+                revoke = {"session": "main", "record_id": record["record_id"]}
+                self.assertNotEqual(owner.request("/api/approvals")[0], 200)
+                self.assertNotEqual(owner.request("/api/approvals/revoke", {"record_id": record["record_id"]})[0], 200)
+                self.assertEqual(owner.api("/api/approvals?session=other")["records"], [])
+                self.assertNotEqual(owner.request("/api/approvals/revoke", dict(revoke, session="other"))[0], 200)
+                with closing(Server(tmp, [], flags)) as other:
+                    other.api("/api/mcp/refresh", {"session": "main"})
+                    other.answer_approval(other.wait_for_ask(), "deny")
+                    other.done()
+                    self.assertEqual(other.api("/api/approvals?session=main")["records"], [])
+                    self.assertNotEqual(other.request("/api/approvals/revoke", revoke)[0], 200)
+                self.assertEqual(owner.api("/api/approvals?session=main")["records"], [record])
+                owner.api("/api/approvals/revoke", revoke)
+                self.assertEqual(owner.api("/api/approvals?session=main")["records"], [])
+
+    def test_read_only_approval_management_preserves_persistent_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with closing(Server(tmp, [], ("--read-only",))) as reader:
+                (reader.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"alpha": {
+                    "command": "hrns", "args": ["mcp", "--root", "."], "tools": ["list"]}}}))
+                approve_workspace_mcp(tmp, reader.root, "alpha")
+                path = "/api/approvals?session=main"
+                record, = reader.api(path)["records"]
+                records = Path(tmp) / ".local/share/hrns/approvals/records.json"
+                before = records.read_bytes()
+                revoke = {"session": "main", "record_id": record["record_id"]}
+                status, response, _ = reader.request("/api/approvals/revoke", revoke)
+                self.assertNotEqual(status, 200)
+                self.assertIn("読み取り専用", response["error"])
+                self.assertEqual(records.read_bytes(), before)
+                self.assertEqual(reader.api(path)["records"], [record])
+            with closing(Server(tmp, [])) as writer:
+                self.assertEqual(writer.api("/api/approvals?session=other")["records"], [record])
+                writer.api("/api/approvals/revoke", revoke)
+                self.assertEqual(writer.api(path)["records"], [])
+
+    def test_mcp_refresh_view_rechecks_external_revoke_and_configuration_changes(self):
+        for change in ("revoke", "config"):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as tmp:
+                with closing(Server(tmp, [], ("--access", "full", "--extensions", "+mcp_servers"))) as server:
+                    config = server.root / ".mcp.json"
+
+                    def write_config(tool):
+                        config.write_text(json.dumps({"mcpServers": {"alpha": {
+                            "command": "hrns", "args": ["mcp", "--root", "."], "tools": [tool]}}}))
+
+                    write_config("list")
+                    server.api("/api/mcp/refresh", {"session": "main"})
+                    ask = server.wait_for_ask()
+                    server.answer_approval(ask, "persistent")
+                    server.done()
+                    path = "/api/conversation-view?type=mcp&session=main"
+                    before, = server.api(path)["servers"]
+                    self.assertEqual(before["state"], "ready_cached")
+                    self.assertGreater(before["model_tools"], 0)
+                    self.assertIn(ask["binding_sha256"], json.dumps(before["approval"]))
+                    if change == "revoke":
+                        record, = server.api("/api/approvals?session=main")["records"]
+                        subprocess.run([str(BIN), "approvals", "revoke", record["record_id"],
+                                        "--root", str(server.root)],
+                                       env={"HOME": tmp, "PATH": "/usr/bin:/bin"},
+                                       capture_output=True, check=True, timeout=20)
+                    else:
+                        write_config("read")
+                    after, = server.api(path)["servers"]
+                    self.assertNotEqual(after["approval"], before["approval"])
+                    if change == "config":
+                        self.assertNotIn(ask["binding_sha256"], json.dumps(after["approval"]))
+                    self.assertEqual(after["state"], "undiscovered")
+                    self.assertIsNone(after["model_tools"])
+
+    def test_workspace_mcp_approval_decisions(self):
+        for choice in ("session", "persistent", "deny", "changed"):
+            with self.subTest(choice=choice), tempfile.TemporaryDirectory() as tmp:
+                server = Server(tmp, [{"role": "assistant", "content": "Ready."}],
+                                ("--access", "full", "--extensions", "+mcp_servers"))
+                try:
+                    config = server.root / ".mcp.json"
+                    def write_config(tool):
+                        config.write_text(json.dumps({"mcpServers": {"workspace": {
+                            "command": "hrns", "args": ["mcp", "--root", "."], "tools": [tool]}}}))
+                    write_config("list")
+                    server.api("/api/mcp/refresh", {"session": "main"})
+                    ask = server.wait_for_ask()
+                    self.assertRegex(ask["binding_sha256"], r"^[a-f0-9]{64}$")
+                    self.assertEqual(ask["subject_kind"], "workspace_mcp_server")
+                    answer = {"number": ask["number"], "binding_sha256": ask["binding_sha256"],
+                              "choice": "persistent" if choice == "changed" else choice}
+                    self.assertNotEqual(server.request("/api/ask", answer, token="")[0], 200)
+                    self.assertNotEqual(server.request("/api/ask", answer,
+                                                      headers={"Origin": "https://example.invalid"})[0], 200)
+                    self.assertNotEqual(server.request("/api/ask", dict(answer, binding_sha256="0"*64))[0], 200)
+                    if choice == "changed":
+                        write_config("read")
+                        self.assertNotEqual(server.request("/api/ask", answer)[0], 200)
+                    else:
+                        server.api("/api/ask", answer)
+                    server.done()
+                    rows = server.api("/api/approvals?session=main")["records"]
+                    self.assertEqual([row["scope"]["kind"] for row in rows],
+                                     [choice] if choice in ("session", "persistent") else [])
+                    if rows:
+                        server.api("/api/approvals/revoke", {"session": "main", "record_id": rows[0]["record_id"]})
+                        self.assertEqual(server.api("/api/approvals?session=main")["records"], [])
+                finally:
+                    server.close()
+
+    def test_concurrent_workspace_approvals_and_session_switch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server = Server(tmp, [{"role": "assistant", "content": "Ready."}],
+                            ("--access", "full", "--extensions", "+mcp_servers"))
+            try:
+                spec = {"command": "hrns", "args": ["mcp", "--root", "."], "tools": ["list"]}
+                (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"alpha": spec, "beta": spec}}))
+                server.api("/api/mcp/refresh", {"session": "main"})
+                first = server.wait_for_ask()
+                server.answer_approval(first, "session")
+                second = server.wait_for_ask()
+                self.assertNotEqual(first["canonical_id"], second["canonical_id"])
+                self.assertNotEqual(first["binding_sha256"], second["binding_sha256"])
+                self.assertNotEqual(first["number"], second["number"])
+                server.answer_approval(second, "deny")
+                server.done()
+                self.assertEqual([row["canonical_id"] for row in server.api("/api/approvals?session=main")["records"]],
+                                 [first["canonical_id"]])
+                result = server.api("/api/conversation-view?type=mcp&session=main")
+                self.assertEqual([row["name"] for row in result["servers"] if row["state"] == "ready_cached"],
+                                 [first["canonical_id"].rsplit(":", 1)[1]])
+                # Switching while a new binding is pending retires the old worker and its lease.
+                edited = dict(spec, tools=["read"])
+                (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"alpha": edited}}))
+                server.api("/api/mcp/refresh", {"session": "main"})
+                old = server.wait_for_ask()
+                server.api("/api/session/select", {"session": "other"})
+                self.assertEqual(server.api("/api/approvals?session=main")["records"], [])
+                self.assertNotEqual(server.request("/api/ask", {"number": old["number"], "choice": "persistent",
+                                                                  "binding_sha256": old["binding_sha256"]})[0], 200)
+                server.api("/api/mcp/refresh", {"session": "other"})
+                new = server.wait_for_ask()
+                self.assertEqual(new["binding_sha256"], old["binding_sha256"])
+                self.assertNotEqual(new["number"], old["number"])
+                server.answer_approval(new, "deny")
+                server.done()
+            finally:
+                server.close()
+
+    def test_worker_rejects_session_grant_after_web_parent_is_killed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server = Server(tmp, [], ("--access", "full", "--extensions", "+mcp_servers"))
+            try:
+                (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"alpha": {
+                    "command": "hrns", "args": ["mcp", "--root", "."], "tools": ["list"]}}}))
+                server.api("/api/mcp/refresh", {"session": "main"})
+                server.answer_approval(server.wait_for_ask(), "session")
+                server.done()
+                saved = Path(tmp) / ".local/share/hrns/approvals/records.json"
+                record, = json.loads(saved.read_text())["records"]
+                self.assertNotIn("session_nonce", json.dumps(server.api("/api/approvals?session=main")))
+                env = {"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp, "HRNS_LAUNCHED_BY_HRNS": "1"}
+                command = [str(BIN), "-p", "--json", "--tui-ask-worker", "--tui-mcp-refresh",
+                           "--tui-approval-session", record["scope"]["session_nonce"], "--session", "main",
+                           "--root", str(server.root), "--access", "full", "--extensions", "+mcp_servers"]
+                # Verify the exact worker invocation succeeds while its parent holds the lease.
+                alive = subprocess.run(command, env=env, capture_output=True, timeout=10)
+                self.assertEqual(alive.returncode, 0, alive.stderr.decode())
+                server.process.kill()
+                server.process.wait(timeout=10)
+                dead = subprocess.run(command, env=env, capture_output=True, timeout=10)
+                self.assertNotEqual(dead.returncode, 0)
+                self.assertIn("approval session ended", dead.stderr.decode())
+            finally:
+                server.close()
+
     def test_main_page_uses_a_fresh_csp_nonce(self):
         with tempfile.TemporaryDirectory() as directory:
             server = Server(directory)
@@ -1373,7 +1570,12 @@ for line in sys.stdin:
                     with self.subTest(approved=approved):
                         if approved:
                             approve_workspace_mcp(server.home, server.root, "workspace00")
-                        view = server.api("/api/mcp/refresh", {"session": "main"})["view"]
+                        session = "main" if not approved else "preapproved"
+                        server.api("/api/mcp/refresh", {"session": session})
+                        if not approved:
+                            server.answer_approval(server.wait_for_ask(), "deny")
+                        server.done()
+                        view = server.api(f"/api/conversation-view?type=mcp&session={session}")
                         rows = {row["name"]: row for row in view["servers"]}
                         self.assertEqual(set(rows), {"zzz", *(f"workspace{i:02}" for i in range(8))})
                         self.assertEqual(rows["zzz"]["state"], "ready_cached")

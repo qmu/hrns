@@ -599,6 +599,61 @@ pub(crate) fn mcp_enabled(args: &Args) -> bool {
         && args.selected_extensions().contains(&"mcp_servers")
 }
 
+/// The worker returns discovery results. Each view resolves its current
+/// declarations, approvals, and session bindings in the parent.
+#[derive(serde::Deserialize, serde::Serialize)]
+pub(crate) struct McpRefresh {
+    pub(crate) session: String,
+    declarations_sha256: String,
+    servers: Vec<crate::mcp_client::ServerOffers>,
+    errors: std::collections::BTreeMap<String, String>,
+}
+
+impl McpRefresh {
+    pub(crate) fn discover(args: &Args, manager: &crate::mcp_client::McpConnectionManager)
+        -> Result<Self>
+    {
+        use crate::mcp_security::dispatcher::{Caller, Scope};
+        let declared = crate::mcp_client::declared_servers(&args.root)?;
+        let scope = Scope::session(args, Caller::Catalogue)?;
+        let inventory = manager.refresh_in(&scope)?;
+        Ok(Self {
+            session: args.session.clone(),
+            declarations_sha256: crate::mcp_security::dispatcher::digest(&serde_json::to_vec(&declared)?),
+            servers: inventory.servers,
+            errors: inventory.errors,
+        })
+    }
+
+    pub(crate) fn inventory(&self, args: &Args) -> Option<crate::mcp_client::Inventory> {
+        use crate::mcp_security::dispatcher::{Caller, Scope, digest};
+        if self.session != args.session || !mcp_enabled(args) {
+            return None;
+        }
+        let declared = crate::mcp_client::declared_servers(&args.root).ok()?;
+        if digest(&serde_json::to_vec(&declared).ok()?) != self.declarations_sha256 {
+            return None;
+        }
+        let scope = Scope::session(args, Caller::Model).ok()?;
+        let mut errors = self.errors.clone();
+        let servers: Vec<_> = self.servers.iter().filter(|server| {
+            let current = crate::mcp_client::verify_scope_origin(&scope, &server.origin).is_ok();
+            if !current {
+                errors.remove(&server.origin.server_id);
+            }
+            current
+        }).cloned().collect();
+        errors.retain(|name, _| declared.get(name).is_some_and(|spec| {
+            spec["_hrns_config_source"] != "workspace"
+                || crate::approvals::require_in(&args.root, name, spec, false, scope.approval.as_ref(), false).is_ok()
+        }));
+        let limited = servers.iter().any(|server| server.tools_limited);
+        Some(crate::mcp_client::Inventory {
+            servers, errors, limited, ..Default::default()
+        })
+    }
+}
+
 pub(crate) fn mcp(
     args: &Args, config: &crate::config::Config, running: bool,
     focus: Option<Option<&str>>, refreshed: Option<crate::mcp_client::Inventory>,
@@ -647,6 +702,8 @@ pub(crate) fn mcp(
                     matches!(*source, "codex" | "user" | "workspace")),
                 "transport":mcp_transport(spec),
                 "login":client::oauth_login_state(&args.root, name, spec),
+                "approval":(spec["_hrns_config_source"] == "workspace" && !disabled).then(||
+                    crate::approvals::workspace_status(&args.root, name, spec, args.approval_context().as_ref())),
                 "state":if disabled { "disabled" } else if error.is_some() { "error" }
                     else if cached.is_some() { "ready_cached" } else { "undiscovered" },
                 "error":error, "model_tools":counts.map(|server| server.model_tools),
@@ -656,7 +713,7 @@ pub(crate) fn mcp(
                 "limited":cached.is_some_and(|server| server.tools_limited),
                 "loaded_in_session":loaded_counts_known.then(|| tools.iter().filter(|tool| tool["server"].as_str() == Some(name)).count()),
                 "active_origin":records.as_ref().map(|(origins, _)| origins.iter().any(|origin| &origin.server_id == name
-                    && cached.map_or_else(|| client::verify_origin(&args.root, origin).is_ok(),
+                    && cached.map_or_else(|| scope.as_ref().is_ok_and(|scope| client::verify_scope_origin(scope, origin).is_ok()),
                         |server| &server.origin == origin))),
             })
         }).collect();

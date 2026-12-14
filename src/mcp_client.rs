@@ -86,7 +86,7 @@ impl Drop for Server {
             target: None, deadline: Instant::now() + Duration::from_secs(2) };
         // A changed binding cannot authorize another authenticated HTTP write.
         // A server may also decline DELETE. In either case drop the local handle.
-        let _ = dispatcher::dispatch(&exchange, || verify_origin(&scope.root, &origin), |guard| {
+        let _ = dispatcher::dispatch(&exchange, || verify_scope_origin(&scope, &origin), |guard| {
             let response = self.send_http(None, &exchange, guard)?;
             let status = response.status().as_u16();
             if (200..300).contains(&status) || status == 404 { Ok("closed") }
@@ -194,7 +194,13 @@ struct Binding {
 }
 
 impl Binding {
+    #[cfg(test)]
     fn current(root: &Path, name: &str, refresh: bool) -> Result<Self> {
+        Self::current_in(root, name, refresh, None, false)
+    }
+
+    fn current_in(root: &Path, name: &str, refresh: bool,
+        key: Option<&crate::approvals::interactive::ContextKey>, prompt: bool) -> Result<Self> {
         let declarations = server_declarations(root)?;
         let sole_entry = refresh && declarations.iter().rev().find(|(key, _)| key == name)
             .and_then(|(_, spec)| crate::mcp_oauth::normalized_url(spec["url"].as_str()?).ok())
@@ -203,7 +209,7 @@ impl Binding {
                     .is_some_and(|url| url == normalized)).take(2).count() == 1);
         let declared = declarations.into_iter().collect();
         let (name, spec) = Self::selected(&declared, name)?;
-        Self::new(root, name, spec, refresh, sole_entry)
+        Self::new(root, name, spec, refresh, sole_entry, key, prompt)
     }
 
     fn selected<'a>(declared: &'a serde_json::Map<String, Value>, name: &str) -> Result<(&'a str, &'a Value)> {
@@ -242,8 +248,11 @@ impl Binding {
         oauth_identity(root, name, spec).map(Some)
     }
 
-    fn new(root: &Path, name: &str, spec: &Value, refresh: bool, sole_entry: bool) -> Result<Self> {
-        let workspace_launch = workspace_gate(root, name, spec, refresh)?;
+    fn new(root: &Path, name: &str, spec: &Value, refresh: bool, sole_entry: bool,
+        key: Option<&crate::approvals::interactive::ContextKey>, prompt: bool) -> Result<Self> {
+        let workspace_launch = if spec["_hrns_config_source"] == "workspace" {
+            Some(crate::approvals::require_in(root, name, spec, refresh, key, prompt)?)
+        } else { None };
         let mut spec = Self::validated(name, spec)?;
         let mut oauth = None;
         let mut refresh_due = false;
@@ -364,7 +373,16 @@ fn resolve_command(command: &str, root: &Path, paths: Option<&OsString>) -> Resu
 }
 
 pub(crate) fn verify_origin(root: &Path, origin: &Origin) -> Result<()> {
-    if Binding::current(root, &origin.server_id, false)?.origin != *origin {
+    verify_bound_origin(root, origin, None)
+}
+
+pub(crate) fn verify_scope_origin(scope: &Scope, origin: &Origin) -> Result<()> {
+    verify_bound_origin(&scope.root, origin, scope.approval.as_ref())
+}
+
+fn verify_bound_origin(root: &Path, origin: &Origin,
+    approval: Option<&crate::approvals::interactive::ContextKey>) -> Result<()> {
+    if Binding::current_in(root, &origin.server_id, false, approval, false)?.origin != *origin {
         bail!("MCP connection binding changed before sending");
     }
     Ok(())
@@ -390,7 +408,7 @@ impl Server {
         let link = if spec["type"] == "http" {
             Self::http(&spec)?
         } else {
-            dispatcher::dispatch(&opening, || verify_origin(root, &origin),
+            dispatcher::dispatch(&opening, || verify_scope_origin(scope, &origin),
                 |_guard| Self::stdio(&spec, &env, pinned), |_| "started")?
         };
         let timeout = Duration::from_secs(spec["timeout_secs"].as_u64().filter(|s| (1..=3600).contains(s)).unwrap_or(300));
@@ -494,7 +512,7 @@ impl Server {
         let origin = self.origin.clone();
         let exchange = Exchange { scope, origin: &origin, operation: Operation::Initialized,
             target: None, deadline: Instant::now() + START_TIMEOUT };
-        dispatcher::dispatch(&exchange, || verify_origin(&scope.root, &origin), |guard| {
+        dispatcher::dispatch(&exchange, || verify_scope_origin(scope, &origin), |guard| {
             match &mut self.link {
                 Link::Stdio { stdin, .. } => write_frame(stdin, &message, &exchange),
                 Link::Http { .. } => {
@@ -535,6 +553,7 @@ impl Server {
                 pending: std::sync::Mutex::new(Some(guard)),
                 proxy_configured: config.proxy().is_some(),
                 root: exchange.scope.root.clone(),
+                approval: exchange.scope.approval.clone(),
                 origin: exchange.origin.clone(),
                 deadline: exchange.deadline,
                 cleanup: matches!(exchange.operation, Operation::Cancel | Operation::Disconnect),
@@ -615,7 +634,7 @@ impl Server {
         let origin = self.origin.clone();
         let exchange = Exchange { scope, origin: &origin, operation,
             target: params["uri"].as_str().or(params["name"].as_str()), deadline: Instant::now() + timeout };
-        let verify = || verify_origin(&scope.root, &origin);
+        let verify = || verify_scope_origin(scope, &origin);
         let approved = dispatcher::approve_input(&exchange, verify)?;
         let exchange = Exchange { deadline: Instant::now() + timeout, ..exchange };
         let answer = |message: &Value| {
@@ -845,6 +864,7 @@ struct GuardedWrite {
     pending: std::sync::Mutex<Option<File>>,
     proxy_configured: bool,
     root: std::path::PathBuf,
+    approval: Option<crate::approvals::interactive::ContextKey>,
     origin: Origin,
     deadline: Instant,
     cleanup: bool,
@@ -867,7 +887,7 @@ impl<T: Transport> Connector<T> for GuardedWrite {
         let guard = self.pending.lock().unwrap().take()
             .ok_or_else(|| std::io::Error::other("MCP HTTP exchange has no send authorization"))?;
         Ok(Some(Either::B(LockedTransport {
-            inner, guard: Some(guard), first_write: Some((self.root.clone(), self.origin.clone())),
+            inner, guard: Some(guard), first_write: Some((self.root.clone(), self.origin.clone(), self.approval.clone())),
             deadline: self.deadline, cleanup: self.cleanup, header_only: self.header_only, body_read: self.body_read.clone(),
             write_failed: self.write_failed.clone(),
             input: self.input.clone(),
@@ -879,7 +899,7 @@ impl<T: Transport> Connector<T> for GuardedWrite {
 struct LockedTransport<T> {
     inner: T,
     guard: Option<File>,
-    first_write: Option<(std::path::PathBuf, Origin)>,
+    first_write: Option<(std::path::PathBuf, Origin, Option<crate::approvals::interactive::ContextKey>)>,
     deadline: Instant,
     cleanup: bool,
     header_only: bool,
@@ -901,8 +921,8 @@ impl<T: Transport> Transport for LockedTransport<T> {
         if self.guard.is_none() {
             return Err(std::io::Error::other("MCP HTTP exchange has no send authorization").into());
         }
-        if let Some((root, origin)) = self.first_write.take() {
-            verify_origin(&root, &origin).map_err(std::io::Error::other)?;
+        if let Some((root, origin, approval)) = self.first_write.take() {
+            verify_bound_origin(&root, &origin, approval.as_ref()).map_err(std::io::Error::other)?;
         }
         if !self.cleanup && crate::CANCELLED.load(Ordering::Relaxed) {
             return Err(std::io::Error::other("MCP operation cancelled").into());
@@ -1014,7 +1034,7 @@ fn receive_http(mut response: ureq::http::Response<ureq::Body>, deadline: Instan
 fn reject_http_callback(exchange: &Exchange<'_>, message: Value) -> Result<bool> {
     if let Some(method) = message["method"].as_str() {
         let callback = Exchange { operation: callback_operation(method), target: None, ..*exchange };
-        dispatcher::dispatch(&callback, || verify_origin(&callback.scope.root, callback.origin),
+        dispatcher::dispatch(&callback, || verify_scope_origin(callback.scope, callback.origin),
             |_guard| Ok(()), |_| "refused")?;
     }
     Ok(true)
@@ -1097,7 +1117,7 @@ fn serve(exchange: &Exchange<'_>, request_id: u64, transport_bound: bool, messag
     let permitted = !unrelated && (!restricted
         || matches!(exchange.operation, Operation::ToolCall | Operation::AppToolCall)
             && (related.is_some() || transport_bound || scope.ask.is_none()));
-    let verify = || verify_origin(&scope.root, exchange.origin);
+    let verify = || verify_scope_origin(scope, exchange.origin);
     dispatcher::dispatch(&callback, verify, |guard| {
         drop(guard);
         let result = if !permitted {
@@ -1185,7 +1205,7 @@ fn elicit(exchange: &Exchange<'_>, params: &Value) -> Value {
     let Ok(seen) = dispatcher::session_origins(exchange.scope) else { return json!({"action":"decline"}) };
     match crate::runtime::ask_person(&question, "An MCP server asks you to confirm") {
         Ok(choice) if choice == "once" && exchange.check_time().is_ok()
-            && verify_origin(&exchange.scope.root, exchange.origin).is_ok()
+            && verify_scope_origin(exchange.scope, exchange.origin).is_ok()
             && dispatcher::session_origins(exchange.scope).is_ok_and(|live| live == seen) =>
             json!({"action":"accept","content":{}}),
         _ => json!({"action":"decline"}),
@@ -1222,7 +1242,7 @@ fn sample(exchange: &Exchange<'_>, params: &Value) -> std::result::Result<Value,
         _ => return Err("the person declined"),
     }
     let Ok(exe) = std::env::current_exe() else { return Err("hrns cannot start itself") };
-    if exchange.check_time().is_err() || verify_origin(&exchange.scope.root, exchange.origin).is_err()
+    if exchange.check_time().is_err() || verify_scope_origin(exchange.scope, exchange.origin).is_err()
         || !dispatcher::session_origins(exchange.scope).is_ok_and(|live| live == seen) {
         return Err("MCP exchange changed while awaiting approval");
     }
@@ -1321,7 +1341,7 @@ fn verify_app(scope: &Scope, origin: &Origin, app: &Value) -> Result<()> {
     if scope.session.as_deref() != app["session"].as_str() || app["server"] != origin.server_id {
         bail!("MCP App belongs to a different session or origin");
     }
-    verify_origin(&scope.root, origin)
+    verify_scope_origin(scope, origin)
 }
 
 pub(crate) fn load_app(scope: &Scope, id: &str, operation: Operation) -> Result<Value> {
@@ -1435,41 +1455,38 @@ fn codex_servers(text: &str) -> Vec<(String, Value)> {
 /// Recognize only an explicit workspace MCP slash alias here. Prompt discovery
 /// still resolves and verifies the full recorded origin before use.
 pub(crate) fn check_prompt_approval(root: &Path, input: &str) -> Result<()> {
-    let Some(command) = input.split_whitespace().next().and_then(|word| word.strip_prefix('/')) else {
+    let Some(command) = input.split_whitespace().next().filter(|word|
+        word.starts_with("/mcp__") || word.starts_with('/') && word.contains(':')) else {
         return Ok(());
     };
-    if let Some((server, prompt)) = command.split_once(':') {
-        if !prompt.is_empty() && valid_name(server)
-            && let Some(spec) = declared_servers(root)?.get(server)
-        {
-            workspace_gate(root, server, spec, true)?;
-        }
-        return Ok(());
-    }
-
-    let Some(alias) = command.strip_prefix("mcp__") else { return Ok(()) };
-    if !alias.contains("__") {
-        return Ok(());
-    }
     let declared = declared_servers(root)?;
-    let mut candidates = declared.iter().filter(|(name, _)| {
-        valid_name(name)
-            && alias.strip_prefix(name.as_str())
-                .and_then(|suffix| suffix.strip_prefix("__"))
-                .is_some_and(|prompt| !prompt.is_empty())
-    });
-    let Some((name, spec)) = candidates.next() else { return Ok(()) };
-    let alternatives: Vec<_> = candidates.collect();
-    if !alternatives.is_empty()
-        && (spec["_hrns_config_source"] == "workspace"
-            || alternatives.iter().any(|(_, spec)| spec["_hrns_config_source"] == "workspace"))
-    {
-        return crate::approvals::unavailable(
-            "ambiguous MCP prompt alias; use /SERVER:PROMPT to name the server explicitly".into(),
-        );
+    if let Some((name, _, spec)) = workspace_prompt_target(command, &declared)? {
+        workspace_gate(root, name, spec, true)?;
     }
-    workspace_gate(root, name, spec, true)?;
     Ok(())
+}
+
+fn workspace_prompt_target<'a>(
+    command: &'a str, declared: &'a serde_json::Map<String, Value>,
+) -> Result<Option<(&'a str, &'a str, &'a Value)>> {
+    let Some(command) = command.strip_prefix('/') else { return Ok(None) };
+    if let Some((server, prompt)) = command.split_once(':') {
+        return Ok(declared.get(server).filter(|spec| !prompt.is_empty() && valid_name(server)
+            && spec["_hrns_config_source"] == "workspace").map(|spec| (server, prompt, spec)));
+    }
+    let Some(alias) = command.strip_prefix("mcp__") else { return Ok(None) };
+    let candidates: Vec<_> = declared.iter().filter_map(|(name, spec)| {
+        let prompt = alias.strip_prefix(name)?.strip_prefix("__")?;
+        (valid_name(name) && !prompt.is_empty()).then_some((name.as_str(), prompt, spec))
+    }).collect();
+    let Some(workspace) = candidates.iter().find(|(_, _, spec)| spec["_hrns_config_source"] == "workspace")
+        else { return Ok(None) };
+    if candidates.len() != 1 {
+        crate::approvals::unavailable(
+            "ambiguous MCP prompt alias; use /SERVER:PROMPT to name the server explicitly".into(),
+        )?;
+    }
+    Ok(Some(*workspace))
 }
 
 /// The prompts of every declared server, as slash commands `/mcp__SERVER__PROMPT` with their
@@ -1523,20 +1540,42 @@ impl PromptRequest {
             .is_some_and(|(server, prompt)| server == self.server && prompt == self.prompt)
     }
 
+    pub(crate) fn from_workspace(root: &Path, command: &str, argument: &str) -> Result<Option<Self>> {
+        if !command.starts_with('/') || !(command.starts_with("/mcp__") || command.contains(':')) { return Ok(None); }
+        let declared = declared_servers(root)?;
+        Ok(workspace_prompt_target(command, &declared)?.map(|(server, prompt, _)| Self {
+            server: server.into(), prompt: prompt.into(), digest: String::new(),
+            names: Vec::new(), argument: argument.into(),
+        }))
+    }
+
     pub(crate) fn execute(&self, manager: &McpConnectionManager, scope: &Scope) -> Result<String> {
-        let words: Vec<&str> = self.argument.split_whitespace().collect();
-        let mut arguments = serde_json::Map::new();
-        for (index, name) in self.names.iter().enumerate() {
-            let value = if index + 1 == self.names.len() {
-                words.get(index..).map(|words| words.join(" ")).unwrap_or_default()
-            } else {
-                words.get(index).copied().unwrap_or("").to_owned()
-            };
-            if !value.is_empty() { arguments.insert(name.clone(), json!(value)); }
+        let binding = manager.resolve_binding(scope, &self.server, None, false)?;
+        if !self.digest.is_empty() && binding.origin.connection_digest != self.digest {
+            bail!("MCP prompt connection changed");
         }
-        let binding = Binding::current(&scope.root, &self.server, true)?;
-        if binding.origin.connection_digest != self.digest { bail!("MCP prompt connection changed"); }
-        manager.with_binding(scope, binding, false, |server| server.get_prompt(scope, &self.prompt, Value::Object(arguments)))
+        manager.with_binding(scope, binding, false, |server| {
+            let (name, names) = if self.digest.is_empty() {
+                let (name, _, names) = server.prompts(scope)?.into_iter()
+                    .find(|(name, _, _)| name == &self.prompt
+                        || exposed(&self.server, name) == format!("mcp__{}__{}", self.server, self.prompt))
+                    .context("MCP prompt is not advertised by the server")?;
+                (name, names)
+            } else {
+                (self.prompt.clone(), self.names.clone())
+            };
+            let words: Vec<&str> = self.argument.split_whitespace().collect();
+            let mut arguments = serde_json::Map::new();
+            for (index, name) in names.iter().enumerate() {
+                let value = if index + 1 == names.len() {
+                    words.get(index..).map(|words| words.join(" ")).unwrap_or_default()
+                } else {
+                    words.get(index).copied().unwrap_or("").to_owned()
+                };
+                if !value.is_empty() { arguments.insert(name.clone(), json!(value)); }
+            }
+            server.get_prompt(scope, &name, Value::Object(arguments))
+        })
     }
 }
 
@@ -1620,7 +1659,7 @@ fn declared_origins(root: &Path) -> Result<Vec<Origin>> {
     selected_servers(&declared)
         .filter(|(_, spec)| spec["disabled"] != true && spec["enabled"] != false)
         .map(|(name, spec)| {
-            let binding = Binding::new(root, name, spec, false, false)?;
+            let binding = Binding::new(root, name, spec, false, false, None, false)?;
             if binding.refresh_due { bail!("MCP OAuth credentials need refresh before reusing the catalogue"); }
             Ok(binding.origin)
         })
@@ -1834,7 +1873,7 @@ impl Server {
     }
 
     fn catalogue_tools(&mut self, scope: &Scope) -> Result<Vec<Tool>> {
-        let binding = Binding::current(&scope.root, &self.name, false)?;
+        let binding = Binding::current_in(&scope.root, &self.name, false, scope.approval.as_ref(), false)?;
         if binding.origin != self.origin { bail!("MCP connection binding changed"); }
         let (listed, limited) = self.allowed_tools(scope, &binding.spec["tools"])?;
         if limited { bail!("MCP tool list exceeds the per-server catalogue limit"); }
@@ -1842,6 +1881,11 @@ impl Server {
         append_tools(&self.name, 0, listed, &mut tools);
         Ok(tools)
     }
+}
+
+pub(crate) fn has_workspace_servers(root: &Path) -> Result<bool> {
+    Ok(selected_servers(&declared_servers(root)?).any(|(_, spec)| spec["_hrns_config_source"] == "workspace"
+        && spec["disabled"] != true && spec["enabled"] != false))
 }
 
 pub(crate) fn enabled_server_names(root: &Path) -> Result<Vec<String>> {
@@ -1869,7 +1913,7 @@ impl McpConnectionManager {
                 Some(_) => bail!("MCP tool binding for the exposed name changed"),
                 None => bail!("MCP tool was not presented to the model"),
             }
-            verify_origin(&scope.root, &expected.origin)
+            verify_scope_origin(scope, &expected.origin)
         })();
         if let Err(error) = checked {
             return dispatcher::refuse(scope, &expected.origin, Operation::ToolCall, &expected.tool.tool, error);
@@ -1880,7 +1924,7 @@ impl McpConnectionManager {
             let mut tools = Vec::new();
             for name in enabled_server_names(&scope.root)? {
                 let list = |server: &mut Server| -> Result<_> {
-                    let binding = Binding::current(&scope.root, &server.name, false)?;
+                    let binding = Binding::current_in(&scope.root, &server.name, false, scope.approval.as_ref(), false)?;
                     if binding.origin != server.origin { bail!("MCP connection binding changed"); }
                     let (tools, limited) = server.allowed_tools(scope, &binding.spec["tools"])?;
                     if limited { bail!("MCP tool list exceeds the per-server catalogue limit"); }
@@ -1906,8 +1950,13 @@ impl McpConnectionManager {
     }
 
     pub(crate) fn refresh_catalogue(&self, root: &Path) -> Result<Inventory> {
+        self.refresh_in(&Scope::catalogue(root)?)
+    }
+
+    pub(crate) fn refresh_in(&self, scope: &Scope) -> Result<Inventory> {
+        let root = &scope.root;
         forget_tools(root);
-        let (inventory, _) = self.discover(&Scope::catalogue(root)?)?;
+        let (inventory, _) = self.discover(scope)?;
         if let Ok(digest) = declared_digest(root)
             && inventory.servers.iter().all(|server| verify_origin(root, &server.origin).is_ok())
         {
@@ -1934,7 +1983,7 @@ impl McpConnectionManager {
                 continue;
             }
             let current = verified.entry(expected.origin.clone()).or_insert_with(|| {
-                verify_origin(&scope.root, &expected.origin).ok()?;
+                verify_scope_origin(scope, &expected.origin).ok()?;
                 self.with(scope, &expected.origin.server_id, Some(&expected.origin), true, |server| {
                     server.catalogue_tools(scope).map(|tools| catalogue(&[server.origin.clone()], tools))
                 }).ok()
@@ -1969,7 +2018,7 @@ impl McpConnectionManager {
                 None => bail!("MCP tool was not presented to the model"),
             }
             validate::validate_arguments(&expected.tool.schema, &arguments)?;
-            verify_origin(&scope.root, &expected.origin)
+            verify_scope_origin(scope, &expected.origin)
         })();
         if let Err(error) = checked {
             return dispatcher::refuse(scope, &expected.origin, Operation::ToolCall, &expected.tool.tool, error);
@@ -2163,7 +2212,7 @@ impl McpConnectionManager {
                 continue;
             }
             if !connect_workspace && spec["_hrns_config_source"] == "workspace" {
-                problems.push(crate::approvals::workspace_status(&scope.root, name, spec));
+                problems.push(crate::approvals::workspace_status(&scope.root, name, spec, scope.approval.as_ref()));
                 continue;
             }
             names.push(name);

@@ -207,7 +207,7 @@ declare global {
   }
 }
 
-const viewTitles = {conditions: "条件", status: "状況", plan: "計画", diff: "変更", tools: "操作履歴", memory: "記憶", mcp: "MCP", skills: "スキル", pipeline_report: "パイプラインの報告"} as const;
+const viewTitles = {conditions: "条件", status: "状況", plan: "計画", diff: "変更", tools: "操作履歴", memory: "記憶", mcp: "MCP", approvals: "承認", skills: "スキル", pipeline_report: "パイプラインの報告"} as const;
 type ConversationView = keyof typeof viewTitles;
 function isConversationView(value: string | undefined): value is ConversationView {
   return value !== undefined && Object.hasOwn(viewTitles, value);
@@ -1804,7 +1804,9 @@ async function navigate(next: Trail, mode: "push" | "replace", refresh = false, 
       } else if (kind === "pipeline_report") {
         viewData = {error:"/pipeline --report PATH"};
       } else {
-        const path = kind === "diff" ? "/api/diff" : "/api/conversation-view?type=" + kind + "&session=" + encodeURIComponent(name);
+        const sessionQuery = "session=" + encodeURIComponent(name);
+        const path = kind === "approvals" ? "/api/approvals?" + sessionQuery : kind === "diff" ? "/api/diff" :
+          "/api/conversation-view?type=" + kind + "&" + sessionQuery;
         const url = new URL(path, location.href);
         const result: unknown = await hrnsAuth.request(url).then(response => response.json()).catch(() => ({error:"読み込めません"}));
         if (current !== revision) return;
@@ -2317,7 +2319,7 @@ type McpView = {
   threshold: { tools: number; bytes: number };
   bytes: Record<string, number | null> | null;
   errors: string[];
-  servers: {name: string; source: string; state: string; transport: string; login: string | null; error: string | null;
+  servers: {name: string; source: string; state: string; transport: string; login: string | null; approval: string | null; error: string | null;
     model_tools: number | null; app_only_tools: number | null; loaded_in_session: number | null;
     resources: boolean | null; prompts: boolean | null; active_origin: boolean | null; limited: boolean}[];
   tools: {id: string; name: string | null; server: string | null; schema_bytes: number | null; called: boolean | null}[];
@@ -2331,10 +2333,15 @@ async function mcpAction(data: McpView, mode?: string): Promise<void> {
   if (trail[2] !== "mcp" || trail[1] !== data.session) return;
   const session = result.session ?? data.session;
   suppliedView = {kind: "mcp", session, data: result.view ? {...result.view, notice: result.notice} :
-    {...data, notice: result.error ?? "MCP の操作に失敗しました"}};
+    {...data, running: !!result.started, notice: result.started ? "MCP カタログを再取得中" :
+      result.error ?? "MCP の操作に失敗しました"}};
   await navigate(["sessions", session, "mcp"], session === data.session ? "replace" : "push",
     false, session !== data.session);
 }
+
+document.addEventListener("hrns-mcp-refreshed", () => {
+  if (trail[2] === "mcp") void navigate(trail, "replace", false, true);
+});
 
 function mcpView(data: McpView): Html<Message>[] {
   const number = (value: number | null | undefined, unit = "") => value == null ? "不明" : value + unit;
@@ -2361,6 +2368,7 @@ function mcpView(data: McpView): Html<Message>[] {
     ...data.servers.map(row => el("section", [], [el("h3", [], [text(row.name)]),
       factList([["状態", states[row.state] ?? row.state], ["設定元", row.source ?? "不明"], ["接続", row.transport],
         ...(row.login ? [["OAuth", row.login] as [string, string]] : []),
+        ...(row.approval ? [["承認", row.approval] as [string, string]] : []),
         ["道具", "モデル " + number(row.model_tools) + " · App 専用 " + number(row.app_only_tools)],
         ["リソース / プロンプト", available(row.resources) + " / " + available(row.prompts)],
         ["このセッション", number(row.loaded_in_session, " 件読込") +
@@ -2382,6 +2390,23 @@ function conversationView(kind: ConversationView, value: unknown): Html<Message>
   const data = value as Record<string, unknown> | undefined;
   if (data?.error) return [el("p", [], [text(String(data.error))])];
   if (kind === "mcp") return value ? mcpView(value as McpView) : [];
+  if (kind === "approvals") {
+    const session = trail[1];
+    const records = (data?.records ?? []) as {record_id: string; scope: {kind: string};
+      subject_kind: string; binding_sha256: string; summary: {title: string}}[];
+    if (!records.length) return [el("p", [], [text("有効な承認はありません")])];
+    return records.map(record => el("section", [], [
+      el("h3", [], [text(record.summary.title)]),
+      factList([["範囲", record.scope.kind === "session" ? "このセッション" : "保存済み"],
+        ["対象", record.subject_kind], ["SHA-256", record.binding_sha256]]),
+      control("取り消す", async () => {
+        const result = await appApi("/api/approvals/revoke", {session, record_id: record.record_id});
+        if (trail[1] !== session || trail[2] !== "approvals") return;
+        if (result.error) suppliedView = {kind, session, data: {error:result.error}};
+        await navigate(trail, "replace", false, true);
+      }, "", page.readOnly()),
+    ]));
+  }
   if (kind === "skills") return value ? skillsView(value as SkillsView) : [];
   if (kind === "memory") {
     const page = data?.page as Record<string, unknown> | undefined;

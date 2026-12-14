@@ -18,18 +18,18 @@ pub(super) struct AskView {
     pub(super) text:String,
     pub(super) hash:String,
     pub(super) allow_session:bool,
+    pub(super) approval: Option<crate::approvals::interactive::Pending>,
     pub(super) shown_at:Instant,
     pub(super) scroll:usize,
 }
 
 impl AskView {
-    fn from_worker(value:&Value)->Result<Self> {
-        let question = crate::interactive::Question::parse(value)?;
-        let crate::interactive::Question { number, text, hash, allow_session } = question;
+    fn from_worker(question: crate::interactive::Question)->Result<Self> {
+        let crate::interactive::Question { number, text, hash, allow_session, approval } = question;
         let (w,h)=terminal::size()?;
         let rows=text.lines().map(|line|wrap(line,usize::from(w).saturating_sub(4).max(1)).len()).sum::<usize>();
         let allow_session=allow_session && rows<=usize::from(h.saturating_sub(5));
-        Ok(Self{number,text,hash,allow_session,shown_at:Instant::now(),scroll:0})
+        Ok(Self{number,text,hash,allow_session,approval,shown_at:Instant::now(),scroll:0})
     }
 }
 
@@ -51,6 +51,14 @@ pub(super) fn copy_text(text: &str) -> Result<()> {
 /// What one handled event asks the loop to do next.
 #[derive(PartialEq)]
 enum Flow { Next, Quit }
+
+#[derive(Default)]
+enum McpRefresh {
+    #[default]
+    Idle,
+    Waiting,
+    Ready(DetailView),
+}
 
 /// Everything the event loop shares. Fields are listed in the order the former
 /// locals were dropped on an early error return, so that order is unchanged.
@@ -93,6 +101,7 @@ struct Tui {
     scroll: usize,
     worker: Option<(Process, Receiver<WorkerMessage>)>,
     ask: Option<AskView>,
+    mcp_refresh: McpRefresh,
     status: String,
     preview: String,
     input: Input,
@@ -270,7 +279,7 @@ impl Tui {
             jobs_view: None, model_view: None, effort_view: None, session_view: None,
             usage_view: None, connection_view:None,connection_choices:Vec::new(),connection_resume:false,
             pending_connection:None,
-            history_limit: 0, scroll: 0, worker: None, ask:None,
+            history_limit: 0, scroll: 0, worker: None, ask:None, mcp_refresh: McpRefresh::Idle,
             status, preview:String::new(), turn_stats:String::new(), turn_started:Instant::now(), activity:None, input, initial_submit, send_now:false, quiet_echo:false, dropped_text:None, notes_waiting:0, log, screen, recall, conversation,
         }
     }
@@ -333,6 +342,11 @@ impl Tui {
 
 
     fn poll_worker(&mut self) -> Result<()> {
+        if self.ask.as_mut().and_then(|view| view.approval.as_mut())
+            .is_some_and(|pending| pending.invalidated(&self.conversation.args.root))
+        {
+            self.answer_ask("deny")?;
+        }
         let mut overflow_denial=false;
         if let Some((process, rx)) = &mut self.worker {
             let drained = loop {
@@ -366,11 +380,38 @@ impl Tui {
                             let _=event::read()?;
                             drained+=1;
                         }
-                        self.ask=Some(AskView::from_worker(&value)?);
+                        match crate::interactive::Question::parse(&self.conversation.args.root, &value) {
+                            Ok(question) if crate::interactive::approval_question_allowed(
+                                &question, self.conversation.approval_session.as_ref()) =>
+                            {
+                                self.ask = Some(AskView::from_worker(question)?);
+                            }
+                            Ok(_) => {
+                                crate::interactive::deny_worker_approval(process, &value)?;
+                                continue;
+                            }
+                            Err(error) if value["kind"] == "approval" => {
+                                crate::interactive::deny_worker_approval(process, &value)?;
+                                push(&mut self.log, format!("MCP 承認を取り消しました: {error}"));
+                                continue;
+                            }
+                            Err(error) => return Err(error),
+                        }
                         self.status="承認の回答待ち".into();
                         self.dirty=true;
                         overflow_denial=drained==1024;
                     }
+                    Ok(WorkerMessage::McpRefreshed(result)) if matches!(self.mcp_refresh, McpRefresh::Waiting)
+                        && result.session == self.conversation.args.session =>
+                    {
+                        let args = &self.conversation.args;
+                        if let Ok(view) = crate::interactive::views::mcp(
+                            args, &self.conversation.config, false, None, result.inventory(args),
+                        ) {
+                            self.mcp_refresh = McpRefresh::Ready(DetailView::mcp(&view));
+                        }
+                    }
+                    Ok(WorkerMessage::McpRefreshed(_)) => {},
                     Err(mpsc::TryRecvError::Empty) => break false,
                     Err(mpsc::TryRecvError::Disconnected) => break true,
                 }
@@ -378,6 +419,20 @@ impl Tui {
             // Child exit can precede the reader threads' final messages.
             // Keep receiving until both pipes have reached EOF.
             if let Some(code) = process.poll()?.filter(|_| drained) {
+                let refresh = std::mem::take(&mut self.mcp_refresh);
+                if !matches!(refresh, McpRefresh::Idle) {
+                    if let McpRefresh::Ready(view) = refresh && code.success() {
+                        self.detail_view = Some(view);
+                        push(&mut self.log, "MCP カタログを再取得しました");
+                    } else {
+                        push(&mut self.log, "MCP カタログを再取得できませんでした");
+                    }
+                    self.worker = None;
+                    self.ask = None;
+                    self.status = restored_session_status(&self.conversation.args);
+                    self.dirty = true;
+                    return Ok(());
+                }
                 let usage_stopped=process.failure_reason()==Some("provider_usage_limit");
                 let auth_stopped=process.failure_reason()==Some("provider_auth");
                 let interrupted = process.stopping.is_some();
@@ -755,6 +810,8 @@ impl Tui {
             let choice=match key.code {
                 KeyCode::Esc => Some("deny"),
                 KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL)=>Some("deny"),
+                KeyCode::Char('1') if view.approval.is_some() => Some("session"),
+                KeyCode::Char('2') if view.approval.is_some() => Some("persistent"),
                 KeyCode::Char('1')=>Some("once"),
                 KeyCode::Char('2') if view.allow_session=>Some("session"),
                 KeyCode::Char('3')=>Some("deny"),
@@ -772,7 +829,8 @@ impl Tui {
     fn answer_ask(&mut self,choice:&str)->Result<()> {
         let Some(view)=self.ask.take() else {return Ok(());};
         let process = self.worker.as_mut().map(|(process, _)| process);
-        if let Some(error) = crate::interactive::answer_ask(&self.conversation.args, process, view.number, &view.hash, choice)? {
+        if let Some(error) = crate::interactive::answer_ask(&self.conversation.args, process, view.number, &view.hash, choice,
+            view.approval.as_ref().map(|pending| (pending, self.conversation.approval_session.as_ref(), "tui")))? {
             push(&mut self.log,format!("承認記録を保存できず拒否しました: {error}"));
         }
         self.status="実行中".into();
@@ -1394,10 +1452,17 @@ impl Tui {
         if matches!(name, "/skills" | "/skill") || self.conversation.skill_shorthand(name) {
             return self.skill_command(&text, false);
         }
-        if let Some(turn) = self.conversation.deferred_mcp_prompt(&text) {
-            let started = self.conversation.start_deferred(turn);
-            self.accept_prompt(started, &text);
-            return Ok(Flow::Next);
+        match self.conversation.deferred_mcp_prompt(&text) {
+            Ok(Some(turn)) => {
+                let started = self.conversation.start_deferred(turn);
+                self.accept_prompt(started, &text);
+                return Ok(Flow::Next);
+            }
+            Err(error) => {
+                push(&mut self.log, error.to_string());
+                return Ok(Flow::Next);
+            }
+            Ok(None) => {}
         }
         let known = IDLE_COMMANDS.iter().any(|name| command == *name || command.strip_prefix(name).is_some_and(|rest| rest.starts_with(' ')));
         let known = known || crate::interactive::lua_prompt(self.conversation.lua_commands(), command).is_some();
@@ -1519,6 +1584,19 @@ impl Tui {
                 &mut self.watched_jobs,true) {self.input=Input::new(text.to_owned());}
             return Ok(Flow::Next);
         }
+        if command == "/approvals" || command.starts_with("/approvals ") {
+            match self.conversation.submit(command, self.worker.is_some()) {
+                Ok(effects) => for effect in effects {
+                    match effect {
+                        Effect::View(View::Approvals(data)) => self.detail_view = Some(DetailView::approvals(&data)),
+                        Effect::Notice(text) => push(&mut self.log, text),
+                        _ => {}
+                    }
+                },
+                Err(error) => push(&mut self.log, error.to_string()),
+            }
+            return Ok(Flow::Next);
+        }
         if command == "/rewind" {
             // The conversation on screen is read again, without the request just taken off; that
             // request goes back into the composer, as in Claude Code.
@@ -1587,6 +1665,14 @@ impl Tui {
             Ok(effects) => for effect in effects {
                 match effect {
                     Effect::View(View::Mcp(data)) => self.detail_view = Some(DetailView::mcp(&data)),
+                    Effect::RefreshMcp => match self.conversation.start_mcp_refresh() {
+                        Ok(worker) => {
+                            self.worker = Some(worker);
+                            self.mcp_refresh = McpRefresh::Waiting;
+                            self.status = "MCP カタログを再取得中".into();
+                        }
+                        Err(error) => push(&mut self.log, error.to_string()),
+                    },
                     Effect::SessionChanged(_) => {
                         reset_context_meter();
                         self.log.clear();
@@ -1633,6 +1719,7 @@ impl Tui {
         if let Some(error) = LUA_COMMAND_ERROR.get() {
             push(&mut self.log, format!("  Lua コマンドを読み込めませんでした: {error}"));
         }
+        push(&mut self.log, "  /approvals [revoke RECORD_ID]");
         push(&mut self.log, "  /mcp [status | tools [SERVER] | refresh | mode [adaptive|eager|deferred]]");
         push(&mut self.log, "  /skills [ページ] スキル一覧 · /skill 名前 [依頼] スキルを有効にする");
         for (name, description, _) in self.conversation.lua_commands() {

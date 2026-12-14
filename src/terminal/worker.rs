@@ -84,7 +84,7 @@ pub(super) fn classify_worker_error(detail: &str) -> Option<&'static str> {
     }
 }
 
-pub(crate) enum WorkerMessage { Activity(Option<(String, Instant)>), Line(String), Tool(&'static str, String), TurnStats(String), Preview(String), PreviewDone, QueuedJob(String,bool), Ask(Value),
+pub(crate) enum WorkerMessage { Activity(Option<(String, Instant)>), Line(String), Tool(&'static str, String), TurnStats(String), Preview(String), PreviewDone, QueuedJob(String,bool), Ask(Value), McpRefreshed(crate::interactive::views::McpRefresh),
     /// A finished tool's output, shown in the conversation only while Ctrl+O expands it.
     Detail(String),
     /// A team member's state changed; the live board needs a redraw.
@@ -109,28 +109,34 @@ pub(super) fn output(reader: impl Read + Send + 'static, tx: mpsc::SyncSender<Wo
                 let _ = tx.send(WorkerMessage::Line("出力が上限を超えました".into()));
                 break;
             }
-            if !stderr && crate::json_bounds::parse(&bytes).ok()
-                .is_some_and(|value| value["type"] == "tui_queue_start") {
-                if let Some(start) = &mut queue_start
-                    && let Err(error) = start() {
-                    let _ = tx.send(WorkerMessage::Line(format!("常駐ジョブキューを起動できませんでした: {error}")));
-                }
-                continue;
-            }
-            if !stderr
-                && let Some(value)=crate::json_bounds::parse(&bytes).ok().filter(|v|v["type"]=="tui_ask") {
-                    if tx.send(WorkerMessage::Ask(value)).is_err() {break;}
+            let parsed = (!stderr).then(|| crate::json_bounds::parse(&bytes).ok()).flatten();
+            match parsed.as_ref().and_then(|value| value["type"].as_str()) {
+                Some("tui_queue_start") => {
+                    if let Some(start) = &mut queue_start && let Err(error) = start() {
+                        let _ = tx.send(WorkerMessage::Line(format!("常駐ジョブキューを起動できませんでした: {error}")));
+                    }
                     continue;
                 }
+                Some("tui_ask") => {
+                    if tx.send(WorkerMessage::Ask(parsed.unwrap())).is_err() { break; }
+                    continue;
+                }
+                Some("tui_mcp_refreshed") => {
+                    if let Ok(result) = serde_json::from_value(parsed.unwrap()["result"].clone())
+                        && tx.send(WorkerMessage::McpRefreshed(result)).is_err() { break; }
+                    continue;
+                }
+                _ => {}
+            }
             let text = String::from_utf8_lossy(&bytes);
-            let queued_job=if stderr {None} else {
-                crate::json_bounds::parse(&bytes).ok().and_then(|value| {
-                    let event=value.get("event").unwrap_or(&value);
-                    if event["type"]!="tool_end" || !queue_submission_tool(event["name"].as_str()) || event["is_error"]==true {return None;}
-                    let result=crate::json_bounds::parse(event["result"].as_str()?.as_bytes()).ok()?;
-                    result["id"].as_str().map(|id|(id.to_owned(),result["followup_persisted"]==true))
-                })
-            };
+            let queued_job = parsed.as_ref().and_then(|value| {
+                let event = value.get("event").unwrap_or(value);
+                if event["type"] != "tool_end" || !queue_submission_tool(event["name"].as_str()) || event["is_error"] == true {
+                    return None;
+                }
+                let result = crate::json_bounds::parse(event["result"].as_str()?.as_bytes()).ok()?;
+                result["id"].as_str().map(|id| (id.to_owned(), result["followup_persisted"] == true))
+            });
             let mut after = None;
             // A finished tool's output follows its result row.
             let mut pending_detail = None;
@@ -147,8 +153,8 @@ pub(super) fn output(reader: impl Read + Send + 'static, tx: mpsc::SyncSender<Wo
                     format!("エラー: {}", detail.rsplit(": ").next().unwrap_or(detail).trim())
                 } else { text.into_owned() }
             } else {
-                match crate::json_bounds::parse(&bytes) {
-                    Ok(v) => {
+                match parsed {
+                    Some(v) => {
                         let e = v.get("event").unwrap_or(&v);
                         match e["type"].as_str().unwrap_or("") {
                             "model_preview" => {
@@ -278,7 +284,7 @@ pub(super) fn output(reader: impl Read + Send + 'static, tx: mpsc::SyncSender<Wo
                             _ => String::new(),
                         }
                     }
-                    Err(_) => text.into_owned(),
+                    None => text.into_owned(),
                 }
             };
             if !message.is_empty() {
@@ -300,6 +306,7 @@ pub(crate) enum TurnMode {
     Prompt,
     Resume,
     Compact,
+    McpRefresh,
 }
 
 pub(super) fn start_with_queue_delivery(args:&Args,config:Option<&PathBuf>,prompt:&str,mode:TurnMode,
@@ -320,15 +327,20 @@ pub(super) fn start_with_queue_delivery(args:&Args,config:Option<&PathBuf>,promp
         .arg(&args.session)
         .arg("--root")
         .arg(&args.root);
-    if !compact {cmd.arg("--tui-ask-worker");}
+    if !compact {
+        cmd.arg("--tui-ask-worker");
+        if let Some(nonce) = &args.tui_approval_session {
+            cmd.arg("--tui-approval-session").arg(nonce);
+        }
+    }
     let ui_skills = args.skills_ui_wanted();
     if ui_skills {
         cmd.arg("--ui-skills");
     }
     // Compaction is not queue work: it takes no queue context or control pipe.
-    let queue_config = if compact { None } else { queue_config };
+    let queue_config = if compact || matches!(mode, TurnMode::McpRefresh) { None } else { queue_config };
     if let (Some(path),Some(policy))=(&args.tui_queue_worker,&args.tui_queue_policy)
-        && !compact {
+        && !compact && !matches!(mode, TurnMode::McpRefresh) {
         cmd.arg("--tui-queue-worker").arg(path).arg("--tui-queue-policy").arg(policy);
         if let Some(id)=&args.queue_workspace_id {cmd.arg("--queue-workspace-id").arg(id);}
     }
@@ -389,6 +401,8 @@ pub(super) fn start_with_queue_delivery(args:&Args,config:Option<&PathBuf>,promp
         cmd.arg("--mcp-turn-input").arg(&handoff.nonce);
     } else if matches!(mode, TurnMode::Resume) {
         cmd.arg("--continue");
+    } else if matches!(mode, TurnMode::McpRefresh) {
+        cmd.arg("--tui-mcp-refresh");
     } else if compact {
         cmd.arg("--compact");
     } else {

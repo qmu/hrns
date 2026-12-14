@@ -236,6 +236,16 @@ fn entry() -> Result<()> {
     install_signal_handlers()?;
     #[cfg(feature = "full")]
     let mcp = std::sync::Arc::new(mcp_client::McpConnectionManager::default());
+    #[cfg(feature = "full")]
+    if let Some(key) = args.approval_context() && !key.live(&args.root)? {
+        bail!("approval session ended");
+    }
+    #[cfg(feature = "full")]
+    if args.tui_mcp_refresh {
+        let result = interactive::views::McpRefresh::discover(&args, &mcp)?;
+        println!("{}", serde_json::json!({"type":"tui_mcp_refreshed","result":result}));
+        return Ok(());
+    }
     let input = prepare_prompt(&mut args, &config, task.is_some(),
         #[cfg(feature = "full")]
         &mcp,

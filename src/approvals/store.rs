@@ -22,6 +22,23 @@ const REVOKED_REASON: &str = "user_revoked";
 pub(super) struct Store(File);
 struct Lock(File);
 
+pub(super) struct Lease {
+    directory: File,
+    leaf: CString,
+    nonce: String,
+    _lock: Lock,
+}
+
+impl Lease {
+    pub(super) fn nonce(&self) -> &str { &self.nonce }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        unsafe { libc::unlinkat(self.directory.as_raw_fd(), self.leaf.as_ptr(), 0); }
+    }
+}
+
 impl Drop for Lock {
     fn drop(&mut self) {
         unsafe {
@@ -297,6 +314,25 @@ impl Store {
         Ok(records)
     }
 
+    pub(super) fn start_session(&self, workspace: &str, session: &str) -> Result<Lease> {
+        if !crate::forms::valid_approval_digest(workspace) || !crate::storage::valid_session(session) {
+            bail!("invalid approval session");
+        }
+        let directory = directory(&self.0, c"sessions", Some(0o700))?;
+        check_dir(&directory, 0o077)?;
+        let nonce = nonce()?;
+        let leaf = CString::new(format!("{nonce}.json"))?;
+        let mut file = open_at(&directory, &leaf, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)?;
+        let lease = Lease { directory, leaf, nonce, _lock: Lock(file.try_clone()?) };
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        private_file(&file, 0)?;
+        serde_json::to_writer(&mut file, &json!({"workspace_sha256":workspace, "session_name":session,
+            "session_nonce":lease.nonce, "expires_unix": now() + 43_200}))?;
+        Ok(lease)
+    }
+
     /// The parent keeps an exclusive lock on this verified lease while alive.
     /// Opening an inactive lease for inspection never creates a directory or file.
     pub(super) fn live_session(
@@ -347,6 +383,10 @@ impl Store {
     }
 
     pub(super) fn grant(&self, proposal: Proposal, scope: Scope, ttl: u64) -> Result<Record> {
+        self.grant_as(proposal, scope, ttl, "cli")
+    }
+
+    pub(super) fn grant_as(&self, proposal: Proposal, scope: Scope, ttl: u64, caller: &str) -> Result<Record> {
         let _lock = self.lock()?;
         let mut rows = self.records().context("loading prior approval records")?;
         let now = now();
@@ -386,12 +426,19 @@ impl Store {
             bail!("invalid approval binding");
         }
         if rows.records.len() == MAX_RECORDS {
-            let index = rows
-                .records
-                .iter()
-                .position(|record| !record.active(now))
-                .context("approval store is full")?;
-            rows.records.remove(index);
+            let mut disposable = None;
+            for (index, record) in rows.records.iter().enumerate() {
+                let inactive_session = match &record.scope {
+                    Scope::Session { workspace_sha256, session_name, session_nonce } =>
+                        !self.live_session(workspace_sha256, session_name, session_nonce, now)?,
+                    Scope::Persistent { .. } => false,
+                };
+                if !record.active(now) || inactive_session {
+                    disposable = Some(index);
+                    break;
+                }
+            }
+            rows.records.remove(disposable.context("approval store is full")?);
         }
         rows.records.push(record.clone());
         // Reserve the space needed to revoke every record, even with a maximal
@@ -404,10 +451,10 @@ impl Store {
         }
         crate::json_bounds::preflight(&serde_json::to_vec(&revoked)?, LIMIT)
             .context("approval store is full with revocation space reserved")?;
-        self.audit(&record, "proposed", "cli", None)
+        self.audit(&record, "proposed", caller, None)
             .context("writing approval proposal audit")?;
         self.save(&rows).context("publishing approval records")?;
-        self.audit(&record, "granted", "cli", None)
+        self.audit(&record, "granted", caller, None)
             .context("approval saved, but writing grant audit failed")?;
         Ok(record)
     }
@@ -438,11 +485,15 @@ impl Store {
         event: &str,
         reason: Option<&str>,
     ) -> Result<()> {
+        self.note_as(proposal, event, "mcp", "persistent", reason)
+    }
+
+    pub(super) fn note_as(&self, proposal: &Proposal, event: &str, caller: &str, scope: &str, reason: Option<&str>) -> Result<()> {
         let _lock = self.lock()?;
         self.append(
             json!({"ts":now(), "event":event, "subject_kind":proposal.subject_kind,
             "canonical_id":proposal.canonical_id, "binding_sha256":proposal.binding_sha256,
-            "scope":"persistent", "caller":"mcp", "reason":reason}),
+            "scope":scope, "caller":caller, "reason":reason}),
         )
     }
 

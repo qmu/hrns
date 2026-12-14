@@ -377,7 +377,7 @@ fn mcp_review_secret_names_use_the_target_id_in_session_rows() {
 fn mcp_review_only_confirmed_requests_set_the_first_byte_count() {
     let root = std::env::temp_dir().join(crate::execution_journal::owner().unwrap());
     std::fs::create_dir(&root).unwrap();
-    let scope = Scope {root: root.clone(), session: Some("fixture".into()),
+    let scope = Scope {approval: None, approval_prompt: false, root: root.clone(), session: Some("fixture".into()),
         caller: Caller::Model, mentions: Vec::new(), ask: None};
     let exposure = ModelExposure {
         scope: scope.clone(),

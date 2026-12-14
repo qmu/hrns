@@ -6,6 +6,7 @@ use std::{
 };
 
 pub(crate) mod cli;
+pub(crate) mod interactive;
 #[allow(dead_code)] // The activation and handoff callers arrive with MCP skills.
 pub(crate) mod skill_ref;
 mod store;
@@ -13,8 +14,8 @@ mod store;
 mod tests;
 mod workspace;
 pub(crate) use workspace::{
-    Launch, is_unavailable, proposal, require, snapshot as workspace_snapshot,
-    status as workspace_status, unavailable,
+    Launch, is_unavailable, proposal, require, require_in, snapshot as workspace_snapshot,
+    status_in as workspace_status, unavailable,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

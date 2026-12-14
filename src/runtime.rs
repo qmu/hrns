@@ -13,6 +13,8 @@ mod team;
 #[cfg(feature = "full")]
 mod full;
 #[cfg(feature = "full")]
+pub(crate) use full::request_worker_answer;
+#[cfg(feature = "full")]
 use full::*;
 #[cfg(feature = "full")]
 pub(crate) use full::check_dispatch_claim;

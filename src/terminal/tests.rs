@@ -541,7 +541,7 @@ fn long_streamed_tool_output_keeps_conversation_preview_bounded() {
     let mut details = Vec::new();
     let shown: Vec<String> = rx.iter().filter_map(|message|match message {
         WorkerMessage::Line(line)|WorkerMessage::Tool(_,line)=>Some(line),WorkerMessage::TurnStats(_)|WorkerMessage::Preview(_)|WorkerMessage::PreviewDone
-            |WorkerMessage::Activity(_)|WorkerMessage::QueuedJob(_,_)|WorkerMessage::Ask(_)|WorkerMessage::Agents=>None,
+            |WorkerMessage::Activity(_)|WorkerMessage::QueuedJob(_,_)|WorkerMessage::Ask(_)|WorkerMessage::McpRefreshed(_)|WorkerMessage::Agents=>None,
         WorkerMessage::Detail(text)=>{details.push(text);None}}).collect();
     // The finished tool's output waits, hidden, for Ctrl+O.
     assert_eq!(details.len(), 1);

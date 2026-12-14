@@ -336,16 +336,23 @@ pub(crate) fn proposal(root: &Path, name: &str, spec: &Value) -> Result<(Proposa
 }
 
 pub(crate) fn require(root: &Path, name: &str, spec: &Value, audit: bool) -> Result<Launch> {
+    require_in(root, name, spec, audit, None, false)
+}
+
+pub(crate) fn require_in(root: &Path, name: &str, spec: &Value, audit: bool,
+    key: Option<&super::interactive::ContextKey>, prompt: bool) -> Result<Launch> {
     let (proposal, launch) = proposal(root, name, spec).map_err(|error| {
         Box::new(Unavailable(format!(
             "workspace MCP server {name} unavailable: {error}"
         )))
     })?;
     let store = store::Store::open(false)?;
-    let approval = persistent(
-        store.as_ref().map(|store| store as &dyn ApprovalReader),
-        &proposal,
-    )?;
+    let mut approval = approval_for(store.as_ref(), &proposal, key)?;
+    if !matches!(approval, PersistentApproval::Active(_)) && prompt && let Some(key) = key
+        && super::interactive::ask(root, key, name, &proposal)?
+    {
+        approval = approval_for(store::Store::open(false)?.as_ref(), &proposal, Some(key))?;
+    }
     let approved = matches!(&approval, PersistentApproval::Active(_));
     if audit {
         let store = if store.is_some() {
@@ -357,9 +364,15 @@ pub(crate) fn require(root: &Path, name: &str, spec: &Value, audit: bool) -> Res
             if matches!(approval, PersistentApproval::Expired) {
                 let _ = store.note(&proposal, "expired", Some("approval_ttl_elapsed"));
             }
-            let _ = store.note(
+            let scope = match &approval {
+                PersistentApproval::Active(record) => record.scope.kind(),
+                _ => "persistent",
+            };
+            let _ = store.note_as(
                 &proposal,
                 if approved { "verified" } else { "refused" },
+                "mcp",
+                scope,
                 (!approved).then_some("missing_or_inactive_approval"),
             );
         }
@@ -374,6 +387,21 @@ pub(crate) fn require(root: &Path, name: &str, spec: &Value, audit: bool) -> Res
     Ok(launch)
 }
 
+fn approval_for(store: Option<&store::Store>, proposal: &Proposal,
+    key: Option<&super::interactive::ContextKey>) -> Result<PersistentApproval> {
+    if let (Some(store), Some(key), Some(workspace)) = (store, key, &proposal.workspace_sha256)
+        && store.live_session(workspace, &key.session, &key.nonce, now())?
+        && let Some(row) = store.records()?.records.into_iter().rev().find(|row| {
+            matches!(&row.scope, super::Scope::Session { session_name, session_nonce, .. }
+                if session_name == &key.session && session_nonce == &key.nonce)
+                && row.binding_matches(proposal, now())
+        })
+    {
+        return Ok(PersistentApproval::Active(row));
+    }
+    persistent(store.map(|store| store as &dyn ApprovalReader), proposal)
+}
+
 fn persistent(
     reader: Option<&dyn ApprovalReader>,
     proposal: &Proposal,
@@ -384,19 +412,17 @@ fn persistent(
     }
 }
 
-pub(crate) fn status(root: &Path, name: &str, spec: &Value) -> String {
+pub(crate) fn status_in(root: &Path, name: &str, spec: &Value,
+    key: Option<&super::interactive::ContextKey>) -> String {
     let prefix = format!("workspace MCP server {name}");
     match proposal(root, name, spec) {
         Err(error) => format!("{prefix}: rejected launch form: {error}"),
         Ok((proposal, _)) => match store::Store::open(false).and_then(|store| {
-            persistent(
-                store.as_ref().map(|store| store as &dyn ApprovalReader),
-                &proposal,
-            )
+            approval_for(store.as_ref(), &proposal, key)
         }) {
             Ok(PersistentApproval::Active(record)) => format!(
-                "{prefix}: approved (persistent, expires {})",
-                record.expires_unix
+                "{prefix}: approved ({}, expires {}, sha256 {})",
+                record.scope.kind(), record.expires_unix, proposal.binding_sha256
             ),
             Ok(status) => {
                 let state = if matches!(status, PersistentApproval::Expired) {

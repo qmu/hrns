@@ -71,6 +71,8 @@ pub(crate) struct Scope {
     pub(crate) caller: Caller,
     pub(crate) mentions: Vec<Mention>,
     pub(crate) ask: Option<Vec<String>>,
+    pub(crate) approval: Option<crate::approvals::interactive::ContextKey>,
+    pub(crate) approval_prompt: bool,
 }
 
 impl Scope {
@@ -81,6 +83,8 @@ impl Scope {
             caller: Caller::Catalogue,
             mentions: Vec::new(),
             ask: None,
+            approval: None,
+            approval_prompt: false,
         })
     }
 
@@ -123,6 +127,8 @@ impl Scope {
             caller,
             mentions: args.mcp_mentions.clone(),
             ask,
+            approval: args.approval_context(),
+            approval_prompt: args.tui_ask_worker && matches!(caller, Caller::Model | Caller::Prompt | Caller::Mention | Caller::Catalogue),
         })
     }
 
@@ -631,6 +637,7 @@ mod tests {
     #[test]
     fn turn_provenance_approval_targets_are_complete_distinct_and_bounded() {
         let scope = Scope {
+            approval: None, approval_prompt: false,
             root: PathBuf::new(), session: Some("main".into()), caller: Caller::Mention,
             mentions: Vec::new(), ask: None,
         };
@@ -643,7 +650,7 @@ mod tests {
         for suffix in ["left", "right"] {
             let target = format!("{prefix}{suffix}");
             let command = display(&target).unwrap();
-            let question = crate::interactive::Question::parse(&json!({
+            let question = crate::interactive::Question::parse(&scope.root, &json!({
                 "number":1,"kind":"mcp","command":command,"reason":"fixture"
             })).unwrap();
             assert!(question.text.contains(&target));

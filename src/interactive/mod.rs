@@ -14,7 +14,7 @@ pub(crate) mod views;
 use crate::mcp_security::turn_handoff::DeferredTurn;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, io::Write, path::PathBuf, process::Stdio};
+use std::{collections::BTreeMap, io::Write, path::{Path, PathBuf}, process::Stdio};
 
 fn resolve(
     args: &mut Args,
@@ -196,6 +196,7 @@ pub(crate) const IDLE_COMMANDS: &[&str] = &[
     "/undo",
     "/rewind",
     "/mcp",
+    "/approvals",
     "/doctor",
     "/memory",
     "/skills",
@@ -381,6 +382,7 @@ pub(crate) struct Conversation {
     pub model_explicit: bool,
     command_catalogue: CommandCatalogue,
     pub pending_submission: Option<String>,
+    pub approval_session: Option<crate::approvals::interactive::Session>,
 }
 
 pub(crate) enum Effect {
@@ -389,6 +391,7 @@ pub(crate) enum Effect {
     SessionChanged(String),
     TurnStarted { prompt: String, resume: bool },
     Compact,
+    RefreshMcp,
     PreparedPrompt(DeferredTurn),
     Stopping,
     Deferred,
@@ -416,6 +419,7 @@ pub(crate) enum View {
     Leave,
     Memory(views::MemoryPage),
     Mcp(Value),
+    Approvals(Value),
     Skills(Value),
     PipelineReport(Value),
 }
@@ -435,7 +439,7 @@ impl Conversation {
             connection_models,
             model_explicit,
             command_catalogue: CommandCatalogue::default(),
-            pending_submission: None,
+            pending_submission: None, approval_session: None,
         })
     }
 
@@ -444,7 +448,7 @@ impl Conversation {
         Self {
             args, config: Config::default(), queue: None, controller: None, worker_config: None,
             broker_model: String::new(), model_explicit: false, allowed_models: Vec::new(),
-            connection_models: BTreeMap::new(), command_catalogue: CommandCatalogue::default(), pending_submission: None,
+            connection_models: BTreeMap::new(), command_catalogue: CommandCatalogue::default(), pending_submission: None, approval_session: None,
         }
     }
 
@@ -539,10 +543,35 @@ impl Conversation {
 
     pub fn select_session(&mut self, name: &str) {
         if self.args.session != name {
+            self.invalidate_approval_session();
             self.reset_broker();
             self.args.session = name.into();
             self.refresh_skills_on_session_change();
         }
+    }
+
+    pub(crate) fn invalidate_approval_session(&mut self) {
+        self.args.tui_approval_session = None;
+        self.approval_session = None;
+    }
+
+    fn ensure_approval_session(&mut self) -> Result<()> {
+        if self.args.approval_context().is_some_and(|key| !key.live(&self.args.root).unwrap_or(false)) {
+            self.invalidate_approval_session();
+        }
+        if views::mcp_enabled(&self.args) && self.approval_session.is_none()
+            && crate::mcp_client::has_workspace_servers(&self.args.root).unwrap_or(false)
+        {
+            let session = crate::approvals::interactive::Session::start(&self.args.root, &self.args.session)?;
+            self.args.tui_approval_session = session.nonce(&self.args.session).map(str::to_owned);
+            self.approval_session = Some(session);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn start_mcp_refresh(&mut self) -> Result<(Process, std::sync::mpsc::Receiver<crate::terminal::WorkerMessage>)> {
+        self.ensure_approval_session()?;
+        terminal::start_mcp_refresh(&self.args)
     }
 
     pub fn reset_broker(&mut self) {
@@ -570,6 +599,7 @@ impl Conversation {
     fn start_worker(&mut self, prompt: &str, mode: TurnMode, delivery: Option<&[String]>,
         deferred: Option<crate::mcp_security::turn_handoff::DeferredTurn>) -> Result<WorkerStart>
     {
+        self.ensure_approval_session()?;
         terminal::start_tui_worker(
             &mut self.args,
             &self.config,
@@ -596,6 +626,7 @@ impl Conversation {
                     "/undo" => "直近の実行のファイル変更を1回分戻す（/undo list で一覧）",
                     "/rewind" => "最後の依頼とその後をセッションから取り除く（ファイルは /undo）",
                     "/mcp" => "MCP サーバーとセッションの開示状況",
+                    "/approvals" => "このワークスペースの承認を確認・取り消し",
                     "/doctor" => "この作業場所の設定を確かめる",
                     "/approve" => "承認コードを送る",
                     "/deny" => "拒否コードを送る",
@@ -634,6 +665,7 @@ impl Conversation {
                     "/harness" => "[--id NAME] PATH", "/model" => "[N | NAME[:effort]]",
                     "/effort" => "[VALUE]", "/exec" => "on | off", "/memory" => "[NODE_ID|-] [OFFSET] [GENERATION]",
                     "/skill" => "名前 [依頼]", "/skills" => "[ページ]",
+                    "/approvals" => "[revoke RECORD_ID]",
                     "/mcp" => "[status | tools [SERVER] | refresh | mode [adaptive|eager|deferred]]",
                     "/export" => "[パス]", "/accounts" => "[ID]", _ => "",
                 };
@@ -666,6 +698,11 @@ impl Conversation {
             ["tools", server] if crate::mcp_client::valid_name(server) => focus = Some(Some(*server)),
             ["refresh" | "mode", ..] if running => {
                 bail!("実行中は MCP を再取得したりモードを変更したりできません");
+            }
+            ["refresh"] if views::mcp_enabled(&self.args)
+                && crate::mcp_client::has_workspace_servers(&self.args.root)? =>
+            {
+                return Ok(vec![Effect::RefreshMcp]);
             }
             ["refresh"] if views::mcp_enabled(&self.args) => {
                 refreshed = Some(crate::mcp_client::McpConnectionManager::default()
@@ -707,6 +744,7 @@ impl Conversation {
             let name = terminal::fresh_session_name()?;
             drop(self.controller.take());
             self.worker_config = None;
+            self.invalidate_approval_session();
             self.args.session = name.clone();
             self.refresh_skills_on_session_change();
             effects.push(Effect::SessionChanged(name));
@@ -835,16 +873,22 @@ impl Conversation {
         ])
     }
 
-    pub(crate) fn deferred_mcp_prompt(&self, text: &str) -> Option<crate::mcp_security::turn_handoff::DeferredTurn> {
+    pub(crate) fn deferred_mcp_prompt(&self, text: &str) -> Result<Option<crate::mcp_security::turn_handoff::DeferredTurn>> {
         use crate::mcp_security::turn_handoff::{DeferredInput, DeferredTurn};
         let command = text.trim();
         let (name, argument) = command.split_once(char::is_whitespace).unwrap_or((command, ""));
-        self.lua_commands().iter().find_map(|(catalogue_name, _, marker)| {
+        let workspace = if views::mcp_enabled(&self.args) {
+            crate::mcp_client::PromptRequest::from_workspace(&self.args.root, name, argument.trim_start())?
+        } else {
+            None
+        };
+        let request = workspace.or_else(|| self.lua_commands().iter().find_map(|(catalogue_name, _, marker)| {
             let request = crate::mcp_client::PromptRequest::from_marker(marker, argument.trim_start())?;
-            (name == catalogue_name || request.is_alias(name)).then(|| DeferredTurn {
-                original: Some(text.to_owned()), input: DeferredInput::Prompt(request),
-            })
-        })
+            (name == catalogue_name || request.is_alias(name)).then_some(request)
+        }));
+        Ok(request.map(|request| DeferredTurn {
+            original: Some(text.to_owned()), input: DeferredInput::Prompt(request),
+        }))
     }
 
     pub fn submit(&mut self, text: &str, running: bool) -> Result<Vec<Effect>> {
@@ -854,14 +898,19 @@ impl Conversation {
         }
         let (name, argument) = command.split_once(char::is_whitespace).unwrap_or((command, ""));
         let argument = argument.trim();
-        if !running && self.args.access == crate::config::Access::Full
-            && self.args.selected_extensions().contains(&"mcp_servers")
-            && let Err(error) = crate::mcp_client::check_prompt_approval(&self.args.root, command) {
-            return Ok(vec![Effect::Notice(error.to_string())]);
-        }
         let effect = match name {
             "/help" => Effect::View(View::Help),
             "/mcp" => return self.mcp_command(argument, running),
+            "/approvals" if !running => {
+                match argument.split_whitespace().collect::<Vec<_>>().as_slice() {
+                    [] => {}
+                    ["revoke", id] => crate::approvals::interactive::revoke(&self.args, &self.args.session, id)?,
+                    _ => bail!("使用法 /approvals [revoke RECORD_ID]"),
+                }
+                Effect::View(View::Approvals(crate::approvals::interactive::list(
+                    &self.args, &self.args.session)?))
+            }
+            "/approvals" => Effect::Notice("実行中は使用できません".into()),
             "/skill" if running => Effect::Notice("実行中はスキルを有効にできません。".into()),
             "/skills" | "/skill" if name == "/skills" || argument.is_empty() => {
                 let page = if argument.is_empty() { Ok(1) } else { argument.parse::<usize>() };
@@ -996,7 +1045,7 @@ impl Conversation {
             "/approve" | "/deny" => Effect::PreparedPrompt(DeferredTurn::external(
                 Some(text.to_owned()), approval_prompt(command).unwrap_or_default())),
 
-            _ if let Some(turn) = self.deferred_mcp_prompt(text) => {
+            _ if let Some(turn) = self.deferred_mcp_prompt(text)? => {
                 if running { Effect::Notice("実行中は MCP プロンプトを取得できません。".into()) }
                 else { Effect::PreparedPrompt(turn) }
             }
@@ -1135,14 +1184,20 @@ pub(crate) struct Question {
     pub text: String,
     pub hash: String,
     pub allow_session: bool,
+    pub approval: Option<crate::approvals::interactive::Pending>,
 }
 
 impl Question {
-    pub fn parse(value: &Value) -> Result<Self> {
+    pub fn parse(root: &Path, value: &Value) -> Result<Self> {
         let number = value["number"]
             .as_u64()
             .filter(|n| *n > 0)
             .context("invalid ask number")?;
+        if value["kind"] == "approval" {
+            let approval = crate::approvals::interactive::Pending::verify(root, value)?;
+            return Ok(Self { number, text: approval.text(), hash: approval.digest().to_owned(),
+                allow_session: true, approval: Some(approval) });
+        }
         let command = value["command"]
             .as_str()
             .filter(|s| !s.is_empty() && s.len() <= ASK_COMMAND_BYTES)
@@ -1175,8 +1230,13 @@ impl Question {
             text,
             hash,
             allow_session: value["allow_session"] == true,
+            approval: None,
         })
     }
+}
+
+pub(crate) fn approval_question_allowed(question: &Question, session: Option<&crate::approvals::interactive::Session>) -> bool {
+    question.approval.as_ref().is_none_or(|approval| session.is_some_and(|session| session.can_prompt(approval.digest())))
 }
 
 pub(crate) fn answer_ask(
@@ -1185,6 +1245,7 @@ pub(crate) fn answer_ask(
     number: u64,
     hash: &str,
     choice: &str,
+    approval: Option<(&crate::approvals::interactive::Pending, Option<&crate::approvals::interactive::Session>, &str)>,
 ) -> Result<Option<Box<dyn std::error::Error + Send + Sync>>> {
     let event = json!({"type":"tui_ask_answer","number":number,
         "display_sha256":hash,"choice":choice,"session":args.session});
@@ -1198,18 +1259,33 @@ pub(crate) fn answer_ask(
         encoded.push(b'\n');
         file.write_all(&encoded)?;
         file.sync_all()?;
+        if let Some((pending, session, caller)) = approval {
+            pending.decide(&args.root, &args.session, session.context("approval session ended")?, choice, caller)?;
+        }
         Ok(())
     })();
     let reply = if recorded.is_ok() { choice } else { "deny" };
-    if let Some(input) = process.and_then(|process| process.ask_input.as_ref()) {
+    let mut message = json!({"number":number,"choice":reply});
+    if let Some((pending, _, _)) = approval { message["binding_sha256"] = json!(pending.digest()); }
+    send_ask_reply(process.and_then(|process| process.ask_input.as_ref()), &message)?;
+    Ok(recorded.err())
+}
+
+pub(crate) fn deny_worker_approval(process: &Process, request: &Value) -> Result<()> {
+    send_ask_reply(process.ask_input.as_ref(), &json!({"number":request["number"],
+        "choice":"deny", "binding_sha256":request["expected_sha256"]}))
+}
+
+fn send_ask_reply(input: Option<&std::sync::Arc<std::sync::Mutex<std::process::ChildStdin>>>, message: &Value) -> Result<()> {
+    if let Some(input) = input {
         let mut input = input
             .lock()
             .map_err(|_| crate::err!("TUI worker input poisoned"))?;
-        serde_json::to_writer(&mut *input, &json!({"number":number,"choice":reply}))?;
+        serde_json::to_writer(&mut *input, message)?;
         input.write_all(b"\n")?;
         input.flush()?;
     }
-    Ok(recorded.err())
+    Ok(())
 }
 
 #[cfg(test)]

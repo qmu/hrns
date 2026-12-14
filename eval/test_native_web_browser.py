@@ -152,6 +152,83 @@ def kit_color(page, token):
 
 @unittest.skipUnless(os.environ.get("HRNS_WEB_BROWSER"), "set HRNS_WEB_BROWSER for real browser controls")
 class NativeWebBrowserTests(unittest.TestCase):
+    def test_next_workspace_approval_requires_a_new_deliberate_action(self):
+        from playwright.sync_api import sync_playwright, expect
+
+        with tempfile.TemporaryDirectory() as directory:
+            server = Server(directory, [], ("--access", "full", "--extensions", "+mcp_servers"))
+            try:
+                spec = {"command": "hrns", "args": ["mcp", "--root", "."], "tools": ["list"]}
+                (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"alpha": spec, "beta": spec}}))
+                with sync_playwright() as playwright:
+                    browser = playwright.chromium.launch(
+                        executable_path=os.environ["HRNS_WEB_BROWSER"], headless=True)
+                    page = browser.new_page()
+                    server.open_ui(page, server.url.geturl() + "?x=sessions.main")
+                    expect(page.locator("#prompt")).to_be_visible()
+                    server.api("/api/mcp/refresh", {"session": "main"})
+                    first = server.wait_for_ask()
+                    modal = page.locator("#ask-modal")
+                    expect(modal).to_have_attribute("data-number", str(first["number"]))
+                    expect(modal.locator('[data-choice="persistent"]')).to_be_enabled()
+                    # Observe the next question before it can close or lose focus.
+                    modal.evaluate("""dialog => {
+                        const number = dialog.dataset.number;
+                        const allow = dialog.querySelector('[data-choice="persistent"]');
+                        allow.focus();
+                        const observer = new MutationObserver(() => {
+                            if (dialog.dataset.number === number || !dialog.open) return;
+                            observer.disconnect();
+                            dialog.dataset.nextFocus = document.activeElement.dataset.choice;
+                            allow.dispatchEvent(new MouseEvent("click", {bubbles: true}));
+                        });
+                        observer.observe(dialog, {attributes: true, attributeFilter: ["data-number"]});
+                    }""")
+                    # The other tab answers while this tab still has the first allow button focused.
+                    server.answer_approval(first, "persistent")
+                    expect(modal).to_have_attribute("data-next-focus", "deny")
+                    page.keyboard.press("Enter")
+                    expect(modal).to_be_hidden()
+                    server.done()
+                    records = server.api("/api/approvals?session=main")["records"]
+                    self.assertEqual([record["binding_sha256"] for record in records], [first["binding_sha256"]])
+                    browser.close()
+            finally:
+                server.close()
+
+    def test_workspace_approval_dialog_and_revoke(self):
+        from playwright.sync_api import sync_playwright, expect
+
+        with tempfile.TemporaryDirectory() as directory:
+            server = Server(directory, [], ("--access", "full", "--extensions", "+mcp_servers"))
+            try:
+                (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"workspace": {
+                    "command": "hrns", "args": ["mcp", "--root", "."], "tools": ["list"]}}}))
+                with sync_playwright() as playwright:
+                    browser = playwright.chromium.launch(
+                        executable_path=os.environ["HRNS_WEB_BROWSER"], headless=True)
+                    page = browser.new_page(viewport={"width": 1400, "height": 900})
+                    server.open_ui(page, server.url.geturl() + "?x=sessions.main")
+                    expect(page.locator("#prompt")).to_be_visible()
+                    server.api("/api/mcp/refresh", {"session": "main"})
+                    ask = server.wait_for_ask()
+                    modal = page.locator("#ask-modal")
+                    expect(modal).to_be_visible()
+                    expect(modal.locator("#ask-digest")).to_have_text(ask["binding_sha256"])
+                    expect(modal.locator("#ask-fields")).to_contain_text("executable_sha256")
+                    modal.get_by_role("button", name="2 保存して許可").click()
+                    expect(modal).to_be_hidden()
+                    server.done()
+                    open_menu(page)
+                    page.get_by_role("menuitem", name="承認", exact=True).click()
+                    expect(page.get_by_text(ask["binding_sha256"], exact=True)).to_be_visible()
+                    page.get_by_role("button", name="取り消す", exact=True).click()
+                    expect(page.get_by_text("有効な承認はありません")).to_be_visible()
+                    browser.close()
+            finally:
+                server.close()
+
+
     def test_web_session_persists_across_reload_and_logout_revokes_it(self):
         from playwright.sync_api import sync_playwright, expect
 

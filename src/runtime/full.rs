@@ -59,19 +59,31 @@ pub(crate) fn request_tui_ask(command: &str, reason: &str, allow_session: bool) 
 
 /// `kind` "mcp" marks a request from an MCP server rather than a command the model wants to run.
 pub(crate) fn request_tui_ask_as(command: &str, reason: &str, allow_session: bool, kind: Option<&str>) -> Result<String> {
+    request_worker_answer(json!({"command":command,"reason":reason,"allow_session":allow_session,"kind":kind}))
+}
+
+pub(crate) fn request_worker_answer(mut question: Value) -> Result<String> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static CHANNEL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _channel = CHANNEL.lock().unwrap();
+    if crate::CANCELLED.load(std::sync::atomic::Ordering::Relaxed) { return Ok("deny".into()); }
     let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    question["type"] = json!("tui_ask");
+    question["number"] = json!(number);
     use std::io::Write;
     let mut output = std::io::stdout().lock();
-    output.write_all(serde_json::to_string(&json!({"type":"tui_ask","number":number,
-        "command":command,"reason":reason,"allow_session":allow_session,"kind":kind}))?.as_bytes())?;
+    output.write_all(serde_json::to_string(&question)?.as_bytes())?;
     output.write_all(b"\n")?;
     output.flush()?;
     drop(output);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
     let mut bytes = Vec::with_capacity(128);
-    while std::time::Instant::now() < deadline && bytes.len() < 512 {
-        if crate::CANCELLED.load(std::sync::atomic::Ordering::Relaxed) { return Ok("deny".into()); }
+    let reply = loop {
+        if std::time::Instant::now() >= deadline || bytes.len() >= 512
+            || crate::CANCELLED.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return Ok("deny".into());
+        }
         let mut poll = libc::pollfd {fd:0,events:libc::POLLIN,revents:0};
         let ready = unsafe {libc::poll(&mut poll,1,100)};
         if ready < 0 {
@@ -81,14 +93,25 @@ pub(crate) fn request_tui_ask_as(command: &str, reason: &str, allow_session: boo
         if ready == 0 {continue;}
         let mut byte=[0u8;1];
         if unsafe {libc::read(0,byte.as_mut_ptr().cast(),1)} != 1 {return Ok("deny".into());}
-        if byte[0]==b'\n' {break;}
-        bytes.push(byte[0]);
+        if byte[0] == b'\n' {
+            let candidate = crate::json_bounds::parse(&bytes).unwrap_or(Value::Null);
+            if candidate["number"] == number { break candidate; }
+            // A reply to a timed-out question can arrive before the current one.
+            bytes.clear();
+        } else {
+            bytes.push(byte[0]);
+        }
+    };
+    if question["kind"] == "approval" {
+        if reply["binding_sha256"] != question["expected_sha256"] { return Ok("deny".into()); }
+        return Ok(match reply["choice"].as_str() {
+            Some(choice @ ("session" | "persistent")) => choice,
+            _ => "deny",
+        }.into());
     }
-    let reply=crate::json_bounds::parse(&bytes).unwrap_or(Value::Null);
-    if reply["number"] != number {return Ok("deny".into());}
     Ok(match reply["choice"].as_str() {
         Some("once") => "once",
-        Some("session") if allow_session => "session",
+        Some("session") if question["allow_session"] == true => "session",
         _ => "deny",
     }.into())
 }

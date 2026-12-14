@@ -181,6 +181,17 @@ impl DetailView {
         Self { title, status, lines, scroll: 0, file: None, file_query: None, job_id: None, pipeline_report: None, resume_report: None, return_detail: None }
     }
 
+    pub(super) fn approvals(data: &Value) -> Self {
+        let mut view = Self::new("承認".into(), "Esc で閉じる · /approvals revoke RECORD_ID で取り消し".into(), "");
+        for row in data["records"].as_array().into_iter().flatten() {
+            view.lines.push(safe(row["summary"]["title"].as_str().unwrap_or_default()));
+            view.lines.push(format!("  {} · {} · {}", row["record_id"].as_str().unwrap_or_default(),
+                row["scope"]["kind"].as_str().unwrap_or_default(), row["binding_sha256"].as_str().unwrap_or_default()));
+        }
+        if view.lines.is_empty() { view.lines.push("有効な承認はありません".into()); }
+        view
+    }
+
     pub(super) fn mcp(data: &Value) -> Self {
         let string = |value: &Value| value.as_str().unwrap_or("未取得").to_owned();
         let number = |value: &Value| value.as_u64().map_or("不明".into(), |n| n.to_string());
@@ -200,7 +211,8 @@ impl DetailView {
             };
             lines.push(format!("MCP · {message}"));
         }
-        let server_lines = data["servers"].as_array().into_iter().flatten().map(|row| format!(
+        let server_lines = data["servers"].as_array().into_iter().flatten().flat_map(|row| {
+            let header = format!(
             "{} · {} · {} · {}{} · モデル {} / App 専用 {} · 読込 {} · リソース {} / プロンプト {}{}{}",
             string(&row["name"]), string(&row["source"]), string(&row["transport"]),
             match row["state"].as_str() { Some("ready_cached") => "取得済", Some("error") => "エラー",
@@ -214,7 +226,9 @@ impl DetailView {
             },
             row["error"].as_str().map(|error| format!(" · {error}"))
                 .unwrap_or_else(|| if row["limited"] == true { " · 上限到達".into() } else { String::new() })
-        ));
+            );
+            std::iter::once(header).chain(row["approval"].as_str().map(|value| format!("  {value}")))
+        });
         let mut loaded = vec!["このセッションで読み込んだ道具".into()];
         loaded.extend(data["tools"].as_array().into_iter().flatten().map(|row| {
             let label = match row["called"].as_bool() {

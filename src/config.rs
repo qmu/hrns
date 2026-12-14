@@ -77,6 +77,8 @@ pub struct Args {
     pub tui_queue_worker: Option<PathBuf>,
     pub tui_queue_policy: Option<String>,
     pub tui_ask_worker: bool,
+    pub tui_approval_session: Option<String>,
+    pub tui_mcp_refresh: bool,
     pub(crate) turn_handoff: Option<String>,
     #[allow(dead_code)]
     pub ui_skills: bool,
@@ -167,6 +169,8 @@ impl Args {
             tui_queue_worker: None,
             tui_queue_policy: None,
             tui_ask_worker: false,
+            tui_approval_session: None,
+            tui_mcp_refresh: false,
             turn_handoff: None,
             ui_skills: false,
             queue_autostart: true,
@@ -241,6 +245,8 @@ impl Args {
                 "--tui-queue-worker" => a.tui_queue_worker = Some(value()?.into()),
                 "--tui-queue-policy" => a.tui_queue_policy = Some(value()?),
                 "--tui-ask-worker" => a.tui_ask_worker = true,
+                "--tui-approval-session" => a.tui_approval_session = Some(value()?),
+                "--tui-mcp-refresh" => a.tui_mcp_refresh = true,
                 #[cfg(feature = "full")]
                 "--mcp-disclosure" => {
                     let mode = value()?;
@@ -551,6 +557,12 @@ impl Args {
         if a.tui_ask_worker && (!cfg!(feature="full") || !a.launched_by_hrns || !a.print || !a.json || a.task.is_some()
             || a.web || a.daemon.is_some() || a.web_queue.is_some() || a.rpc) {
             bail!("invalid Full TUI ask worker context");
+        }
+        if a.tui_approval_session.as_ref().is_some_and(|nonce| {
+            !a.tui_ask_worker || nonce.len() != 32
+                || !nonce.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        }) || (a.tui_mcp_refresh && a.tui_approval_session.is_none()) {
+            bail!("invalid internal approval worker options");
         }
         if a.turn_handoff.is_some() && (!a.tui_ask_worker || a.prompt.is_some() || a.stdin_append
             || a.resume || a.compact || a.list_tools || a.list_commands) {

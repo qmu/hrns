@@ -514,6 +514,8 @@ struct Runner {
     live: Live,
     ask: Option<(u64, Question)>,
     ask_number: u64,
+    stopped_approval_workers: Vec<Process>,
+    mcp_refresh_result: Option<interactive::views::McpRefresh>,
     worker_log_start: u64,
     worker_tools: Option<Vec<String>>,
     status: Value,
@@ -611,6 +613,14 @@ impl Runner {
             }
             return Ok(());
         }
+        self.stopped_approval_workers.retain_mut(|process| matches!(process.poll(), Ok(None)));
+        if self.ask.as_mut().and_then(|(_, question)| question.approval.as_mut())
+            .is_some_and(|pending| pending.invalidated(&self.conversation.args.root))
+            && let Some((number, question)) = self.ask.as_ref()
+        {
+            let answer = json!({"number":number,"choice":"deny","binding_sha256":question.hash});
+            if let Err(error) = self.answer(&answer) { self.notice(&error.to_string()); }
+        }
         let mut queued=Vec::new();
         let mut lines=Vec::new();
         let mut exit=None;
@@ -644,15 +654,26 @@ impl Runner {
                         self.live.push(&session, "preview_done", Value::Null);
                     }
                     Ok(WorkerMessage::Ask(value)) if self.status["stop_requested"] != true => {
-                        match Question::parse(&value) {
-                            Ok(question) => {
+                        match Question::parse(&self.conversation.args.root, &value) {
+                            Ok(question) if interactive::approval_question_allowed(
+                                &question, self.conversation.approval_session.as_ref()) =>
+                            {
                                 self.ask_number += 1;
                                 let number = self.ask_number;
-                                let display = json!({"number":number, "text":question.text,
-                                    "allow_session":question.allow_session});
+                                let mut display = question.approval.as_ref().map_or_else(
+                                    || json!({"allow_session":question.allow_session}),
+                                    crate::approvals::interactive::Pending::display,
+                                );
+                                display["number"] = json!(number);
+                                display["text"] = json!(question.text);
                                 self.status["ask"] = display.clone();
                                 self.live.push(&session, "ask", display);
                                 self.ask = Some((number, question));
+                            }
+                            Ok(_) => interactive::deny_worker_approval(process, &value)?,
+                            Err(error) if value["kind"] == "approval" => {
+                                lines.push(error.to_string());
+                                interactive::deny_worker_approval(process, &value)?;
                             }
                             Err(error) => {
                                 lines.push(error.to_string());
@@ -661,6 +682,11 @@ impl Runner {
                         }
                     }
                     Ok(WorkerMessage::Ask(_)) => (),
+                    Ok(WorkerMessage::McpRefreshed(result)) => {
+                        if self.status["mcp_refresh"] == true && result.session == session {
+                            self.mcp_refresh_result = Some(result);
+                        }
+                    }
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => { drained = true; break; }
                 }
@@ -675,6 +701,17 @@ impl Runner {
                 "Job {id} was saved, but its automatic follow-up watch was not persisted. Inspect Fleet after Web closes."));}
         }
         if let Some(exit)=exit {
+            if self.status["mcp_refresh"] == true {
+                self.worker = None;
+                self.ask = None;
+                self.status = json!({"active":false,"session":session,"exit_code":exit.code().unwrap_or(-1)});
+                if !exit.success() {
+                    self.mcp_refresh_result = None;
+                    self.notice("MCP カタログを再取得できませんでした");
+                }
+                self.live.push(&session, "mcp_refreshed", Value::Null);
+                return Ok(());
+            }
             let final_state = terminal::latest_run_state_from(&self.conversation.args, self.worker_log_start).ok().flatten();
             let final_event=final_state.map(terminal::RunFinal::finished);
             let interrupted = self.status["stop_requested"] == true && !exit.success();
@@ -871,7 +908,14 @@ impl Runner {
         let choice = body["choice"].as_str().context("choice required")?;
         let (_, question) = self.ask.as_ref().filter(|(id, _)| *id == number)
             .context("no matching approval request")?;
-        if !matches!(choice, "once" | "deny") && !(choice == "session" && question.allow_session) {
+        if question.approval.is_some() {
+            if body["binding_sha256"] != question.hash || self.status["session"] != self.conversation.args.session
+                || self.conversation.approval_session.is_none()
+            {
+                bail!("approval request changed");
+            }
+            if !matches!(choice, "session" | "persistent" | "deny") { bail!("invalid approval choice"); }
+        } else if !matches!(choice, "once" | "deny") && !(choice == "session" && question.allow_session) {
             bail!("invalid approval choice");
         }
         let (_, question) = self.ask.take().unwrap();
@@ -880,10 +924,48 @@ impl Runner {
         let process = self.worker.as_mut().map(|(process, _)| process);
         if let Some(error) = interactive::answer_ask(
             &self.conversation.args, process, question.number, &question.hash, choice,
+            question.approval.as_ref().map(|pending| (pending, self.conversation.approval_session.as_ref(), "web")),
         )? {
             bail!("承認記録を保存できず拒否しました: {error}");
         }
         Ok(json!({"answered":true}))
+    }
+
+    fn switch_session(&mut self, name: &str) -> Result<()> {
+        if !valid_session(name) { bail!("invalid session"); }
+        if self.conversation.args.session == name { return Ok(()); }
+        if self.active() {
+            if !(self.ask.as_ref().is_some_and(|(_, question)| question.approval.is_some())
+                || self.status["mcp_refresh"] == true)
+            {
+                // Browsing another session may invalidate approvals without
+                // changing the owner of an already running turn.
+                self.conversation.invalidate_approval_session();
+                return Ok(());
+            }
+            if self.stopped_approval_workers.len() >= 4 { bail!("prior MCP workers are stopping"); }
+            self.conversation.invalidate_approval_session();
+            if let Some((mut process, _)) = self.worker.take() {
+                process.stop();
+                self.stopped_approval_workers.push(process);
+            }
+            self.live.push(&self.conversation.args.session, "turn_finished", json!({"interrupted":true}));
+            self.ask = None;
+            self.status = json!({"active":false,"session":name});
+            self.conversation.pending_submission = None;
+        }
+        self.mcp_refresh_result = None;
+        self.conversation.select_session(name);
+        Ok(())
+    }
+
+    fn start_mcp_refresh(&mut self, session: &str) -> Result<Value> {
+        if self.active() { bail!("a run is active"); }
+        self.conversation.select_session(session);
+        self.worker = Some(self.conversation.start_mcp_refresh()?);
+        self.mcp_refresh_result = None;
+        self.status = json!({"active":true,"session":session,"mcp_refresh":true});
+        Ok(json!({"started":true,"session":session}))
     }
 
     fn submit(&mut self, session: &str, text: &str, flow: &FlowFile) -> Result<Value> {
@@ -914,7 +996,8 @@ impl Runner {
             return Ok(json!({"effects":[{"kind":"turn_started","session":session}]}));
         }
         if self.active() && self.conversation.args.session != session {
-            bail!("another session is running");
+            self.switch_session(session)?;
+            if self.active() { bail!("another session is running"); }
         }
         let command = text.split_whitespace().next().unwrap_or_default();
         if self.login.is_some() && command != "/skills" && !matches!(text.trim(), "/help" | "/status" | "/plan" | "/usage" | "/cost" | "/diff") {
@@ -962,6 +1045,7 @@ impl Runner {
                 }
                 Effect::View(View::Connections(data)) => json!({"kind":"view","view":{"type":"connections","data":data}}),
                 Effect::View(View::Login(id)) => json!({"kind":"view","view":{"type":"login","reconnect":id}}),
+                Effect::View(View::Approvals(data)) => json!({"kind":"view","view":{"type":"approvals","data":data}}),
                 Effect::View(View::Mcp(data)) => json!({"kind":"view","view":{"type":"mcp","data":data}}),
                 Effect::View(View::Memory(data)) => json!({"kind":"view","view":{"type":"memory","data":data}}),
                 Effect::View(View::Skills(data)) => json!({"kind":"view","view":{"type":"skills","data":data}}),
@@ -1005,6 +1089,10 @@ impl Runner {
                     };
                     self.start_turn(session, &prompt, resume, flow, deferred)?;
                     json!({"kind":"turn_started","session":session})
+                }
+                Effect::RefreshMcp => {
+                    self.start_mcp_refresh(session)?;
+                    json!({"kind":"notice","text":"MCP カタログを再取得中"})
                 }
                 Effect::Compact => {
                     self.start_worker(session, "", crate::terminal::TurnMode::Compact, flow, None)?;
@@ -1068,6 +1156,7 @@ impl Runner {
             validate_flow(value)?;
         }
         self.conversation.select_session(session);
+        self.mcp_refresh_result = None;
         // A saved workflow only applies when the flow extension is loaded.
         let enabled = self.conversation.args.selected_extensions().contains(&"flow");
         self.conversation.args.flow = definition.filter(|_| enabled).map(|_|flow.path.clone());
@@ -1250,7 +1339,10 @@ fn mcp_app_request(args: &crate::config::Args, path: &str, body: &Value) -> Resu
     use crate::mcp_security::{dispatcher::{Caller, Operation, Scope}, sanitize};
     let id = body["id"].as_str().context("app id required")?;
     let mut args = args.clone();
-    if let Some(session) = body["session"].as_str() { args.session = session.to_owned(); }
+    if let Some(session) = body["session"].as_str() && args.session != session {
+        args.tui_approval_session = None;
+        args.session = session.to_owned();
+    }
     if path == "/api/mcp-app/context" {
         let scope = Scope::session(&args, Caller::AppView)?;
         let app = crate::mcp_client::load_app(&scope, id, Operation::AppContext)?;
@@ -1367,11 +1459,27 @@ fn route(
                     }
                     page
                 }
+                "/api/approvals" => {
+                    let session = request.query.get("session").context("session required")?;
+                    if !valid_session(session) { bail!("invalid session"); }
+                    crate::approvals::interactive::list(&runner.conversation.args, session)?
+                }
                 "/api/conversation-view" => {
                     let session = request.query.get("session").context("session required")?;
                     let kind = request.query.get("type").context("view type required")?;
                     if !valid_session(session) || !valid_conversation_view(kind) { bail!("invalid view"); }
-                    let running = runner.active() && (kind == "mcp" || runner.conversation.args.session == *session);
+                    if kind == "mcp" {
+                        let mut args = runner.conversation.args.clone();
+                        if args.session != *session {
+                            args.tui_approval_session = None;
+                            args.session = session.to_owned();
+                        }
+                        let refreshed = runner.mcp_refresh_result.as_ref().filter(|_| !runner.active())
+                            .and_then(|result| result.inventory(&args));
+                        return Ok((200, interactive::views::mcp(
+                            &args, &runner.conversation.config, runner.active(), None, refreshed)?));
+                    }
+                    let running = runner.active() && runner.conversation.args.session == *session;
                     let previous = std::mem::replace(&mut runner.conversation.args.session, session.to_owned());
                     let result = runner.conversation.submit(&format!("/{kind}"), running);
                     runner.conversation.args.session = previous;
@@ -1380,7 +1488,7 @@ fn route(
                         Some(Effect::View(View::Plan(data))) => json!(data),
                         Some(Effect::View(View::Tools(data))) => json!(data),
                         Some(Effect::View(View::Memory(data))) => json!(data),
-                        Some(Effect::View(View::Skills(data) | View::Mcp(data))) => data,
+                        Some(Effect::View(View::Skills(data))) => data,
                         Some(Effect::Notice(text)) => json!({"error":text}),
                         _ => bail!("view unavailable"),
                     }
@@ -1449,7 +1557,9 @@ fn route(
                 "/api/mcp-app" => {
                     use crate::mcp_security::sanitize;
                     let mut args = runner.conversation.args.clone();
-                    args.session = request.query.get("session").context("app session required")?.clone();
+                    let session = request.query.get("session").context("app session required")?;
+                    if &args.session != session { args.tui_approval_session = None; }
+                    args.session.clone_from(session);
                     let id = request.query.get("id").context("app id required")?;
                     let scope = crate::mcp_security::dispatcher::Scope::session(&args,
                         crate::mcp_security::dispatcher::Caller::AppView)?;
@@ -1534,7 +1644,9 @@ fn route(
         "/api/input" => &["session", "text", "app_context", "file_context"],
         "/api/shell" => &["command"],
         "/api/login" => &["kind"],
-        "/api/ask" => &["number", "choice"],
+        "/api/ask" => &["number", "choice", "binding_sha256"],
+        "/api/session/select" => &["session"],
+        "/api/approvals/revoke" => &["session", "record_id"],
         "/api/cancel-input" => &[],
         "/api/run" => &["session", "prompt", "continue"],
         "/api/flow" => &["flow"],
@@ -1614,6 +1726,17 @@ fn route(
         };
         return Ok((200, file));
     }
+    if request.path == "/api/session/select" {
+        runner.switch_session(body["session"].as_str().context("session required")?)?;
+        return Ok((200, json!({"selected":true})));
+    }
+    if request.path == "/api/approvals/revoke" {
+        let session = body["session"].as_str().context("session required")?;
+        if !valid_session(session) { bail!("invalid session"); }
+        crate::approvals::interactive::revoke(&runner.conversation.args, session,
+            body["record_id"].as_str().context("record ID required")?)?;
+        return Ok((200, json!({"revoked":true})));
+    }
     if runner.active() && !matches!(request.path.as_str(), "/api/stop" | "/api/input" | "/api/ask" | "/api/cancel-input") {
         return Ok((
             409,
@@ -1630,11 +1753,13 @@ fn route(
         };
         let session = session.to_owned();
         runner.conversation.select_session(&session);
+        runner.mcp_refresh_result = None;
         let effects = runner.conversation.mcp_command(&argument, false)?;
         let mut notice = None;
         let mut view = Value::Null;
         for effect in effects {
             match effect {
+                Effect::RefreshMcp => return Ok((200, runner.start_mcp_refresh(&session)?)),
                 Effect::Notice(text) => notice = Some(text),
                 Effect::View(View::Mcp(data)) => view = data,
                 _ => {}
@@ -1929,6 +2054,8 @@ pub fn run(mut args: Args, config: Config) -> Result<()> {
         live: Live::default(),
         ask: None,
         ask_number: 0,
+        stopped_approval_workers: Vec::new(),
+        mcp_refresh_result: None,
         worker_log_start: 0,
         worker_tools: None,
         worker: None,
@@ -2000,6 +2127,7 @@ pub fn run(mut args: Args, config: Config) -> Result<()> {
                             return forbidden(&mut stream);
                         }
                         let mut args = runner.conversation.args.clone();
+                        if &args.session != session { args.tui_approval_session = None; }
                         args.session.clone_from(session);
                         let app = Scope::session(&args, Caller::AppView)
                             .and_then(|scope| crate::mcp_client::load_app(&scope, id, Operation::AppHtml));

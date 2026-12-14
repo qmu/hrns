@@ -28,7 +28,8 @@ pub(super) fn draw(
         }
         if h>1 {
             paint(&mut out,0,h-2,&"─".repeat(width),width,Color::DarkGrey)?;
-            let choices=if view.allow_session {"1 今回だけ  ·  2 このセッションの間  ·  3 拒否  ·  Esc 拒否"}
+            let choices=if view.approval.is_some() { "1 このセッションで許可  ·  2 保存して許可  ·  3 拒否" }
+                else if view.allow_session {"1 今回だけ  ·  2 このセッションの間  ·  3 拒否  ·  Esc 拒否"}
                 else {"1 今回だけ  ·  3 拒否  ·  Esc 拒否"};
             paint(&mut out,2,h-1,&format!("{choices}  ·  ↑/↓ スクロール {start}/{}",lines.len().saturating_sub(rows)),
                 width.saturating_sub(4),Color::Yellow)?;

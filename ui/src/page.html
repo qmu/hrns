@@ -181,6 +181,7 @@ const hrnsAuth = (() => {
 <button type="button" role="menuitem" class="pm-drop-item" data-view="plan">計画</button>
 <button type="button" role="menuitem" class="pm-drop-item" data-view="tools">操作履歴</button>
 <button type="button" role="menuitem" class="pm-drop-item" data-view="mcp">MCP</button>
+<button type="button" role="menuitem" class="pm-drop-item" data-view="approvals">承認</button>
 <button type="button" role="menuitem" class="pm-drop-item" data-view="skills">スキル</button>
 <button id="session-raw" type="button" role="switch" aria-checked="false" class="pm-switch pm-end pm-drop-item" aria-label="内部の記録を表示"><span class="pm-switch-track"><span class="pm-switch-thumb"></span></span><span class="pm-switch-label">内部の記録<span class="pm-wide-only desktop-switch-suffix">を表示</span></span></button>
 </div>
@@ -211,10 +212,12 @@ const hrnsAuth = (() => {
 </div></div><p id="harness-brief" hidden></p><div id="home-recent" class="pm-stage-idle pm-stage-recent pm-stage-measure"></div>
 </form></main>
 <dialog id="model-picker" class="pm-dialog"><h2 class="pm-dialog-title"></h2><div class="pm-actions-list pm-scroll-y"></div><form method="dialog" class="pm-dialog-actions"><button class="pm-btn">閉じる</button></form></dialog>
-<dialog id="ask-modal" class="pm-dialog" aria-labelledby="ask-title"><h2 id="ask-title" class="pm-dialog-title">承認</h2><pre id="ask-text" class="pm-pre-wrap pm-scroll-y"></pre>
+<dialog id="ask-modal" class="pm-dialog" aria-labelledby="ask-title"><h2 id="ask-title" class="pm-dialog-title">承認</h2><div class="pm-scroll-y"><pre id="ask-text" class="pm-pre-wrap"></pre>
+<div id="ask-approval" hidden><p id="ask-subject"></p><p><code id="ask-digest"></code></p><dl id="ask-fields"></dl></div></div>
 <div class="pm-actions">
 <button type="button" class="pm-btn" data-choice="once">1 一度だけ許可</button>
 <button type="button" class="pm-btn" data-choice="session">2 このセッションで許可</button>
+<button type="button" class="pm-btn" data-choice="persistent" hidden>2 保存して許可</button>
 <button type="button" class="pm-btn" data-choice="deny" autofocus>3 拒否</button>
 </div></dialog>
 <section id="flow-graph">
@@ -723,8 +726,15 @@ function open(name) {
  sessionAnchor = null;
  paintSessionControls();
 }
+let sessionSelection = 0;
 async function syncSession(name, drain) {
- if (name !== session) open(name);
+ const selection = ++sessionSelection;
+ if (name !== session) {
+  const result = await api("/api/session/select", {session: name});
+  if (selection !== sessionSelection) return;
+  if (result.error) { transcriptNotice(result.error); return; }
+  open(name);
+ }
  const generation = sessionGeneration;
  let more = await poll();
  if (generation !== sessionGeneration) return;
@@ -809,7 +819,7 @@ async function submit(text = promptInput.value) {
    if (effect.kind === "view" && ["models", "efforts"].includes(effect.view.type)) {
     pick(effect.view.type, effect.view.data);
    }
-   if (effect.kind === "view" && ["status", "plan", "diff", "tools", "memory", "skills", "mcp", "pipeline_report"].includes(effect.view.type)) {
+   if (effect.kind === "view" && ["status", "plan", "diff", "tools", "memory", "skills", "mcp", "approvals", "pipeline_report"].includes(effect.view.type)) {
     window.hrns.openConversationView(effect.view.type, effect.view.data);
    }
    if (effect.kind === "view" && effect.view.type === "connections") pickConnections(effect.view.data);
@@ -1156,9 +1166,11 @@ const dialog = $("ask-modal");
 async function answer(choice) {
  const number = Number(dialog.dataset.number);
  if (!number || dialog.dataset.sending) return;
+ const binding_sha256 = dialog.dataset.digest;
+ if (binding_sha256 && choice !== "deny" && performance.now() - Number(dialog.dataset.shownAt) < 500) return;
  dialog.dataset.sending = "true";
  try {
-  await action("/api/ask", {number, choice}, "run-error");
+  await action("/api/ask", binding_sha256 ? {number, choice, binding_sha256} : {number, choice}, "run-error");
  } finally {
   delete dialog.dataset.sending;
  }
@@ -1173,12 +1185,19 @@ dialog.addEventListener("cancel", event => {
 let lastStopEscape = 0;
 document.addEventListener("keydown", event => {
  if (event.isComposing || event.defaultPrevented) return;
- if (dialog.open && ["1", "2", "3"].includes(event.key)) {
-  const choice = ["once", "session", "deny"][Number(event.key) - 1];
+ if (dialog.open && dialog.contains(document.activeElement) && ["1", "2", "3"].includes(event.key)) {
+  if (event.repeat) return;
+  event.preventDefault();
+  const choices = dialog.dataset.digest ? ["session", "persistent", "deny"] : ["once", "session", "deny"];
+  const choice = choices[Number(event.key) - 1];
   if (!dialog.querySelector(`[data-choice="${choice}"]`).hidden) void answer(choice);
  } else if (event.ctrlKey && event.key === "l" && !dialog.open) {
   event.preventDefault();
   void submit("/clear");
+ } else if (event.key === "Escape" && dialog.open && dialog.dataset.digest
+    && dialog.contains(document.activeElement) && !event.repeat) {
+  event.preventDefault();
+  void answer("deny");
  } else if (event.key === "Escape" && !dialog.open && !event.repeat) {
   if (!palette.hidden) closePalette();
   else if (runStatus.active && runStatus.session === session) {
@@ -1222,12 +1241,45 @@ function paintLive() {
  pending.hidden = !visible || !runStatus.pending;
  pending.firstElementChild.textContent = pending.hidden ? "" : runStatus.pending.slice(0, 160);
  const ask = visible ? runStatus.ask : null;
- if (ask && dialog.dataset.number !== String(ask.number)) {
+ const newQuestion = ask && dialog.dataset.number !== String(ask.number);
+ if (newQuestion) {
   dialog.dataset.number = ask.number;
-  $("ask-text").textContent = ask.text;
-  dialog.querySelector('[data-choice="session"]').hidden = !ask.allow_session;
+  const approval = ask.kind === "approval";
+  if (dialog.open && approval !== Boolean(dialog.dataset.digest)) dialog.close();
+  dialog.dataset.shownAt = performance.now();
+  $("ask-title").textContent = approval ? ask.summary.title : "承認";
+  $("ask-text").hidden = approval;
+  $("ask-text").textContent = approval ? "" : ask.text;
+  $("ask-approval").hidden = !approval;
+  if (approval) {
+   dialog.dataset.digest = ask.binding_sha256;
+   $("ask-subject").textContent = ask.subject_kind + " · " + ask.canonical_id;
+   $("ask-digest").textContent = ask.binding_sha256;
+   $("ask-fields").replaceChildren(...ask.summary.fields.flatMap(([label, value]) => {
+    const term = document.createElement("dt"), description = document.createElement("dd");
+    term.textContent = label;
+    description.textContent = value;
+    return [term, description];
+   }));
+  } else delete dialog.dataset.digest;
+  dialog.querySelector('[data-choice="once"]').hidden = approval;
+  const sessionButton = dialog.querySelector('[data-choice="session"]');
+  sessionButton.hidden = !approval && !ask.allow_session;
+  sessionButton.textContent = (approval ? "1" : "2") + " このセッションで許可";
+  const persistentButton = dialog.querySelector('[data-choice="persistent"]');
+  persistentButton.hidden = !approval;
+  sessionButton.disabled = persistentButton.disabled = approval;
+  if (approval) setTimeout(() => {
+   if (dialog.dataset.number === String(ask.number)) {
+    sessionButton.disabled = persistentButton.disabled = false;
+   }
+  }, 500);
  }
- if (ask && !dialog.open) dialog.showModal();
+ if (ask && !dialog.open) {
+  if (dialog.dataset.digest) dialog.show();
+  else dialog.showModal();
+ }
+ if (newQuestion && dialog.dataset.digest) dialog.querySelector('[data-choice="deny"]').focus();
  if (!ask && dialog.open) dialog.close();
 }
 async function pollLive() {
@@ -1248,6 +1300,9 @@ async function pollLive() {
    if (item.kind === "turn_started" || item.kind === "shell_started") { live = {}; liveStarted = Date.now(); }
    // A new turn records the notes it carries in the conversation itself; drop the live copies.
    if (item.kind === "turn_started") $("conversation-notices").querySelectorAll(".run-request").forEach(row => row.remove());
+   if (item.kind === "mcp_refreshed" && item.session === session) {
+    document.dispatchEvent(new Event("hrns-mcp-refreshed"));
+   }
    if (item.kind === "login_url" && /^https:\/\/auth\.openai\.com\//.test(item.data)) {
     const link = document.createElement("a");
     link.href = item.data;
@@ -1464,7 +1519,7 @@ function paintQueueResult(id,r,markdown){
  $("queue-result").replaceChildren(summary,report,raw);
  $("queue-effects").hidden=!queueRepair&&!queueResume;
  queueSession=r.session;$("queue-session").hidden=!queueSession;$("queue-open-plan").hidden=!queuePlan;$("queue-followup").hidden=!queueFollowup;$("queue-repair").hidden=!queueRepair;$("queue-resume").hidden=!queueResume;}
-$("queue-session").onclick=()=>{if(queueSession){if(queueSession!==session)open(queueSession);window.hrns.openSession(queueSession)}};
+$("queue-session").onclick=()=>{if(queueSession){window.hrns.openSession(queueSession)}};
 $("queue-open-plan").onclick=()=>window.hrns.openRepair();
 function paintQueueJob(result){
  const job=queueOverview?.jobs?.find(job=>job.id===queueSelected);

@@ -1,4 +1,4 @@
-use super::{Binding, Origin, START_TIMEOUT, Scope, Server, start_for_model, verify_origin};
+use super::{Binding, Origin, START_TIMEOUT, Scope, Server, start_for_model, verify_scope_origin};
 use crate::error::Result;
 use std::collections::BTreeMap;
 use std::sync::{Condvar, Mutex};
@@ -100,7 +100,8 @@ impl McpConnectionManager {
     ) -> Result<Binding> {
         let pinned = self.state.lock().unwrap().origins.get(name).cloned();
         // An already selected origin includes its credential snapshot.
-        let binding = Binding::current(&scope.root, name, expected.is_none() && pinned.is_none())
+        let binding = Binding::current_in(&scope.root, name, expected.is_none() && pinned.is_none(),
+            scope.approval.as_ref(), scope.approval_prompt && expected.is_none() && pinned.is_none())
             .map_err(|error| {
             if model && !crate::approvals::is_unavailable(error.as_ref()) {
                 err!("MCP connection unavailable")
@@ -133,7 +134,7 @@ impl McpConnectionManager {
                 Server::start(scope, binding)
             }
         })?;
-        verify_origin(&scope.root, &origin)?;
+        verify_scope_origin(scope, &origin)?;
         operation(checkout.server.as_deref_mut().unwrap())
     }
 
