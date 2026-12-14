@@ -499,7 +499,9 @@ impl Conversation {
         )?))
     }
 
-    fn skill_turn(&mut self, argument: &str) -> Result<Effect> {
+    /// `shorthand` keeps the typed `/NAME request` as the prompt so the journal shows what the user typed;
+    /// `lua/skills.lua` accepts that form only in UI workers.
+    fn skill_turn(&mut self, argument: &str, shorthand: bool) -> Result<Effect> {
         if self.command_catalogue.skills.is_none() {
             self.refresh_skills()?;
         }
@@ -518,7 +520,7 @@ impl Conversation {
         {
             return Ok(Effect::Notice(format!("スキル「{name}」はこのセッションで利用できません。/new で新しいセッションを始めてください。")));
         }
-        let mut prompt = format!("/skill {}", skill.name);
+        let mut prompt = if shorthand { format!("/{}", skill.name) } else { format!("/skill {}", skill.name) };
         if !request.trim().is_empty() {
             prompt.push(' ');
             prompt.push_str(request.trim());
@@ -788,11 +790,11 @@ impl Conversation {
                     _ => Effect::Notice("使用法: /skills [ページ番号]".into()),
                 }
             }
-            "/skill" => self.skill_turn(argument)
+            "/skill" => self.skill_turn(argument, false)
                 .unwrap_or_else(|error| Effect::Notice(format!("スキルを確認できませんでした: {error}"))),
             _ if !running && self.skill_shorthand(name) => {
                 let argument = format!("{} {argument}", &name[1..]);
-                self.skill_turn(argument.trim_end())
+                self.skill_turn(argument.trim_end(), true)
                     .unwrap_or_else(|error| Effect::Notice(format!("スキルを確認できませんでした: {error}")))
             }
             "/status" | "/usage" | "/cost" => {
@@ -1261,7 +1263,7 @@ mod tests {
                 && row["takes_argument"] == true
         }));
         assert!(matches!(&conversation.submit("/skill-t4 input", false).unwrap()[..],
-            [Effect::TurnStarted { prompt, resume: false }] if prompt == "/skill skill-t4 input"));
+            [Effect::TurnStarted { prompt, resume: false }] if prompt == "/skill-t4 input"));
 
         let storage = crate::storage::Storage::open(&root.0).unwrap();
         storage.save("skills-test", &json!({"skills":{"manual":["skill-t4"]}})).unwrap();

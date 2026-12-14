@@ -11,6 +11,8 @@ use std::rc::Rc;
 pub(super) fn register(lua: &Lua, host: &Table, args: &Args, config: &Config) -> Result<()> {
     let discovery = Rc::new(discover(&Roots::for_args(args)?, &crate::CANCELLED));
     let catalog = Rc::clone(&discovery);
+    // Only UI workers receive the `/NAME` shorthand from the human composer.
+    let shorthand = args.ui_skills;
     host.set(
         "skills_catalog",
         lua.create_function(move |lua, ()| {
@@ -26,7 +28,7 @@ pub(super) fn register(lua: &Lua, host: &Table, args: &Args, config: &Config) ->
                     })
                 })
                 .collect();
-            lua.to_value(&json!({"skills": skills}))
+            lua.to_value(&json!({"skills": skills, "shorthand": shorthand}))
         })?,
     )?;
 

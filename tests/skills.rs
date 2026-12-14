@@ -184,6 +184,17 @@ fn manual_activation_is_only_for_the_top_level_user() {
 }
 
 #[test]
+fn headless_prompt_does_not_accept_the_ui_shorthand() {
+    let s = Sandbox::new();
+    s.skill("manual-x", true, "Manual instructions.");
+    let requests = s.requests(
+        vec![answer("Done.")],
+        &["--extensions", "+skills", "--session", "short", "-p", "/manual-x go"],
+    );
+    assert_eq!(requests[0]["messages"][1]["content"], "/manual-x go");
+}
+
+#[test]
 fn resource_list_shrinks_before_body_is_refused() {
     let s = Sandbox::new();
     let config = s.put("config.json", r#"{"tool_output_bytes":1024}"#);

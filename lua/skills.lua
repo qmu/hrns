@@ -8,7 +8,8 @@ local catalog_header = [[Agent Skills: when a task matches a skill's description
 <available_skills>]]
 local catalog_end = "\n</available_skills>"
 local tool_name = "activate_skill"
-local inventory = host.skills_catalog().skills
+local listing = host.skills_catalog()
+local inventory = listing.skills
 local available = {}
 for _, skill in ipairs(inventory) do available[skill.name] = skill end
 
@@ -235,6 +236,12 @@ local pending
 h.run = function(prompt, ...)
   if type(prompt) == "string" then
     local name, start = prompt:match("^/skill%s+([%w._-]+)%s*()")
+    if not name and listing.shorthand then
+      local short, after = prompt:match("^/([%w._-]+)()")
+      if short and available[short] and (prompt:sub(after, after) == "" or prompt:sub(after, after):match("%s")) then
+        name, start = short, prompt:match("^/[%w._-]+%s*()")
+      end
+    end
     if name then
       local request = prompt:sub(start):match("^(.*%S)") or ""
       pending = {prompt=prompt, name=name, request=request}
