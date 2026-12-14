@@ -701,14 +701,19 @@ mod tests {
                 &["--ui-skills", "--no-exec"],
                 &["--ui-skills", "--no-exec", "--core-exec-schema"],
             ] {
-                let args = Args::parse_from(
+                // --ui-skills is accepted only from an hrns-launched worker; set the parsed field directly.
+                let mut args = Args::parse_from(
                     ["--preset", profile.name.as_str()]
                         .into_iter()
-                        .chain(flags.iter().copied())
+                        .chain(flags.iter().copied().filter(|flag| *flag != "--ui-skills"))
                         .map(str::to_owned),
                 )
                 .unwrap()
                 .unwrap();
+                if flags.contains(&"--ui-skills") {
+                    args.launched_by_hrns = true;
+                    args.ui_skills = true;
+                }
                 let mut defaults = Vec::new();
                 for ancestor in chain.iter().rev() {
                     for selector in &ancestor.selectors {
