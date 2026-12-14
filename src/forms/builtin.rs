@@ -1,16 +1,765 @@
-use super::{AuxiliaryVm, Plugin, Profile};
+//! Inventory of embedded sources and isolated Lua states for shadow resolution.
+//! The runtime loader remains the authority on per-session Lua registrations.
+#![allow(dead_code)]
 
-#[allow(dead_code)]
+use super::{
+    Activation::{self, *},
+    AuxiliaryVm, CanonicalId,
+    Condition::{PolicyEnabled, ReadOnlyOrNoExec},
+    Contribution,
+    ContributionKind::{self, *},
+    DisclosureMode::{Deferred, Eager, ManualOnly},
+    Feature::{self, Full, Standard},
+    ModuleRef, ModuleSource,
+    OperationKind::{self, *},
+    Origin, Plugin, PluginBudgetLimit,
+    PluginKind::{self, Adds, Policy as PolicyPlugin},
+    PluginSelector, Profile, RequestCeiling,
+};
+
+const ANY_BUILD: &[Feature] = &[];
+const STANDARD_BUILD: &[Feature] = &[Standard];
+const FULL_BUILD: &[Feature] = &[Standard, Full];
+
+macro_rules! lua {
+    ($name:literal) => {
+        embedded($name, include_str!(concat!("../../lua/", $name, ".lua")))
+    };
+}
+
+fn embedded(name: &str, source: &'static str) -> ModuleRef {
+    ModuleRef { name: name.into(), source: ModuleSource::Builtin(source) }
+}
+
+fn plugin(
+    module: ModuleRef,
+    features: &[Feature],
+    activation: Activation,
+    kind: PluginKind,
+    declarations: &[(ContributionKind, &[&str])],
+) -> Plugin {
+    let id = module.name.strip_prefix("recipe:").unwrap_or(&module.name).to_owned();
+    let owner = id.as_str();
+    let contributions = declarations
+        .iter()
+        .flat_map(|&(kind, names)| {
+            names.iter().map(move |name| {
+                let kind_id = match kind {
+                    Tool => "tool",
+                    Prompt => "prompt",
+                    Hook => "hook",
+                    Command => "command",
+                    View => "view",
+                    Policy => "policy",
+                };
+                Contribution {
+                    kind,
+                    id: CanonicalId(format!("builtin:{owner}:{kind_id}:{name}")),
+                    public_name: (*name).into(),
+                    disclosure: match kind {
+                        Tool | Prompt => Eager,
+                        Hook | Command | View | Policy => ManualOnly,
+                    },
+                    schema_bytes: None,
+                }
+            })
+        })
+        .collect();
+    Plugin {
+        id,
+        version: env!("CARGO_PKG_VERSION").into(),
+        kind,
+        origin: Origin::Builtin,
+        modules: vec![module],
+        requires_features: features.iter().copied().collect(),
+        // Loading a selected source does not imply that all its conditional
+        // tools exist or that the caller may execute them.
+        required_ops: Default::default(),
+        dependencies: Vec::new(),
+        after: Vec::new(),
+        conflicts: Vec::new(),
+        contributions,
+        // Phase 1 inventories the legacy loader, which has no per-plugin byte caps.
+        budget: PluginBudgetLimit {
+            max_eager_tools: usize::MAX,
+            max_eager_tool_bytes: usize::MAX,
+            max_prompt_bytes: usize::MAX,
+            max_pin_bytes: usize::MAX,
+        },
+        activation,
+    }
+}
+
+fn selected(
+    module: ModuleRef,
+    features: &[Feature],
+    kind: PluginKind,
+    declarations: &[(ContributionKind, &[&str])],
+) -> Plugin {
+    plugin(module, features, WhenSelected, kind, declarations)
+}
+
 pub fn builtin_plugins() -> Vec<Plugin> {
-    Vec::new()
+    let mut plugins = vec![
+        // The loader handles this prefix before walking the selected extensions.
+        plugin(
+            lua!("core"),
+            ANY_BUILD,
+            Always,
+            PolicyPlugin,
+            &[(Prompt, &["system_prompt"]), (Policy, &["core"])],
+        ),
+        plugin(
+            lua!("model"),
+            ANY_BUILD,
+            Always,
+            PolicyPlugin,
+            &[(Hook, &["run_start"]), (Policy, &["model"])],
+        ),
+        plugin(
+            lua!("budget_guidance"),
+            ANY_BUILD,
+            WhenPolicy("guidance".into()),
+            PolicyPlugin,
+            &[(Policy, &["with_budget"])],
+        ),
+        selected(
+            lua!("verify"),
+            STANDARD_BUILD,
+            PolicyPlugin,
+            &[(Hook, &["run_start", "tool_end", "before_finish", "before_request"])],
+        ),
+        plugin(
+            lua!("tools"),
+            ANY_BUILD,
+            Always,
+            Adds,
+            &[
+                (
+                    Tool,
+                    &[
+                        "read",
+                        "write",
+                        "edit",
+                        "exec",
+                        "result_read",
+                        "finish",
+                        "source_receipt",
+                        "lua_syntax",
+                        "lua_syntax_many",
+                        "edit_many",
+                        "try_extension",
+                    ],
+                ),
+                (Hook, &["tool_end", "before_finish", "before_request"]),
+            ],
+        ),
+        selected(
+            lua!("memory"),
+            STANDARD_BUILD,
+            Adds,
+            &[
+                (Tool, &["memory_get", "memory_put", "history_read", "history_map", "history_search"]),
+                (Prompt, &["memory"]),
+                (Hook, &["before_request"]),
+                (View, &["memory"]),
+            ],
+        ),
+        selected(lua!("compaction"), STANDARD_BUILD, PolicyPlugin, &[(Policy, &["auto_compact", "compact"])]),
+        selected(
+            lua!("subagent"),
+            STANDARD_BUILD,
+            Adds,
+            &[
+                (Tool, &["delegate", "subagents", "fan", "delegate_docker", "subagent"]),
+                (Prompt, &["subagent"]),
+            ],
+        ),
+        selected(
+            lua!("standard"),
+            STANDARD_BUILD,
+            Adds,
+            &[
+                (
+                    Tool,
+                    &[
+                        "check_candidate",
+                        "list",
+                        "inspect_project",
+                        "find_paths",
+                        "search",
+                        "search_many",
+                        "skill_load",
+                        "git_diff",
+                    ],
+                ),
+                (Prompt, &["standard"]),
+            ],
+        ),
+        // Selection here is effective selection: runtime additionally screens
+        // skills via Args::skills_enabled before it loads the source.
+        selected(
+            lua!("skills"),
+            STANDARD_BUILD,
+            PolicyPlugin,
+            &[
+                (Tool, &["activate_skill"]),
+                (Prompt, &["skills"]),
+                (Hook, &["turn_start", "user"]),
+                (View, &["skills"]),
+                (Policy, &["skills"]),
+            ],
+        ),
+        selected(
+            lua!("workflow"),
+            STANDARD_BUILD,
+            PolicyPlugin,
+            &[
+                (Tool, &["plan", "tool_discover"]),
+                (Prompt, &["workflow"]),
+                (
+                    Hook,
+                    &["tool_end", "before_request", "before_finish", "before_save", "run_start", "assistant"],
+                ),
+                (View, &["plan"]),
+                (Policy, &["return_tools", "work_progress_feedback", "inspection_feedback"]),
+            ],
+        ),
+        selected(lua!("parent_artifacts"), STANDARD_BUILD, Adds, &[(Tool, &["artifact_read"])]),
+        selected(
+            lua!("project"),
+            STANDARD_BUILD,
+            PolicyPlugin,
+            &[
+                (Command, &["init", "review"]),
+                (Hook, &["before_request"]),
+                (Policy, &["project_instructions"]),
+            ],
+        ),
+        selected(lua!("patch"), STANDARD_BUILD, Adds, &[(Tool, &["apply_patch"]), (Prompt, &["patch"])]),
+        selected(
+            lua!("tool_routing"),
+            STANDARD_BUILD,
+            Adds,
+            &[(Tool, &["tool_lookup", "tool_call"]), (Policy, &["register_tool_router"])],
+        ),
+        selected(
+            lua!("resources"),
+            FULL_BUILD,
+            PolicyPlugin,
+            &[(Hook, &["before_request", "after_response", "on_length"]), (Policy, &["resources"])],
+        ),
+        selected(lua!("decide"), FULL_BUILD, Adds, &[(Policy, &["decide", "clef"])]),
+        selected(
+            lua!("flow"),
+            FULL_BUILD,
+            PolicyPlugin,
+            &[
+                (Hook, &["before_request", "before_tool", "assistant", "tool_end"]),
+                (View, &["flow"]),
+                (Policy, &["flow"]),
+            ],
+        ),
+        selected(lua!("fleet"), FULL_BUILD, Adds, &[(Tool, &["deploy_harness"])]),
+        // A service gate on a selected extension, unlike automatic steer/browser.
+        plugin(
+            embedded("broker", include_str!("../../recipes/broker_http.lua")),
+            FULL_BUILD,
+            WhenHostService("broker".into()),
+            Adds,
+            &[(Tool, &["broker_authenticate", "broker_actions", "broker_http"])],
+        ),
+        selected(
+            lua!("builder"),
+            FULL_BUILD,
+            Adds,
+            &[
+                (
+                    Tool,
+                    &[
+                        "deployment_status",
+                        "initialize_deployment_client",
+                        "deployment_client_status",
+                        "initialize_deployment_authority",
+                        "deployment_authority_status",
+                        "reconcile_harness",
+                        "resume_harness",
+                        "build_harness",
+                        "revise_harness",
+                        "repair_pipeline_step",
+                        "prepare_repaired_pipeline",
+                        "run_pipeline_with_repair",
+                        "queue_repair_chain",
+                        "queue_harness",
+                    ],
+                ),
+                (Hook, &["before_request"]),
+                (View, &["harness_round", "harness_deployment"]),
+            ],
+        ),
+        selected(
+            lua!("pipeline"),
+            FULL_BUILD,
+            Adds,
+            &[
+                (
+                    Tool,
+                    &[
+                        "resume_pipeline",
+                        "reconcile_pipeline",
+                        "verify_remote_sha256",
+                        "run_pipeline",
+                        "queue_pipeline",
+                        "queue_pipeline_resume",
+                        "queue_repaired_pipeline",
+                        "queue_job",
+                        "queue_job_result",
+                    ],
+                ),
+                (View, &["pipeline_report"]),
+            ],
+        ),
+        selected(
+            lua!("computer_use"),
+            FULL_BUILD,
+            Adds,
+            &[(Tool, &["operate_browser"]), (Hook, &["before_request"])],
+        ),
+        // Standard parses +todo today, but this source is Full-only at load time.
+        selected(lua!("todo"), FULL_BUILD, Adds, &[(Tool, &["todo"]), (View, &["todo"])]),
+        selected(
+            lua!("orchestrate"),
+            FULL_BUILD,
+            Adds,
+            &[
+                (Tool, &["ask_designer", "delegate_implementation", "verify_implementation", "team"]),
+                (Command, &["orchestrate", "team"]),
+            ],
+        ),
+        selected(
+            lua!("external_agents"),
+            FULL_BUILD,
+            Adds,
+            &[(Tool, &["consult_agents"]), (Command, &["consult"])],
+        ),
+        // host.mcp_tools supplies per-server names and schemas at runtime.
+        selected(lua!("mcp_servers"), FULL_BUILD, Adds, &[(Tool, &["mcp_resources", "mcp_read_resource"])]),
+        selected(lua!("web_fetch"), FULL_BUILD, Adds, &[(Tool, &["web_fetch"])]),
+        plugin(
+            lua!("boost"),
+            ANY_BUILD,
+            WhenLevelAtLeast(1),
+            PolicyPlugin,
+            &[(Hook, &["tool_end", "assistant", "before_request"]), (Policy, &["completion_review"])],
+        ),
+        plugin(
+            lua!("steer"),
+            FULL_BUILD,
+            WhenHostService("steer".into()),
+            Adds,
+            &[(Hook, &["before_request"]), (View, &["user_note"])],
+        ),
+        plugin(
+            embedded("recipe:ask_when_needed", include_str!("../../recipes/ask_when_needed.lua")),
+            ANY_BUILD,
+            WhenPolicy("ask_when_needed".into()),
+            PolicyPlugin,
+            &[(Hook, &["before_tool"]), (Policy, &["exec_access", "write_scope"])],
+        ),
+        plugin(
+            embedded("recipe:browser", include_str!("../../recipes/browser.lua")),
+            FULL_BUILD,
+            WhenHostService("browser".into()),
+            Adds,
+            &[(Tool, &["browser_run"])],
+        ),
+        plugin(
+            lua!("live"),
+            ANY_BUILD,
+            AfterHarness,
+            PolicyPlugin,
+            &[
+                (Tool, &["activate_candidate", "rollback_candidate", "live_status"]),
+                (Policy, &["live_module"]),
+            ],
+        ),
+        native_goal(),
+    ];
+
+    for plugin in &mut plugins {
+        if plugin.id == "ask_when_needed" {
+            plugin.required_ops.insert(ExecHost);
+        }
+        for item in &mut plugin.contributions {
+            item.disclosure = match (plugin.id.as_str(), item.kind, item.public_name.as_str()) {
+                ("standard", Tool, "list" | "search") => Eager,
+                ("standard", Tool, _) => Deferred,
+                ("tools", Tool, "edit_many" | "source_receipt" | "lua_syntax" | "lua_syntax_many") => {
+                    Deferred
+                }
+                ("tool_routing", Tool, _) => Deferred,
+                _ => item.disclosure,
+            };
+        }
+    }
+    plugins
 }
 
-#[allow(dead_code)]
+fn native_goal() -> Plugin {
+    let mut goal = plugin(
+        embedded("goal", include_str!("../../examples/goal.lua")),
+        FULL_BUILD,
+        AfterHarness,
+        PolicyPlugin,
+        &[
+            (Tool, &["goal"]),
+            (
+                Hook,
+                &[
+                    "before_turn",
+                    "before_tool_call",
+                    "run_start",
+                    "finish_commit",
+                    "before_request",
+                    "before_inference",
+                    "turn_limit",
+                ],
+            ),
+            (Policy, &["goal_budget"]),
+        ],
+    );
+    // The native goal envelope loads its policy and quantum as separate chunks.
+    goal.modules.push(lua!("goal_quantum"));
+    goal
+}
+
 pub fn builtin_profiles() -> Vec<Profile> {
-    Vec::new()
+    [("minimum", None), ("standard", Some("minimum")), ("full", Some("standard"))]
+        .into_iter()
+        .map(|(name, parent)| {
+            let (selectors, conditional_defaults) = if name != "standard" {
+                (Vec::new(), Vec::new())
+            } else {
+                (
+                    vec![PluginSelector::Add("compaction".into())],
+                    vec![
+                        (ReadOnlyOrNoExec, vec!["standard".into()]),
+                        (PolicyEnabled("ui_skills".into()), vec!["skills".into()]),
+                    ],
+                )
+            };
+            Profile {
+                name: name.into(),
+                extends: parent.map(str::to_owned),
+                selectors,
+                conditional_defaults,
+                disclosure: Default::default(),
+                // Core contract from docs/engineering-rules.md. Legacy opt-ins
+                // and task bookkeeping are characterised independently.
+                ceilings: RequestCeiling {
+                    max_eager_tools: 5,
+                    max_eager_tool_bytes: 3_000,
+                    max_system_prompt_bytes: 1_600,
+                },
+            }
+        })
+        .collect()
 }
 
-#[allow(dead_code)]
+fn vm(
+    site: &'static str,
+    purpose: &'static str,
+    memory_mib: Option<usize>,
+    instruction_limit: Option<u64>,
+    operations: &[OperationKind],
+) -> AuxiliaryVm {
+    AuxiliaryVm {
+        site,
+        purpose,
+        available_ops: operations.iter().copied().collect(),
+        memory_limit_bytes: memory_mib.map(|mib| mib * 1024 * 1024),
+        instruction_limit,
+    }
+}
+
 pub fn auxiliary_vms() -> Vec<AuxiliaryVm> {
-    Vec::new()
+    vec![
+        vm(
+            "src/plugin_manager.rs",
+            "Plugin CLI with store primitives for lockfiles, Git, receipts and confirmations",
+            Some(64),
+            None,
+            &[FsRead, FsWrite, ExecHost],
+        ),
+        vm(
+            "src/plugin_manager.rs::State::read_entry",
+            "Compile a retained plugin entry as text",
+            None,
+            None,
+            &[],
+        ),
+        vm(
+            "src/daemon/decision.rs",
+            "Pure wake decision from the queue snapshot",
+            Some(4),
+            Some(200_000),
+            &[],
+        ),
+        vm(
+            "src/terminal/statusline.rs",
+            "Render status fields with display_width (custom source up to 16 KiB)",
+            Some(4),
+            Some(200_000),
+            &[],
+        ),
+        vm(
+            "src/trial.rs",
+            "Read-only extension trial with file listing and paged reads",
+            Some(16),
+            Some(20_000_000),
+            &[FsRead],
+        ),
+        vm(
+            "src/fan/node.rs",
+            "Fan worker coroutines, configured memory (256 MiB fallback) and 50M instructions per resume; effects use parent RPC",
+            None,
+            Some(50_000_000),
+            &[FsRead, FsWrite, ExecHost, NetHttpsFetch, Children],
+        ),
+        vm("src/fan/tool.rs", "Compile the worker before launching the fan subprocess", Some(8), None, &[]),
+        vm("src/fan/parent.rs", "Evaluate the fan worker entry and run fan-in", Some(64), None, &[]),
+        vm("src/web.rs", "Pure flow validation", Some(4), Some(100_000), &[]),
+        vm(
+            "src/harness_queue.rs",
+            "Validate a queued harness specification with confined reads",
+            Some(4),
+            Some(100_000),
+            &[FsRead],
+        ),
+        vm(
+            "src/web_pipeline.rs",
+            "Validate a pipeline with confined reads and optional broker catalogue only",
+            Some(4),
+            Some(100_000),
+            &[FsRead],
+        ),
+        vm("src/fleet.rs", "Evaluate the offline fleet plan", Some(2), None, &[]),
+        vm(
+            "src/lua_source.rs",
+            "Compile bounded candidate source and check for dynamic loaders",
+            None,
+            None,
+            &[],
+        ),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Args;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn inventories_known_extensions_and_loader_features() {
+        let config = include_str!("../config.rs");
+        let known_extensions = config
+            .split_once("fn known_extension")
+            .unwrap()
+            .1
+            .split_once("fn default_extensions")
+            .unwrap()
+            .0
+            .split('"')
+            .skip(1)
+            .step_by(2);
+        let registry = builtin_plugins();
+        let full = [
+            "resources",
+            "decide",
+            "flow",
+            "fleet",
+            "broker",
+            "builder",
+            "pipeline",
+            "computer_use",
+            "todo",
+            "orchestrate",
+            "external_agents",
+            "mcp_servers",
+            "web_fetch",
+        ];
+        for name in known_extensions {
+            let extension = registry
+                .iter()
+                .find(|plugin| plugin.id == name)
+                .unwrap_or_else(|| panic!("missing known extension {name}"));
+            assert!(extension.requires_features.contains(&super::super::Feature::Standard), "{name}");
+            assert_eq!(
+                extension.requires_features.contains(&super::super::Feature::Full),
+                full.contains(&name),
+                "{name}",
+            );
+        }
+        assert_eq!(registry.iter().map(|plugin| &plugin.id).collect::<BTreeSet<_>>().len(), registry.len(),);
+    }
+
+    // Registrations in the embedded sources start with the name field. MCP names
+    // are supplied by servers, while skills resolves a local constant.
+    fn registered_tools(source: &str) -> BTreeSet<&str> {
+        ["h.tool", "hrns.tool", "root.tool"]
+            .into_iter()
+            .flat_map(|prefix| source.split(prefix).skip(1))
+            .filter_map(|tail| {
+                let tail = tail.trim_start().strip_prefix('{')?.trim_start();
+                let name = tail.strip_prefix("name")?.trim_start().strip_prefix('=')?.trim_start();
+                if let Some(quote @ ('\'' | '"')) = name.chars().next() {
+                    return name[1..].split_once(quote).map(|(name, _)| name);
+                }
+                if name.starts_with("tool_name,") {
+                    return source
+                        .split_once("local tool_name = \"")?
+                        .1
+                        .split_once('"')
+                        .map(|(name, _)| name);
+                }
+                assert!(name.starts_with("tool.name,") || name.starts_with("..."), "{name}");
+                None
+            })
+            .collect()
+    }
+
+    #[test]
+    fn tool_names_match_embedded_lua_registrations() {
+        use super::super::{ContributionKind, ModuleSource};
+        let registry = builtin_plugins();
+        assert!(!registry.is_empty());
+        for plugin in registry {
+            let actual: BTreeSet<_> = plugin
+                .modules
+                .iter()
+                .flat_map(|module| match module.source {
+                    ModuleSource::Builtin(source) => registered_tools(source),
+                    ModuleSource::File(_) => panic!("unexpected file source in {}", plugin.id),
+                })
+                .collect();
+            let declared: BTreeSet<_> = plugin
+                .contributions
+                .iter()
+                .filter(|item| item.kind == ContributionKind::Tool)
+                .map(|item| item.public_name.as_str())
+                .collect();
+            assert_eq!(declared, actual, "{}", plugin.id);
+        }
+    }
+
+    #[test]
+    fn orchestrate_inventory_includes_both_commands() {
+        use super::super::ContributionKind;
+        let plugin = builtin_plugins().into_iter().find(|p| p.id == "orchestrate").unwrap();
+        let commands: BTreeSet<_> = plugin
+            .contributions
+            .iter()
+            .filter(|item| item.kind == ContributionKind::Command)
+            .map(|item| item.public_name.as_str())
+            .collect();
+        assert_eq!(commands, BTreeSet::from(["orchestrate", "team"]));
+    }
+
+    #[test]
+    fn profiles_reproduce_default_extensions() {
+        use super::super::{Condition, PluginSelector};
+        let profiles = builtin_profiles();
+        assert_eq!(
+            profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            ["minimum", "standard", "full"]
+        );
+        for profile in &profiles {
+            let available = match profile.name.as_str() {
+                "minimum" => true,
+                "standard" => cfg!(feature = "standard"),
+                "full" => cfg!(feature = "full"),
+                _ => unreachable!(),
+            };
+            if !available {
+                continue;
+            }
+            let chain: Vec<_> = std::iter::successors(Some(profile), |child| {
+                let parent = child.extends.as_deref()?;
+                Some(profiles.iter().find(|p| p.name == parent).unwrap())
+            })
+            .take(profiles.len() + 1)
+            .collect();
+            assert!(chain.len() <= profiles.len(), "profile cycle");
+            for flags in [
+                &[][..],
+                &["--read-only"],
+                &["--no-exec"],
+                &["--no-exec", "--core-exec-schema"],
+                &["--ui-skills"],
+                &["--ui-skills", "--read-only"],
+                &["--ui-skills", "--no-exec"],
+                &["--ui-skills", "--no-exec", "--core-exec-schema"],
+            ] {
+                let args = Args::parse_from(
+                    ["--preset", profile.name.as_str()]
+                        .into_iter()
+                        .chain(flags.iter().copied())
+                        .map(str::to_owned),
+                )
+                .unwrap()
+                .unwrap();
+                let mut defaults = Vec::new();
+                for ancestor in chain.iter().rev() {
+                    for selector in &ancestor.selectors {
+                        match selector {
+                            PluginSelector::Add(name) => defaults.push(name.as_str()),
+                            _ => panic!("unexpected default selector {selector:?}"),
+                        }
+                    }
+                    for (condition, names) in &ancestor.conditional_defaults {
+                        let enabled = match condition {
+                            Condition::ReadOnlyOrNoExec => {
+                                args.read_only || (!args.allow_exec && !args.core_preserve_exec_schema)
+                            }
+                            Condition::PolicyEnabled(key) if key == "ui_skills" => {
+                                args.ui_skills && args.skills_ui_wanted()
+                            }
+                            _ => panic!("unexpected default condition {condition:?}"),
+                        };
+                        if enabled {
+                            defaults.extend(names.iter().map(String::as_str));
+                        }
+                    }
+                }
+                #[cfg(feature = "standard")]
+                assert_eq!(defaults, args.selected_extensions(), "{} {flags:?}", profile.name);
+                #[cfg(not(feature = "standard"))]
+                assert!(defaults.is_empty(), "{} {flags:?}", profile.name);
+            }
+        }
+    }
+
+    #[test]
+    fn auxiliary_vm_limits_match_current_sites() {
+        let inventory = auxiliary_vms();
+        for (site, mib, instructions) in [
+            ("src/plugin_manager.rs", Some(64), None),
+            ("src/daemon/decision.rs", Some(4), Some(200_000)),
+            ("src/terminal/statusline.rs", Some(4), Some(200_000)),
+            ("src/trial.rs", Some(16), Some(20_000_000)),
+            ("src/fan/node.rs", None, Some(50_000_000)),
+            ("src/fan/tool.rs", Some(8), None),
+            ("src/web.rs", Some(4), Some(100_000)),
+            ("src/harness_queue.rs", Some(4), Some(100_000)),
+            ("src/web_pipeline.rs", Some(4), Some(100_000)),
+        ] {
+            let vm = inventory
+                .iter()
+                .find(|vm| vm.site == site)
+                .unwrap_or_else(|| panic!("missing auxiliary VM at {site}"));
+            assert_eq!(vm.memory_limit_bytes, mib.map(|mib| mib * 1024 * 1024), "{site}");
+            assert_eq!(vm.instruction_limit, instructions, "{site}");
+        }
+    }
 }
