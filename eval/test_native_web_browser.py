@@ -16,7 +16,7 @@ import tempfile
 import unittest
 from urllib.parse import parse_qs, urlsplit
 
-from test_native_web import BIN, Server, call, finish
+from test_native_web import BIN, Server, call, finish, user_mcp_config
 from test_native_web_conversation import streaming_broker
 
 RUN_START_MS = 15000
@@ -315,7 +315,7 @@ class NativeWebBrowserTests(unittest.TestCase):
             workspace = Path(tmp) / "workspace"
             workspace.mkdir()
             script = Path(__file__).parent / "fixtures" / "mcp_apps_server.py"
-            (workspace / ".mcp.json").write_text(json.dumps({"mcpServers": {"counter": {"command": sys.executable, "args": [str(script)]}}}))
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {"counter": {"command": sys.executable, "args": [str(script)]}}}))
             fake_id = "0" * 32
             server = Server(tmp, [call("exec", {"command": f"printf 'mcp-app:{fake_id}'"}),
                                   call("mcp__counter__show", {"start": 5}), {"role": "assistant", "content": "Shown."}],
@@ -408,7 +408,7 @@ class NativeWebBrowserTests(unittest.TestCase):
                             content: [{type: "text", text: "Pending stale context"}]
                         })""")
                         self.assertIn("result", reply)
-                        settings = workspace / ".mcp.json"
+                        settings = user_mcp_config(tmp)
                         original_settings = settings.read_text()
                         changed_settings = json.loads(original_settings)
                         changed_settings["mcpServers"]["counter"]["env"] = {"FIXTURE_CHANGED": "1"}

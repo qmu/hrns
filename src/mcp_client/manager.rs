@@ -102,7 +102,7 @@ impl McpConnectionManager {
         // An already selected origin includes its credential snapshot.
         let binding = Binding::current(&scope.root, name, expected.is_none() && pinned.is_none())
             .map_err(|error| {
-            if model {
+            if model && !crate::approvals::is_unavailable(error.as_ref()) {
                 err!("MCP connection unavailable")
             } else {
                 error
@@ -282,7 +282,7 @@ mod tests {
         let directory = super::super::tests::Scratch::new();
         let scope = Scope::catalogue(&directory.0).unwrap();
         let spec = json!({"type":"http","url":"http://127.0.0.1:1/mcp"});
-        let file = scope.root.join(".mcp.json");
+        let file = scope.root.join(".test-user-mcp.json");
         std::fs::write(
             &file,
             json!({"mcpServers":{"a":spec,"b":spec,"c":spec}}).to_string(),
@@ -445,7 +445,7 @@ mod tests {
         };
         let spec = json!({"type":"http","url":FIXTURE_URL});
         std::fs::write(
-            scope.root.join(".mcp.json"),
+            scope.root.join(".test-user-mcp.json"),
             json!({"mcpServers":{"a":spec}}).to_string(),
         )
         .unwrap();
@@ -503,7 +503,7 @@ mod tests {
         let script = "import os,signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print(os.getpid(), flush=True); time.sleep(30)";
         let spec = json!({"command":"python3","args":["-c",script]});
         std::fs::write(
-            scope.root.join(".mcp.json"),
+            scope.root.join(".test-user-mcp.json"),
             json!({"mcpServers":{"a":spec}}).to_string(),
         )
         .unwrap();
@@ -516,7 +516,7 @@ mod tests {
         };
         let first = manager
             .checkout(&a.origin, START_TIMEOUT, || {
-                Ok(fake(&scope, &a.origin, Server::stdio(&a.spec, &a.env)?))
+                Ok(fake(&scope, &a.origin, Server::stdio(&a.spec, &a.env, None)?))
             })
             .unwrap();
         let Link::Stdio { lines, .. } = &first.server.as_ref().unwrap().link else {

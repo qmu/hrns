@@ -8,6 +8,10 @@ With -p and no PROMPT, read UTF-8 input from stdin and return a result without c
 @standard   hrns plugin update NAME | rollback NAME [COMMIT] | remove NAME  Asks a person at a terminal
 @full   hrns mcp --root DIR  Serve tool-only stdio MCP without inference (Full build)
 @full   hrns mcp login|logout NAME [--root DIR] [--no-browser]  Sign in to (or out of) a remote MCP server with OAuth (Full build)
+@full   hrns approvals list|show|approve|revoke  Manage persisted workspace MCP approvals (Full build)
+@full   hrns approvals show|approve mcp NAME [--root DIR]  Inspect or approve the exact workspace MCP configuration
+@full   hrns approvals approve mcp NAME --yes SHA256  Approve the displayed digest without a terminal
+@full   hrns approvals show|approve [OPTIONS] -- mcp -NAME  Inspect or approve a hyphen-prefixed server name
   hrns env-serve --root DIR  Serve a workspace's files and commands on stdio as an execution environment
 @full   hrns doctor [--root DIR]  Say what this workspace gives a run: extensions, AGENTS.md, MCP servers, undo (Full build)
 @full   hrns undo [--list] [--root DIR]  Put back the files the newest run changed (write/edit, and commands in a small workspace); repeat for older runs (Full build)

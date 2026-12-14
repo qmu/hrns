@@ -223,7 +223,7 @@ fn signed_mcp_history_is_resent_after_worker_restart_and_disclosure_change() {
         let script =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("eval/fixtures/mcp_economy_server.py");
         std::fs::write(
-            root.join(".mcp.json"),
+            root.join(".test-user-mcp.json"),
             json!({"mcpServers":{"economy_fixture":{
                 "command":"python3","args":[script,root,"economy_fixture","1"]
             }}})

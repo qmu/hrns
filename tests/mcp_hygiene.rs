@@ -26,7 +26,8 @@ fn fixture_run() -> &'static Run {
         let root = workspace.0.join("workspace");
         fs::create_dir_all(&root).unwrap();
         let server = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("eval/fixtures/mcp_apps_server.py");
-        fs::write(root.join(".mcp.json"), json!({"mcpServers":{
+        fs::create_dir(workspace.0.join(".hrns")).unwrap();
+        fs::write(workspace.0.join(".hrns/mcp.json"), json!({"mcpServers":{
             "counter":{"command":"python3", "args":[server,"--hygiene"]},
             "startup":{"command":"python3", "args":[server,"--startup-error"]}
         }}).to_string()).unwrap();

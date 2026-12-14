@@ -739,8 +739,9 @@ impl Runtime {
             claim:Some((queue.to_path_buf(),job.clone(),fence)),command_cache:Some(command_cache),..RuntimeStartup::default()})
     }
 
-    pub fn tool_server(args: &Args, config: Config, cancelled: &'static AtomicBool, image:Option<String>) -> Result<Self> {
-        Self::build(args,config,cancelled,true,image,RuntimeStartup::default())
+    pub fn tool_server(args: &Args, config: Config, cancelled: &'static AtomicBool, image:Option<String>,
+        pinned_mcp_root: Option<crate::confined::Confined>) -> Result<Self> {
+        Self::build(args,config,cancelled,true,image,RuntimeStartup { pinned_mcp_root, ..RuntimeStartup::default() })
     }
 
     #[cfg(test)]

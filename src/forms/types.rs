@@ -208,6 +208,8 @@ pub enum Origin {
 /// Read-only snapshot of an approval supplied by the caller.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Approval {
+    subject_kind: ApprovalSubjectKind,
+    approval_generation: u64,
     id: CanonicalId,
     binding_sha256: String,
     scope: ApprovalScope,
@@ -221,12 +223,20 @@ impl Approval {
         scope: ApprovalScope,
         expires_unix: Option<u64>,
     ) -> Self {
-        Self {
-            id,
-            binding_sha256,
-            scope,
-            expires_unix,
-        }
+        Self::with_subject(ApprovalSubjectKind::McpSkill, id, binding_sha256, scope, expires_unix, 0)
+    }
+
+    pub fn with_subject(subject_kind: ApprovalSubjectKind, id: CanonicalId, binding_sha256: String,
+        scope: ApprovalScope, expires_unix: Option<u64>, approval_generation: u64) -> Self {
+        Self { subject_kind, approval_generation, id, binding_sha256, scope, expires_unix }
+    }
+
+    pub fn subject_kind(&self) -> ApprovalSubjectKind {
+        self.subject_kind
+    }
+
+    pub fn approval_generation(&self) -> u64 {
+        self.approval_generation
     }
 
     pub fn id(&self) -> &CanonicalId {
@@ -249,6 +259,7 @@ impl Approval {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ApprovalScope {
     SingleCall,
+    SessionContentBound,
     PersistedContentBound,
 }
 
@@ -451,3 +462,152 @@ impl fmt::Display for ResolutionError {
 }
 
 impl std::error::Error for ResolutionError {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "full", derive(serde::Serialize, serde::Deserialize), serde(rename_all = "snake_case"))]
+pub enum ApprovalSubjectKind {
+    WorkspaceMcpServer,
+    McpOauth,
+    McpSkill,
+}
+
+impl ApprovalSubjectKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::WorkspaceMcpServer => "workspace_mcp_server",
+            Self::McpOauth => "mcp_oauth",
+            Self::McpSkill => "mcp_skill",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "workspace_mcp_server" => Some(Self::WorkspaceMcpServer),
+            "mcp_oauth" => Some(Self::McpOauth),
+            "mcp_skill" => Some(Self::McpSkill),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) fn valid_approval_digest(digest: &str) -> bool {
+    digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SkillFileBinding {
+    uri: String,
+    sha256: String,
+    bytes: u64,
+}
+
+impl SkillFileBinding {
+    pub fn new(uri: String, sha256: String, bytes: u64) -> Result<Self, SkillRefVerifyError> {
+        if !valid_approval_digest(&sha256) { return Err(SkillRefVerifyError::InvalidDigest); }
+        if uri.is_empty() || uri.len() > 512 || uri.chars().any(char::is_control) {
+            return Err(SkillRefVerifyError::InvalidUri);
+        }
+        Ok(Self { uri, sha256, bytes })
+    }
+
+    pub fn uri(&self) -> &str { &self.uri }
+    pub fn sha256(&self) -> &str { &self.sha256 }
+    pub fn bytes(&self) -> u64 { self.bytes }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SkillRefVerifyError {
+    InvalidCanonicalId,
+    InvalidDigest,
+    InvalidUri,
+    EmptyOrUnsortedFiles,
+    DuplicateFileUri(String),
+    TooManyFiles,
+    EntryUriNotDeclared,
+    MissingParentSelectedBody,
+    BodyDigestMismatch,
+    UndeclaredResourceUri,
+}
+
+/// Structural validation alone does not grant permission to activate a skill.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpSkillManifest {
+    skill_id: CanonicalId,
+    server_id: String,
+    connection_digest: String,
+    skill_name: String,
+    entry_uri: String,
+    metadata_sha256: String,
+    files: Box<[SkillFileBinding]>,
+}
+
+impl McpSkillManifest {
+    pub fn try_new(server_id: String, connection_digest: String, skill_name: String,
+        entry_uri: String, metadata_sha256: String, files: Vec<SkillFileBinding>,
+    ) -> Result<Self, SkillRefVerifyError> {
+        if server_id.is_empty() || server_id.len() > 32
+            || !server_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            || skill_name.is_empty() || skill_name.len() > 128
+            || skill_name.contains(':') || skill_name.chars().any(char::is_control) {
+            return Err(SkillRefVerifyError::InvalidCanonicalId);
+        }
+        if !valid_approval_digest(&connection_digest) || !valid_approval_digest(&metadata_sha256) {
+            return Err(SkillRefVerifyError::InvalidDigest);
+        }
+        if files.len() > 64 { return Err(SkillRefVerifyError::TooManyFiles); }
+        if files.is_empty() { return Err(SkillRefVerifyError::EmptyOrUnsortedFiles); }
+        for pair in files.windows(2) {
+            match pair[0].uri.cmp(&pair[1].uri) {
+                std::cmp::Ordering::Equal => return Err(SkillRefVerifyError::DuplicateFileUri(pair[0].uri.clone())),
+                std::cmp::Ordering::Greater => return Err(SkillRefVerifyError::EmptyOrUnsortedFiles),
+                std::cmp::Ordering::Less => {}
+            }
+        }
+        if !files.iter().any(|file| file.uri == entry_uri) { return Err(SkillRefVerifyError::EntryUriNotDeclared); }
+        let skill_id = CanonicalId(format!("mcp-skill:{server_id}:{skill_name}"));
+        Ok(Self { skill_id, server_id, connection_digest, skill_name, entry_uri, metadata_sha256, files: files.into_boxed_slice() })
+    }
+
+    pub fn skill_id(&self) -> &CanonicalId { &self.skill_id }
+    pub fn server_id(&self) -> &str { &self.server_id }
+    pub fn skill_name(&self) -> &str { &self.skill_name }
+    pub fn connection_digest(&self) -> &str { &self.connection_digest }
+    pub fn entry_uri(&self) -> &str { &self.entry_uri }
+    pub fn metadata_sha256(&self) -> &str { &self.metadata_sha256 }
+    pub fn files(&self) -> &[SkillFileBinding] { &self.files }
+
+    pub fn verify_file(&self, uri: &str, sha256: &str, bytes: u64) -> Result<(), SkillRefVerifyError> {
+        let index = self.files.binary_search_by(|file| file.uri().cmp(uri))
+            .map_err(|_| SkillRefVerifyError::UndeclaredResourceUri)?;
+        let file = &self.files[index];
+        if file.sha256 != sha256 || file.bytes != bytes { return Err(SkillRefVerifyError::BodyDigestMismatch); }
+        Ok(())
+    }
+
+    pub fn verify_selected_body(&self, sha256: &str) -> Result<(), SkillRefVerifyError> {
+        if !self.files.iter().any(|file| file.uri == self.entry_uri && file.sha256 == sha256) {
+            return Err(SkillRefVerifyError::BodyDigestMismatch);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod approval_manifest_tests {
+    use super::*;
+
+    #[test]
+    fn approval_manifest_checks_declared_files_in_every_feature_tier() {
+        let sha = "a".repeat(64);
+        let file = |uri: &str| SkillFileBinding::new(uri.into(), sha.clone(), 10).unwrap();
+        let manifest = |files| McpSkillManifest::try_new("test".into(), sha.clone(),
+            "fixture".into(), "a".into(), sha.clone(), files);
+        assert_eq!(manifest(vec![file("b"), file("a")]), Err(SkillRefVerifyError::EmptyOrUnsortedFiles));
+        assert_eq!(manifest(vec![file("a"), file("a")]), Err(SkillRefVerifyError::DuplicateFileUri("a".into())));
+        assert_eq!(manifest(vec![file("b")]), Err(SkillRefVerifyError::EntryUriNotDeclared));
+        let manifest = manifest(vec![file("a"), file("b")]).unwrap();
+        assert!(manifest.verify_file("b", &sha, 10).is_ok());
+        assert_eq!(manifest.verify_file("b", &sha, 9), Err(SkillRefVerifyError::BodyDigestMismatch));
+        assert_eq!(manifest.verify_file("c", &sha, 10), Err(SkillRefVerifyError::UndeclaredResourceUri));
+    }
+}

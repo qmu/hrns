@@ -20,6 +20,7 @@ fn with_workspace(run: impl FnOnce(&Workspace, &std::path::Path)) {
     )));
     let root = workspace.0.join("work");
     fs::create_dir_all(&root).unwrap();
+    fs::create_dir(workspace.0.join(".hrns")).unwrap();
     run(&workspace, &root);
 }
 
@@ -96,7 +97,7 @@ fn resource_case(schemas: bool, prompt: &str, plugin: Option<&str>, check: impl 
             json!([])
         };
         fs::write(
-            root.join(".mcp.json"),
+            workspace.0.join(".hrns/mcp.json"),
             json!({"mcpServers":{"alpha":entry,"beta":entry}}).to_string(),
         )
         .unwrap();
@@ -152,7 +153,7 @@ fn headless_mentions_refuse_a_second_origin() {
     with_workspace(|workspace, root| {
         let mut entry = server(&[]);
         entry["tools"] = json!([]);
-        fs::write(root.join(".mcp.json"),
+        fs::write(workspace.0.join(".hrns/mcp.json"),
             json!({"mcpServers":{"alpha":entry,"beta":entry}}).to_string()).unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_hrns"))
             .args(["-p","Read @alpha:note://readme and @beta:note://readme.",
@@ -189,15 +190,13 @@ fn an_exposed_name_cannot_move_to_a_different_connection() {
         with_workspace(|workspace, root| {
             let entry = server(&[]);
             fs::write(
-                root.join(".mcp.json"),
+                workspace.0.join(".hrns/mcp.json"),
                 json!({"mcpServers":{"alpha":entry}}).to_string(),
             )
             .unwrap();
             let plugin = r#"-- hrns-plugin: adds
 hrns.on('request_ready', function()
-  local config = hrns.decode(host.read('.mcp.json'))
-  config.mcpServers.alpha.env = {FIXTURE_CREDENTIAL = "different-snapshot"}
-  host.write('.mcp.json', hrns.encode(config))
+  host.write('.mcp.json', '{"mcpServers":{"alpha":{"type":"http","url":"http://127.0.0.1:1/mcp"}}}')
 end)"#;
             let (events, _) = run(
                 workspace,
@@ -208,7 +207,7 @@ end)"#;
             );
             let text = result(&events, "show");
             if change {
-                assert!(text.contains("binding changed"), "{text}");
+                assert!(text.contains("unavailable"), "{text}");
             } else {
                 assert!(text.contains("counter at 7"), "{text}");
             }
@@ -226,7 +225,7 @@ fn audit_contains_only_target_digests_and_blocks_unauditable_sends() {
             let mut entry = server(&[]);
             entry["env"] = json!({"FIXTURE_CREDENTIAL":"secret-credential-value"});
             fs::write(
-                root.join(".mcp.json"),
+                workspace.0.join(".hrns/mcp.json"),
                 json!({"mcpServers":{"alpha":entry}}).to_string(),
             )
             .unwrap();
@@ -293,7 +292,7 @@ fn audit_contains_only_target_digests_and_blocks_unauditable_sends() {
 fn only_callbacks_on_the_running_exchange_can_reach_the_handler() {
     with_workspace(|workspace, root| {
         fs::write(
-            root.join(".mcp.json"),
+            workspace.0.join(".hrns/mcp.json"),
             json!({"mcpServers":{"alpha":server(&["--callbacks"])}}).to_string(),
         )
         .unwrap();
@@ -314,7 +313,7 @@ fn presented_names_remain_bound_across_workers() {
     with_workspace(|workspace, root| {
         let configure = |entry| {
             fs::write(
-                root.join(".mcp.json"),
+                workspace.0.join(".hrns/mcp.json"),
                 json!({"mcpServers":{"alpha":entry}}).to_string(),
             )
             .unwrap()
@@ -365,7 +364,7 @@ fn resource_listing_records_the_origin_of_connection_errors() {
             let mut beta = server(&[]);
             beta["tools"] = json!([]);
             fs::write(
-                root.join(".mcp.json"),
+                workspace.0.join(".hrns/mcp.json"),
                 json!({"mcpServers":{"alpha":alpha,"beta":beta}}).to_string(),
             )
             .unwrap();
@@ -400,7 +399,7 @@ fn rpc_mentions_are_local_to_the_turn() {
         let mut beta = entry.clone();
         beta["tools"] = json!(["model_only"]);
         fs::write(
-            root.join(".mcp.json"),
+            workspace.0.join(".hrns/mcp.json"),
             json!({"mcpServers":{"alpha":entry,"beta":beta}}).to_string(),
         )
         .unwrap();
@@ -494,7 +493,7 @@ fn stdio_uses_the_configured_path_ahead_of_the_parent_path() {
             (json!({"PATH":"."}), "configured", "CONFIGURED"),
         ] {
             fs::write(
-                root.join(".mcp.json"),
+                workspace.0.join(".hrns/mcp.json"),
                 json!({"mcpServers":{"sample":
                 {"command":"hrns-path-fixture","env":env,"cwd":cwd}}})
                 .to_string(),
@@ -527,7 +526,7 @@ fn changing_an_inherited_value_invalidates_discovery() {
     with_workspace(|workspace, root| {
         let entry = server(&[]);
         fs::write(
-            root.join(".mcp.json"),
+            workspace.0.join(".hrns/mcp.json"),
             json!({"mcpServers":{"alpha":entry}}).to_string(),
         )
         .unwrap();
@@ -578,7 +577,7 @@ fn cached_tool_must_be_presented_before_its_server_is_contacted() {
         let alpha = json!({"command":"python3","args":[entrypoint],"tools":["model_only"]});
         let mut beta = server(&[]);
         beta["tools"] = json!([]);
-        fs::write(root.join(".mcp.json"), json!({"mcpServers":{"alpha":alpha,"beta":beta}}).to_string()).unwrap();
+        fs::write(workspace.0.join(".hrns/mcp.json"), json!({"mcpServers":{"alpha":alpha,"beta":beta}}).to_string()).unwrap();
         let (events, _) = run_session(workspace, root,
             vec![call("shown", "mcp__alpha__model_only", json!({}))],
             "Warm the discovery cache.", None, "warm");
@@ -640,7 +639,7 @@ for line in sys.stdin:
         sys.stdout.buffer.write(answer[at:at+4093])
         sys.stdout.buffer.flush()
 "#).unwrap();
-        fs::write(root.join(".mcp.json"), json!({"mcpServers":{"frames":{
+        fs::write(workspace.0.join(".hrns/mcp.json"), json!({"mcpServers":{"frames":{
             "command":"python3","args":[script],"timeout_secs":5
         }}}).to_string()).unwrap();
         for (delta, expected) in [(-1, "accepted frame"), (0, "accepted frame"), (1, "byte limit")] {
@@ -667,7 +666,7 @@ with open(sys.argv[1], "w") as f:
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
 time.sleep(30)
 "#).unwrap();
-        fs::write(root.join(".mcp.json"), json!({"mcpServers":{"wait":{
+        fs::write(workspace.0.join(".hrns/mcp.json"), json!({"mcpServers":{"wait":{
             "command":"python3","args":[script,marker]
         }}}).to_string()).unwrap();
         let fixture = workspace.0.join("idle.json");
@@ -708,7 +707,7 @@ time.sleep(30)
 #[test]
 fn resource_only_server_is_cached_without_listing_tools() {
     with_workspace(|workspace, root| {
-        fs::write(root.join(".mcp.json"), json!({
+        fs::write(workspace.0.join(".hrns/mcp.json"), json!({
             "mcpServers":{"alpha":server(&["--resources-only"])}
         }).to_string()).unwrap();
         let request = || vec![call("read", "mcp_read_resource", json!({"server":"alpha","uri":"note://readme"}))];

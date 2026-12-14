@@ -91,9 +91,28 @@ FLOW = {"version": 1, "start": "work", "states": {"work": {
 }}, "transitions": []}
 
 
+def user_mcp_config(home):
+    path = Path(home) / ".hrns" / "mcp.json"
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    return path
+
+
+def approve_workspace_mcp(home, root, name):
+    env = {"HOME": str(Path(home).resolve()), "PATH": "/usr/bin:/bin"}
+    target = ["mcp", name, "--root", str(root)]
+    shown = subprocess.run([str(BIN), "approvals", "show", *target, "--json"],
+                           env=env, capture_output=True, text=True, check=True, timeout=20)
+    digest = json.loads(shown.stdout)["binding_sha256"]
+    approved = subprocess.run([str(BIN), "approvals", "approve", *target, "--yes", digest],
+                              env=env, capture_output=True, text=True, timeout=20)
+    if approved.returncode != 0:
+        raise AssertionError(f"approval failed: {approved.stderr.strip()}")
+
+
 class Server:
     def __init__(self, directory, messages=None, extra=(), binary=None, home=None, path="", locale=None):
         self.directory = Path(directory)
+        self.home = Path(home or directory)
         self.root = self.directory / "workspace"
         self.root.mkdir(exist_ok=True)
         args = [str(binary or BIN), "--web", "--root", str(self.root)]
@@ -267,6 +286,7 @@ class McpOAuthConcurrencyTests(unittest.TestCase):
         root.mkdir()
         (root / ".mcp.json").write_text(json.dumps({"mcpServers": {
             "remote": {"type": "http", "url": self.url}}}))
+        approve_workspace_mcp(self.home, root, "remote")
         return root
 
     def begin_login(self, root, account, name="remote"):
@@ -670,11 +690,11 @@ class NativeWebTests(unittest.TestCase):
                 self.assertIn("MCP: ", doctor)
                 mcp = server.api("/api/conversation-view?type=mcp&session=main")
                 self.assertFalse(mcp["enabled"])
-                (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"cc": {"command": "claude", "tools": ["Read"]}}}))
+                user_mcp_config(server.home).write_text(json.dumps({"mcpServers": {"cc": {"command": "claude", "tools": ["Read"]}}}))
                 mcp = server.api("/api/conversation-view?type=mcp&session=main")
                 self.assertTrue(any(row["name"] == "cc" and row["transport"] == "stdio claude"
                                     for row in mcp["servers"]))
-                (server.root / ".mcp.json").unlink()
+                user_mcp_config(server.home).unlink()
                 listed = json.dumps(server.api("/api/input", {"session": "main", "text": "/undo list"}), ensure_ascii=False)
                 self.assertIn("1: made.txt (created)", listed)
                 self.assertTrue((server.root / "made.txt").exists(), "listing changes nothing")
@@ -696,6 +716,7 @@ class NativeWebTests(unittest.TestCase):
                 root = Path(tmp) / "workspace"
                 root.mkdir()
                 (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"remote": {"type": "http", "url": f"http://127.0.0.1:{port}/mcp"}}}))
+                approve_workspace_mcp(tmp, root, "remote")
                 env = {"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp}
                 fixture = Path(tmp) / "fixture.json"
                 fixture.write_text(json.dumps([
@@ -715,7 +736,11 @@ class NativeWebTests(unittest.TestCase):
                 self.assertIn("/authorize?", address)
                 with urllib.request.urlopen(address, timeout=20) as page:  # the browser: consents, then the callback
                     self.assertIn("Signed in", page.read().decode())
-                self.assertEqual(login.wait(timeout=30), 0, login.stderr.read())
+                stdout_tail, stderr = login.communicate(timeout=30)
+                self.assertEqual(login.returncode, 0, stderr)
+                for output in (address, stdout_tail, stderr):
+                    self.assertNotIn("good-token", output)
+                    self.assertNotIn("fresh-token", output)
                 kept = list((Path(tmp) / ".hrns" / "mcp-oauth").glob("*.json"))
                 self.assertEqual(len(kept), 1)
                 self.assertEqual(stat.S_IMODE(kept[0].stat().st_mode), 0o600)
@@ -735,6 +760,20 @@ class NativeWebTests(unittest.TestCase):
                 out = subprocess.run([str(BIN), "mcp", "logout", "remote", "--root", str(root)], env=env, capture_output=True, timeout=30)
                 self.assertIn("Signed out of remote", out.stdout.decode())
                 self.assertEqual(list((Path(tmp) / ".hrns" / "mcp-oauth").glob("*.json")), [])
+
+                secret = "fixture-oauth-query-secret"
+                (root / ".mcp.json").write_text(json.dumps({"mcpServers": {
+                    "remote": {"type": "http", "url": f"http://127.0.0.1:{port}/mcp?key={secret}"}
+                }}))
+                approve_workspace_mcp(tmp, root, "remote")
+                refused = subprocess.run(
+                    [str(BIN), "mcp", "login", "remote", "--root", str(root), "--no-browser"],
+                    env=env, capture_output=True, text=True, timeout=10)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn("query", refused.stderr)
+                for output in (refused.stdout, refused.stderr):
+                    self.assertNotIn(secret, output)
+                    self.assertNotIn("/authorize?", output)
             finally:
                 remote.kill(); remote.wait()
 
@@ -808,6 +847,7 @@ class NativeWebTests(unittest.TestCase):
                     config(user, *names)
                     if case == "legacy-shadow":
                         config(root / ".mcp.json", "work")
+                        approve_workspace_mcp(home, root, "work")
                     legacy = tokens / (hashlib.sha256(url.encode()).hexdigest()[:32] + ".json")
                     if case.startswith("legacy"):
                         legacy.write_text(json.dumps({"server": url, "access_token": "good-token"}))
@@ -833,6 +873,7 @@ class NativeWebTests(unittest.TestCase):
                     self.assertEqual(len(work_origin), 1)
                     if case == "workspace-shadow":
                         config(root / ".mcp.json", "work")
+                        approve_workspace_mcp(home, root, "work")
                         self.assertNotIn("workspace work", call("work")[0])
                         (root / ".mcp.json").unlink()
                         self.assertEqual(call("work")[1], work_origin)
@@ -891,7 +932,7 @@ class NativeWebTests(unittest.TestCase):
                 status, _, _ = raw("POST", "/register", json.dumps({"redirect_uris": ["https://evil.example/cb"]}))
                 self.assertEqual(status, 400)
                 root = Path(tmp) / "workspace"; root.mkdir()
-                (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"own": {"type": "http", "url": url}}}))
+                user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {"own": {"type": "http", "url": url}}}))
                 def login():
                     process = subprocess.Popen([str(BIN), "mcp", "login", "own", "--root", str(root), "--no-browser"],
                                                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -986,7 +1027,7 @@ for line in sys.stdin:
         text = "roots=%s sampling=%s elicitation=%s" % (roots["result"]["roots"][0]["uri"], sampled["error"]["code"], asked["result"]["action"])
         send({"jsonrpc": "2.0", "id": m["id"], "result": {"content": [{"type": "text", "text": text}]}})
 """)
-            (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"asking": {"command": sys.executable, "args": [str(script)]}}}))
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {"asking": {"command": sys.executable, "args": [str(script)]}}}))
             fixture = Path(tmp) / "fixture.json"
             fixture.write_text(json.dumps([
                 {"role": "assistant", "content": None, "tool_calls": [{"id": "a", "type": "function",
@@ -1020,7 +1061,7 @@ for line in sys.stdin:
         else {{"tools": [{{"name": "wait", "inputSchema": {{"type": "object"}}}}]}}
     print(json.dumps({{"jsonrpc": "2.0", "id": m["id"], "result": r}}), flush=True)
 """)
-            (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"slow": {"command": sys.executable, "args": [str(script)], "timeout_secs": 1}}}))
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {"slow": {"command": sys.executable, "args": [str(script)], "timeout_secs": 1}}}))
             fixture = Path(tmp) / "fixture.json"
             fixture.write_text(json.dumps([
                 {"role": "assistant", "content": None, "tool_calls": [{"id": "s", "type": "function",
@@ -1040,7 +1081,7 @@ for line in sys.stdin:
             server = Server(tmp, [{"role": "assistant", "content": "Read it."}],
                             extra=["--access", "full", "--extensions", "+mcp_servers"], path="/usr/bin:/bin")
             try:
-                (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"counter": {"command": sys.executable, "args": [str(script)]}}}))
+                user_mcp_config(server.home).write_text(json.dumps({"mcpServers": {"counter": {"command": sys.executable, "args": [str(script)]}}}))
                 server.api("/api/input", {"session": "main", "text": "Summarize @counter:note://readme please."})
                 self.assertEqual(server.done()["exit_code"], 0)
                 state = json.loads((server.root / ".hrns" / "main.json").read_text())
@@ -1054,7 +1095,7 @@ for line in sys.stdin:
             root = Path(tmp) / "workspace"
             root.mkdir()
             script = Path(__file__).parent / "fixtures" / "mcp_apps_server.py"
-            (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"counter": {"command": sys.executable, "args": [str(script)]}}}))
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {"counter": {"command": sys.executable, "args": [str(script)]}}}))
             fixture = Path(tmp) / "fixture.json"
             fixture.write_text(json.dumps([
                 {"role": "assistant", "content": None, "tool_calls": [
@@ -1078,7 +1119,7 @@ for line in sys.stdin:
             root.mkdir(); served.mkdir()
             (served / "note.txt").write_text("served lazily\n")
             started = Path(tmp) / "started.log"
-            (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"self": {"command": "/bin/sh",
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {"self": {"command": "/bin/sh",
                 "args": ["-c", f"echo start >> {started}; exec {BIN} mcp --root {served}"], "tools": ["read"]}}}))
             env = {"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp}
             def run(fixture_rows, session="main"):
@@ -1118,7 +1159,7 @@ for line in sys.stdin:
             self.assertNotIn("ghost", cache.read_text())
             self.assertIn("mcp__self__read", cache.read_text())
             # A changed declaration is started again to list its tools.
-            (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"self": {"command": "/bin/sh",
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {"self": {"command": "/bin/sh",
                 "args": ["-c", f"echo start >> {started}; exec {BIN} mcp --root {served}"], "tools": ["read"], "timeout_secs": 60}}}))
             before = started.read_text().count("start")
             fourth = run(plain, "changed-config")
@@ -1131,7 +1172,7 @@ for line in sys.stdin:
             served = Path(tmp) / "served"
             root.mkdir(); served.mkdir()
             (served / "note.txt").write_text("served by the MCP server\n")
-            (root / ".mcp.json").write_text(json.dumps({"mcpServers": {
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {
                 "self": {"command": str(BIN), "args": ["mcp", "--root", str(served)], "tools": ["read"]},
                 "broken": {"command": str(Path(tmp) / "missing-program")}}}))
             fixture = Path(tmp) / "fixture.json"
@@ -1163,7 +1204,7 @@ for line in sys.stdin:
                     "args": ["-c", f"sleep 2; exec {BIN} mcp --root {Path(tmp) / name}"],
                     "tools": ["read", "list" if name == "one" else "write"],
                 }
-            (root / ".mcp.json").write_text(json.dumps({"mcpServers": slow}))
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": slow}))
             started = time.monotonic()
             listed = subprocess.run([str(BIN), "--list-tools", "--root", str(root), "--access", "full", "--extensions", "+mcp_servers"],
                                     env={"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp}, capture_output=True, timeout=60)
@@ -1174,7 +1215,7 @@ for line in sys.stdin:
             self.assertLess(elapsed, 3.5, "two servers that each take 2 s to start are started together")
             # A "tools" list keeps only the named tools of that server.
             slow["one"]["tools"] = ["read"]
-            (root / ".mcp.json").write_text(json.dumps({"mcpServers": slow}))
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": slow}))
             narrowed = subprocess.run([str(BIN), "--list-tools", "--root", str(root), "--access", "full", "--extensions", "+mcp_servers"],
                                       env={"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp}, capture_output=True, timeout=60)
             names = [t["function"]["name"] for t in json.loads(narrowed.stdout)]
@@ -1187,7 +1228,7 @@ for line in sys.stdin:
             served = Path(tmp) / "served"
             root.mkdir(); served.mkdir()
             seen = Path(tmp) / "env.txt"
-            (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"s": {"command": "/bin/sh",
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {"s": {"command": "/bin/sh",
                 "args": ["-c", f"env > {seen}; exec {BIN} mcp --root {served}"], "env": {"SERVER_TOKEN": "given"}}}}))
             env = {"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp, "OPENAI_API_KEY": "parent-only", "PLAIN_SETTING": "kept"}
             listed = subprocess.run([str(BIN), "--list-tools", "--root", str(root), "--access", "full", "--extensions", "+mcp_servers"],
@@ -1200,7 +1241,7 @@ for line in sys.stdin:
             self.assertNotIn("PLAIN_SETTING", text)
             self.assertIn("PATH=/usr/bin:/bin", text)
             # A server that fails to start has its own last words in hrns's report.
-            (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"bad": {"command": "/bin/sh",
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {"bad": {"command": "/bin/sh",
                 "args": ["-c", "echo 'missing config file /etc/x.conf' >&2; exit 3"]}}}))
             failed = subprocess.run([str(BIN), "--list-tools", "--root", str(root), "--access", "full", "--extensions", "+mcp_servers"],
                                     env=env, capture_output=True, timeout=60)
@@ -1213,7 +1254,7 @@ for line in sys.stdin:
             server = Server(tmp, [{"role": "assistant", "content": "Observed."}],
                             extra=["--access", "full", "--extensions", "+mcp_servers"], path="/usr/bin:/bin")
             try:
-                (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": {
+                user_mcp_config(server.home).write_text(json.dumps({"mcpServers": {
                     "good": {"command": sys.executable, "args": [str(fixture), tmp, "good", "1"]},
                     "bad": {"command": "/bin/sh", "args": ["-c", "echo secret-error >&2; exit 1"]},
                     "remote": {"type": "http", "url": "https://example.test/secret-path?token=secret-query",
@@ -1262,7 +1303,7 @@ for line in sys.stdin:
                             extra=["--access", "full", "--extensions", "+mcp_servers",
                                    "--mcp-disclosure", "deferred"], path="/usr/bin:/bin")
             try:
-                (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"alpha": {
+                user_mcp_config(server.home).write_text(json.dumps({"mcpServers": {"alpha": {
                     "command": sys.executable, "args": [str(fixture), tmp, "alpha", "1"]
                 }}}))
                 server.api("/api/input", {"session": "main", "text": "Start."})
@@ -1285,7 +1326,7 @@ for line in sys.stdin:
         with tempfile.TemporaryDirectory(prefix="hrns-mcp-origins-view-") as tmp:
             server = Server(tmp, [], extra=["--access", "full", "--extensions", "+mcp_servers"])
             try:
-                (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": {
+                user_mcp_config(server.home).write_text(json.dumps({"mcpServers": {
                     "alpha": {"command": "/bin/false"}
                 }}))
                 path = "/api/conversation-view?type=mcp&session=main"
@@ -1318,16 +1359,30 @@ for line in sys.stdin:
                 (user / "mcp.json").write_text(json.dumps({"mcpServers": {"zzz": {
                     "command": sys.executable, "args": [str(fixture), tmp, "zzz", "1"]
                 }}}))
-                (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": {
+                workspace = {
                     f"workspace{i:02}": {"command": "/usr/bin/true", "disabled": True}
                     for i in range(64)
-                }}))
-                view = server.api("/api/mcp/refresh", {"session": "main"})["view"]
-                self.assertEqual((Path(tmp) / "started").read_text(), "zzz\n")
-                rows = {row["name"]: row for row in view["servers"]}
-                self.assertEqual(rows["zzz"]["state"], "ready_cached")
-                self.assertEqual(rows["zzz"]["model_tools"], 1)
-                self.assertEqual(set(rows), {"zzz", *(f"workspace{i:02}" for i in range(8))})
+                }
+                workspace["workspace00"] = {
+                    "command": "hrns", "args": ["mcp", "--root", ".", "--read-only"],
+                    "tools": ["read"],
+                }
+                (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": workspace}))
+
+                for approved in (False, True):
+                    with self.subTest(approved=approved):
+                        if approved:
+                            approve_workspace_mcp(server.home, server.root, "workspace00")
+                        view = server.api("/api/mcp/refresh", {"session": "main"})["view"]
+                        rows = {row["name"]: row for row in view["servers"]}
+                        self.assertEqual(set(rows), {"zzz", *(f"workspace{i:02}" for i in range(8))})
+                        self.assertEqual(rows["zzz"]["state"], "ready_cached")
+                        self.assertEqual(rows["zzz"]["model_tools"], 1)
+                        selected = rows["workspace00"]
+                        self.assertEqual(selected["state"], "ready_cached" if approved else "undiscovered")
+                        self.assertEqual(selected["model_tools"], 1 if approved else None)
+                        self.assertEqual(rows["workspace01"]["state"], "disabled")
+                self.assertEqual((Path(tmp) / "started").read_text().splitlines(), ["zzz", "zzz"])
             finally:
                 server.close()
 
@@ -1358,7 +1413,7 @@ for line in sys.stdin:
                 flags = ["--access", "full", "--extensions", "+mcp_servers", "--config", str(config)]
                 server = Server(tmp, [], extra=flags)
                 try:
-                    (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"alpha": {
+                    user_mcp_config(server.home).write_text(json.dumps({"mcpServers": {"alpha": {
                         "command": sys.executable, "args": [str(fixture), tmp, "alpha", "1"]
                     }}}))
                     def turn():
@@ -1405,7 +1460,11 @@ for line in sys.stdin:
             self.assertIn("mcp__shared__read", names)
             # The workspace's entry of the same name wins: here it keeps "list" instead of "read".
             (root / ".mcp.json").write_text(json.dumps({"mcpServers": {
-                "shared": {"command": str(BIN), "args": ["mcp", "--root", str(Path(tmp) / "b")], "tools": ["list"]}}}))
+                "shared": {"command": "hrns", "args": ["mcp", "--root", "."], "tools": ["list"]}}}))
+            unapproved = subprocess.run(args, env=env, capture_output=True, timeout=60)
+            self.assertNotIn("mcp__shared__", unapproved.stdout.decode())
+            self.assertIn("hrns approvals approve mcp shared", unapproved.stderr.decode())
+            approve_workspace_mcp(tmp, root, "shared")
             names = [t["function"]["name"] for t in json.loads(subprocess.run(args, env=env, capture_output=True, timeout=60).stdout)]
             self.assertIn("mcp__shared__list", names)
             self.assertNotIn("mcp__shared__read", names)
@@ -1421,9 +1480,11 @@ for line in sys.stdin:
             served = Path(tmp) / "served"
             root.mkdir(); served.mkdir()
             (root / "AGENTS.md").write_text("rules")
-            (root / ".mcp.json").write_text(json.dumps({"mcpServers": {
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {
                 "self": {"command": str(BIN), "args": ["mcp", "--root", str(served)]},
                 "bad": {"command": "/bin/sh", "args": ["-c", "exit 1"]}}}))
+            (root / ".mcp.json").write_text(json.dumps({"mcpServers": {
+                "workspace": {"type": "http", "url": "http://127.0.0.1:1/mcp"}}}))
             env = {"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp, "OPENAI_API_KEY": "never-printed"}
             out = subprocess.run([str(BIN), "doctor", "--root", str(root)], env=env, capture_output=True, timeout=60)
             text = out.stdout.decode()
@@ -1432,6 +1493,7 @@ for line in sys.stdin:
             self.assertRegex(text, r"self: starts, \d+ tool\(s\)")
             self.assertRegex(text, r"started in \d+\.\d s \((tool list kept|no kept tool list yet)")
             self.assertIn("not usable: bad", text)
+            self.assertIn("workspace MCP server workspace: unapproved", text)
             self.assertIn("undo: nothing recorded", text)
             self.assertNotIn("never-printed", text + out.stderr.decode())
 
@@ -1471,7 +1533,7 @@ for line in sys.stdin:
             (root / "src").mkdir(parents=True)
             (root / "src/example.rs").write_text("const PREVIEW_FIXTURE: usize = 1;\n")
             mcp = Path(__file__).with_name("fixtures") / "mcp_turn_server.py"
-            (root / ".mcp.json").write_text(json.dumps({"mcpServers": {
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {
                 "alpha": {"command": sys.executable, "args": [str(mcp)], "tools": []}
             }}))
             prompt = "Inspect @alpha:note://example @private.png src/example.rs"
@@ -1621,7 +1683,7 @@ for line in sys.stdin:
             server = Server(tmp, [{"role": "assistant", "content": "Hello."}],
                             extra=["--access", "full", "--extensions", "+mcp_servers"], path="/usr/bin:/bin")
             try:
-                (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"p": {"command": sys.executable, "args": [str(script)]}}}))
+                user_mcp_config(server.home).write_text(json.dumps({"mcpServers": {"p": {"command": sys.executable, "args": [str(script)]}}}))
                 server.close()
                 server = Server(tmp, [{"role": "assistant", "content": "Hello."}],
                                 extra=["--access", "full", "--extensions", "+mcp_servers"], path="/usr/bin:/bin")
@@ -1678,6 +1740,7 @@ for line in sys.stdin:
                 root.mkdir()
                 (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"old": {"type": "http",
                     "url": f"http://127.0.0.1:{httpd.server_port}/mcp"}}}))
+                approve_workspace_mcp(tmp, root, "old")
                 listed = subprocess.run([str(BIN), "--list-tools", "--root", str(root), "--access", "full", "--extensions", "+mcp_servers"],
                                         env={"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp}, capture_output=True, timeout=60)
                 self.assertEqual(listed.returncode, 0, listed.stderr.decode())
@@ -1731,6 +1794,7 @@ for line in sys.stdin:
                 root.mkdir()
                 (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"remote": {"type": "http",
                     "url": f"http://127.0.0.1:{httpd.server_port}/mcp", "headers": {"Authorization": "Bearer test-token"}}}}))
+                approve_workspace_mcp(tmp, root, "remote")
                 fixture = Path(tmp) / "fixture.json"
                 fixture.write_text(json.dumps([
                     {"role": "assistant", "content": None, "tool_calls": [{"id": "c1", "type": "function",
@@ -1767,6 +1831,7 @@ for line in sys.stdin:
                                      env={"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp}, capture_output=True, timeout=120)
                 self.assertEqual(old.returncode, 0, old.stderr.decode())
                 self.assertEqual(len([message for message, _, _ in seen if message == "tools/call"]), before)
+                approve_workspace_mcp(tmp, root, "remote")
                 started = time.monotonic()
                 slow = subprocess.run([str(BIN), "-p", "Echo.", "--session", "slow", "--root", str(root), "--fixture", str(fixture),
                                        "--access", "full", "--extensions", "+mcp_servers", "--json"],
@@ -1788,7 +1853,7 @@ for line in sys.stdin:
                 {"role": "assistant", "content": "Shown."}]
             server = Server(tmp, messages, ("--access", "full", "--extensions", "+mcp_servers"), path="/usr/bin:/bin")
             try:
-                config = server.root / ".mcp.json"
+                config = user_mcp_config(server.home)
                 config.write_text(json.dumps({"mcpServers": {"counter": entry}}))
                 server.api("/api/run", {"session": "main", "prompt": "Show the counter."})
                 self.assertEqual(server.done()["exit_code"], 0)
@@ -1823,7 +1888,7 @@ for line in sys.stdin:
             root.mkdir()
             script = Path(__file__).parent / "fixtures" / "mcp_apps_server.py"
             entry = {"command": sys.executable, "args": [str(script)]}
-            (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"counter": entry}}))
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {"counter": entry}}))
             fixture = Path(tmp) / "fixture.json"
             fixture.write_text(json.dumps([{"role": "assistant", "content": None, "tool_calls": [
                 {"id": "show", "type": "function", "function": {"name": "mcp__counter__show", "arguments": "{}"}}]},

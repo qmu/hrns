@@ -2081,7 +2081,7 @@ mod tests {
         let args = crate::config::Args::parse_from([
             "--access", "full", "--extensions", "+mcp_servers", "--root", root.0.to_str().unwrap(),
         ].into_iter().map(str::to_owned)).unwrap().unwrap();
-        std::fs::write(root.0.join(".mcp.json"), json!({"mcpServers":{"counter":{
+        std::fs::write(root.0.join(".test-user-mcp.json"), json!({"mcpServers":{"counter":{
             "command":"python3", "args":[std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("eval/fixtures/mcp_apps_server.py")]
         }}}).to_string()).unwrap();
         use crate::mcp_security::dispatcher::{Caller, Scope};
@@ -2136,7 +2136,7 @@ mod tests {
         with_mcp_app(|args, id| {
             let context = [json!({"id":id,"text":"Pending context"})];
             assert_eq!(app_turn_context(args, &args.session, &context).unwrap().len(), 1);
-            let path = args.root.join(".mcp.json");
+            let path = args.root.join(".test-user-mcp.json");
             let mut changed: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
             changed["mcpServers"]["counter"]["timeout_secs"] = json!(10);
             std::fs::write(path, changed.to_string()).unwrap();
@@ -2162,7 +2162,7 @@ mod tests {
                 body["session"] = json!("other");
                 assert!(mcp_app_request(args, route, &body).is_err());
             }
-            let path = args.root.join(".mcp.json");
+            let path = args.root.join(".test-user-mcp.json");
             let mut changed: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
             changed["mcpServers"]["counter"]["timeout_secs"] = json!(10);
             std::fs::write(path, changed.to_string()).unwrap();

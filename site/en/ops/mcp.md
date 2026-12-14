@@ -47,7 +47,24 @@ Messages from a Web MCP App accompany the next ordinary message you send in the 
 
 The client records operations in `.hrns/mcp-sessions/<session>/audit.jsonl`. Entries contain the operation, origin, target digest and outcome. If the audit cannot be written, hrns refuses the operation before sending it. Web MCP Apps are bound to the session and origin that produced the view.
 
-Stdio servers inherit a limited set of environment variables for paths, home directories, locale, and temporary directories. Declare other required values in the server’s `env`. When `env.PATH` is set, hrns uses it to locate the executable and resolves relative paths from the server’s working directory. The working directory defaults to the workspace and can be set with `cwd`.
+Stdio servers configured by the operator inherit a limited set of environment variables for paths, home directories, locale, and temporary directories. Declare other required values in the server’s `env`. When `env.PATH` is set, hrns uses it to locate the executable and resolves relative paths from the server’s working directory. The working directory defaults to the workspace and can be set with `cwd`.
+
+### Approve servers declared by a repository
+
+A repository's `.mcp.json` overrides an entry of the same name in the user or Codex configuration. Before using a workspace entry, inspect its effective configuration and approve its SHA-256 digest.
+
+```sh
+hrns approvals show mcp NAME --root /path/to/project
+hrns approvals approve mcp NAME --root /path/to/project
+hrns approvals list --root /path/to/project
+hrns approvals revoke RECORD_ID
+```
+
+Without a terminal, pass `--yes SHA256` using the full digest printed by `show`. Approval expires after 30 days by default. Set `--ttl SECONDS` to use a period from 60 seconds to 365 days. A changed binding requires a new approval. Discovery skips unapproved servers and prints the command to approve them. An explicit request for an unapproved server returns `unavailable` without waiting for input. TUI and Web runs use the same persisted approvals. Approval is required before `hrns mcp login` contacts a workspace endpoint. Workspace URLs used for OAuth login must omit the query string. For a server name that starts with a hyphen, put options first and pass `mcp NAME` after `--`.
+
+Workspace entries support HTTPS, loopback HTTP, and the running hrns executable with `mcp --root .`. The stdio form accepts `--read-only` and `--no-exec`, uses a fixed PATH, and starts in the exact approved workspace directory. To configure other executables, environment variables or header interpolation, use the operator-managed `~/.hrns/mcp.json` or Codex configuration. Header values and URL queries contribute to the digest and are omitted from the approval display.
+
+Records and the approval audit live in `~/.local/share/hrns/approvals`. hrns protects this directory from its file tools at all access levels. macOS restricted commands deny access. Linux rejects restricted command startup if the writable workspace contains the store. The store trusts the operator and their OS account. Processes running under the same UID with unrestricted filesystem access, including commands at `--access full`, can bypass this boundary.
 
 ### Connect several Slack workspaces
 

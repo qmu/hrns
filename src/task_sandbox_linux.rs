@@ -31,6 +31,7 @@ pub(crate) fn prepare(program: &Path, argv: &[String], root: &Path) -> Result<Pr
     }
     let root = root.canonicalize()?;
     crate::task_roots::check(&root)?;
+    crate::task_roots::check_approval_mount(&root)?;
     // A native persistent workspace already has this private directory. Never
     // create state for an ephemeral child merely to install a mask.
     let _private = crate::confined::Confined::private_state_existing(&root)
@@ -321,6 +322,7 @@ fn run_boundary(args:Vec<String>)->Result<()> {
     let path=|key:&str|absolute(spec[key].as_str().context("native task envelope path missing")?);
     let root=path("root")?.canonicalize()?;let rootfs=path("rootfs")?.canonicalize()?;
     crate::task_roots::check(&root)?;
+    crate::task_roots::check_approval_mount(&root)?;
     let state=crate::confined::Confined::private_state_existing(&root)?;
     let parent=rootfs.parent().context("task private directory missing")?.metadata()?;
     if rootfs.starts_with(&root) || parent.uid()!=unsafe{libc::geteuid()} || parent.mode()&0o077!=0 {

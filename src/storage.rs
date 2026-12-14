@@ -24,7 +24,7 @@ pub(crate) const METRICS_LIMIT: u64 = 4 * 1024 * 1024;
 pub struct Storage {
     dir: Option<crate::confined::Confined>,
     _lock: Option<File>,
-    _workspace_lock: File,
+    _workspace_lock: Option<File>,
     shared_workspace_lock: std::cell::Cell<bool>,
     memory: RefCell<BTreeMap<String, Vec<u8>>>,
     transient_session: Option<String>,
@@ -139,7 +139,7 @@ impl Storage {
     }
 
     pub fn workspace_lock_copy(&self) -> Result<File> {
-        let copy = self._workspace_lock.try_clone()?;
+        let copy = self._workspace_lock.as_ref().context("workspace lock unavailable to tool-only runtime")?.try_clone()?;
         self.shared_workspace_lock.set(true);
         Ok(copy)
     }
@@ -162,7 +162,7 @@ impl Storage {
         Ok(Self {
             dir: Some(dir),
             _lock: Some(lock),
-            _workspace_lock: workspace_lock,
+            _workspace_lock: Some(workspace_lock),
             shared_workspace_lock: std::cell::Cell::new(shared),
             memory: RefCell::default(),
             transient_session: None,
@@ -185,7 +185,7 @@ impl Storage {
         Ok(Self {
             dir: None,
             _lock: None,
-            _workspace_lock: workspace_lock,
+            _workspace_lock: Some(workspace_lock),
             shared_workspace_lock: std::cell::Cell::new(inherited_lock.is_some()),
             memory: RefCell::default(),
             transient_session: Some(session.to_owned()),
@@ -195,6 +195,21 @@ impl Storage {
             #[cfg(feature = "full")]
             last_checkpoint: RefCell::default(),
         })
+    }
+
+    #[cfg(feature = "full")]
+    pub(crate) fn workspace_mcp(session: &str) -> Self {
+        Self {
+            dir: None,
+            _lock: None,
+            _workspace_lock: None,
+            shared_workspace_lock: std::cell::Cell::new(false),
+            memory: RefCell::default(),
+            transient_session: Some(session.to_owned()),
+            last_event_file: RefCell::default(),
+            checkpoint_session: None,
+            last_checkpoint: RefCell::default(),
+        }
     }
 
     fn name(&self, key: &str, suffix: &str) -> Result<String> {
@@ -444,7 +459,7 @@ impl Drop for Storage {
         // CLOEXEC alone leaves our locks held by an unrelated child between fork and exec.
         // A lock explicitly shared with a worker stays attached to the shared description.
         if let Some(lock) = &self._lock { let _ = lock.unlock(); }
-        if !self.shared_workspace_lock.get() { let _ = self._workspace_lock.unlock(); }
+        if !self.shared_workspace_lock.get() && let Some(lock) = &self._workspace_lock { let _ = lock.unlock(); }
     }
 }
 
@@ -504,7 +519,7 @@ pub(crate) mod tests {
             print!("{stdout}");return;
         }
         let tree=Tree::new();let store=Storage::open(&tree.0).unwrap();
-        for fd in [store._workspace_lock.as_raw_fd(),store._lock.as_ref().unwrap().as_raw_fd()] {
+        for fd in [store._workspace_lock.as_ref().unwrap().as_raw_fd(),store._lock.as_ref().unwrap().as_raw_fd()] {
             let flags=unsafe {libc::fcntl(fd,libc::F_GETFD)};
             assert!(flags>=0);assert_ne!(flags & libc::FD_CLOEXEC,0);
         }

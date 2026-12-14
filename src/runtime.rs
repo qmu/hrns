@@ -79,6 +79,7 @@ pub struct Runtime {
 
 #[derive(Default)]
 struct RuntimeStartup {
+    pinned_mcp_root: Option<crate::confined::Confined>,
     #[cfg(feature = "full")]
     mcp: std::sync::Arc<crate::mcp_client::McpConnectionManager>,
     workspace_lock:Option<std::fs::File>,
@@ -2293,7 +2294,14 @@ impl Runtime {
         }).transpose()?;
         check_controller_sockets(&config, &root)?;
         let child = args.task.is_some();
-        let storage = if child {
+        let pinned_mcp = startup.pinned_mcp_root.is_some();
+        #[cfg(feature = "full")]
+        let mcp_storage = pinned_mcp.then(|| Storage::workspace_mcp(&args.session));
+        #[cfg(not(feature = "full"))]
+        let mcp_storage = None;
+        let storage = if let Some(storage) = mcp_storage {
+            storage
+        } else if child {
             Storage::ephemeral(&root, &args.session, args.workspace_lock_fd)?
         } else {
             match startup.workspace_lock.take() {
@@ -2334,7 +2342,9 @@ impl Runtime {
             commands: Cell::new(0),
             max_commands: if child {config.max_commands.min(crate::task::MAX_EFFECTS)} else {config.max_commands},
             mutations: Cell::new(0),
-            confined: if config.environment_command.is_empty() || child {
+            confined: if let Some(confined) = startup.pinned_mcp_root.take() {
+                confined
+            } else if config.environment_command.is_empty() || child {
                 let confined=crate::confined::Confined::open(&root)?;
                 if args.access==crate::config::Access::Full && args.allow_exec && !args.read_only
                     && config.executor_socket.is_none() && !config.executor_stdio
@@ -2355,12 +2365,12 @@ impl Runtime {
             read_only: args.read_only,
             cancelled,
             // Root sessions keep a host-written witness; a child's effects travel in its task_result.
-            witness: (!child && !args.read_only).then(|| crate::confined::Confined::private_state(&root_for_witness)
+            witness: (!pinned_mcp && !child && !args.read_only).then(|| crate::confined::Confined::private_state(&root_for_witness)
                 .and_then(|state| Ok(state.private_file("witness.jsonl", libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND)?))
                 .map(std::cell::RefCell::new)).transpose()?,
         });
         #[cfg(feature = "full")]
-        let execution_journal = if config.parent_stdio { None } else {
+        let execution_journal = if pinned_mcp || config.parent_stdio { None } else {
             crate::execution_journal::Journal::open_if_needed(&workspace.root, !config.docker.is_null())?.map(Rc::new)
         };
         #[cfg(feature = "full")]
@@ -2368,7 +2378,7 @@ impl Runtime {
             crate::docker_executor::recover(journal, &config.docker, &workspace.root)
         }).transpose()?.flatten();
         #[cfg(feature = "full")]
-        let ssh_journal = if config.parent_stdio { None } else {
+        let ssh_journal = if pinned_mcp || config.parent_stdio { None } else {
             crate::ssh_journal::Journal::open_if_needed(&workspace.root, !config.ssh.is_null())?.map(Rc::new)
         };
         #[cfg(feature = "full")]
@@ -2376,7 +2386,7 @@ impl Runtime {
             crate::supervisor::ssh_deployment::recover(journal, &config.ssh, &workspace.root)
         }).transpose()?.flatten();
         #[cfg(feature = "full")]
-        let scratch = if config.parent_stdio { None } else {
+        let scratch = if pinned_mcp || config.parent_stdio { None } else {
             crate::scratch::Journal::open_if_needed(&workspace.root, !child)?.map(Rc::new)
         };
         #[cfg(feature = "full")]
@@ -2451,7 +2461,7 @@ impl Runtime {
         register_json(&ctx)?;
         register_read(&ctx)?;
         #[cfg(feature = "full")]
-        full::register_workspace_identity(&full_host)?;
+        if !pinned_mcp { full::register_workspace_identity(&full_host)?; }
         register_files(&ctx)?;
         crate::task_sandbox::allow_loopback(config.exec_network_loopback);
         register_parallel_exec(&ctx,
@@ -2460,7 +2470,7 @@ impl Runtime {
         register_exec(&ctx,
             #[cfg(feature = "full")]
             ExecServices { tool_image, broker: secret_broker.clone(), journal: execution_journal.clone() })?;
-        if !config.parent_stdio && config.max_subagents > 0 {
+        if !pinned_mcp && !config.parent_stdio && config.max_subagents > 0 {
             #[cfg_attr(not(feature = "full"), allow(unused_mut))]
             let mut supervisor = crate::supervisor::Supervisor::new(
                 args,

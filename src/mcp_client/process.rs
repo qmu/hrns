@@ -44,19 +44,28 @@ impl Process {
         args: &[&str],
         cwd: &str,
         env: &std::collections::BTreeMap<OsString, OsString>,
+        directory: Option<&std::fs::File>,
     ) -> Result<(
         Self,
         UnixStream,
         std::process::ChildStdout,
         std::process::ChildStderr,
     )> {
+        let mut env = env.clone();
+        if let Some(directory) = directory {
+            use std::os::unix::fs::MetadataExt;
+            let meta = directory.metadata()?;
+            env.insert("HRNS_WORKSPACE_MCP_ROOT".into(), format!("{}:{}", meta.dev(), meta.ino()).into());
+        }
         let (mut lease, control) = UnixStream::pair()?;
         let (input, server_input) = UnixStream::pair()?;
         let fd = server_input.as_raw_fd();
         #[cfg(not(test))]
         let mut owner = {
             use crate::config::Access::Full;
-            let mut command = crate::spawn::agent(Full, Full)?;
+            let mut command = if directory.is_some() {
+                crate::spawn::agent_executable(command, Full, Full)?
+            } else { crate::spawn::agent(Full, Full)? };
             command.arg(COMMAND);
             command
         };
@@ -73,15 +82,19 @@ impl Process {
             .env_clear()
             .env(crate::spawn::LAUNCHED, "1")
             .env(INPUT_FD, fd.to_string())
-            .current_dir(cwd)
             .stdin(OwnedFd::from(control))
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .process_group(0);
+        if directory.is_none() { owner.current_dir(cwd); }
+        let cwd_fd = directory.map(AsRawFd::as_raw_fd);
         // Only the supervisor receives the server's stdin endpoint. All other
         // control and data sockets retain CLOEXEC.
         unsafe {
             owner.pre_exec(move || {
+                if let Some(cwd_fd) = cwd_fd && libc::fchdir(cwd_fd) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
                 if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
                     return Err(io::Error::last_os_error());
                 }

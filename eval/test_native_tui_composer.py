@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 import test_native_terminal as harness
+from test_native_web import user_mcp_config
 
 
 def session_log(root):
@@ -23,7 +24,7 @@ class NativeTuiComposerTests(unittest.TestCase):
             fixture = Path(tmp) / "fixture.json"
             fixture.write_text(json.dumps([{"role": "assistant", "content": "Fixture reply."}]))
             script = Path(__file__).with_name("fixtures") / "mcp_economy_server.py"
-            (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"fixture-server": {
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {"fixture-server": {
                 "command": sys.executable, "args": [str(script), tmp, "fixture-server", "1"]}}}))
             terminal = harness.Terminal(root, fixture, access="full", extensions="+mcp_servers")
             try:
@@ -64,7 +65,7 @@ class NativeTuiComposerTests(unittest.TestCase):
                 "name": "https://example.test/private?token=fixture-name-canary",
                 "inputSchema": {"type": "object"},
             }]}))
-            (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"alpha": {
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {"alpha": {
                 "command": sys.executable, "args": [str(script), tmp, "alpha", "1"]}}}))
             terminal = harness.Terminal(root, fixture, access="full", extensions="+mcp_servers")
             try:

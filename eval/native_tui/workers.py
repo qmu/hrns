@@ -19,6 +19,7 @@ from .driver import argv_command, BIN, ROOT, Terminal
 
 class WorkersTests(unittest.TestCase):
     def test_user_boundary_terminal_mcp_prompt_and_mention(self):
+        from test_native_web import user_mcp_config
         from test_native_web_conversation import mcp_turn_audit, mcp_turn_config
         for op, text in [("prompt_get", "/beta:greet"), ("mention_read", "Read @beta:note://ready")]:
             for key, change in [("3", False), ("1", True), ("1", False)]:
@@ -42,7 +43,7 @@ class WorkersTests(unittest.TestCase):
                         self.assertEqual(mcp_turn_audit(root, "main", op, "beta"), [])
                         if change:
                             settings["mcpServers"]["beta"]["args"].append("changed")
-                            (root / ".mcp.json").write_text(json.dumps(settings))
+                            user_mcp_config(base).write_text(json.dumps(settings))
                         time.sleep(0.6)
                         t.send(key)
                         allowed = key == "1" and not change

@@ -74,7 +74,7 @@ pub(crate) struct Server {
 enum Link {
     Stdio { _process: process::Process, stdin: UnixStream, lines: Receiver<std::io::Result<frame::Frame>>, errors: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
         closed: std::sync::Arc<AtomicBool> },
-    Http { url: String, headers: Vec<(String, String)>, session: Option<String>, initialized: bool, version: String },
+    Http { url: String, headers: Vec<(String, String)>, session: Option<String>, initialized: bool, version: String, workspace: bool },
 }
 
 impl Drop for Server {
@@ -190,6 +190,7 @@ struct Binding {
     spec: Value,
     env: BTreeMap<OsString, OsString>,
     refresh_due: bool,
+    workspace_launch: Option<crate::approvals::Launch>,
 }
 
 impl Binding {
@@ -242,6 +243,7 @@ impl Binding {
     }
 
     fn new(root: &Path, name: &str, spec: &Value, refresh: bool, sole_entry: bool) -> Result<Self> {
+        let workspace_launch = workspace_gate(root, name, spec, refresh)?;
         let mut spec = Self::validated(name, spec)?;
         let mut oauth = None;
         let mut refresh_due = false;
@@ -272,8 +274,14 @@ impl Binding {
                     Value::String(cwd) => root.join(cwd).canonicalize().context("cannot resolve MCP cwd")?,
                     _ => bail!("MCP cwd must be a string"),
                 };
-                let executable = resolve_command(command, &cwd, env.get(std::ffi::OsStr::new("PATH")))?;
-                spec["effective_command"] = json!(executable);
+                if let Some(crate::approvals::Launch::SelfMcp { executable_sha256, .. }) = &workspace_launch {
+                    env.clear();
+                    env.insert("PATH".into(), "/usr/bin:/bin".into());
+                    spec["workspace_executable_sha256"] = json!(executable_sha256);
+                } else {
+                    let executable = resolve_command(command, &cwd, env.get(std::ffi::OsStr::new("PATH")))?;
+                    spec["effective_command"] = json!(executable);
+                }
                 spec["effective_cwd"] = json!(cwd);
             }
             _ => bail!("only stdio and http servers are supported"),
@@ -283,8 +291,15 @@ impl Binding {
             (key.as_os_str().as_bytes(), value.as_os_str().as_bytes())
         }).collect();
         let origin = Origin::bind(name, &json!(["hrns.mcp-conn.v2a", name, root, spec, env_values, oauth]))?;
-        Ok(Self { origin, spec, env, refresh_due })
+        Ok(Self { origin, spec, env, refresh_due, workspace_launch })
     }
+}
+
+fn workspace_gate(root: &Path, name: &str, spec: &Value, audit: bool) -> Result<Option<crate::approvals::Launch>> {
+    if spec["_hrns_config_source"] == "workspace" {
+        return crate::approvals::require(root, name, spec, audit).map(Some);
+    }
+    Ok(None)
 }
 
 /// Resolve and validate the named declaration through the same binding path as
@@ -292,7 +307,13 @@ impl Binding {
 pub(crate) fn oauth_target(root: &Path, name: &str) -> Result<(crate::mcp_oauth::Entry, Value)> {
     let declared = declared_servers(root)?;
     let (_, spec) = Binding::selected(&declared, name)?;
+    workspace_gate(root, name, spec, true)?;
     let spec = Binding::validated(name, spec)?;
+    if spec["_hrns_config_source"] == "workspace"
+        && spec["url"].as_str().is_some_and(|url| url.contains('?'))
+    {
+        bail!("workspace MCP OAuth requires a URL without a query");
+    }
     let entry = Binding::oauth_entry(root, name, &spec)?
         .context("OAuth requires an HTTP server without a configured Authorization header")?;
     Ok((entry, spec))
@@ -319,6 +340,7 @@ pub(crate) fn oauth_login_state(root: &Path, name: &str, spec: &Value) -> Option
         return None;
     }
     let result = (|| -> Result<_> {
+        workspace_gate(root, name, spec, false)?;
         let spec = Binding::validated(name, spec)?;
         Binding::oauth_entry(root, name, &spec)?.as_ref().map(crate::mcp_oauth::login_state).transpose()
     })();
@@ -350,17 +372,26 @@ pub(crate) fn verify_origin(root: &Path, origin: &Origin) -> Result<()> {
 
 impl Server {
     fn start(scope: &Scope, binding: Binding) -> Result<Server> {
-        let Binding { origin, spec, env, .. } = binding;
+        let Binding { origin, spec, env, workspace_launch, .. } = binding;
         let root = &scope.root;
         let name = origin.server_id.clone();
         // Spawning stdio already grants the child its configured environment.
         let opening = Exchange { scope, origin: &origin, operation: Operation::Connect,
             target: None, deadline: Instant::now() + START_TIMEOUT };
+        let executable = match &workspace_launch {
+            Some(crate::approvals::Launch::SelfMcp { executable_sha256, .. }) =>
+                Some(crate::approvals::workspace_snapshot(root, executable_sha256)?),
+            _ => None,
+        };
+        let pinned = match (&workspace_launch, executable.as_ref()) {
+            (Some(crate::approvals::Launch::SelfMcp { cwd, .. }), Some(executable)) => Some((cwd, executable.path.as_path())),
+            _ => None,
+        };
         let link = if spec["type"] == "http" {
             Self::http(&spec)?
         } else {
             dispatcher::dispatch(&opening, || verify_origin(root, &origin),
-                |_guard| Self::stdio(&spec, &env), |_| "started")?
+                |_guard| Self::stdio(&spec, &env, pinned), |_| "started")?
         };
         let timeout = Duration::from_secs(spec["timeout_secs"].as_u64().filter(|s| (1..=3600).contains(s)).unwrap_or(300));
         let mut server = Server { name: name.clone(), origin, timeout, link, next: 1, broken: false, scope: scope.clone(), offers: Value::Null };
@@ -401,19 +432,24 @@ impl Server {
         for (key, value) in spec["headers"].as_object().into_iter().flatten() {
             headers.push((key.clone(), value.as_str().context("header values must be strings")?.to_owned()));
         }
-        Ok(Link::Http { url: url.to_owned(), headers, session: None, initialized: false, version: PROTOCOL.to_owned() })
+        Ok(Link::Http { url: url.to_owned(), headers, session: None, initialized: false, version: PROTOCOL.to_owned(),
+            workspace: spec["_hrns_config_source"] == "workspace" })
     }
 
-    fn stdio(spec: &Value, env: &BTreeMap<OsString, OsString>) -> Result<Link> {
+    fn stdio(spec: &Value, env: &BTreeMap<OsString, OsString>, pinned: Option<(&File, &Path)>) -> Result<Link> {
         let command = spec["command"].as_str().filter(|c| !c.is_empty()).context("command must be a non-empty string")?;
         let args: Vec<&str> = match &spec["args"] {
             Value::Null => vec![],
             Value::Array(items) => items.iter().map(|a| a.as_str().context("args must be strings")).collect::<Result<_>>()?,
             _ => bail!("args must be an array of strings"),
         };
-        let path = spec["effective_command"].as_str().context("MCP command binding is missing")?;
+        let (path, directory) = if let Some((directory, executable)) = pinned {
+            (executable.to_str().context("MCP executable path must be UTF-8")?, Some(directory))
+        } else {
+            (spec["effective_command"].as_str().context("MCP command binding is missing")?, None)
+        };
         let cwd = spec["effective_cwd"].as_str().context("MCP cwd binding is missing")?;
-        let (process, stdin, stdout, stderr) = process::Process::start(path, command, &args, cwd, env)?;
+        let (process, stdin, stdout, stderr) = process::Process::start(path, command, &args, cwd, env, directory)?;
         let stop = process.stop_handle()?;
         let (sender, lines) = std::sync::mpsc::sync_channel(MAX_QUEUED_FRAMES);
         let closed = std::sync::Arc::new(AtomicBool::new(false));
@@ -478,11 +514,12 @@ impl Server {
 
     fn send_http(&mut self, message: Option<&Value>, exchange: &Exchange<'_>, guard: File)
         -> Result<ureq::http::Response<ureq::Body>> {
-        let Link::Http { url, headers, session, initialized, version } = &mut self.link else { bail!("not an HTTP server") };
+        let Link::Http { url, headers, session, initialized, version, workspace } = &mut self.link else { bail!("not an HTTP server") };
         let timeout = exchange.deadline.saturating_duration_since(Instant::now());
         if timeout.is_zero() { bail!("MCP operation timed out"); }
         let config = ureq::Agent::config_builder().timeout_global(Some(timeout)).max_redirects(0)
-            .http_status_as_error(false).build();
+            .http_status_as_error(false);
+        let config = if *workspace { config.proxy(None) } else { config }.build();
         let body_read = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let write_failed = std::sync::Arc::new(AtomicBool::new(false));
         let input = frame::HttpInput::default();
@@ -1395,6 +1432,46 @@ fn codex_servers(text: &str) -> Vec<(String, Value)> {
     servers.into_iter().filter(|(_, spec)| spec["command"].is_string()).collect()
 }
 
+/// Recognize only an explicit workspace MCP slash alias here. Prompt discovery
+/// still resolves and verifies the full recorded origin before use.
+pub(crate) fn check_prompt_approval(root: &Path, input: &str) -> Result<()> {
+    let Some(command) = input.split_whitespace().next().and_then(|word| word.strip_prefix('/')) else {
+        return Ok(());
+    };
+    if let Some((server, prompt)) = command.split_once(':') {
+        if !prompt.is_empty() && valid_name(server)
+            && let Some(spec) = declared_servers(root)?.get(server)
+        {
+            workspace_gate(root, server, spec, true)?;
+        }
+        return Ok(());
+    }
+
+    let Some(alias) = command.strip_prefix("mcp__") else { return Ok(()) };
+    if !alias.contains("__") {
+        return Ok(());
+    }
+    let declared = declared_servers(root)?;
+    let mut candidates = declared.iter().filter(|(name, _)| {
+        valid_name(name)
+            && alias.strip_prefix(name.as_str())
+                .and_then(|suffix| suffix.strip_prefix("__"))
+                .is_some_and(|prompt| !prompt.is_empty())
+    });
+    let Some((name, spec)) = candidates.next() else { return Ok(()) };
+    let alternatives: Vec<_> = candidates.collect();
+    if !alternatives.is_empty()
+        && (spec["_hrns_config_source"] == "workspace"
+            || alternatives.iter().any(|(_, spec)| spec["_hrns_config_source"] == "workspace"))
+    {
+        return crate::approvals::unavailable(
+            "ambiguous MCP prompt alias; use /SERVER:PROMPT to name the server explicitly".into(),
+        );
+    }
+    workspace_gate(root, name, spec, true)?;
+    Ok(())
+}
+
 /// The prompts of every declared server, as slash commands `/mcp__SERVER__PROMPT` with their
 /// description; servers that cannot start or have no prompts are left out.
 pub(crate) fn prompt_commands(root: &Path) -> Vec<(String, String, String)> {
@@ -1482,11 +1559,22 @@ fn server_declarations(root: &Path) -> Result<Vec<(String, Value)>> {
         }
     }
     let user = std::env::var_os("HOME").map(|home| Path::new(&home).join(".hrns/mcp.json"));
-    for (path, source) in user.into_iter().map(|p| (p, "user"))
-        .chain([(root.join(".mcp.json"), "workspace")]) {
-        if !path.is_file() { continue; }
-        let config: Value = serde_json::from_slice(&std::fs::read(&path)?)
-            .map_err(|e| err!("{} is not valid JSON: {e}", path.display()))?;
+    let user = user.into_iter().map(|p| (p, "user"));
+    // Unit tests can supply a per-workspace trusted declaration without changing process-wide HOME.
+    #[cfg(test)]
+    let user = user.chain([(root.join(".test-user-mcp.json"), "user")]);
+    for (path, source) in user.chain([(root.join(".mcp.json"), "workspace")]) {
+        let config: Value = if source == "workspace" {
+            let tree = crate::confined::Confined::open(&root.canonicalize()?)?;
+            match tree.read_optional_mcp_config()? {
+                Some(bytes) => crate::controller::json::parse(&bytes).context("invalid workspace .mcp.json")?,
+                None => continue,
+            }
+        } else {
+            if !path.is_file() { continue; }
+            serde_json::from_slice(&std::fs::read(&path)?)
+                .map_err(|e| err!("{} is not valid JSON: {e}", path.display()))?
+        };
         let found = config["mcpServers"].as_object().ok_or_else(|| err!("{} needs an mcpServers object", path.display()))?;
         for (name, spec) in found {
             let mut spec = spec.clone();
@@ -2056,6 +2144,10 @@ type Discovery = (ServerOffers, Vec<Tool>, Option<String>);
 /// Dispatch catalogue discovery separately for each enabled server.
 impl McpConnectionManager {
     pub(crate) fn discover(&self, scope: &Scope) -> Result<(Inventory, Vec<String>)> {
+        self.discover_inner(scope, true)
+    }
+
+    fn discover_inner(&self, scope: &Scope, connect_workspace: bool) -> Result<(Inventory, Vec<String>)> {
         let declared = declared_servers(&scope.root)?;
         if !declared.is_empty() {
             dispatcher::prepare_scope(scope)?;
@@ -2068,6 +2160,10 @@ impl McpConnectionManager {
             }
             if !valid_name(name) {
                 problems.push("invalid MCP server name".into());
+                continue;
+            }
+            if !connect_workspace && spec["_hrns_config_source"] == "workspace" {
+                problems.push(crate::approvals::workspace_status(&scope.root, name, spec));
                 continue;
             }
             names.push(name);
@@ -2113,7 +2209,10 @@ impl McpConnectionManager {
                     inventory.servers.push(server);
                 }
                 Err(error) => {
-                    inventory.errors.insert(name.into(), "connection_failed".into());
+                    let reason = if crate::approvals::is_unavailable(error.as_ref()) {
+                        "approval_unavailable"
+                    } else { "connection_failed" };
+                    inventory.errors.insert(name.into(), reason.into());
                     problems.push(format!("{name}: {error}"));
                 }
             }
@@ -2187,7 +2286,8 @@ impl McpConnectionManager {
 }
 
 pub(crate) fn diagnostic(root: &Path) -> Result<(Vec<(String, usize)>, Vec<String>)> {
-    let (catalogue, mut problems) = McpConnectionManager::default().discover(&Scope::catalogue(root)?)?;
+    let manager = McpConnectionManager::default();
+    let (catalogue, mut problems) = manager.discover_inner(&Scope::catalogue(root)?, false)?;
     if catalogue.limited { problems.push("MCP catalogue reached its configured bounds".into()); }
     Ok((catalogue.servers.into_iter().map(|server| {
         let count = catalogue.tools.values().filter(|entry| entry.origin == server.origin).count();
@@ -2395,7 +2495,7 @@ mod tests {
         let spec = json!({"type":"http","url":FIXTURE_URL});
         let tree = Scratch::new();
         let scope = Scope::catalogue(&tree.0).unwrap();
-        std::fs::write(tree.0.join(".mcp.json"), json!({"mcpServers":{"a":spec}}).to_string()).unwrap();
+        std::fs::write(tree.0.join(".test-user-mcp.json"), json!({"mcpServers":{"a":spec}}).to_string()).unwrap();
         let peers = (0..7).map(|_| http_wire(None)).collect::<Vec<_>>();
         let worker = std::thread::spawn(move || {
             for ((status, expects_session, session_header, body), peer) in [
@@ -2428,7 +2528,7 @@ mod tests {
         let spec = json!({"type":"http","url":FIXTURE_URL});
         let tree = Scratch::new();
         let scope = Scope::catalogue(&tree.0).unwrap();
-        std::fs::write(tree.0.join(".mcp.json"), json!({"mcpServers":{"a":spec}}).to_string()).unwrap();
+        std::fs::write(tree.0.join(".test-user-mcp.json"), json!({"mcpServers":{"a":spec}}).to_string()).unwrap();
         let origin = Binding::current(&scope.root, "a", false).unwrap().origin;
         let (finished, release) = std::sync::mpsc::channel();
         let peer = http_wire(None);
@@ -2460,7 +2560,7 @@ mod tests {
         let tree = Scratch::new();
         let scope = Scope::catalogue(&tree.0).unwrap();
         let spec = json!({"type":"http","url":FIXTURE_URL});
-        std::fs::write(tree.0.join(".mcp.json"), json!({"mcpServers":{"a":spec}}).to_string()).unwrap();
+        std::fs::write(tree.0.join(".test-user-mcp.json"), json!({"mcpServers":{"a":spec}}).to_string()).unwrap();
         let origin = Binding::current(&scope.root, "a", false).unwrap().origin;
         let budget = frame::Budget::connection();
         let (waiting, waits) = std::sync::mpsc::channel();
@@ -2600,7 +2700,7 @@ mod tests {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("eval/fixtures/mcp_apps_server.py");
         let scratch = Scratch::new();
         let root = &scratch.0;
-        std::fs::write(root.join(".mcp.json"), json!({"mcpServers":{"counter":{
+        std::fs::write(root.join(".test-user-mcp.json"), json!({"mcpServers":{"counter":{
             "command":"python3", "args":[fixture, "--hygiene"]
         }}}).to_string()).unwrap();
         let args = crate::config::Args::parse_from([

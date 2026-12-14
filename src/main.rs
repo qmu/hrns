@@ -87,6 +87,8 @@ mod doctor;
 #[cfg(feature = "full")]
 mod update_check;
 #[cfg(feature = "full")]
+mod approvals;
+#[cfg(feature = "full")]
 mod mcp_client;
 #[cfg(feature = "full")]
 mod mcp_security;
@@ -154,7 +156,11 @@ fn main() {
     if let Err(e) = result {
         if std::env::args().any(|a| a == "--json") && !JSON_RESULT_EMITTED.load(Ordering::Relaxed) {
             println!("{}", serde_json::json!({"error":e.to_string()}));
-            println!("{}",serde_json::json!({"type":"result","status":"failed",
+            #[cfg(feature = "full")]
+            let status = if approvals::is_unavailable(e.as_ref()) { "unavailable" } else { "failed" };
+            #[cfg(not(feature = "full"))]
+            let status = "failed";
+            println!("{}",serde_json::json!({"type":"result","status":status,
                 "usage":null,"preset":null,"profile":null,"access":null,"read_only":null,"allow_exec":null,
                 "model":null,"effort":null,"connection_kind":null,"context_limit_bytes":null}));
         }
@@ -281,6 +287,10 @@ fn run_subcommand(command: Option<&str>) -> Option<Result<()>> {
         "deployment-binding" => deployment_binding_command(),
         "deployment-status" => deployment_status_command(),
         "mcp" => mcp_command(),
+        #[cfg(feature = "full")]
+        "approvals" => approvals::cli::run(std::env::args().skip(2)),
+        #[cfg(not(feature = "full"))]
+        "approvals" => Err(err!("approvals requires the full build feature")),
         "plugin" => plugin_command(),
         "remote-identity" => {
             if std::env::args().len()!=2 { return Some(Err(crate::err!("usage: hrns remote-identity"))); }
@@ -598,11 +608,11 @@ fn expand_turn_mentions(mcp: &mcp_client::McpConnectionManager, args: &Args, inp
     -> Result<Vec<mcp_security::dispatcher::Mention>>
 {
     use mcp_security::dispatcher::{Caller, Scope};
-    if args.access != config::Access::Full || !args.selected_extensions().contains(&"mcp_servers")
-        || !input.user.contains('@')
-    {
+    if args.access != config::Access::Full || !args.selected_extensions().contains(&"mcp_servers") {
         return Ok(Vec::new());
     }
+    mcp_client::check_prompt_approval(&args.root, &input.user)?;
+    if !input.user.contains('@') { return Ok(Vec::new()); }
     let scope = Scope::session(args, Caller::Mention)?;
     let (attachment, mentions) = mcp_client::add_resource_mentions(mcp, &scope, &input.user)?;
     if let Some(attachment) = attachment.strip_prefix("\n\n") {
@@ -809,6 +819,9 @@ fn rpc_loop(runtime: &runtime::Runtime, args: &Args) -> Result<()> {
                 match runtime.run_rpc_turn(args, prompt) {
                     Ok(response) => reply(serde_json::json!({"id":id,"result":{"response":response,
                         "budget_stopped":runtime.broker_budget_stopped()}}))?,
+                    #[cfg(feature = "full")]
+                    Err(error) if approvals::is_unavailable(error.as_ref()) =>
+                        reply(serde_json::json!({"id":id,"status":"unavailable","error":error.to_string()}))?,
                     Err(error) => reply(serde_json::json!({"id":id,"error":error.to_string()}))?,
                 }
             }

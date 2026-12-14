@@ -31,25 +31,25 @@ fn encode(value: &str) -> String {
 }
 
 fn get_json(url: &str) -> Result<Option<Value>> {
-    if !allowed(url) { bail!("{url} is not https"); }
-    let mut response = agent().get(url).header("Accept", "application/json").call().map_err(|e| err!("{url}: {e}"))?;
+    if !allowed(url) { bail!("MCP OAuth endpoint requires HTTPS or loopback HTTP"); }
+    let mut response = agent().get(url).header("Accept", "application/json").call().map_err(|_| err!("cannot fetch MCP OAuth metadata"))?;
     if response.status().as_u16() == 404 { return Ok(None); }
-    if !response.status().is_success() { bail!("{url} answered HTTP {}", response.status().as_u16()); }
+    if !response.status().is_success() { bail!("MCP OAuth metadata endpoint answered HTTP {}", response.status().as_u16()); }
     let mut body = String::new();
     response.body_mut().as_reader().take(1024 * 1024).read_to_string(&mut body)?;
-    Ok(Some(serde_json::from_str(&body).context(&format!("{url} did not answer JSON"))?))
+    Ok(Some(serde_json::from_str(&body).context("MCP OAuth metadata endpoint did not answer JSON")?))
 }
 
 fn post(url: &str, kind: &str, body: String) -> Result<Value> {
-    if !allowed(url) { bail!("{url} is not https"); }
+    if !allowed(url) { bail!("MCP OAuth endpoint requires HTTPS or loopback HTTP"); }
     let mut response = agent().post(url).header("Content-Type", kind).header("Accept", "application/json")
-        .send(body).map_err(|e| err!("{url}: {e}"))?;
+        .send(body).map_err(|_| err!("cannot submit MCP OAuth request"))?;
     let status = response.status().as_u16();
     let mut text = String::new();
     response.body_mut().as_reader().take(1024 * 1024).read_to_string(&mut text)?;
     let value: Value = serde_json::from_str(&text).unwrap_or(json!({}));
     if !(200..300).contains(&status) {
-        bail!("{url} answered HTTP {status}");
+        bail!("MCP OAuth endpoint answered HTTP {status}");
     }
     Ok(value)
 }
@@ -65,7 +65,7 @@ fn resource_metadata_url(server: &str) -> Result<String> {
     let probe = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},
         "clientInfo":{"name":"hrns","version":env!("CARGO_PKG_VERSION")}}});
     let response = agent().post(server).header("Content-Type", "application/json")
-        .header("Accept", "application/json, text/event-stream").send(probe.to_string()).map_err(|e| err!("{server}: {e}"))?;
+        .header("Accept", "application/json, text/event-stream").send(probe.to_string()).map_err(|_| err!("cannot contact MCP server for OAuth discovery"))?;
     let challenge = response.headers().get("www-authenticate").and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
     if let Some(start) = challenge.find("resource_metadata=\"") {
         let rest = &challenge[start + 19..];
@@ -83,7 +83,7 @@ fn authorization_server_metadata(issuer: &str) -> Result<Value> {
                 format!("{issuer}/.well-known/openid-configuration")] {
         if let Some(found) = get_json(&url)? { return Ok(found); }
     }
-    bail!("{issuer} publishes no authorization server metadata")
+    bail!("MCP OAuth issuer publishes no authorization server metadata")
 }
 
 const STORE: &str = "mcp-oauth";
@@ -519,14 +519,14 @@ pub(crate) fn login(name: &str, entry: &Entry, spec: &Value, open_browser: bool,
     verify()?;
     let server = entry.server.as_str();
     let metadata_url = resource_metadata_url(server)?;
-    let resource = get_json(&metadata_url)?.context(&format!("{server} publishes no OAuth metadata ({metadata_url})"))?;
+    let resource = get_json(&metadata_url)?.context("MCP server publishes no OAuth resource metadata")?;
     let issuer = resource["authorization_servers"].as_array().and_then(|a| a.first()).and_then(Value::as_str)
-        .context(&format!("{metadata_url} names no authorization server"))?;
+        .context("MCP OAuth resource metadata names no authorization server")?;
     let authorization = authorization_server_metadata(issuer)?;
     let authorize = authorization["authorization_endpoint"].as_str().filter(|u| allowed(u)).context("no authorization_endpoint")?;
     let token_endpoint = authorization["token_endpoint"].as_str().filter(|u| allowed(u)).context("no token_endpoint")?;
     if authorization["code_challenge_methods_supported"].as_array().is_some_and(|m| !m.iter().any(|v| v == "S256")) {
-        bail!("{issuer} does not support PKCE S256");
+        bail!("MCP OAuth issuer does not support PKCE S256");
     }
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let redirect = format!("http://127.0.0.1:{}/callback", listener.local_addr()?.port());

@@ -531,7 +531,7 @@ fn name(value: &OsStr) -> Result<CString> {
     CString::new(value.as_bytes()).context("path contains NUL")
 }
 
-fn open_at(parent: &File, path: &CString, flags: i32) -> std::io::Result<File> {
+fn open_at(parent: &File, path: &CStr, flags: i32) -> std::io::Result<File> {
     // parent and path remain valid for the call; ownership of the new fd is transferred once.
     let fd = unsafe {
         libc::openat(
@@ -548,7 +548,7 @@ fn open_at(parent: &File, path: &CString, flags: i32) -> std::io::Result<File> {
 }
 
 #[cfg(target_os="macos")]
-fn descriptor_path(file:&File)->Result<PathBuf> {
+pub(crate) fn descriptor_path(file:&File)->Result<PathBuf> {
     let mut buffer=[0i8; libc::PATH_MAX as usize];
     if unsafe{libc::fcntl(file.as_raw_fd(),libc::F_GETPATH,buffer.as_mut_ptr())}<0 {
         return Err(std::io::Error::last_os_error().into());
@@ -557,7 +557,7 @@ fn descriptor_path(file:&File)->Result<PathBuf> {
 }
 
 #[cfg(target_os="linux")]
-fn descriptor_path(file:&File)->Result<PathBuf> {
+pub(crate) fn descriptor_path(file:&File)->Result<PathBuf> {
     Ok(std::fs::read_link(format!("/proc/self/fd/{}",file.as_raw_fd()))?)
 }
 
@@ -1093,6 +1093,24 @@ impl Confined {
     pub fn read(&self, path: &str, limit: usize) -> Result<String> {
         if let Some(env) = &self.1 { return env.text("read", serde_json::json!({"path":path,"limit":limit})); }
         String::from_utf8(self.read_bytes(path, limit)?).context("file is not UTF-8 text")
+    }
+
+    #[cfg(feature = "full")]
+    pub(crate) fn read_optional_mcp_config(&self) -> Result<Option<Vec<u8>>> {
+        const LIMIT: usize = 256 * 1024;
+        let file = match open_at(&self.0, c".mcp.json", libc::O_RDONLY) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.nlink() != 1 || meta.len() > LIMIT as u64 {
+            bail!("workspace .mcp.json must be a bounded single-link regular file");
+        }
+        let mut bytes = Vec::new();
+        file.take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > LIMIT { bail!("workspace .mcp.json exceeds the byte limit"); }
+        Ok(Some(bytes))
     }
 
     pub fn read_bytes(&self, path: &str, limit: usize) -> Result<Vec<u8>> {

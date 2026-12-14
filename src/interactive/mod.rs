@@ -854,6 +854,11 @@ impl Conversation {
         }
         let (name, argument) = command.split_once(char::is_whitespace).unwrap_or((command, ""));
         let argument = argument.trim();
+        if !running && self.args.access == crate::config::Access::Full
+            && self.args.selected_extensions().contains(&"mcp_servers")
+            && let Err(error) = crate::mcp_client::check_prompt_approval(&self.args.root, command) {
+            return Ok(vec![Effect::Notice(error.to_string())]);
+        }
         let effect = match name {
             "/help" => Effect::View(View::Help),
             "/mcp" => return self.mcp_command(argument, running),

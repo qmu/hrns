@@ -13,7 +13,7 @@ import time
 import unittest
 from urllib.parse import urlsplit
 
-from test_native_web import Server, call
+from test_native_web import Server, call, user_mcp_config
 
 
 @contextmanager
@@ -82,7 +82,7 @@ def mcp_turn_config(root):
         name: {"command": sys.executable, "args": [str(fixture)]}
         for name in ("alpha", "beta")
     }}
-    (root / ".mcp.json").write_text(json.dumps(settings))
+    user_mcp_config(root.parent).write_text(json.dumps(settings))
     return settings
 
 
@@ -120,7 +120,7 @@ class ConversationTests(unittest.TestCase):
                     self.assertEqual(mcp_turn_audit(root, session, op, "beta"), [])
                     if change:
                         settings["mcpServers"]["beta"]["args"].append("changed")
-                        (root / ".mcp.json").write_text(json.dumps(settings))
+                        user_mcp_config(root.parent).write_text(json.dumps(settings))
                     self.assertTrue(server.api("/api/ask", {
                         "number": status["ask"]["number"], "choice": choice,
                     })["answered"])
@@ -130,7 +130,7 @@ class ConversationTests(unittest.TestCase):
                     self.assertEqual([row["outcome"] for row in rows], ["sending", "ok"] if allowed else ["refused"])
                     if change:
                         settings["mcpServers"]["beta"]["args"].pop()
-                        (root / ".mcp.json").write_text(json.dumps(settings))
+                        user_mcp_config(root.parent).write_text(json.dumps(settings))
                     if allowed:
                         reads = [row for row in mcp_turn_audit(root, session, "mention_read", "alpha")
                                  if row["outcome"] == "sending"]
@@ -231,7 +231,7 @@ for line in sys.stdin:
         server = Server(tmp, [call("mcp__s__think", {}), {"role": "assistant", "content": "Blue."}],
                         ("--access", "full", "--extensions", "+mcp_servers"), path="/usr/bin:/bin")
         self.addCleanup(server.close)
-        (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"s": {"command": sys.executable, "args": [str(script)]}}}))
+        user_mcp_config(server.home).write_text(json.dumps({"mcpServers": {"s": {"command": sys.executable, "args": [str(script)]}}}))
         server.api("/api/run", {"session": "main", "prompt": "Think"})
         _, status = wait_live(server, lambda _, status: status.get("ask"))
         self.assertIn("Name a colour.", json.dumps(status["ask"], ensure_ascii=False))
@@ -286,7 +286,7 @@ for line in sys.stdin:
         server = Server(tmp, [call("mcp__c__deploy", {}), {"role": "assistant", "content": "Deployed."}],
                         ("--access", "full", "--extensions", "+mcp_servers"), path="/usr/bin:/bin")
         self.addCleanup(server.close)
-        (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"c": {"command": sys.executable, "args": [str(script)]}}}))
+        user_mcp_config(server.home).write_text(json.dumps({"mcpServers": {"c": {"command": sys.executable, "args": [str(script)]}}}))
         server.api("/api/run", {"session": "main", "prompt": "Deploy"})
         _, status = wait_live(server, lambda _, status: status.get("ask"))
         self.assertIn("Deploy to staging?", json.dumps(status["ask"], ensure_ascii=False))

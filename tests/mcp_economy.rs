@@ -532,14 +532,62 @@ fn eager_budget_and_workspace_launch_limits_apply() {
     assert!(String::from_utf8_lossy(&refused.stderr).contains("MCP disclosure refused"));
 
     let workspace = Workspace::new(9, 20);
-    fs::rename(
-        workspace.home.join(".hrns/mcp.json"),
+    let _ = workspace.run("bounded", true, vec![done()], "");
+    assert_eq!(workspace.starts().len(), 9);
+}
+
+#[test]
+fn approved_workspace_servers_keep_the_eight_server_launch_bound() {
+    let workspace = Workspace::new(0, 0);
+    let definitions = (1..=9)
+        .map(|i| {
+            (
+                format!("srv{i:02}"),
+                json!({
+                    "command":"hrns","args":["mcp","--root",".","--read-only"],"tools":["read"]
+                }),
+            )
+        })
+        .collect::<serde_json::Map<_, _>>();
+    fs::write(
         workspace.root.join(".mcp.json"),
+        json!({"mcpServers":definitions}).to_string(),
     )
     .unwrap();
-    let _ = workspace.run("bounded", true, vec![done()], "");
-    assert_eq!(workspace.starts().len(), 8);
-    assert!(!workspace.starts().contains(&"srv09".into()));
+    for name in definitions.keys() {
+        let approval = |action, options: &[&str]| {
+            Command::new(env!("CARGO_BIN_EXE_hrns"))
+                .args(["approvals", action, "mcp", name, "--root"])
+                .arg(&workspace.root)
+                .args(options)
+                .env("HOME", &workspace.home)
+                .output()
+                .unwrap()
+        };
+        let shown = approval("show", &["--json"]);
+        assert!(shown.status.success(), "{shown:?}");
+        let shown: Value = serde_json::from_slice(&shown.stdout).unwrap();
+        let granted = approval(
+            "approve",
+            &["--yes", shown["binding_sha256"].as_str().unwrap()],
+        );
+        assert!(granted.status.success(), "{granted:?}");
+    }
+    workspace.run("bounded-workspace", true, vec![done()], "");
+    let data = fs::read(workspace.root.join(".hrns/mcp-cache/tools-v3.json")).unwrap();
+    let catalogue: Value = serde_json::from_slice(&data).unwrap();
+    assert_eq!(catalogue["errors"], json!({}));
+    assert_eq!(catalogue["limited"], true);
+    let names = catalogue["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["origin"]["server_id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        (1..=8).map(|i| format!("srv{i:02}")).collect::<Vec<_>>()
+    );
 }
 
 #[test]
