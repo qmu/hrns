@@ -13,9 +13,11 @@ import {
   isPaneAssetPath,
   paneAssetFetch,
   edgeMcp,
+  asSkillBundle,
   type PublicRow,
 } from "plgg-cms/edge";
 import rows from "./mcp-rows.json";
+import skillsJson from "./mcp-skills.json";
 import { mcpServer } from "../mcpServer.ts";
 
 function isRow(
@@ -46,6 +48,15 @@ function isRow(
 
 const bundled: unknown = rows;
 
+// The Agent Skills `npm run build:mcp` bundles from
+// skills/ (plgg-cms mcp-skills), served over MCP as
+// skill://hrns/<name>/... A malformed bundle fails the
+// Worker at load rather than serving a partial catalog.
+const skillBundle = asSkillBundle(skillsJson);
+if (skillBundle.isErr()) {
+  throw new Error("Invalid skill bundle");
+}
+
 const mcp = edgeMcp({
   rows: Array.isArray(bundled)
     ? bundled.filter(isRow)
@@ -53,6 +64,7 @@ const mcp = edgeMcp({
   origins: ["https://hrns.qmu.co.jp"],
   name: mcpServer.name,
   title: mcpServer.title,
+  skills: skillBundle.content,
 });
 
 // The joined qmu sites that may read this site's pane JSON
