@@ -862,7 +862,7 @@ impl Runtime {
     pub fn tool_request(&self, request: &Value) -> Result<Value> {
         self.lua.load(include_str!("../../lua/mcp_tools.lua"))
             .set_name("mcp_tools").set_mode(mlua::chunk::ChunkMode::Text).exec()?;
-        let text=self.run(&serde_json::to_string(request)?)?;
+        let text=self.run_external(&serde_json::to_string(request)?)?;
         crate::controller::json::parse(text.as_bytes())
     }
 

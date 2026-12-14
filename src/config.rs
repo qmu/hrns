@@ -75,6 +75,7 @@ pub struct Args {
     pub tui_queue_worker: Option<PathBuf>,
     pub tui_queue_policy: Option<String>,
     pub tui_ask_worker: bool,
+    pub(crate) turn_handoff: Option<String>,
     #[allow(dead_code)]
     pub ui_skills: bool,
     pub queue_autostart: bool,
@@ -162,6 +163,7 @@ impl Args {
             tui_queue_worker: None,
             tui_queue_policy: None,
             tui_ask_worker: false,
+            turn_handoff: None,
             ui_skills: false,
             queue_autostart: true,
             daemon: None,
@@ -235,6 +237,7 @@ impl Args {
                 "--tui-queue-worker" => a.tui_queue_worker = Some(value()?.into()),
                 "--tui-queue-policy" => a.tui_queue_policy = Some(value()?),
                 "--tui-ask-worker" => a.tui_ask_worker = true,
+                "--mcp-turn-input" => a.turn_handoff = Some(value()?),
                 "--ui-skills" => a.ui_skills = true,
                 "--no-queue-autostart" => a.queue_autostart = false,
                 "--web-port" => a.web_port = value()?.parse().context("invalid Web port")?,
@@ -536,6 +539,10 @@ impl Args {
         if a.tui_ask_worker && (!cfg!(feature="full") || !a.launched_by_hrns || !a.print || !a.json || a.task.is_some()
             || a.web || a.daemon.is_some() || a.web_queue.is_some() || a.rpc) {
             bail!("invalid Full TUI ask worker context");
+        }
+        if a.turn_handoff.is_some() && (!a.tui_ask_worker || a.prompt.is_some() || a.stdin_append
+            || a.resume || a.compact || a.list_tools || a.list_commands) {
+            bail!("interactive turn handoff cannot be combined with other input");
         }
         if a.ui_skills && (!cfg!(feature = "full") || !a.launched_by_hrns
             || !(a.print || a.compact) || !a.json || a.task.is_some()

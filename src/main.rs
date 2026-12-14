@@ -81,6 +81,7 @@ mod runtime;
 #[cfg(feature = "full")]
 mod undo;
 mod rewind;
+mod turn_input;
 #[cfg(feature = "full")]
 mod doctor;
 #[cfg(feature = "full")]
@@ -199,8 +200,8 @@ fn entry() -> Result<()> {
     }
     #[cfg(feature = "full")]
     choose_full_preset(&mut args);
-    if !storage::valid_name(&args.session) || args.session.len() > 48 || args.session == "memory" {
-        bail!("session must be 1–48 letters, digits, hyphens or underscores, excluding 'memory'");
+    if !storage::valid_session(&args.session) {
+        bail!("session must be 1–48 letters, digits, hyphens or underscores and cannot use a reserved name");
     }
     let mut config = Config::load(&args)?;
     check_startup(&args, &config)?;
@@ -220,8 +221,8 @@ fn entry() -> Result<()> {
         return terminal::run(args, config);
     }
     let task = load_task(&mut args, &mut config)?;
-    prepare_prompt(&mut args, &config, task.is_some())?;
     install_signal_handlers()?;
+    let input = prepare_prompt(&mut args, &config, task.is_some())?;
     // Full builds own their default inference route in headless mode too.
     // Task/stdio children retain the transport and authority selected by their parent.
     #[cfg(feature = "full")]
@@ -240,7 +241,7 @@ fn entry() -> Result<()> {
         }
         return Ok(());
     }
-    run_headless(&runtime, &args, &result_config)
+    run_headless(&runtime, &args, &result_config, input.as_ref())
 }
 
 /// Runs a named subcommand. `None` means the arguments describe an ordinary run.
@@ -503,7 +504,7 @@ fn load_task(args: &mut Args, config: &mut Config) -> Result<Option<task::Task>>
 }
 
 /// Settles the headless prompt from arguments, stdin and MCP mentions, or refuses a run without one.
-fn prepare_prompt(args: &mut Args, config: &Config, has_task: bool) -> Result<()> {
+fn prepare_prompt(args: &mut Args, config: &Config, has_task: bool) -> Result<Option<turn_input::TurnInput>> {
     #[cfg(feature = "full")]
     if args.rpc && (args.prompt.is_some() || args.stdin_append || args.print) {
         bail!("--rpc takes prompts from turn requests");
@@ -513,6 +514,7 @@ fn prepare_prompt(args: &mut Args, config: &Config, has_task: bool) -> Result<()
     }
     if (config.broker_stdio || config.executor_stdio || config.parent_stdio)
         && args.prompt.is_none()
+        && args.turn_handoff.is_none()
         && !args.resume
         && !args.list_tools
         && !args.compact
@@ -521,13 +523,30 @@ fn prepare_prompt(args: &mut Args, config: &Config, has_task: bool) -> Result<()
         bail!("stdio transports require an explicit prompt argument, --task or --continue");
     }
     #[cfg(feature = "full")]
-    let user_input_len = args.stdin_append.then(|| args.prompt.as_ref().map_or(0, String::len));
+    if let Some(nonce) = &args.turn_handoff {
+        use mcp_security::turn_handoff::{DeferredInput, Handoff};
+        let deferred = Handoff::consume(&args.root, &args.session, nonce)?;
+        let mut input = match deferred.input {
+            DeferredInput::Text { user, attachments } => turn_input::TurnInput {
+                user, original: deferred.original, attachments,
+            },
+            DeferredInput::Prompt(request) => {
+                use mcp_security::dispatcher::{Caller, Scope};
+                let scope = Scope::session(args, Caller::Prompt)?;
+                turn_input::TurnInput::external(deferred.original, vec![request.execute(&scope)?])
+            }
+        };
+        args.mcp_mentions = expand_turn_mentions(args, &mut input)?;
+        return Ok(Some(input));
+    }
+    let mut stdin_attachment = None;
     if args.stdin_append {
         if args.prompt.is_none() { bail!("--stdin adds standard input to a prompt argument; give one"); }
         let mut input = String::new();
         io::stdin().take(config.context_bytes as u64 / 2 + 1).read_to_string(&mut input)?;
         if input.len() > config.context_bytes / 2 { bail!("stdin input exceeds context limit"); }
-        if let Some(prompt) = args.prompt.as_mut() { prompt.push_str("\n\n<stdin>\n"); prompt.push_str(&input); prompt.push_str("\n</stdin>"); }
+        let input = input.replace("</stdin>", "&lt;/stdin&gt;");
+        stdin_attachment = Some(format!("<stdin>\n{input}\n</stdin>"));
     }
     if args.print && args.prompt.is_none() && !args.list_tools && !args.resume && !has_task {
         let mut input = String::new();
@@ -542,24 +561,38 @@ fn prepare_prompt(args: &mut Args, config: &Config, has_task: bool) -> Result<()
         }
         args.prompt = Some(input);
     }
-    // Only the user input can authorize a mention, including when --stdin adds an attachment.
-    #[cfg(feature = "full")]
-    if !has_task && args.access == config::Access::Full && args.selected_extensions().contains(&"mcp_servers")
-        && let Some(prompt) = args.prompt.as_ref() {
-        let user_input = &prompt[..user_input_len.unwrap_or(prompt.len())];
-        if user_input.contains('@') {
-            use mcp_security::dispatcher::{Caller, Scope};
-            let scope = Scope::session(args, Caller::Mention)?;
-            let (attachment, mentions) = mcp_client::add_resource_mentions(&scope, user_input)?;
-            args.prompt.as_mut().expect("prompt was present").push_str(&attachment);
-            args.mcp_mentions = mentions;
-        }
-    }
     if args.prompt.is_none() && !args.compact && !args.list_tools && !args.resume && !has_task && !args.rpc
     {
         bail!("headless only: use hrns -p 'task', pipe input to hrns -p, or use --help");
     }
-    Ok(())
+    let Some(prompt) = args.prompt.as_ref() else { return Ok(None) };
+    let mut input = if std::env::var_os("HRNS_TUI_FOLLOWUP_IDS").is_some() && args.tui_ask_worker {
+        turn_input::TurnInput::external(None, vec![prompt.clone()])
+    } else {
+        turn_input::TurnInput::typed(prompt.clone())
+    };
+    input.attachments.extend(stdin_attachment);
+    #[cfg(feature = "full")]
+    if !has_task { args.mcp_mentions = expand_turn_mentions(args, &mut input)?; }
+    Ok(Some(input))
+}
+
+#[cfg(feature = "full")]
+fn expand_turn_mentions(args: &Args, input: &mut turn_input::TurnInput)
+    -> Result<Vec<mcp_security::dispatcher::Mention>>
+{
+    use mcp_security::dispatcher::{Caller, Scope};
+    if args.access != config::Access::Full || !args.selected_extensions().contains(&"mcp_servers")
+        || !input.user.contains('@')
+    {
+        return Ok(Vec::new());
+    }
+    let scope = Scope::session(args, Caller::Mention)?;
+    let (attachment, mentions) = mcp_client::add_resource_mentions(&scope, &input.user)?;
+    if let Some(attachment) = attachment.strip_prefix("\n\n") {
+        input.attachments.push(attachment.to_owned());
+    }
+    Ok(mentions)
 }
 
 /// The handler performs only an atomic store; cleanup happens in normal execution.
@@ -605,7 +638,8 @@ fn start_automatic_broker(args: &mut Args, config: &mut Config, has_task: bool) 
 }
 
 /// The headless actions after the runtime exists: listings, compaction, a prompt or `--continue`.
-fn run_headless(runtime: &runtime::Runtime, args: &Args, result_config: &Config) -> Result<()> {
+fn run_headless(runtime: &runtime::Runtime, args: &Args, result_config: &Config,
+    input: Option<&turn_input::TurnInput>) -> Result<()> {
     #[cfg(feature="full")]
     if args.deployment_snapshot.is_some() {
         println!("{}",serde_json::to_string(&runtime.deployment_snapshot()?)?);
@@ -632,8 +666,8 @@ fn run_headless(runtime: &runtime::Runtime, args: &Args, result_config: &Config)
             return Ok(());
         }
     }
-    if let Some(prompt) = &args.prompt {
-        let result = match runtime.run(prompt) {
+    if let Some(input) = input {
+        let result = match runtime.run_input(input) {
             Ok(result) => result,
             Err(error) => {
                 if args.json {

@@ -552,7 +552,7 @@ local function try_finish(state, text, source)
     assert(type(feedback) == "string", "before_finish must return a string or nil")
     state.finish_deferrals = (state.finish_deferrals or 0) + 1
     assert(state.finish_deferrals <= 2, "completion gate still unresolved after two continuations; session saved")
-    table.insert(state.messages, { role = "user", content = feedback })
+    table.insert(state.messages, h.external_user(feedback))
     h.save(state)
     h.emit(state, { type = "finish_deferred", reason = feedback })
     return false
@@ -762,9 +762,9 @@ function h.agent(state, allowed, max_turns, token_limit)
       -- stored) and ask for smaller steps; a repeat stops truthfully as before.
       state.cut_replies = (state.cut_replies or 0) + 1
       assert(state.cut_replies <= 2, "model output token limit reached; response saved")
-      table.insert(state.messages, { role = "user", content = "Your last reply hit the output token limit and was "
+      table.insert(state.messages, h.external_user("Your last reply hit the output token limit and was "
         .. "discarded: none of its tool calls ran and no file changed. Resend the same work in smaller steps: "
-        .. "at most one file per reply, and split a long file into a write followed by appends or edits." })
+        .. "at most one file per reply, and split a long file into a write followed by appends or edits."))
       h.save(state)
       h.emit(state, { type = "cut_reply_discarded", usage = response.usage, telemetry = response.telemetry, telemetry_total = response.telemetry_total, requests = response.requests,
         tokens = response.tokens, estimated_usage = response.estimated_usage,
@@ -780,10 +780,10 @@ function h.agent(state, allowed, max_turns, token_limit)
       -- and can resend the work in smaller steps; a repeat stops truthfully as before.
       state.oversized_replies = (state.oversized_replies or 0) + 1
       assert(state.oversized_replies <= 2, "assistant message exceeds context envelope; response saved")
-      table.insert(state.messages, { role = "user", content = "Your last reply (" .. reply_bytes
+      table.insert(state.messages, h.external_user("Your last reply (" .. reply_bytes
         .. " bytes) exceeded this worker's reply envelope of " .. envelope .. " bytes and was discarded: "
         .. "none of its tool calls ran and no file changed. Resend the same work in smaller steps, "
-        .. "at most one write per reply, each reply well under the envelope." })
+        .. "at most one write per reply, each reply well under the envelope."))
       h.save(state)
       h.emit(state, { type = "oversized_reply_discarded", bytes = reply_bytes, envelope = envelope,
         usage = response.usage, telemetry = response.telemetry, telemetry_total = response.telemetry_total, requests = response.requests, tokens = response.tokens,
@@ -806,8 +806,8 @@ function h.agent(state, allowed, max_turns, token_limit)
         -- One continuation for an empty reply; a repeat still stops truthfully.
         state.empty_replies = (state.empty_replies or 0) + 1
         assert(state.empty_replies <= 1, "model returned no final report; response saved")
-        table.insert(state.messages, { role = "user", content = "Your last reply was empty. Continue the task "
-          .. "with tool calls, or return the final report now." })
+        table.insert(state.messages, h.external_user("Your last reply was empty. Continue the task "
+          .. "with tool calls, or return the final report now."))
         h.save(state)
         h.emit(state, { type = "empty_reply_continued" })
       else
@@ -1076,7 +1076,20 @@ local function start_run(state, resumed)
   state.journal_definition_digest = digest
 end
 
-function h.run(prompt)
+function h.user_text(message)
+  local span = message._hrns_user_text_span
+  return host.user_text(message.content, span and span[1], span and span[2])
+end
+
+function h.is_user_request(message)
+  return host.is_user_request(message.role, message._hrns_original_input)
+end
+
+function h.external_user(text)
+  return { role = "user", content = text, _hrns_user_text_span = {0, 0} }
+end
+
+function h.run(prompt, original, user_bytes)
   assert(type(prompt) == "string" and #prompt > 0 and #prompt <= cfg.context_bytes / 2, "prompt size outside limit")
   h.subagent_count = 0
   local state = h.load_state()
@@ -1114,7 +1127,12 @@ function h.run(prompt)
   -- A child receives one bounded parent task. Keep its exact data independently
   -- of feedback and lossy conversation summaries; Lua strings share storage.
   if host.task_mode then state.task_prompt = prompt end
-  table.insert(state.messages, { role = "user", content = prompt })
+  if host.queue_followup_ids or host.task_mode then original, user_bytes = nil, 0 end
+  -- A plain request already stores the original in content. Keep the proof
+  -- without charging the same bytes twice to the context budget.
+  local message = { role = "user", content = prompt,
+    _hrns_user_text_span = {0, user_bytes or 0}, _hrns_original_input = original == prompt or original }
+  table.insert(state.messages, message)
   -- An extension may attach a bounded orientation note to a fresh task.
   if host.task_mode and #state.messages == 2 and h.orientation then
     local ok, note = pcall(h.orientation)
@@ -1123,7 +1141,7 @@ function h.run(prompt)
     end
   end
   start_run(state, false)
-  h.emit(state, { type = "user", text = prompt, queue_followup_ids = host.queue_followup_ids })
+  h.emit(state, { type = "user", text = prompt, original_input = original, queue_followup_ids = host.queue_followup_ids })
   return h.agent(state, nil, cfg.max_turns)
 end
 
@@ -1139,7 +1157,7 @@ function h.resume()
   h.subagent_count = 0
   local tail = state.messages[#state.messages]
   if state.completed or tail.role == "assistant" or tail.role == "system" then
-    table.insert(state.messages, { role = "user", content = "Continue the existing task. Inspect current state before repeating any side effects." })
+    table.insert(state.messages, h.external_user("Continue the existing task. Inspect current state before repeating any side effects."))
   end
   state.completed = false
   start_run(state, true)

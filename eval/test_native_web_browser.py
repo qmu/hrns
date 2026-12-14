@@ -391,6 +391,39 @@ class NativeWebBrowserTests(unittest.TestCase):
                         self.assertIn('untrusted="true">', user)
                         self.assertIn("counter · show: count is 9 &lt;sample&gt;", user)
                         self.assertIn('{"external":"&lt;sample&gt; &amp; value","normal":"Readable"}', user)
+                        prompt.fill("What now?")
+                        reply = document.evaluate("""() => request("ui/message", {
+                            content: [{type: "text", text: "Reference @external.png"}]
+                        })""")
+                        self.assertIn("result", reply)
+                        expect(prompt).to_have_value("What now?")
+                        prompt.press("Enter")
+                        self.assertEqual(server.done()["exit_code"], 0)
+                        events = [json.loads(line) for line in (server.root / ".hrns" / "main.jsonl").read_text().splitlines()]
+                        user = [event for event in events if event["type"] == "user"][-1]
+                        self.assertIn("counter · show: Reference @external.png", user["text"])
+                        self.assertEqual(user["original_input"], "What now?")
+                        self.assertEqual(server.api("/api/recall?session=main")["prompts"][-1], "What now?")
+                        reply = document.evaluate("""() => request("ui/message", {
+                            content: [{type: "text", text: "Pending stale context"}]
+                        })""")
+                        self.assertIn("result", reply)
+                        settings = workspace / ".mcp.json"
+                        original_settings = settings.read_text()
+                        changed_settings = json.loads(original_settings)
+                        changed_settings["mcpServers"]["counter"]["env"] = {"FIXTURE_CHANGED": "1"}
+                        settings.write_text(json.dumps(changed_settings))
+                        prompt.fill("Keep this draft.")
+                        prompt.press("Enter")
+                        expect(page.locator("#run-error")).to_contain_text("MCP App 添付を確認できませんでした")
+                        expect(prompt).to_have_value("Keep this draft.")
+                        page.get_by_role("button", name=re.compile("MCP App 添付を取り消す")).click()
+                        expect(prompt).to_have_value("Keep this draft.")
+                        prompt.press("Enter")
+                        expect(prompt).to_have_value("")
+                        self.assertEqual(server.done()["exit_code"], 0)
+                        self.assertEqual(server.api("/api/recall?session=main")["prompts"][-1], "Keep this draft.")
+                        settings.write_text(original_settings)
                         self.assertEqual(errors, [])
                     finally:
                         browser.close()

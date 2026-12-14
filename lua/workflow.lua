@@ -235,7 +235,7 @@ h.on("before_request", function(request, state)
     local messages = h.array({})
     for _, message in ipairs(request.messages) do table.insert(messages, message) end
     local context = "Current work plan:\n" .. serialized
-    table.insert(messages, { role = "user", content = context })
+    table.insert(messages, h.external_user(context))
     h.emit(state, { type = "context_injection", content = context })
     request.messages = messages
   end

@@ -11,7 +11,14 @@ use std::{
 struct Temp(PathBuf);
 
 /// Core names the workspace and OS in its first instruction; keep fixtures portable.
-fn portable(value: Value, workspace: &std::path::Path) -> Value {
+fn portable(mut value: Value, workspace: &std::path::Path) -> Value {
+    // The hook observes Lua state before the provider removes host-only provenance.
+    for message in value["messages"].as_array_mut().into_iter().flatten() {
+        if let Some(fields) = message.as_object_mut() {
+            fields.remove("_hrns_user_text_span");
+            fields.remove("_hrns_original_input");
+        }
+    }
     let root = workspace.canonicalize().unwrap().to_string_lossy().into_owned();
     let text = serde_json::to_string(&value).unwrap()
         .replace(&root, "<workspace>")

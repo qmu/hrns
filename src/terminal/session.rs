@@ -227,7 +227,7 @@ fn replay_history(args: &Args, log: &mut VecDeque<LogLine>, recall: &mut PromptR
         for event in events {
             match event["type"].as_str() {
                 Some("user") => if let Some(text) = event["text"].as_str() {
-                    push(log, format!("あなた: {text}")); recall.remember(text);
+                    push(log, format!("あなた: {text}")); recall.remember(crate::turn_input::original_event(&event));
                 },
                 Some("user_note") => if let Some(text) = event["text"].as_str() {
                     push(log, format!("あなた: {text}"));
@@ -271,7 +271,7 @@ fn replay_history(args: &Args, log: &mut VecDeque<LogLine>, recall: &mut PromptR
                         continue;
                     };
                     match message["role"].as_str() {
-                        Some("user") => { push(log, format!("あなた: {text}")); recall.remember(text); },
+                        Some("user") => { push(log, format!("あなた: {text}")); recall.remember(crate::turn_input::original_message(message)); },
                         Some("assistant") => push(log, format!("◆ hrns  {text}")),
                         _ => {}
                     }

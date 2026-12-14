@@ -184,7 +184,7 @@ declare global {
       };
     };
     hrns: {
-      takeAppContext(): Promise<string>;
+      takeAppContext(session: string): {items: AppContext[]; labels: string[]; clear(id?: string): void};
       openSession(name: string): void;
       openQueueForm(form: "new" | "build"): void;
       openFleetReport(path: string, step: string): void;
@@ -3006,18 +3006,44 @@ void page.aboutReady().then(restore);
 type AppRecord = {server: string; tool: string; ui?: {csp?: Record<string, string[]>; prefersBorder?: boolean};
   input: unknown; result: unknown; calls: boolean; view_ticket: string; error?: string};
 const appFrames = new Map<string, HTMLElement>();
-/** What views asked to add to the model's context (ui/update-model-context), sent with the next request. */
-const appContext = new Map<string, {session: string; text: Promise<string>}>();
-async function takeAppContext(): Promise<string> {
-  const session = page.sessionState().current;
-  const pending: Promise<string>[] = [];
-  for (const [id, context] of appContext) {
-    if (context.session !== session) continue;
-    pending.push(context.text);
-    appContext.delete(id);
+/** App attachments awaiting the next ordinary message for this session. */
+type AppContext = {id: string; text: string; structuredContent?: unknown};
+type PendingAppContext = {item: AppContext; label: string};
+const appContext = new Map<string, Map<string, PendingAppContext>>();
+function takeAppContext(session: string) {
+  const pending = appContext.get(session);
+  const entries = [...(pending?.values() ?? [])];
+  return {
+    items: entries.map(entry => entry.item),
+    labels: entries.map(entry => entry.label),
+    clear(id?: string) {
+      if (!pending || appContext.get(session) !== pending) return;
+      for (const entry of entries) {
+        const key = entry.item.id;
+        if ((id === undefined || id === key) && pending.get(key) === entry) pending.delete(key);
+      }
+      if (pending.size === 0) appContext.delete(session);
+      window.dispatchEvent(new Event("hrns:app-context-changed"));
+    },
+  };
+}
+
+function queueAppContext(session: string, item: AppContext, label: string) {
+  let pending = appContext.get(session);
+  if (!pending) {
+    if (appContext.size >= 16) {
+      const oldest = appContext.keys().next().value;
+      if (oldest !== undefined) appContext.delete(oldest);
+    }
+    pending = new Map();
+    appContext.set(session, pending);
   }
-  const text = (await Promise.all(pending)).filter(Boolean).join("\n\n");
-  return text ? "\n\n" + text : "";
+  if (!pending.has(item.id) && pending.size >= 4) {
+    const oldest = pending.keys().next().value;
+    if (oldest !== undefined) pending.delete(oldest);
+  }
+  pending.set(item.id, {item, label});
+  window.dispatchEvent(new Event("hrns:app-context-changed"));
 }
 
 function appApi(path: string, body?: unknown): Promise<any> {
@@ -3104,19 +3130,6 @@ function bridgeApp(id: string, session: string, app: AppRecord, frame: HTMLIFram
         reply(requestId, {mode});
         break;
       }
-      case "ui/update-model-context": {
-        // Sent with the next request, marked as the view's, not the user's words.
-        const said = typeof params?.content === "string" ? params.content
-          : Array.isArray(params?.content) ? params.content.flatMap((c: any) => typeof c?.text === "string" ? [c.text] : []).join("\n") : "";
-        const response = appApi("/api/mcp-app/context", {id, session, text: said.slice(0, 4000), structuredContent: params?.structuredContent});
-        if (!appContext.has(id) && appContext.size >= 4) {
-          const oldest = appContext.keys().next().value;
-          if (oldest !== undefined) appContext.delete(oldest);
-        }
-        appContext.set(id, {session, text: response.then(context => typeof context.text === "string" ? context.text : "")});
-        reply(requestId, undefined, (await response).error);
-        break;
-      }
       case "ui/notifications/size-changed":
         if (typeof params?.height === "number") frame.style.height = Math.min(Math.max(params.height, 60), 2000) + "px";
         break;
@@ -3124,18 +3137,19 @@ function bridgeApp(id: string, session: string, app: AppRecord, frame: HTMLIFram
         if (typeof params?.url === "string" && /^https?:\/\//.test(params.url)) { window.open(params.url, "_blank", "noopener,noreferrer"); reply(requestId); }
         else reply(requestId, undefined, "only http(s) links open");
         break;
+      case "ui/update-model-context":
       case "ui/message": {
-        const said = params?.content?.text ?? (Array.isArray(params?.content) ? params.content.map((c: any) => c?.text ?? "").join("\n") : "");
-        const prompt = document.getElementById("prompt") as HTMLTextAreaElement | null;
-        if (!prompt || typeof said !== "string" || !said || page.sessionState().current !== session) {
+        const said = typeof params?.content === "string" ? params.content
+          : typeof params?.content?.text === "string" ? params.content.text
+          : Array.isArray(params?.content) ? params.content.flatMap((c: any) => typeof c?.text === "string" ? [c.text] : []).join("\n") : "";
+        if ((!said && method === "ui/message") || page.sessionState().current !== session) {
           reply(requestId, undefined, "nothing to send");
           break;
         }
-        const draft = prompt.value;
-        const message = await appApi("/api/mcp-app/context", {id, session, text: said.slice(0, 4000)});
-        if (prompt.value !== draft || page.sessionState().current !== session) { reply(requestId, undefined, "the draft changed"); break; }
-        if (typeof message.text === "string") { prompt.value = message.text; prompt.focus(); }
-        reply(requestId, undefined, message.error);
+        const item = {id, text: said.slice(0, 4000), structuredContent: params?.structuredContent};
+        const result = await appApi("/api/mcp-app/context", {session, ...item});
+        if (!result.error) queueAppContext(session, item, `${app.server} · ${app.tool}`);
+        reply(requestId, undefined, result.error);
         break;
       }
       case "tools/call": case "resources/read": {

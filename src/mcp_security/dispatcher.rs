@@ -91,10 +91,12 @@ impl Scope {
         {
             bail!("MCP operation is unavailable for this invocation");
         }
-        if !crate::storage::valid_name(&args.session) || args.session.len() > 48 {
+        if !crate::storage::valid_session(&args.session) {
             bail!("invalid MCP session");
         }
-        let ask = (args.tui_ask_worker && matches!(caller, Caller::Model)).then(|| {
+        let ask = (args.tui_ask_worker
+            && matches!(caller, Caller::Model | Caller::Prompt | Caller::Mention))
+        .then(|| {
             let mut flags = Vec::new();
             for (flag, value) in [
                 ("--model", args.model.clone()),
@@ -256,8 +258,71 @@ impl Exchange<'_> {
     }
 }
 
+fn is_explicit_input(exchange: &Exchange<'_>) -> bool {
+    matches!(
+        (exchange.scope.caller, exchange.operation),
+        (Caller::Mention, Operation::MentionRead) | (Caller::Prompt, Operation::PromptGet)
+    )
+}
+
+fn approval_target(exchange: &Exchange<'_>) -> Option<String> {
+    let name = &exchange.origin.server_id;
+    let target = exchange.target.unwrap_or_default();
+    // Reversible ASCII escaping makes Unicode format characters and whitespace
+    // visible in both the terminal and the Web dialog.
+    let displayed = format!("{name} · {} · \"{}\"", exchange.operation.name(),
+        target.escape_default());
+    (displayed.len() <= crate::interactive::ASK_COMMAND_BYTES).then_some(displayed)
+}
+
+pub(crate) fn approve_input(
+    exchange: &Exchange<'_>,
+    verify_binding: impl Fn() -> Result<()>,
+) -> Result<Option<BTreeSet<Origin>>> {
+    if !is_explicit_input(exchange) {
+        return Ok(None);
+    }
+    let dir = exchange.scope.directory()?;
+    let guard = lock(&dir)?;
+    exchange.check_time()?;
+    verify_binding()?;
+    let seen = session_state(&dir)?.origins;
+    if seen.iter().any(|origin| origin != exchange.origin) {
+        if exchange.scope.ask.is_none() {
+            audit(&dir, exchange, "refused")?;
+            bail!("MCP cross-origin request requires interactive approval");
+        }
+        let Some(displayed) = approval_target(exchange) else {
+            audit(&dir, exchange, "refused")?;
+            bail!("MCP approval target cannot be displayed in full");
+        };
+        drop(guard);
+        if !crate::runtime::ask_person(
+            &displayed,
+            "Allow this cross-origin MCP request for the current turn?",
+        )
+        .is_ok_and(|choice| choice == "once")
+        {
+            let _lock = lock(&dir)?;
+            audit(&dir, exchange, "refused")?;
+            bail!("MCP cross-origin request was declined");
+        }
+    }
+    Ok(Some(seen))
+}
+
 pub(crate) fn dispatch<T>(
     exchange: &Exchange<'_>,
+    verify_binding: impl Fn() -> Result<()>,
+    send: impl FnOnce(File) -> Result<T>,
+    outcome: impl FnOnce(&T) -> &'static str,
+) -> Result<T> {
+    dispatch_with_input(exchange, None, verify_binding, send, outcome)
+}
+
+pub(crate) fn dispatch_with_input<T>(
+    exchange: &Exchange<'_>,
+    approved_origins: Option<&BTreeSet<Origin>>,
     verify_binding: impl Fn() -> Result<()>,
     send: impl FnOnce(File) -> Result<T>,
     outcome: impl FnOnce(&T) -> &'static str,
@@ -277,13 +342,14 @@ pub(crate) fn dispatch<T>(
             return Ok(None);
         }
         let mut state = session_state(&dir)?;
-        let explicit = matches!(
-            (exchange.scope.caller, exchange.operation),
-            (Caller::Mention, Operation::MentionRead) | (Caller::Prompt, Operation::PromptGet)
-        ) || exchange.scope.mentions.iter().any(|mention| {
-            mention.origin == *exchange.origin
-                && exchange.target.is_some_and(|target| target == mention.uri)
-        });
+        if approved_origins.is_some_and(|seen| seen != &state.origins) {
+            bail!("MCP session origins changed while awaiting approval");
+        }
+        let explicit = is_explicit_input(exchange) && approved_origins.is_some()
+            || exchange.scope.mentions.iter().any(|mention| {
+                mention.origin == *exchange.origin
+                    && exchange.target.is_some_and(|target| target == mention.uri)
+            });
         if exchange.operation.restricted()
             && !explicit
             && state.origins.iter().any(|origin| origin != exchange.origin)
@@ -542,6 +608,30 @@ fn audit(dir: &Confined, exchange: &Exchange<'_>, outcome: &'static str) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turn_provenance_approval_targets_are_complete_distinct_and_bounded() {
+        let scope = Scope {
+            root: PathBuf::new(), session: Some("main".into()), caller: Caller::Mention,
+            mentions: Vec::new(), ask: None,
+        };
+        let origin = Origin::bind("alpha", &Value::Null).unwrap();
+        let display = |target: &str| approval_target(&Exchange {
+            scope: &scope, origin: &origin, operation: Operation::MentionRead,
+            target: Some(target), deadline: Instant::now(),
+        });
+        let prefix = format!("note://{}", "x".repeat(240));
+        for suffix in ["left", "right"] {
+            let target = format!("{prefix}{suffix}");
+            let command = display(&target).unwrap();
+            let question = crate::interactive::Question::parse(&json!({
+                "number":1,"kind":"mcp","command":command,"reason":"fixture"
+            })).unwrap();
+            assert!(question.text.contains(&target));
+        }
+        assert!(display("note://a\u{202e}b").unwrap().contains(r"\u{202e}"));
+        assert!(display(&format!("note://{}", "x".repeat(crate::interactive::ASK_COMMAND_BYTES))).is_none());
+    }
 
     #[test]
     fn mcp_security_audit_rotation_preserves_recent_complete_records() {

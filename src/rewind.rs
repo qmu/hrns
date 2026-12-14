@@ -22,44 +22,16 @@ pub(crate) fn rewind(root: &Path, session: &str) -> Result<String> {
     let pins = state["skills"]["pins"].as_array();
     let last = messages
         .iter()
-        .rposition(|message| {
-            if message["role"] != "user" || !message["content"].is_string() {
-                return false;
-            }
-            #[cfg(feature = "standard")]
-            if pins.is_some_and(|pins| {
-                pins.iter()
-                    .any(|pin| pin["restored"] == true && has_source(pin, message))
-            }) {
-                return false;
-            }
-            true
-        })
+        .rposition(crate::turn_input::is_user_request)
         .ok_or_else(|| err!("このセッションにはまだ依頼がありません"))?;
-    let prompt = messages[last]["content"].as_str().unwrap_or_default();
+    let prompt = crate::turn_input::original_message(&messages[last]);
     #[cfg(feature = "standard")]
-    let (prompt, retained) = match pins {
-        Some(pins) => {
-            let original = pins.iter().find_map(|pin| {
-                (pin["origin"] == "user"
-                    && pin["restored"] != true
-                    && has_source(pin, &messages[last]))
-                .then(|| pin["input"].as_str())
-                .flatten()
-            });
-            let retained: Vec<_> = pins
-                .iter()
-                .filter(|pin| {
-                    messages[..last]
-                        .iter()
-                        .any(|message| has_source(pin, message))
-                })
-                .cloned()
-                .collect();
-            (original.unwrap_or(prompt), Some(retained))
-        }
-        None => (prompt, None),
-    };
+    let retained = pins.map(|pins| {
+        pins.iter()
+            .filter(|pin| messages[..last].iter().any(|message| has_source(pin, message)))
+            .cloned()
+            .collect::<Vec<_>>()
+    });
     let prompt = prompt.to_owned();
     state["messages"].as_array_mut().unwrap().truncate(last);
     #[cfg(feature = "standard")]
@@ -68,7 +40,7 @@ pub(crate) fn rewind(root: &Path, session: &str) -> Result<String> {
     }
     state["completed"] = json!(true);
     storage.save(session, &state)?;
-    storage.append(session, &json!({"type":"rewound","text":prompt}))?;
+    storage.append(session, &json!({"type":"rewound","text":prompt,"original_input":prompt}))?;
     Ok(prompt)
 }
 
@@ -132,6 +104,39 @@ fn digest(text: &str) -> String {
 mod tests {
     use super::*;
     #[test]
+    fn user_boundary_recall_restores_only_proven_originals() {
+        let tmp = std::env::temp_dir().join(format!("hrns-recall-boundary-{}", std::process::id()));
+        std::fs::create_dir(&tmp).unwrap();
+        let storage = crate::storage::Storage::open(&tmp).unwrap();
+        for event in [
+            json!({"type":"user","text":"old\n\n<mcp-resource server=\"test\">data</mcp-resource>"}),
+            json!({"type":"user","text":"transformed","original_input":"/skill example"}),
+            json!({"type":"user","text":"synthetic","original_input":""}),
+        ] {
+            storage.append("main", &event).unwrap();
+        }
+        assert_eq!(crate::interactive::views::recall(&tmp, "main", None).unwrap(), ["/skill example"]);
+        drop(storage);
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+    #[test]
+    fn turn_provenance_legacy_attachments_and_commands_cannot_be_reentered() {
+        let temp = std::env::temp_dir().join(format!("hrns-rewind-legacy-{}", std::process::id()));
+        std::fs::create_dir_all(&temp).unwrap();
+        let storage = crate::storage::Storage::open(&temp).unwrap();
+        for text in ["Inspect\n\n```text\n @private.png \n```", "Expanded command @private.png"] {
+            storage.append("legacy", &json!({"type":"user","text":text})).unwrap();
+            storage.save("legacy", &json!({"messages":[
+                {"role":"system","content":"rules"},{"role":"user","content":text}
+            ]})).unwrap();
+            assert!(crate::turn_input::message_user_text(&json!({"role":"user","content":text})).is_empty());
+            assert!(rewind(&temp, "legacy").is_err());
+        }
+        assert!(crate::interactive::views::recall(&temp, "legacy", None).unwrap().is_empty());
+        std::fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
     fn rewind_cuts_messages_before_the_last_request_and_readers_drop_its_events() {
         let tmp = std::env::temp_dir().join(format!("hrns-rewind-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
@@ -139,13 +144,15 @@ mod tests {
         let tree = (tmp.clone(),);
         let storage = crate::storage::Storage::open(&tree.0).unwrap();
         storage.save("main", &json!({"messages":[
-            {"role":"system","content":"s"},{"role":"user","content":"first"},{"role":"assistant","content":"one"},
-            {"role":"user","content":"second"},{"role":"assistant","content":null,"tool_calls":[]},
-            {"role":"tool","content":"out"},{"role":"assistant","content":"two"}]})).unwrap();
+            {"role":"system","content":"s"},{"role":"user","content":"first","_hrns_original_input":"first"},{"role":"assistant","content":"one"},
+            {"role":"user","content":"second","_hrns_original_input":"second"},{"role":"assistant","content":null,"tool_calls":[]},
+            {"role":"tool","content":"out"},{"role":"user","content":"note","_hrns_user_text_span":[0,4]}, {"role":"assistant","content":"two"}]})).unwrap();
         for event in [
-            json!({"type":"user","text":"first"}),
+            json!({"type":"user","text":"first","original_input":"first"}),
             json!({"type":"assistant","text":"one"}),
-            json!({"type":"user","text":"second"}),
+            json!({"type":"user","text":"second","original_input":"second"}),
+            json!({"type":"user_note","text":"note"}),
+            json!({"type":"user","text":"synthetic","original_input":null}),
             json!({"type":"assistant","text":"two"}),
         ] {
             storage.append("main", &event).unwrap();
@@ -185,8 +192,8 @@ mod tests {
         let removed = "<skill_content name=\"removed\">\nOther block.\n</skill_content>";
         storage.save("main", &json!({"messages":[
             {"role":"system","content":"s"}, {"role":"user","content":receipt},
-            {"role":"user","content":"Earlier request."}, {"role":"assistant","content":"Done."},
-            {"role":"user","content":explicit}, {"role":"tool","content":removed,"tool_call_id":"cut"}
+            {"role":"user","content":"Earlier request.","_hrns_original_input":"Earlier request."}, {"role":"assistant","content":"Done."},
+            {"role":"user","content":explicit,"_hrns_original_input":"/skill explicit try it"}, {"role":"tool","content":removed,"tool_call_id":"cut"}
         ], "skills":{"pins":[
             {"name":"prior","origin":"tool","restored":true,"message_sha256":digest(&receipt),
                 "block_sha256":digest(prior),"bytes":prior.len()},

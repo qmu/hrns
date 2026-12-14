@@ -29,24 +29,53 @@ fn media_type(path: &str) -> Option<&'static str> {
     else { None }
 }
 
-/// The `@path` tokens of `text` that name images, in order, without repeats.
-fn mentioned(text: &str) -> Vec<String> {
-    let mut paths = Vec::new();
-    // `@"a name with spaces.png"` (as the TUI completes such a path) comes first.
-    let mut rest = text;
-    while let Some(start) = rest.find("@\"") {
-        let after = &rest[start + 2..];
-        let Some(end) = after.find('"') else { break };
-        let path = &after[..end];
-        if media_type(path).is_some() && !paths.iter().any(|p| p == path) { paths.push(path.to_owned()); }
-        if paths.len() >= MAX_IMAGES { return paths; }
-        rest = &after[end + 1..];
+fn path_separator(c: char) -> bool {
+    c.is_whitespace() || "「」（）()、，,。".contains(c)
+}
+
+#[cfg(feature = "full")]
+pub(crate) fn path_reference(path: &str) -> String {
+    if path.chars().any(|c| path_separator(c) || matches!(c, '"' | '\\')) {
+        let escaped = path.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("@\"{escaped}\" ")
+    } else {
+        format!("@{path} ")
     }
-    for word in text.split(|c: char| c.is_whitespace() || "「」（）()、，,。".contains(c)) {
-        let Some(path) = word.strip_prefix('@') else { continue };
-        let path = path.trim_end_matches(['.', ':', ';', '!', '?']);
-        if media_type(path).is_some() && !paths.iter().any(|p| p == path) { paths.push(path.to_owned()); }
-        if paths.len() >= MAX_IMAGES { break; }
+}
+
+/// The `@path` tokens of `text` that name images, in order, without repeats.
+fn mentioned(mut text: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    while !text.is_empty() && paths.len() < MAX_IMAGES {
+        text = text.trim_start_matches(path_separator);
+        let path = if let Some(quoted) = text.strip_prefix("@\"") {
+            let mut path = String::new();
+            let mut chars = quoted.char_indices().peekable();
+            let end = loop {
+                match chars.next() {
+                    Some((index, '"')) => break Some(index),
+                    Some((_, '\\')) if matches!(chars.peek(), Some((_, '"' | '\\'))) => {
+                        path.push(chars.next().unwrap().1);
+                    }
+                    Some((_, c)) => path.push(c),
+                    None => break None,
+                }
+            };
+            let Some(end) = end else { break };
+            text = &quoted[end + 1..];
+            // Ignore a suffix joined directly to a quoted token.
+            text = &text[text.find(path_separator).unwrap_or(text.len())..];
+            path
+        } else {
+            let end = text.find(path_separator).unwrap_or(text.len());
+            let (word, rest) = text.split_at(end);
+            text = rest;
+            let Some(path) = word.strip_prefix('@') else { continue };
+            path.trim_end_matches(['.', ':', ';', '!', '?']).to_owned()
+        };
+        if media_type(&path).is_some() && !paths.contains(&path) {
+            paths.push(path);
+        }
     }
     paths
 }
@@ -112,8 +141,14 @@ fn image_extension(bytes: &[u8]) -> Option<&'static str> {
 
 /// A file dropped on the composer (Web or terminal) from outside the workspace: an image is kept in
 /// private state like a pasted one and named `@pasted-….ext`; a UTF-8 text file goes in as a fenced
-/// block under its name. Returns the text to insert where the file was dropped.
-pub(crate) fn attach_dropped(root: &Path, name: &str, bytes: &[u8]) -> crate::error::Result<String> {
+/// block under its name.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DroppedFile {
+    Reference(String),
+    Text(String),
+}
+
+pub(crate) fn attach_dropped(root: &Path, name: &str, bytes: &[u8]) -> crate::error::Result<DroppedFile> {
     if let Some(ext) = image_extension(bytes) {
         if bytes.len() > MAX_IMAGE { bail!("{name}: images up to 5 MiB can be attached"); }
         use sha2::Digest;
@@ -121,13 +156,13 @@ pub(crate) fn attach_dropped(root: &Path, name: &str, bytes: &[u8]) -> crate::er
         let kept = format!("pasted-{}.{ext}", &digest[..16]);
         use std::io::Write;
         crate::confined::Confined::private_state(root)?.private_file(&kept, libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC)?.write_all(bytes)?;
-        return Ok(format!("@{kept} "));
+        return Ok(DroppedFile::Reference(format!("@{kept} ")));
     }
     if bytes.len() > MAX_DROPPED_TEXT { bail!("{name}: text files up to 256 KiB can be attached"); }
     let Ok(text) = std::str::from_utf8(bytes) else { bail!("{name}: only images and UTF-8 text files can be attached") };
     let label: String = name.chars().filter(|c| !c.is_control() && *c != '`').take(120).collect();
     let fence = if text.contains("```") { "````" } else { "```" };
-    Ok(format!("\n{fence}{label}\n{}\n{fence}\n", text.trim_end_matches('\n')))
+    Ok(DroppedFile::Text(format!("{fence}{label}\n{}\n{fence}", text.trim_end_matches('\n'))))
 }
 
 fn state_image_url(root: &Path, name: &str, spent: &mut usize) -> crate::error::Result<String> {
@@ -171,7 +206,14 @@ fn data_url(workspace: &crate::confined::Confined, path: &str, spent: &mut usize
     Ok(format!("data:{};base64,{}", media_type(path).unwrap_or("image/png"), base64::engine::general_purpose::STANDARD.encode(bytes)))
 }
 
-pub(crate) fn attach(body: &mut Value, root: &Path, chat: bool) {
+pub(crate) fn user_image_paths(body: &Value) -> Vec<Vec<String>> {
+    body["messages"].as_array().into_iter().flatten().map(|message| {
+        if message["role"] == "user" { mentioned(crate::turn_input::message_user_text(message)) }
+        else { Vec::new() }
+    }).collect()
+}
+
+pub(crate) fn attach(body: &mut Value, root: &Path, chat: bool, paths: Vec<Vec<String>>) {
     let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else { return };
     let Ok(workspace) = crate::confined::Confined::open(root) else { return };
     // The newest images go first, so a long conversation drops its oldest images, not its latest.
@@ -200,10 +242,9 @@ pub(crate) fn attach(body: &mut Value, root: &Path, chat: bool) {
             message["content"] = Value::Array(content);
         }
     }
-    for message in messages.iter_mut().rev().filter(|m| m["role"] == "user") {
-        let Some(text) = message["content"].as_str().map(str::to_owned) else { continue };
-        let paths = mentioned(&text);
+    for (message, paths) in messages.iter_mut().zip(paths).rev() {
         if paths.is_empty() { continue; }
+        let Some(text) = message["content"].as_str().map(str::to_owned) else { continue };
         let mut notes = Vec::new();
         let mut images = Vec::new();
         for path in paths {
@@ -227,16 +268,43 @@ pub(crate) fn attach(body: &mut Value, root: &Path, chat: bool) {
 mod tests {
     use super::*;
 
+    fn attach(body: &mut Value, root: &Path, chat: bool) {
+        let paths = user_image_paths(body);
+        super::attach(body, root, chat, paths);
+    }
+
+    #[test]
+    fn user_boundary_only_attaches_images_from_the_user_span() {
+        let root = std::env::temp_dir();
+        let mut request = json!({"messages":[
+            {"role":"user","content":"prefix @user.png\n\n<mcp-resource> @external.png </mcp-resource>","_hrns_user_text_span":[7,16]},
+            {"role":"user","content":"@synthetic.png","_hrns_user_text_span":[0,0]}
+        ]});
+        attach(&mut request, &root, true);
+        let rendered = request["messages"][0]["content"][0]["text"].as_str().unwrap();
+        assert!(rendered.contains("[image user.png not attached:"));
+        assert!(!rendered.contains("[image external.png not attached:"));
+        assert_eq!(request["messages"][1]["content"], "@synthetic.png");
+    }
+
+    #[test]
+    fn turn_provenance_quoted_paths_do_not_rescan_nested_refs() {
+        assert!(mentioned(r#"@"notes @other.png copy.txt""#).is_empty());
+        assert_eq!(mentioned(r#"@"notes @other.png copy.txt" @other.png"#), ["other.png"]);
+        assert_eq!(mentioned(r#"@"notes \"draft\" @other.png copy.png""#),
+            [r#"notes "draft" @other.png copy.png"#]);
+    }
+
     #[test]
     fn a_dropped_image_is_kept_privately_and_a_dropped_text_file_goes_in_as_a_block() {
         let dir = std::env::temp_dir().join(format!("hrns-dropped-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let jpeg = [0xff, 0xd8, 0xff, 0xe0, 1, 2, 3];
-        let name = attach_dropped(&dir, "photo.jpg", &jpeg).unwrap();
+        let DroppedFile::Reference(name) = attach_dropped(&dir, "photo.jpg", &jpeg).unwrap() else { panic!("expected image reference") };
         assert!(name.starts_with("@pasted-") && name.ends_with(".jpg "), "{name}");
         assert!(is_pasted(name.trim().trim_start_matches('@')));
         let block = attach_dropped(&dir, "notes.md", b"hello\n").unwrap();
-        assert_eq!(block, "\n```notes.md\nhello\n```\n");
+        assert_eq!(block, DroppedFile::Text("```notes.md\nhello\n```".into()));
         assert!(attach_dropped(&dir, "bin.dat", &[0, 159, 146, 150]).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -249,20 +317,20 @@ mod tests {
         std::fs::write(dir.join("shot.png"), [137, 80, 78, 71]).unwrap();
         assert_eq!(mentioned("見て @shot.png と @gone.jpg。@notes.txt も @shot.png"), ["shot.png", "gone.jpg"]);
         let pasted = keep_pasted(&dir, &[137, 80, 78, 71]).unwrap();
-        let mut body = json!({"messages":[{"role":"user","content":format!("見て @{pasted}")}]});
+        let mut body = json!({"messages":[{"role":"user","content":format!("見て @{pasted}"),"_hrns_user_text_span":[0,format!("見て @{pasted}").len()]}]});
         attach(&mut body, &dir, false);
         assert_eq!(body["messages"][0]["content"][1]["image_url"], "data:image/png;base64,iVBORw==");
         assert!(!dir.join(&pasted).exists(), "a pasted image is not a workspace file");
         assert_eq!(mentioned(r#"これ @"スクリーンショット 2026-11-29.png" を見て"#), ["スクリーンショット 2026-11-29.png"]);
         let mut body = json!({"messages":[{"role":"system","content":"rules @shot.png"},
-            {"role":"user","content":"What is in @shot.png and @gone.jpg?"},{"role":"user","content":"plain"}]});
+            {"role":"user","content":"What is in @shot.png and @gone.jpg?","_hrns_user_text_span":[0,35]},{"role":"user","content":"plain"}]});
         attach(&mut body, &dir, false);
         let content = &body["messages"][1]["content"];
         assert_eq!(content[1], json!({"type":"input_image","image_url":"data:image/png;base64,iVBORw=="}));
         assert!(content[0]["text"].as_str().unwrap().contains("[image gone.jpg not attached"));
         assert_eq!(body["messages"][0]["content"], "rules @shot.png", "only user messages attach");
         assert_eq!(body["messages"][2]["content"], "plain");
-        let mut chat = json!({"messages":[{"role":"user","content":"@shot.png"}]});
+        let mut chat = json!({"messages":[{"role":"user","content":"@shot.png","_hrns_user_text_span":[0,9]}]});
         attach(&mut chat, &dir, true);
         assert_eq!(chat["messages"][0]["content"][1]["image_url"]["url"], "data:image/png;base64,iVBORw==");
         let mut tool = json!({"messages":[{"role":"tool","tool_call_id":"c1","content":format!("Image shot.png is attached to this result.\n[[hrns-image:{}:shot.png]]", nonce())}]});

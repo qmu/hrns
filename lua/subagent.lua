@@ -264,10 +264,10 @@ if h.config.max_subagents > 0 then h.tool {
     local child = h.new_state(id, prompt
       .. "\nYou are a read-only research subagent. Return concrete findings and file references to your parent.")
     child.depth = 1
-    table.insert(child.messages, { role = "user", content = a.task })
+    table.insert(child.messages, h.external_user(a.task))
     h.save(child)
     h.emit(ctx.state, { type = "subagent_start", child = id, task = a.task })
-    h.emit(child, { type = "user", text = a.task })
+    h.emit(child, { type = "user", text = a.task, original_input = "" })
     local limit = a.max_tokens or math.max(1, math.min(40000, math.floor(h.config.max_total_tokens / 5)))
     assert(limit <= h.config.max_total_tokens, "research token limit exceeds parent budget")
     local result = h.agent(child, h.research_allowed(), h.config.subagent_turns, limit)

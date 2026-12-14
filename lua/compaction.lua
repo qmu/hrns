@@ -2,6 +2,8 @@ local h = hrns
 local function call_function(call) return h.call_function and h.call_function(call) or call["function"] end
 -- A Standard child keeps the small summary input its parent budgeted for.
 local function rich_summary() return host.preset == "full" or (host.coding_agent and not host.task_mode) end
+local summary_header = "Earlier conversation summary (may be incomplete; verify against files):\n"
+local skill_restore_header = "Activated Agent Skills kept from earlier in this conversation (already active; do not activate again):\n\n"
 
 local function tool_excerpt(content, limit)
   if #content <= limit then return content end
@@ -61,14 +63,14 @@ local function inspection_ledger(messages, cut, budget)
   return ""
 end
 
-local function named_source_excerpt(messages, cut, user, budget, archived)
-  if not user or type(user.content) ~= "string" or budget < 128 then return "" end
+local function named_source_excerpt(messages, cut, user_text, budget, archived)
+  if not user_text or budget < 128 then return "" end
   local targets, wanted = {}, {}
   local focus = {}
-  for symbol in user.content:gmatch("[%a_][%w_]+") do
+  for symbol in user_text:gmatch("[%a_][%w_]+") do
     if #symbol <= 64 and symbol:find("_",1,true) then focus[symbol] = true end
   end
-  for candidate, extension in user.content:gmatch("([%w_%.%-]+/[%w_%.%-%/]+%.([%w]+))") do
+  for candidate, extension in user_text:gmatch("([%w_%.%-]+/[%w_%.%-%/]+%.([%w]+))") do
     if #candidate <= 160 and not candidate:find("..",1,true)
       and (extension == "rs" or extension == "lua" or extension == "py"
         or extension == "js" or extension == "ts") and not wanted[candidate] then
@@ -277,8 +279,6 @@ function h.auto_compact(state, target_limit)
   return result
 end
 
-local skill_restore_header = "Activated Agent Skills kept from earlier in this conversation (already active; do not activate again):\n\n"
-
 local function skill_block(pin, content, start)
   local opening = '<skill_content name="' .. pin.name .. '"'
   local first = content:find(opening, start, true)
@@ -337,8 +337,28 @@ local function skill_receipt(sources, cut, latest_user)
     end
   end
   if #blocks > 0 then
-    return {role="user", content=skill_restore_header .. table.concat(blocks, "\n\n")}, moved
+    return h.external_user(skill_restore_header .. table.concat(blocks, "\n\n")), moved
   end
+end
+
+local function latest_compaction_user(messages, restored)
+  local legacy
+  for i = #messages, 2, -1 do
+    local message = messages[i]
+    if not restored[i] then
+      if h.is_user_request(message) then return i end
+      local text = message.content
+      if not legacy and message.role == "user" and type(text) == "string"
+        and message._hrns_user_text_span == nil and message._hrns_original_input == nil
+        and text:sub(1, #summary_header) ~= summary_header
+        and text:sub(1, #skill_restore_header) ~= skill_restore_header then
+        legacy = i
+      end
+    end
+  end
+  -- Old snapshots and Lua plugins can supply bare user messages. Keep their
+  -- conversation text without granting provenance for recall or attachments.
+  return legacy or 1, legacy ~= nil
 end
 
 function h.compact(state, target_limit, options)
@@ -360,12 +380,12 @@ function h.compact(state, target_limit, options)
   -- Preserve the latest user request verbatim even if its old tool work is summarized.
   local pins = state.skills and state.skills.pins
   local sources, restored = skill_sources(messages, pins)
-  local latest_user = #messages
-  while latest_user > 1 and (messages[latest_user].role ~= "user" or restored[latest_user]) do
-    latest_user = latest_user - 1
-  end
+  local latest_user, legacy_user = latest_compaction_user(messages, restored)
   local user = latest_user > 1 and messages[latest_user] or nil
-  local anchor = state.task_prompt and { role = "user", content = state.task_prompt } or nil
+  -- Only rank source excerpts already present in the recorded tool results.
+  local source_focus = user and type(user.content) == "string"
+    and (legacy_user and user.content or h.user_text(user))
+  local anchor = state.task_prompt and h.external_user(state.task_prompt) or nil
   local function is_anchor(message)
     return anchor and message.role == "user" and message.content == anchor.content
   end
@@ -374,7 +394,7 @@ function h.compact(state, target_limit, options)
   if anchor then
     assert(required + 128 <= limit, "task context and required compaction context exceed limit")
   end
-  local receipt_base = #sources > 0 and #h.encode({role="user", content=skill_restore_header}) + 1 or 0
+  local receipt_base = #sources > 0 and #h.encode(h.external_user(skill_restore_header)) + 1 or 0
   local function allocations(cut)
     local blocks, bytes = 0, 0
     for _, source in ipairs(sources) do
@@ -412,10 +432,17 @@ function h.compact(state, target_limit, options)
   for i = 2, cut do
     local m = messages[i]
     if originals then table.insert(originals, m) end
-    if m._hrns_responses_output then
+    if m._hrns_responses_output or m._hrns_original_input ~= nil or m._hrns_user_text_span then
       -- Opaque reasoning items are needed for API continuation, not readable summaries.
       -- Preserve the original retained messages; strip only this summary-input copy.
-      m = { role = m.role, content = m.content, tool_calls = m.tool_calls }
+      local copy = {}
+      for key, value in pairs(m) do
+        if key ~= "_hrns_responses_output" and key ~= "_hrns_original_input"
+            and key ~= "_hrns_user_text_span" then
+          copy[key] = value
+        end
+      end
+      m = copy
     end
     if m.role == "tool" and type(m.content) == "string" and #m.content > 512 then
       local allocation = rich_summary() and math.min(2048, math.max(512, math.floor(limit / 6))) or 512
@@ -440,7 +467,7 @@ function h.compact(state, target_limit, options)
   local input_limit = math.floor(limit * 0.65)
   local ledger = inspection_ledger(messages, cut,
     math.min(1024, math.floor((summary_limit - #history_note) / 4), math.floor(input_limit / 8)))
-  local source_input = rich_summary() and named_source_excerpt(messages, cut, user,
+  local source_input = rich_summary() and named_source_excerpt(messages, cut, source_focus,
     math.min(6144, math.floor(input_limit / 3)), state.archived_tool_calls) or ""
   local ledger_input = ledger ~= "" and ledger .. "\nClipped conversation transcript:\n" or ""
   local transcript_limit = input_limit - #ledger_input - #source_input
@@ -477,7 +504,7 @@ function h.compact(state, target_limit, options)
     transcript = prefix .. h.truncate(transcript, half) .. omitted .. tail
   end
   transcript = source_input .. ledger_input .. transcript
-  local note_body = source_input ~= "" and named_source_excerpt(messages, cut, user,
+  local note_body = source_input ~= "" and named_source_excerpt(messages, cut, source_focus,
     math.min(#source_input, math.floor((summary_limit - #history_note) * 0.6)), state.archived_tool_calls) or ""
   local source_note = note_body ~= "" and "\n" .. note_body or ""
   local summary_body_limit = summary_limit - #ledger - #source_note - #history_note
@@ -507,7 +534,7 @@ function h.compact(state, target_limit, options)
     response = h.model(state, {
       messages = h.array({
         { role = "system", content = instruction .. (attempt > 1 and " Be brief: at most 300 words, plain text." or "") },
-        { role = "user", content = transcript },
+        h.external_user(transcript),
       }),
     }, false, nil, true)
     -- Every returned summary attempt consumes the same budget as task inference.
@@ -524,7 +551,7 @@ function h.compact(state, target_limit, options)
     -- on recent corrections. A resumed session can contain several "continue" turns.
     local budget = math.floor(limit / 8)
     local remaining = math.floor(budget / 2)
-    local stop = math.min(cut, latest_user - 1)
+    local stop = user and math.min(cut, latest_user - 1) or cut
     local notes = {}
     local function quote(i, position)
       local m = messages[i]
@@ -547,13 +574,12 @@ function h.compact(state, target_limit, options)
     h.emit(state, { type = "compaction_fallback" })
   end
   assert(summary, "compaction did not return a complete text-only summary")
-  local summary_header = "Earlier conversation summary (may be incomplete; verify against files):\n"
   local summary_body = h.truncate(summary, summary_body_limit)
   local compacted = h.array({
     system,
-    { role = "user", content = summary_header .. summary_body
+    h.external_user(summary_header .. summary_body
       .. source_note .. history_note
-      .. (ledger ~= "" and "\n" .. ledger or "") },
+      .. (ledger ~= "" and "\n" .. ledger or "")),
   })
   if receipt then table.insert(compacted, receipt) end
   local anchor_retained = user and latest_user <= cut and is_anchor(user)

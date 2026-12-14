@@ -1,5 +1,6 @@
 //! The worker process, its output reader and the private inference broker.
 use super::*;
+use crate::mcp_security::turn_handoff::{DeferredTurn, Handoff};
 
 pub(crate) struct Process {
     pub(super) child: Child,
@@ -7,6 +8,7 @@ pub(crate) struct Process {
     pub(super) escalated: bool,
     pub(super) failure_reason: Arc<Mutex<Option<&'static str>>>,
     pub(super) temporary_directory: Option<PathBuf>,
+    pub(super) turn_handoff: Option<Handoff>,
     pub(crate) ask_input: Option<Arc<Mutex<std::process::ChildStdin>>>,
 }
 impl Process {
@@ -16,6 +18,7 @@ impl Process {
     }
     pub(crate) fn stop(&mut self) {
         if self.stopping.is_none() {
+            self.turn_handoff.take();
             if matches!(self.child.try_wait(), Ok(None)) {
                 unsafe {
                     libc::kill(-(self.child.id() as i32), libc::SIGTERM);
@@ -54,6 +57,7 @@ impl Drop for Process {
             }
             let _ = self.child.wait();
         }
+        self.turn_handoff.take();
         if let Some(directory)=self.temporary_directory.take() {
             // The broker's last provider-error receipt (protocol vocabulary only)
             // outlives the run directory so a failed request can be explained.
@@ -291,8 +295,15 @@ pub(super) fn output(reader: impl Read + Send + 'static, tx: mpsc::SyncSender<Wo
     });
 }
 
-pub(super) fn start_with_queue_delivery(args:&Args,config:Option<&PathBuf>,prompt:&str,resume:bool,
-    queue_config:Option<&Config>,delivery:Option<&[String]>) -> Result<(Process,Receiver<WorkerMessage>)> {
+#[derive(Clone, Copy)]
+pub(crate) enum TurnMode {
+    Prompt,
+    Resume,
+    Compact,
+}
+
+pub(super) fn start_with_queue_delivery(args:&Args,config:Option<&PathBuf>,prompt:&str,mode:TurnMode,
+    queue_config:Option<&Config>,delivery:Option<&[String]>,deferred:Option<DeferredTurn>) -> Result<(Process,Receiver<WorkerMessage>)> {
     // The startup command catalog is a short-lived hrns process holding the workspace lock.
     // A prompt sent right after launch must not race it into a false "another process" failure.
     super::input::wait_for_command_catalog();
@@ -302,21 +313,22 @@ pub(super) fn start_with_queue_delivery(args:&Args,config:Option<&PathBuf>,promp
     if let Some((key,value))=crate::plugin_lock::worker_environment() {cmd.env(key,value);}
     if let Some(ids)=delivery {cmd.env("HRNS_TUI_FOLLOWUP_IDS",serde_json::to_string(ids)?);}
 
+    let compact = matches!(mode, TurnMode::Compact);
     cmd.args(["--preset", "full"]);
-    if prompt != "/compact" { cmd.arg("-p"); }
+    if !compact { cmd.arg("-p"); }
     cmd.args(["--json", "--session"])
         .arg(&args.session)
         .arg("--root")
         .arg(&args.root);
-    if prompt != "/compact" {cmd.arg("--tui-ask-worker");}
+    if !compact {cmd.arg("--tui-ask-worker");}
     let ui_skills = args.skills_ui_wanted();
     if ui_skills {
         cmd.arg("--ui-skills");
     }
     // Compaction is not queue work: it takes no queue context or control pipe.
-    let queue_config = if prompt == "/compact" { None } else { queue_config };
+    let queue_config = if compact { None } else { queue_config };
     if let (Some(path),Some(policy))=(&args.tui_queue_worker,&args.tui_queue_policy)
-        && prompt != "/compact" {
+        && !compact {
         cmd.arg("--tui-queue-worker").arg(path).arg("--tui-queue-policy").arg(policy);
         if let Some(id)=&args.queue_workspace_id {cmd.arg("--queue-workspace-id").arg(id);}
     }
@@ -371,9 +383,12 @@ pub(super) fn start_with_queue_delivery(args:&Args,config:Option<&PathBuf>,promp
         cmd.arg("--live-plugin").arg(p);
     }
     if let Some(policy)=&args.policy {cmd.arg("--policy").arg(policy);}
-    if resume {
+    let handoff = deferred.map(|turn| Handoff::create(&args.root, &args.session, turn)).transpose()?;
+    if let Some(handoff) = &handoff {
+        cmd.arg("--mcp-turn-input").arg(&handoff.nonce);
+    } else if matches!(mode, TurnMode::Resume) {
         cmd.arg("--continue");
-    } else if prompt == "/compact" {
+    } else if compact {
         cmd.arg("--compact");
     } else {
         cmd.arg("--").arg(prompt);
@@ -423,6 +438,7 @@ pub(super) fn start_with_queue_delivery(args:&Args,config:Option<&PathBuf>,promp
             escalated: false,
             failure_reason,
             temporary_directory:None,
+            turn_handoff:handoff,
             ask_input:Some(ask_input),
         },
         rx,
@@ -438,14 +454,14 @@ pub(crate) struct WorkerStart {
 }
 
 pub(crate) fn start_tui_worker(args:&mut Args,config:&Config,broker_model:&str,controller:&mut Option<Process>,
-    worker_config:&mut Option<PathBuf>,turn:(&str,bool,Option<&[String]>)) -> Result<WorkerStart> {
+    worker_config:&mut Option<PathBuf>,turn:(&str,TurnMode,Option<&[String]>,Option<DeferredTurn>)) -> Result<WorkerStart> {
     let started=Instant::now();
-    let (prompt,resume,delivery)=turn;
+    let (prompt,mode,delivery,deferred)=turn;
     if config.broker_socket.is_none() && !config.base_url_explicit
         && args.fixture.is_none() && args.base_url.is_none() {
         // A fresh instruction in the same conversation keeps its broker and
         // budget grant. Session/model/effort changes drop the controller in Tui.
-        let new_task=!resume && delivery.is_none() && controller.is_none();
+        let new_task=!matches!(mode, TurnMode::Resume) && delivery.is_none() && controller.is_none();
         if new_task {drop(controller.take());*worker_config=None;}
         let home=PathBuf::from(std::env::var_os("HOME").context("HOME is required for budget grants")?);
         let mut policy=json!({"model":broker_model,"options":config.model_options,"models":config.session_models.as_ref().or(config.elastic.get("models")),
@@ -505,7 +521,7 @@ pub(crate) fn start_tui_worker(args:&mut Args,config:&Config,broker_model:&str,c
     }
     let queue_config = (args.tui_queue_worker.is_some() && args.queue_autostart
         && !args.read_only && args.allow_exec).then_some(config);
-    Ok(WorkerStart {started,worker:start_with_queue_delivery(args,worker_config.as_ref(),prompt,resume,queue_config,delivery)?,queue_warning})
+    Ok(WorkerStart {started,worker:start_with_queue_delivery(args,worker_config.as_ref(),prompt,mode,queue_config,delivery,deferred)?,queue_warning})
 }
 
 pub(super) fn broker_directory(home: &std::path::Path) -> Result<PathBuf> {
@@ -713,6 +729,7 @@ pub(crate) fn broker_with_budget(config:&Config,model:&str,budget:Option<&Path>,
         escalated: false,
         failure_reason: Arc::new(Mutex::new(None)),
         temporary_directory:Some(dir.clone()),
+        turn_handoff:None,
         ask_input:None,
     };
     let socket = run.join("inference.sock");

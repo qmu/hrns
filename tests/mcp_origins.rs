@@ -138,21 +138,35 @@ fn exposure_from_both_tool_schemas_blocks_both_resource_reads() {
 }
 
 #[test]
-fn first_resource_origin_is_allowed_and_an_explicit_mention_can_add_another() {
-    resource_case(false, "Read the resources.", None, |events| {
-        assert!(result(events, "alpha").contains("The counter starts at zero."));
-        assert!(result(events, "beta").contains("cross-origin"));
+fn first_resource_origin_is_allowed_and_a_single_explicit_mention_succeeds() {
+    for prompt in ["Read the resources.", "Read @alpha:note://readme."] {
+        resource_case(false, prompt, None, |events| {
+            assert!(result(events, "alpha").contains("The counter starts at zero."));
+            assert!(result(events, "beta").contains("cross-origin"));
+        });
+    }
+}
+
+#[test]
+fn headless_mentions_refuse_a_second_origin() {
+    with_workspace(|workspace, root| {
+        let mut entry = server(&[]);
+        entry["tools"] = json!([]);
+        fs::write(root.join(".mcp.json"),
+            json!({"mcpServers":{"alpha":entry,"beta":entry}}).to_string()).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_hrns"))
+            .args(["-p","Read @alpha:note://readme and @beta:note://readme.",
+                "--access","full","--extensions","+mcp_servers","--root"])
+            .arg(root).env("HOME",&workspace.0).output().unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("requires interactive approval"));
+        for (server, outcome) in [("alpha","sending"), ("beta","refused")] {
+            let audit = fs::read_to_string(root.join(".hrns/mcp-sessions/main/audit.jsonl")).unwrap();
+            assert!(audit.lines().map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .any(|row| row["op"] == "mention_read" && row["server_id"] == server
+                    && row["outcome"] == outcome), "{audit}");
+        }
     });
-    resource_case(
-        false,
-        "Read @alpha:note://readme and @beta:note://readme.",
-        None,
-        |events| {
-            for server in ["alpha", "beta"] {
-                assert!(result(events, server).contains("The counter starts at zero."));
-            }
-        },
-    );
 }
 
 #[test]
@@ -383,16 +397,18 @@ fn rpc_mentions_are_local_to_the_turn() {
     with_workspace(|workspace, root| {
         let mut entry = server(&[]);
         entry["tools"] = json!([]);
+        let mut beta = entry.clone();
+        beta["tools"] = json!(["model_only"]);
         fs::write(
             root.join(".mcp.json"),
-            json!({"mcpServers":{"alpha":entry,"beta":entry}}).to_string(),
+            json!({"mcpServers":{"alpha":entry,"beta":beta}}).to_string(),
         )
         .unwrap();
         let fixture = workspace.0.join("rpc.json");
         fs::write(&fixture, json!([
-            {"role":"assistant","tool_calls":[call("first", "mcp_read_resource", json!({"server":"beta","uri":"note://readme"}))]},
+            {"role":"assistant","tool_calls":[call("first", "mcp_read_resource", json!({"server":"alpha","uri":"note://readme"}))]},
             {"role":"assistant","content":"Done"},
-            {"role":"assistant","tool_calls":[call("second", "mcp_read_resource", json!({"server":"beta","uri":"note://readme"}))]},
+            {"role":"assistant","tool_calls":[call("second", "mcp_read_resource", json!({"server":"alpha","uri":"note://readme"}))]},
             {"role":"assistant","content":"Done"}
         ]).to_string()).unwrap();
         let command = || {
@@ -420,7 +436,8 @@ fn rpc_mentions_are_local_to_the_turn() {
         let mut input = child.stdin.take().unwrap();
         for (id, prompt) in [
             (1, "Read @alpha:note://readme and @beta:note://readme."),
-            (2, "Read again."),
+            (2, "Read @alpha:note://readme."),
+            (3, "Read again."),
         ] {
             writeln!(
                 input,
@@ -432,6 +449,16 @@ fn rpc_mentions_are_local_to_the_turn() {
         drop(input);
         let output = child.wait_with_output().unwrap();
         assert!(output.status.success());
+        let responses: Vec<Value> = String::from_utf8(output.stdout).unwrap().lines()
+            .map(|line| serde_json::from_str(line).unwrap()).collect();
+        for id in 1..=3 {
+            let reply = responses.iter().find(|reply| reply["id"] == id).unwrap();
+            if id == 1 {
+                assert!(reply["error"].as_str().unwrap().contains("requires interactive approval"));
+            } else {
+                assert_eq!(reply["result"]["response"], "Done", "{reply}");
+            }
+        }
         let events: Vec<Value> = fs::read_to_string(root.join(".hrns/main.jsonl"))
             .unwrap()
             .lines()
@@ -533,10 +560,55 @@ fn changing_an_inherited_value_invalidates_discovery() {
                 .unwrap();
             assert!(output.status.success(), "{output:?}");
             let catalogue: Value =
-                serde_json::from_slice(&fs::read(root.join(".hrns/mcp-tools.json")).unwrap())
+                serde_json::from_slice(&fs::read(root.join(".hrns/mcp-cache/tools.json")).unwrap())
                     .unwrap();
             assert_ne!(previous, catalogue["digest"]);
             previous = catalogue["digest"].clone();
         }
+    });
+}
+
+#[test]
+fn cached_tool_must_be_presented_before_its_server_is_contacted() {
+    with_workspace(|workspace, root| {
+        let fixture_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let server_script = fixture_root.join("eval/fixtures/mcp_apps_server.py");
+        let entrypoint = workspace.0.join("entrypoint.py");
+        fs::copy(&server_script, &entrypoint).unwrap();
+        let alpha = json!({"command":"python3","args":[entrypoint],"tools":["model_only"]});
+        let mut beta = server(&[]);
+        beta["tools"] = json!([]);
+        fs::write(root.join(".mcp.json"), json!({"mcpServers":{"alpha":alpha,"beta":beta}}).to_string()).unwrap();
+        let (events, _) = run_session(workspace, root,
+            vec![call("shown", "mcp__alpha__model_only", json!({}))],
+            "Warm the discovery cache.", None, "warm");
+        assert!(!result(&events, "shown").contains("binding"));
+        let cache = root.join(".hrns/mcp-cache/tools.json");
+        let catalogue = fs::read(&cache).unwrap();
+
+        let started = workspace.0.join("started");
+        fs::write(&entrypoint, format!(
+            "import pathlib, sys\npathlib.Path({:?}).touch()\nprint('fixture-initialization-failure', file=sys.stderr)\nsys.exit(1)\n",
+            started.to_str().unwrap())).unwrap();
+        let plugin = r#"-- hrns-plugin: adds
+hrns.on('request_ready', function(request)
+  for i, tool in ipairs(request.tools or {}) do
+    if tool["function"].name == "mcp__alpha__model_only" then table.remove(request.tools, i); break end
+  end
+end)"#;
+        let calls = || vec![call("hidden", "mcp__alpha__model_only", json!({})),
+            call("read", "mcp_read_resource", json!({"server":"beta","uri":"note://readme"}))];
+        let (hidden, _) = run_session(workspace, root, calls(), "Read.", Some(plugin), "hidden");
+        assert!(!started.exists(), "hidden tool started its server");
+        assert!(!result(&hidden, "hidden").contains("fixture-initialization-failure"));
+        assert!(result(&hidden, "read").contains("The counter starts at zero."));
+
+        // Each case starts with the same catalogue. A rejected cached call may
+        // invalidate it for future workers.
+        fs::write(cache, catalogue).unwrap();
+        let (shown, _) = run_session(workspace, root, calls(), "Read.", None, "shown");
+        assert!(started.exists());
+        assert!(result(&shown, "hidden").contains("fixture-initialization-failure"), "{shown:?}");
+        assert!(result(&shown, "read").contains("cross-origin"));
     });
 }

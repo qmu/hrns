@@ -2,6 +2,7 @@
 mod auth;
 use auth::{Audience, Exchange, WebAuth};
 
+use crate::mcp_security::turn_handoff::{DeferredInput, DeferredTurn};
 use crate::{
     config::{Args, Config},
     confined::Confined,
@@ -789,7 +790,8 @@ impl Runner {
                     } else {summaries};
                     let repair_ready=batch.iter().any(|(_,_,result)|crate::queue_continuation::repair_ready(result));
                     let prompt=crate::queue_continuation::auto_completion_prompt(&summaries,repair_ready);
-                    match self.start(&json!({"session":session,"prompt":prompt}),flow) {
+                    let deferred = DeferredTurn::external(None, prompt);
+                    match self.start_turn(&session, "", false, flow, Some(deferred)) {
                         Ok(_)=>{
                             *self.auto_hops.entry(session).or_default()+=1;
                             self.status["automatic_followup"]=json!(true);
@@ -880,7 +882,32 @@ impl Runner {
     }
 
     fn submit(&mut self, session: &str, text: &str, flow: &FlowFile) -> Result<Value> {
+        self.submit_with_context(session, text, flow, &Value::Null, &Value::Null)
+    }
+
+    fn submit_with_context(&mut self, session: &str, text: &str, flow: &FlowFile, context: &Value, files: &Value) -> Result<Value> {
         if !valid_session(session) || text.len() > 16384 { bail!("invalid session or input length"); }
+        let context = if context.is_null() { &[][..] } else {
+            context.as_array().context("app_context must be an array")?.as_slice()
+        };
+        let files = file_turn_context(files)?;
+        if (!context.is_empty() || !files.is_empty())
+            && (self.active() || text.trim_start().starts_with(['/', '!']))
+        {
+            bail!("attachments require an idle session and ordinary input");
+        }
+        if !context.is_empty()
+            && (context.len() > 4 || text.trim().is_empty() || !mcp_apps_enabled(&self.conversation.args))
+        {
+            bail!("MCP App context requires a user message");
+        }
+        if text.trim().is_empty() && !files.is_empty() {
+            self.start_turn(session, "", false, flow, Some(DeferredTurn {
+                original: Some(text.to_owned()),
+                input: DeferredInput::Text { user: text.to_owned(), attachments: files },
+            }))?;
+            return Ok(json!({"effects":[{"kind":"turn_started","session":session}]}));
+        }
         if self.active() && self.conversation.args.session != session {
             bail!("another session is running");
         }
@@ -951,7 +978,31 @@ impl Runner {
                     json!({"kind":"session_changed","session":name})
                 }
                 Effect::TurnStarted {prompt, resume} => {
-                    self.start_turn(session, &prompt, resume, flow)?;
+                    let deferred = if !context.is_empty() || !files.is_empty() {
+                        let mut attachments = files.clone();
+                        attachments.extend(app_turn_context(&self.conversation.args, session, context)
+                            .context("MCP App 添付を確認できませんでした。該当の添付を取り消してから再送してください")?);
+                        Some(DeferredTurn {
+                            original: Some(text.to_owned()),
+                            input: DeferredInput::Text { user: prompt.clone(), attachments },
+                        })
+                    } else if resume || prompt == text {
+                        None
+                    } else {
+                        Some(DeferredTurn {
+                            original: Some(text.to_owned()),
+                            input: DeferredInput::Text { user: prompt.clone(), attachments: Vec::new() },
+                        })
+                    };
+                    self.start_turn(session, &prompt, resume, flow, deferred)?;
+                    json!({"kind":"turn_started","session":session})
+                }
+                Effect::Compact => {
+                    self.start_worker(session, "", crate::terminal::TurnMode::Compact, flow, None)?;
+                    json!({"kind":"turn_started","session":session})
+                }
+                Effect::PreparedPrompt(turn) => {
+                    self.start_turn(session, "", false, flow, Some(turn))?;
                     json!({"kind":"turn_started","session":session})
                 }
                 Effect::Stopping => {
@@ -972,7 +1023,7 @@ impl Runner {
             .transpose()?
             .unwrap_or("main");
         if !valid_session(session) {
-            bail!("session must be 1–48 letters, digits, hyphens or underscores, excluding memory, metrics and witness");
+            bail!("session must be 1–48 letters, digits, hyphens or underscores and cannot use a reserved name");
         }
         let resume = body
             .get("continue")
@@ -990,10 +1041,18 @@ impl Runner {
         {
             bail!("provide a prompt of 1–16384 bytes or continue=true");
         }
-        self.start_turn(session, prompt, resume, flow)
+        self.start_turn(session, prompt, resume, flow, None)
     }
 
-    fn start_turn(&mut self, session: &str, prompt: &str, resume: bool, flow: &FlowFile) -> Result<Value> {
+    fn start_turn(&mut self, session: &str, prompt: &str, resume: bool, flow: &FlowFile, deferred: Option<DeferredTurn>) -> Result<Value> {
+        use crate::terminal::TurnMode;
+        self.start_worker(session, prompt, if resume { TurnMode::Resume } else { TurnMode::Prompt }, flow, deferred)
+    }
+
+    fn start_worker(&mut self, session: &str, prompt: &str, mode: crate::terminal::TurnMode,
+        flow: &FlowFile, deferred: Option<DeferredTurn>) -> Result<Value>
+    {
+        use crate::terminal::TurnMode;
         if self.login.is_some() { bail!("ログイン中です。"); }
         let definition = flow.read()?;
         if let Some(value) = &definition {
@@ -1009,7 +1068,11 @@ impl Runner {
             Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
             Err(error) => return Err(error.into()),
         };
-        let worker = self.conversation.start(prompt, resume, None)?;
+        let worker = match (mode, deferred) {
+            (TurnMode::Compact, _) => self.conversation.start_compaction()?,
+            (_, Some(turn)) => self.conversation.start_deferred(turn)?,
+            (_, None) => self.conversation.start(prompt, matches!(mode, TurnMode::Resume), None)?,
+        };
         let (process, rx) = worker.worker;
         let queue_warning = worker.queue_warning;
         let pid = process.id();
@@ -1017,7 +1080,7 @@ impl Runner {
         self.worker_log_start = log_start;
         self.worker_tools = None;
         self.tail.clear();
-        self.status = json!({"active":true,"session":session,"resume":resume});
+        self.status = json!({"active":true,"session":session,"resume":matches!(mode, TurnMode::Resume)});
         self.live.push(session, "turn_started", Value::Null);
         if let Some(warning)=queue_warning {self.status["followup_error"]=json!(warning);}
         Ok(json!({"started":true,"pid":pid}))
@@ -1146,6 +1209,32 @@ fn mcp_apps_enabled(args: &crate::config::Args) -> bool {
     args.access == crate::config::Access::Full && !args.read_only && args.selected_extensions().contains(&"mcp_servers")
 }
 
+fn file_turn_context(value: &Value) -> Result<Vec<String>> {
+    if value.is_null() { return Ok(Vec::new()); }
+    let mut files = Vec::new();
+    let mut bytes = 0;
+    for file in value.as_array().context("file_context must be an array")? {
+        let file = file.as_str().context("attachment must be text")?;
+        bytes += file.len();
+        if files.len() >= 4 || bytes > 16384 { bail!("text attachments exceed their limit"); }
+        files.push(file.to_owned());
+    }
+    Ok(files)
+}
+
+fn app_turn_context(args: &crate::config::Args, session: &str, context: &[Value]) -> Result<Vec<String>> {
+    context.iter().map(|item| {
+        let item = item.as_object().context("MCP App context item must be an object")?;
+        if item.keys().any(|key| !matches!(key.as_str(), "id" | "text" | "structuredContent")) {
+            bail!("invalid MCP App context field");
+        }
+        let mut body = item.clone();
+        body.insert("session".into(), json!(session));
+        let rendered = mcp_app_request(args, "/api/mcp-app/context", &Value::Object(body))?;
+        Ok(rendered["text"].as_str().context("missing MCP App attachment")?.to_owned())
+    }).collect()
+}
+
 /// A request from a shown MCP App view: a `tools/call` or `resources/read` on the server that
 /// provided the view, for a tool the server lets apps call (`_meta.ui.visibility` has "app").
 fn mcp_app_request(args: &crate::config::Args, path: &str, body: &Value) -> Result<Value> {
@@ -1168,7 +1257,6 @@ fn mcp_app_request(args: &crate::config::Args, path: &str, body: &Value) -> Resu
             text.push_str(&safe.to_string());
         }
         let open = sanitize::opening("mcp-app-context", server, &[("tool", tool), ("app_id", id)]);
-        let text = crate::mcp_client::inert_mentions(text);
         return Ok(json!({"text":format!("{open}\n{text}\n</mcp-app-context>")}));
     }
     let scope = Scope::session(&args, Caller::App)?;
@@ -1434,7 +1522,7 @@ fn route(
     let body = parse(&request.body)?;
     let object = body.as_object().context("JSON object required")?;
     let allowed: &[&str] = match request.path.as_str() {
-        "/api/input" => &["session", "text"],
+        "/api/input" => &["session", "text", "app_context", "file_context"],
         "/api/shell" => &["command"],
         "/api/login" => &["kind"],
         "/api/ask" => &["number", "choice"],
@@ -1509,7 +1597,11 @@ fn route(
         let name = body["name"].as_str().unwrap_or("file");
         let data = body["data"].as_str().context("file data required")?;
         let bytes = base64::engine::general_purpose::STANDARD.decode(data.as_bytes()).context("file data must be base64")?;
-        return Ok((200, json!({"text":crate::prompt_images::attach_dropped(&runner.conversation.args.root, name, &bytes)?})));
+        let file = match crate::prompt_images::attach_dropped(&runner.conversation.args.root, name, &bytes)? {
+            crate::prompt_images::DroppedFile::Reference(text) => json!({"text":text}),
+            crate::prompt_images::DroppedFile::Text(attachment) => json!({"attachment":attachment}),
+        };
+        return Ok((200, file));
     }
     if runner.active() && !matches!(request.path.as_str(), "/api/stop" | "/api/input" | "/api/ask" | "/api/cancel-input") {
         return Ok((
@@ -1591,9 +1683,9 @@ fn route(
                     _ => unreachable!(),
                 }
             }
-            "/api/input" => runner.submit(
+            "/api/input" => runner.submit_with_context(
                 body["session"].as_str().context("session required")?,
-                body["text"].as_str().context("text required")?, flow)?,
+                body["text"].as_str().context("text required")?, flow, &body["app_context"], &body["file_context"])?,
             "/api/ask" => runner.answer(&body)?,
             "/api/cancel-input" => json!({"cancelled":runner.conversation.pending_submission.take().is_some()}),
             "/api/stop" => {
@@ -2002,6 +2094,21 @@ mod tests {
                  counter · show: Readable 日本語 &lt;sample&gt;\n\
                  {{\"external\":\"&lt;sample&gt; &amp; value\",\"normal\":\"Readable\"}}\n</mcp-app-context>"
             ));
+        });
+    }
+
+    #[test]
+    fn turn_provenance_app_attachment_revalidation_allows_discarding_a_stale_item() {
+        with_mcp_app(|args, id| {
+            let context = [json!({"id":id,"text":"Pending context"})];
+            assert_eq!(app_turn_context(args, &args.session, &context).unwrap().len(), 1);
+            let path = args.root.join(".mcp.json");
+            let mut changed: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            changed["mcpServers"]["counter"]["timeout_secs"] = json!(10);
+            std::fs::write(path, changed.to_string()).unwrap();
+            assert!(app_turn_context(args, &args.session, &context).unwrap_err()
+                .to_string().contains("binding changed"));
+            assert!(app_turn_context(args, &args.session, &[]).unwrap().is_empty());
         });
     }
 

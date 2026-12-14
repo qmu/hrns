@@ -3,7 +3,7 @@ use crate::{
     config::{Args, Config},
     error::{Context, Result},
     skills::{self, Discovery, Roots, Skill},
-    terminal::{self, Process, WorkerStart},
+    terminal::{self, Process, TurnMode, WorkerStart},
 };
 pub(crate) mod connections;
 pub(crate) mod live;
@@ -11,6 +11,7 @@ pub(crate) mod models;
 pub(crate) mod queue;
 pub(crate) mod shell;
 pub(crate) mod views;
+use crate::mcp_security::turn_handoff::DeferredTurn;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, io::Write, path::PathBuf, process::Stdio};
@@ -386,6 +387,8 @@ pub(crate) enum Effect {
     View(View),
     SessionChanged(String),
     TurnStarted { prompt: String, resume: bool },
+    Compact,
+    PreparedPrompt(DeferredTurn),
     Stopping,
     Deferred,
     /// A note for the running worker; the count of notes now waiting.
@@ -551,13 +554,27 @@ impl Conversation {
         resume: bool,
         delivery: Option<&[String]>,
     ) -> Result<WorkerStart> {
+        self.start_worker(prompt, if resume { TurnMode::Resume } else { TurnMode::Prompt }, delivery, None)
+    }
+
+    pub(crate) fn start_compaction(&mut self) -> Result<WorkerStart> {
+        self.start_worker("", TurnMode::Compact, None, None)
+    }
+
+    pub(crate) fn start_deferred(&mut self, turn: crate::mcp_security::turn_handoff::DeferredTurn) -> Result<WorkerStart> {
+        self.start_worker("", TurnMode::Prompt, None, Some(turn))
+    }
+
+    fn start_worker(&mut self, prompt: &str, mode: TurnMode, delivery: Option<&[String]>,
+        deferred: Option<crate::mcp_security::turn_handoff::DeferredTurn>) -> Result<WorkerStart>
+    {
         terminal::start_tui_worker(
             &mut self.args,
             &self.config,
             &self.broker_model,
             &mut self.controller,
             &mut self.worker_config,
-            (prompt, resume, delivery),
+            (prompt, mode, delivery, deferred),
         )
     }
 
@@ -770,16 +787,16 @@ impl Conversation {
         ])
     }
 
-    pub(crate) fn is_mcp_prompt(&self, name: &str) -> bool {
-        self.lua_commands().iter().any(|(command, _, prompt)| command == name
-            && prompt.starts_with(crate::mcp_client::MCP_PROMPT))
-    }
-
-    pub(crate) fn mcp_prompt(&self, name: &str, argument: &str) -> Result<String> {
-        use crate::mcp_security::dispatcher::{Caller, Scope};
-        let (_, _, marker) = self.lua_commands().iter().find(|(command, _, prompt)| command == name
-            && prompt.starts_with(crate::mcp_client::MCP_PROMPT)).context("MCP prompt is not in the catalogue")?;
-        crate::mcp_client::expand_prompt_command(&Scope::session(&self.args, Caller::Prompt)?, marker, argument)
+    pub(crate) fn deferred_mcp_prompt(&self, text: &str) -> Option<crate::mcp_security::turn_handoff::DeferredTurn> {
+        use crate::mcp_security::turn_handoff::{DeferredInput, DeferredTurn};
+        let command = text.trim();
+        let (name, argument) = command.split_once(char::is_whitespace).unwrap_or((command, ""));
+        self.lua_commands().iter().find_map(|(catalogue_name, _, marker)| {
+            let request = crate::mcp_client::PromptRequest::from_marker(marker, argument.trim_start())?;
+            (name == catalogue_name || request.is_alias(name)).then(|| DeferredTurn {
+                original: Some(text.to_owned()), input: DeferredInput::Prompt(request),
+            })
+        })
     }
 
     pub fn submit(&mut self, text: &str, running: bool) -> Result<Vec<Effect>> {
@@ -921,17 +938,17 @@ impl Conversation {
                 Effect::Notice("/init と /review は --extensions +project を指定して新しいセッションを始めると使えます。".into()),
             "/sessions" | "/resume" => Effect::View(View::Sessions),
             "/continue" => Effect::TurnStarted { prompt: String::new(), resume: true },
-            "/compact" => Effect::TurnStarted { prompt: "/compact".into(), resume: false },
+            "/compact" => Effect::Compact,
             "/approve" | "/deny" if argument.is_empty() => Effect::Notice(format!("{name} コード")),
-            "/approve" | "/deny" => Effect::TurnStarted {
-                prompt: approval_prompt(command).unwrap_or_default(), resume: false,
-            },
-            _ if self.is_mcp_prompt(name) => match self.mcp_prompt(name, argument) {
-                Ok(prompt) => Effect::TurnStarted { prompt, resume: false },
-                Err(error) => Effect::Notice(format!("MCP のプロンプトを取得できませんでした: {error}")),
-            },
+            "/approve" | "/deny" => Effect::PreparedPrompt(DeferredTurn::external(
+                Some(text.to_owned()), approval_prompt(command).unwrap_or_default())),
+
+            _ if let Some(turn) = self.deferred_mcp_prompt(text) => {
+                if running { Effect::Notice("実行中は MCP プロンプトを取得できません。".into()) }
+                else { Effect::PreparedPrompt(turn) }
+            }
             _ => match lua_prompt(self.lua_commands(), command) {
-                Some(prompt) => Effect::TurnStarted { prompt, resume: false },
+                Some(prompt) => Effect::PreparedPrompt(DeferredTurn::external(Some(text.to_owned()), prompt)),
                 None if name.starts_with('/') => Effect::Notice(unknown(command)),
                 None => Effect::TurnStarted { prompt: text.to_owned(), resume: false },
             },
@@ -1046,11 +1063,7 @@ fn web_builtin(name: &str) -> bool {
     IDLE_COMMANDS.contains(&name) || matches!(name, "/continue" | "/diff")
 }
 
-pub(crate) fn valid_session(name: &str) -> bool {
-    crate::storage::valid_name(name)
-        && name.len() <= 48
-        && !matches!(name, "memory" | "metrics" | "witness")
-}
+pub(crate) use crate::storage::valid_session;
 
 pub(crate) fn unknown(command: &str) -> String {
     use crate::terminal_frame::{clip, safe};
@@ -1099,6 +1112,8 @@ pub(crate) fn approval_prompt(command: &str) -> Option<String> {
         })
 }
 
+pub(crate) const ASK_COMMAND_BYTES: usize = 8192;
+
 pub(crate) struct Question {
     pub number: u64,
     pub text: String,
@@ -1114,7 +1129,7 @@ impl Question {
             .context("invalid ask number")?;
         let command = value["command"]
             .as_str()
-            .filter(|s| !s.is_empty() && s.len() <= 8192)
+            .filter(|s| !s.is_empty() && s.len() <= ASK_COMMAND_BYTES)
             .context("invalid ask command")?;
         let reason = value["reason"]
             .as_str()
@@ -1184,6 +1199,20 @@ pub(crate) fn answer_ask(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turn_provenance_only_the_direct_compact_command_selects_compaction() {
+        let root = crate::supervisor::scoped::Directory::new().unwrap();
+        let args = Args::parse_from(["--preset", "full", "--root", root.0.to_str().unwrap()]
+            .map(str::to_owned).into_iter()).unwrap().unwrap();
+        let mut conversation = Conversation::for_test(args);
+        conversation.command_catalogue.commands.push(("/example".into(), String::new(), "/compact".into()));
+        assert!(matches!(conversation.submit("/example", false).unwrap().as_slice(),
+            [Effect::PreparedPrompt(turn)] if turn.original.as_deref() == Some("/example")
+                && matches!(&turn.input, crate::mcp_security::turn_handoff::DeferredInput::Text
+                    { user, attachments } if user.is_empty() && attachments == &["/compact"])));
+        assert!(matches!(conversation.submit("/compact", false).unwrap().as_slice(), [Effect::Compact]));
+    }
 
     /// Text sent while a turn runs is a note: the work is not stopped, nothing waits as a
     /// replacement request, and what the worker never took comes back as one next request.
@@ -1264,7 +1293,9 @@ mod tests {
         }
         assert!(conversation.skill_shorthand("/skill-t4"));
         assert!(matches!(&conversation.submit("/overlap-t4 input", false).unwrap()[..],
-            [Effect::TurnStarted { prompt, resume: false }] if prompt == "Markdown command input"));
+            [Effect::PreparedPrompt(turn)] if turn.original.as_deref() == Some("/overlap-t4 input")
+                && matches!(&turn.input, crate::mcp_security::turn_handoff::DeferredInput::Text
+                    { user, attachments } if user.is_empty() && attachments == &["Markdown command input"])));
         let catalogue = conversation.catalogue(false);
         assert!(catalogue.as_array().unwrap().iter().any(|row| {
             row["name"] == "/skill overlap-t4" && row["skill_argument"] == true

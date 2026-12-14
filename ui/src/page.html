@@ -197,7 +197,9 @@ const hrnsAuth = (() => {
 <h1 id="home-brand" class="pm-stage-idle pm-stage-title pm-stage-measure">hrns</h1>
 <div class="pm-composer pm-stage-measure">
 <textarea class="pm-composer-input" id="prompt" rows="1" aria-label="依頼" placeholder="依頼、または /"></textarea>
+<div id="app-attachments" aria-label="MCP App の添付" hidden></div>
 <div class="pm-composer-bar">
+<button id="clear-file-context" type="button" class="pm-composer-tool" hidden></button>
 <button id="pick-model" type="button" class="pm-composer-tool" aria-label="モデル">モデル</button>
 <button id="pick-effort" type="button" class="pm-composer-tool" aria-label="推論の強さ">推論</button>
 <button id="toggle-exec" type="button" class="pm-composer-tool">実行</button>
@@ -330,6 +332,7 @@ let sessionError = "", requestError = "", submitting = false, about;
 const sessionLog = $("log");
 let sessionScroll = 0, sessionAnchor, sessionAnchorOffset, showLatestRequest = true;
 const composer = $("f"), promptInput = $("prompt");
+const droppedText = new Map();
 // After a send, follow the conversation to its end until the sent request is drawn.
 let followSent = null;
 function saveSessionScroll() {
@@ -500,7 +503,27 @@ function sessionUsage() {
  }
  return usageLabel(total);
 }
+function paintAppAttachments() {
+ const context = window.hrns?.takeAppContext?.(session);
+ const container = $("app-attachments");
+ container.hidden = !context?.items.length;
+ container.replaceChildren(...(context?.items ?? []).map((item, index) => {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "pm-composer-tool";
+  button.textContent = context.labels[index] + " ×";
+  button.title = item.text.slice(0, 120);
+  button.setAttribute("aria-label", "MCP App 添付を取り消す " + context.labels[index]);
+  button.onclick = () => context.clear(item.id);
+  return button;
+ }));
+}
+window.addEventListener("hrns:app-context-changed", paintAppAttachments);
 function paintSessionControls() {
+ const clearFiles = $("clear-file-context"), fileCount = droppedText.get(session)?.length ?? 0;
+ clearFiles.hidden = fileCount === 0;
+ clearFiles.textContent = "添付 " + fileCount + " 件を取り消す";
+ clearFiles.onclick = () => { droppedText.delete(session); paintSessionControls(); };
  const recorded = sessionUsage();
  const busy = !!runStatus.active || submitting;
  $("status").textContent = runStatus.active ? statusLabel(runStatus) : "実行中の仕事なし";
@@ -656,7 +679,8 @@ async function pollSession(generation) {
    const e = row.event || row;
    // A rewind takes the last request and everything after it off the conversation.
    if (e.type === "rewound") {
-    const last = sessionEvents.map(x => x.type).lastIndexOf("user");
+    const last = sessionEvents.findLastIndex(x => x.type === "user"
+      && (typeof e.original_input !== "string" || x.original_input === e.original_input));
     if (last >= 0) { sessionEvents.splice(last); sessionEvents = sessionEvents.slice(); }
     continue;
    }
@@ -681,6 +705,7 @@ async function pollSession(generation) {
 }
 function open(name) {
  session = name;
+ paintAppAttachments();
  promptInput.value = sessionStorage.getItem(draftKey()) ?? "";
  recallPosition = null;
  closePalette();
@@ -726,18 +751,23 @@ async function action(path, body, errorId) {
  return r;
 }
 async function submit(text = promptInput.value) {
- if (submitting || !text.trim()) return;
+ const command = /^[\/!]/.test(text.trim());
+ const files = !runStatus.active && !command ? droppedText.get(session) : undefined;
+ if (submitting || (!text.trim() && !files?.length)) return;
  submitting = true;
  paintSessionControls();
  try {
   const generation = sessionGeneration, draft = promptInput.value;
   const name = text.trim().split(/\s+/, 1)[0];
   const running = !!runStatus.active;
-  // What MCP App views asked to tell the model goes with an ordinary request (not a command).
-  const context = text.trim().startsWith("/") ? "" : (await window.hrns.takeAppContext?.() ?? "");
-  if (generation !== sessionGeneration) return;
-  const result = await action("/api/input", {session, text: text + context}, "run-error");
+  const submittedSession = session;
+  const context = running || command || !text.trim() ? undefined : window.hrns.takeAppContext?.(session);
+  const result = await action("/api/input", {session, text, app_context: context?.items, file_context: files}, "run-error");
   if (result.error) return;
+  if (result.effects.some(effect => effect.kind === "turn_started")) {
+   context?.clear();
+   if (droppedText.get(submittedSession) === files) droppedText.delete(submittedSession);
+  }
   const refusedSkill = result.effects.length === 1 && result.effects[0].kind === "notice" &&
    (name === "/skill" || name.startsWith("/") && generation === sessionGeneration &&
     (await commandCatalogue(running).request).some(command => command.name === name && skillCommand(command)));
@@ -918,6 +948,7 @@ composerBox.addEventListener("dragover", event => {
 composerBox.addEventListener("dragleave", event => { if (!composerBox.contains(event.relatedTarget)) dragging(false); });
 composerBox.addEventListener("drop", async event => {
  const files = [...(event.dataTransfer?.files ?? [])];
+ const targetSession = session, generation = sessionGeneration;
  dragging(false);
  if (!files.length) return;
  event.preventDefault();
@@ -929,6 +960,19 @@ composerBox.addEventListener("drop", async event => {
    reader.readAsDataURL(file);
   });
   const result = await api("/api/attach", {name: file.name, data});
+  if (generation !== sessionGeneration) return;
+  if (result.attachment) {
+   const pending = [...(droppedText.get(targetSession) ?? []), result.attachment];
+   const bytes = new TextEncoder().encode(pending.join("")).length;
+   if (pending.length > 4 || bytes > 16384) {
+    transcriptNotice("テキスト添付は合計 16 KiB、4 件までです。");
+   } else {
+    if (!droppedText.has(targetSession) && droppedText.size >= 16) droppedText.delete(droppedText.keys().next().value);
+    droppedText.set(targetSession, pending);
+    paintSessionControls();
+   }
+   continue;
+  }
   if (!result.text) { transcriptNotice("添付できませんでした: " + (result.error ?? file.name)); continue; }
   const at = promptInput.selectionStart;
   promptInput.setRangeText(result.text, at, promptInput.selectionEnd, "end");

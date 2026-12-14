@@ -5,6 +5,7 @@ from pathlib import Path
 import socketserver
 import struct
 import subprocess
+import sys
 import shutil
 import tempfile
 import threading
@@ -75,12 +76,128 @@ def wait_live(server, predicate, timeout=5):
     raise AssertionError((items, page["status"]))
 
 
+def mcp_turn_config(root):
+    fixture = Path(__file__).with_name("fixtures") / "mcp_turn_server.py"
+    settings = {"mcpServers": {
+        name: {"command": sys.executable, "args": [str(fixture)]}
+        for name in ("alpha", "beta")
+    }}
+    (root / ".mcp.json").write_text(json.dumps(settings))
+    return settings
+
+
+def mcp_turn_audit(root, session, op, name):
+    path = root / ".hrns" / "mcp-sessions" / session / "audit.jsonl"
+    rows = (json.loads(line) for line in path.read_text().splitlines())
+    return [row for row in rows if row["op"] == op and row["server_id"] == name]
+
+
 class ConversationTests(unittest.TestCase):
     def fixture(self, messages=None, extra=(), path=""):
         tmp = self.enterContext(tempfile.TemporaryDirectory(dir="/tmp"))
         server = Server(tmp, messages, extra, path=path)
         self.addCleanup(server.close)
         return server
+
+    def test_user_boundary_web_slash_and_mention_approve_deny_and_revalidate(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory(dir="/tmp")))
+        root = tmp / "workspace"
+        root.mkdir()
+        settings = mcp_turn_config(root)
+        server = Server(tmp, [{"role": "assistant", "content": "Fixture answer."}],
+                        ("--access", "full", "--extensions", "+mcp_servers"), path="/usr/bin:/bin")
+        self.addCleanup(server.close)
+        for op, text in [("prompt_get", "/beta:greet"), ("mention_read", "Read @beta:note://ready")]:
+            for choice, change in [("deny", False), ("once", True), ("once", False)]:
+                with self.subTest(op=op, choice=choice, change=change):
+                    session = f"{op}-{choice}-{int(change)}"
+                    server.api("/api/input", {"session": session, "text": "Read @alpha:note://one"})
+                    self.assertEqual(server.done()["exit_code"], 0)
+                    server.api("/api/input", {"session": session, "text": text})
+                    _, status = wait_live(server, lambda _, status: status.get("ask"))
+                    self.assertIn("beta", status["ask"]["text"])
+                    self.assertEqual(status["session"], session)
+                    self.assertEqual(mcp_turn_audit(root, session, op, "beta"), [])
+                    if change:
+                        settings["mcpServers"]["beta"]["args"].append("changed")
+                        (root / ".mcp.json").write_text(json.dumps(settings))
+                    self.assertTrue(server.api("/api/ask", {
+                        "number": status["ask"]["number"], "choice": choice,
+                    })["answered"])
+                    allowed = choice == "once" and not change
+                    self.assertEqual(server.done()["exit_code"] == 0, allowed)
+                    rows = mcp_turn_audit(root, session, op, "beta")
+                    self.assertEqual([row["outcome"] for row in rows], ["sending", "ok"] if allowed else ["refused"])
+                    if change:
+                        settings["mcpServers"]["beta"]["args"].pop()
+                        (root / ".mcp.json").write_text(json.dumps(settings))
+                    if allowed:
+                        reads = [row for row in mcp_turn_audit(root, session, "mention_read", "alpha")
+                                 if row["outcome"] == "sending"]
+                        self.assertEqual(len(reads), 1, "the extra reference in the MCP prompt is external")
+                        recall = server.api(f"/api/recall?session={session}")["prompts"]
+                        self.assertEqual(recall[-1], text)
+                        self.assertFalse(any("Fixture greeting" in prompt for prompt in recall))
+                        self.assertEqual(server.api("/api/input", {
+                            "session": session, "text": "/rewind",
+                        })["effects"][0]["text"], text)
+                    self.assertEqual(list((root / ".hrns" / "mcp-turn-input").iterdir()), [])
+
+    def test_user_boundary_web_template_body_does_not_trigger_compaction(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory(dir="/tmp")))
+        commands = tmp / "workspace" / ".claude" / "commands"
+        commands.mkdir(parents=True)
+        (commands / "example.md").write_text("/compact\n")
+        server = Server(tmp, [{"role": "assistant", "content": "Fixture answer."}],
+                        ("--extensions", "+compaction"))
+        self.addCleanup(server.close)
+        server.api("/api/input", {"session": "main", "text": "/example"})
+        self.assertEqual(server.done()["exit_code"], 0)
+        path = server.root / ".hrns" / "main.jsonl"
+        events = lambda: [json.loads(line) for line in path.read_text().splitlines()]
+        user = next(event for event in events() if event["type"] == "user")
+        self.assertEqual((user["text"], user["original_input"]), ("/compact", "/example"))
+        server.api("/api/input", {"session": "main", "text": "/compact"})
+        self.assertEqual(server.done()["exit_code"], 0)
+        self.assertEqual(sum(event["type"] == "user" for event in events()), 1)
+        self.assertTrue(any(event["type"] == "compaction" for event in events()))
+
+    def test_user_boundary_web_approval_displays_the_full_resource_target(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory(dir="/tmp")))
+        root = tmp / "workspace"
+        root.mkdir()
+        mcp_turn_config(root)
+        server = Server(tmp, [{"role": "assistant", "content": "Fixture answer."}],
+                        ("--access", "full", "--extensions", "+mcp_servers"), path="/usr/bin:/bin")
+        self.addCleanup(server.close)
+        prefix = "note://" + "x" * 240
+        for session, suffix in [("first", "left"), ("second", "right")]:
+            server.api("/api/input", {"session": session, "text": "Read @alpha:note://seed"})
+            self.assertEqual(server.done()["exit_code"], 0)
+            server.api("/api/input", {"session": session, "text": f"Read @beta:{prefix}{suffix}"})
+            _, status = wait_live(server, lambda _, status: status.get("ask"))
+            self.assertIn(prefix + suffix, status["ask"]["text"])
+            self.assertTrue(server.api("/api/ask", {"number": status["ask"]["number"],
+                                                   "choice": "once"})["answered"])
+            self.assertEqual(server.done()["exit_code"], 0)
+
+    def test_user_boundary_web_file_attachment_stays_out_of_recall_and_commands(self):
+        server = self.fixture([{"role": "assistant", "content": "Fixture answer."}])
+        attachment = "Example @external.png"
+        code, _, _ = server.request("/api/input", {
+            "session": "main", "text": "/help", "file_context": [attachment],
+        })
+        self.assertEqual(code, 400)
+        outcome = server.api("/api/input", {
+            "session": "main", "text": "Inspect the example.", "file_context": [attachment],
+        })
+        self.assertEqual(outcome["effects"][0]["kind"], "turn_started")
+        self.assertEqual(server.done()["exit_code"], 0)
+        self.assertEqual(server.api("/api/recall?session=main")["prompts"], ["Inspect the example."])
+        state = json.loads((server.root / ".hrns" / "main.json").read_text())
+        user = next(message for message in state["messages"] if message["role"] == "user")
+        self.assertIn(attachment, user["content"])
+        self.assertEqual(user["_hrns_user_text_span"], [0, len("Inspect the example.")])
 
     def test_mcp_server_sampling_runs_only_on_the_persons_yes(self):
         import sys

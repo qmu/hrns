@@ -239,7 +239,7 @@ function h.model(state, request, recover_context, allowed, summary_request)
       return response
     elseif failure.kind == "output_limit" and not output_continued then
       output_continued = true
-      table.insert(state.messages, {role="user", content="The previous model response reached its output limit before completion and was discarded. Continue the same task in smaller steps; do not claim that discarded work ran."})
+      table.insert(state.messages, h.external_user("The previous model response reached its output limit before completion and was discarded. Continue the same task in smaller steps; do not claim that discarded work ran."))
       h.save(state)
       request.messages = state.messages
       for _, fn in ipairs(h.hooks.before_request or {}) do fn(request, state) end

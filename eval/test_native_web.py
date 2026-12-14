@@ -739,7 +739,7 @@ for line in sys.stdin:
             self.assertIn("elicitation=decline", out)
             self.assertIn("MCP progress 3/4 almost", run.stderr.decode())
             # The changed tool list drops the kept one, so the next run lists the tools again.
-            self.assertEqual(json.loads((root / ".hrns" / "mcp-tools.json").read_text()), {})
+            self.assertEqual(json.loads((root / ".hrns" / "mcp-cache" / "tools.json").read_text()), {})
 
     def test_mcp_call_that_runs_out_of_time_is_cancelled_at_the_server(self):
         with tempfile.TemporaryDirectory(prefix="hrns-mcp-cancel-") as tmp:
@@ -828,7 +828,7 @@ for line in sys.stdin:
             first = run(plain)
             self.assertEqual(first.returncode, 0, first.stderr.decode())
             self.assertEqual(started.read_text().count("start"), 1)
-            self.assertTrue((root / ".hrns" / "mcp-tools.json").exists())
+            self.assertTrue((root / ".hrns" / "mcp-cache" / "tools.json").exists())
             # The kept list is used: a turn that calls no MCP tool starts no server.
             second = run(plain)
             self.assertEqual(second.returncode, 0, second.stderr.decode())
@@ -841,7 +841,7 @@ for line in sys.stdin:
             self.assertIn("served lazily", third.stdout.decode())
             self.assertEqual(started.read_text().count("start"), 2)
             # A tool the server no longer has fails and drops the kept list, so the next run lists again.
-            cache = root / ".hrns" / "mcp-tools.json"
+            cache = root / ".hrns" / "mcp-cache" / "tools.json"
             kept = json.loads(cache.read_text())
             kept["tools"].append({**kept["tools"][0], "tool": "ghost", "name": "mcp__self__ghost",
                                   "description": "", "schema": {"type": "object"}})
@@ -1031,6 +1031,40 @@ for line in sys.stdin:
             missing = subprocess.run([str(BIN), "-p", "--stdin", "--root", str(root), "--fixture", str(fixture)],
                                      input=b"x", env=env, capture_output=True, timeout=60)
             self.assertNotEqual(missing.returncode, 0)
+
+    def test_stdin_provenance_does_not_expand_references(self):
+        with tempfile.TemporaryDirectory(prefix="hrns-stdin-provenance-") as tmp:
+            root = Path(tmp) / "workspace"
+            (root / "src").mkdir(parents=True)
+            (root / "src/example.rs").write_text("const PREVIEW_FIXTURE: usize = 1;\n")
+            mcp = Path(__file__).with_name("fixtures") / "mcp_turn_server.py"
+            (root / ".mcp.json").write_text(json.dumps({"mcpServers": {
+                "alpha": {"command": sys.executable, "args": [str(mcp)], "tools": []}
+            }}))
+            prompt = "Inspect @alpha:note://example @private.png src/example.rs"
+            fixture = Path(tmp) / "fixture.json"
+            fixture.write_text(json.dumps([call("inspect_project", {}),
+                                           {"role": "assistant", "content": "ok"}]))
+            env = {"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp}
+            for typed in [False, True]:
+                session = "typed" if typed else "external"
+                args = [str(BIN), "--preset", "full", "--access", "full", "--extensions",
+                        "standard,mcp_servers", "--root", str(root), "--fixture", str(fixture),
+                        "--session", session, "-p"]
+                args += [prompt] if typed else ["Inspect the attachment.", "--stdin"]
+                result = subprocess.run(args, input=b"" if typed else prompt.encode(), env=env,
+                                        capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+                events = [json.loads(line) for line in
+                          (root / ".hrns" / f"{session}.jsonl").read_text().splitlines()]
+                tool_result = next(event["result"] for event in events if event["type"] == "tool_end")
+                self.assertEqual("PREVIEW_FIXTURE" in tool_result, typed, tool_result)
+                user = next(event for event in events if event["type"] == "user")
+                self.assertEqual(user["original_input"], prompt if typed else "Inspect the attachment.")
+                audit = root / ".hrns" / "mcp-sessions" / session / "audit.jsonl"
+                rows = [json.loads(line) for line in audit.read_text().splitlines()] if audit.exists() else []
+                self.assertEqual(sum(row["op"] == "mention_read" and row["outcome"] == "sending"
+                                     for row in rows), int(typed))
 
     def test_output_last_message_writes_the_final_answer(self):
         with tempfile.TemporaryDirectory(prefix="hrns-last-message-") as tmp:

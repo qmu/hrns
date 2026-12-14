@@ -37,7 +37,7 @@ fn finished_broker_process_removes_its_private_temporary_directory() {
     fs::write(temporary.join("worker.json"),b"{}").unwrap();
     let child=Command::new("/usr/bin/true").process_group(0).spawn().unwrap();
     let process=Process{child,stopping:None,escalated:false,ask_input:None,
-        failure_reason:Arc::new(Mutex::new(None)),temporary_directory:Some(temporary.clone())};
+        failure_reason:Arc::new(Mutex::new(None)),temporary_directory:Some(temporary.clone()),turn_handoff:None};
     drop(process);
     assert!(!temporary.exists());
 }
@@ -586,7 +586,7 @@ fn stopping_tui_worker_terminates_its_process_group() {
         .spawn()
         .unwrap();
     let mut process = Process { child, stopping: None, escalated: false,
-        failure_reason: Arc::new(Mutex::new(None)), temporary_directory:None, ask_input:None };
+        failure_reason: Arc::new(Mutex::new(None)), temporary_directory:None, turn_handoff:None, ask_input:None };
     let deadline = Instant::now() + Duration::from_secs(2);
     while !ready.exists() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
@@ -1437,7 +1437,7 @@ fn history_restores_tool_activity_and_skips_partial_last_event() {
     let mut args = Args::parse_from(std::iter::empty()).unwrap().unwrap();
     args.root = directory.0.clone();
     let storage = crate::storage::Storage::open(&args.root).unwrap();
-    storage.append("main", &json!({"type":"user","text":"check"})).unwrap();
+    storage.append("main", &json!({"type":"user","text":"check","original_input":"check"})).unwrap();
     storage.append("main", &json!({"type":"tool_start","name":"read"})).unwrap();
     storage.append("main", &json!({"type":"tool_end","name":"read","result":"ok","is_error":false})).unwrap();
     drop(storage);
@@ -1735,8 +1735,8 @@ fn a_file_dropped_on_the_terminal_is_attached_and_pasted_prose_stays_prose() {
     let outside = format!("'{}'", dir.join("notes.txt").display());
     let paths = super::run::dropped_paths(&format!("{inside} {outside}")).unwrap();
     assert_eq!(paths.len(), 2);
-    assert_eq!(super::run::attach_dropped_path(&root, &paths[0]).unwrap(), "@\"my dir/a.rs\" ");
-    assert_eq!(super::run::attach_dropped_path(&root, &paths[1]).unwrap(), "\n```notes.txt\noutside\n```\n");
+    assert_eq!(super::run::attach_dropped_path(&root, &paths[0]).unwrap(), crate::prompt_images::DroppedFile::Reference("@\"my dir/a.rs\" ".into()));
+    assert_eq!(super::run::attach_dropped_path(&root, &paths[1]).unwrap(), crate::prompt_images::DroppedFile::Text("```notes.txt\noutside\n```".into()));
     assert!(super::run::dropped_paths("please read /etc and fix it").is_none());
     assert!(super::run::dropped_paths(&format!("{}/missing.rs", root.display())).is_none());
     let _ = std::fs::remove_dir_all(&dir);
@@ -1781,4 +1781,40 @@ fn activation_tool_result_shows_the_skill_name() {
     let event = json!({"name":"activate_skill","arguments":r#"{"name":"changelog"}"#,
         "result":"<skill_content>body</skill_content>"});
     assert_eq!(tool_line(&event), "  ✓ スキル changelog");
+}
+
+#[test]
+fn turn_provenance_dropped_name_with_quotes_round_trips_as_one_reference() {
+    let directory = crate::supervisor::scoped::Directory::new().unwrap();
+    let name = r#"notes "draft" @other.png copy.png"#;
+    let path = directory.0.join(name);
+    fs::write(&path, [137, 80, 78, 71]).unwrap();
+    let crate::prompt_images::DroppedFile::Reference(reference) =
+        super::run::attach_dropped_path(&directory.0, &path).unwrap()
+    else { panic!("expected a workspace reference") };
+    let paths = |text: &str| crate::prompt_images::user_image_paths(&json!({"messages":[
+        {"role":"user","content":text,"_hrns_user_text_span":[0,text.len()]}
+    ]}));
+    assert_eq!(paths(&reference), [vec![name]]);
+    assert_eq!(paths(&format!("{reference}@other.png")), [vec![name,"other.png"]]);
+}
+
+#[test]
+fn turn_provenance_stopping_a_worker_revokes_its_unconsumed_handoff() {
+    use crate::mcp_security::turn_handoff::{DeferredTurn, Handoff};
+    let root = crate::supervisor::scoped::Directory::new().unwrap();
+    let handoff = Handoff::create(&root.0, "main", DeferredTurn::external(None, "pending".into())).unwrap();
+    let nonce = handoff.nonce.clone();
+    let dir = crate::confined::Confined::private_state(&root.0).unwrap()
+        .open_private_subdirectory("mcp-turn-input").unwrap();
+    let lock = dir.workspace_lock().unwrap();
+    let mut worker = Process {
+        child: Command::new("/bin/sleep").arg("5").process_group(0).spawn().unwrap(),
+        stopping: None, escalated: false, ask_input: None,
+        failure_reason: Arc::new(Mutex::new(None)), temporary_directory: None,
+        turn_handoff: Some(handoff),
+    };
+    worker.stop();
+    drop(lock);
+    assert!(Handoff::consume(&root.0, "main", &nonce).is_err());
 }

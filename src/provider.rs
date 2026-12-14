@@ -422,6 +422,9 @@ impl Provider {
             self.token_budget_refused = true;
             bail!("model token budget exhausted");
         }
+        #[cfg(all(feature = "full", feature = "http"))]
+        let images = self.fixture.is_none().then(|| crate::prompt_images::user_image_paths(&body));
+        crate::turn_input::strip_metadata(&mut body);
         let messages = body
             .get("messages")
             .and_then(Value::as_array)
@@ -434,11 +437,11 @@ impl Provider {
         if request_size > self.config.context_bytes + 64 * 1024 {
             bail!("model request exceeds context and schema envelope");
         }
-        // `@image.png` in a user message attaches that file now; the conversation keeps only the text.
+        // Image bytes have their own envelope; measure text before adding them.
         #[cfg(all(feature = "full", feature = "http"))]
-        if self.fixture.is_none() {
+        if let Some(images) = images {
             let brokered = self.config.parent_stdio || self.config.broker_stdio || self.config.broker_socket.is_some();
-            crate::prompt_images::attach(&mut body, &self.workspace_root, !brokered);
+            crate::prompt_images::attach(&mut body, &self.workspace_root, !brokered, images);
         }
         self.requests += 1;
         self.last_model.clone_from(&config.model);

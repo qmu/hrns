@@ -447,12 +447,14 @@ impl Server {
         let origin = self.origin.clone();
         let exchange = Exchange { scope, origin: &origin, operation,
             target: params["uri"].as_str().or(params["name"].as_str()), deadline: Instant::now() + timeout };
+        let verify = || verify_origin(&scope.root, &origin);
+        let approved = dispatcher::approve_input(&exchange, verify)?;
+        let exchange = Exchange { deadline: Instant::now() + timeout, ..exchange };
         let answer = |message: &Value| {
             if message["id"] != json!(id) || message.get("method").is_some() { return None; }
             message.get("error").cloned().map(Err)
                 .or_else(|| message.get("result").cloned().map(Ok))
         };
-        let verify = || verify_origin(&scope.root, &origin);
         if let Link::Stdio { stdin, lines, .. } = &mut self.link {
             // Frames left over from an earlier request cannot borrow this request's context.
             while let Ok(frame) = lines.try_recv() {
@@ -463,7 +465,7 @@ impl Server {
                 exchange.check_time()?;
             }
         }
-        dispatcher::dispatch(&exchange, verify, |guard| {
+        dispatcher::dispatch_with_input(&exchange, approved.as_ref(), verify, |guard| {
             if matches!(self.link, Link::Http { .. }) {
                 let response = self.post(&message, &exchange, guard)?;
                 let mut result = None;
@@ -872,22 +874,6 @@ fn serve(exchange: &Exchange<'_>, request_id: u64, transport_bound: bool, messag
 
 /// Prompt and App text can reach the command input before structured attachments are
 /// available. Keep their MCP reference syntax inert when that input is scanned.
-pub(crate) fn inert_mentions(text: String) -> String {
-    if !text.contains('@') { return text; }
-    let mut safe = String::with_capacity(text.len());
-    for word in text.split_inclusive(char::is_whitespace) {
-        let mention = word.strip_prefix('@').and_then(|rest| rest.split_once(':'))
-            .is_some_and(|(name, uri)| valid_name(name) && uri.contains("://"));
-        if mention {
-            safe.push_str("&#64;");
-            safe.push_str(&word[1..]);
-        } else {
-            safe.push_str(word);
-        }
-    }
-    safe
-}
-
 /// Read each explicitly requested resource in the user's input. Each approval is
 /// bound to the URI and connection used for the read and lasts for this turn.
 pub(crate) fn add_resource_mentions(scope: &Scope, prompt: &str) -> Result<(String, Vec<Mention>)> {
@@ -991,8 +977,16 @@ fn sample(exchange: &Exchange<'_>, params: &Value) -> std::result::Result<Value,
     // needs none of its files.
     let scratch = std::env::temp_dir().join(format!("hrns-sampling-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
     if std::fs::create_dir_all(&scratch).is_err() { return Err("no scratch workspace for the model run"); }
-    let output = std::process::Command::new(exe).arg("-p").arg(&prompt).arg("--root").arg(&scratch)
-        .args(["--read-only", "--no-exec"]).args(flags).stdin(std::process::Stdio::null()).output();
+    let output = (|| -> std::io::Result<_> {
+        let mut child = std::process::Command::new(exe)
+            .args(["-p", "--stdin", "--read-only", "--no-exec", "--root"]).arg(&scratch)
+            .args(flags).arg("").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+            .spawn()?;
+        let written = child.stdin.take().unwrap().write_all(prompt.as_bytes());
+        let output = child.wait_with_output();
+        written?;
+        output
+    })();
     let _ = std::fs::remove_dir_all(&scratch);
     match output {
         Ok(out) if out.status.success() => Ok(json!({"role":"assistant","content":{"type":"text",
@@ -1206,25 +1200,48 @@ pub(crate) fn prompt_commands(root: &Path) -> Vec<(String, String, String)> {
 /// Marks a command whose prompt text comes from an MCP server at the moment it is used.
 pub(crate) const MCP_PROMPT: &str = "\u{1d}mcp-prompt\u{1f}";
 
-/// The text of an MCP prompt command: starts its server, fills the prompt's arguments with the
-/// command's words in order (the last argument takes the rest), and returns the prompt's text.
-pub(crate) fn expand_prompt_command(scope: &Scope, marker: &str, rest: &str) -> Result<String> {
-    let body = marker.strip_prefix(MCP_PROMPT).context("not an MCP prompt")?;
-    let mut fields = body.split('\u{1f}');
-    let (server_name, prompt) = (fields.next().unwrap_or(""), fields.next().unwrap_or(""));
-    let names: Vec<&str> = fields.next().unwrap_or("").split('\u{1e}').filter(|n| !n.is_empty()).collect();
-    let words: Vec<&str> = rest.split_whitespace().collect();
-    let mut arguments = serde_json::Map::new();
-    for (index, name) in names.iter().enumerate() {
-        let value = if index + 1 == names.len() { words.get(index..).map(|w| w.join(" ")).unwrap_or_default() }
-            else { words.get(index).copied().unwrap_or("").to_owned() };
-        if !value.is_empty() { arguments.insert((*name).to_owned(), json!(value)); }
+/// Worker-owned request captured from the parent's prompt catalogue.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct PromptRequest {
+    server: String,
+    prompt: String,
+    digest: String,
+    names: Vec<String>,
+    argument: String,
+}
+
+impl PromptRequest {
+    pub(crate) fn from_marker(marker: &str, argument: &str) -> Option<Self> {
+        let mut fields = marker.strip_prefix(MCP_PROMPT)?.split('\u{1f}');
+        Some(Self {
+            server: fields.next()?.into(),
+            prompt: fields.next()?.into(),
+            names: fields.next()?.split('\u{1e}').filter(|name| !name.is_empty()).map(str::to_owned).collect(),
+            digest: fields.next()?.into(),
+            argument: argument.into(),
+        })
     }
-    let expected = fields.next().context("MCP prompt has no connection binding")?;
-    let binding = Binding::current(&scope.root, server_name, true)?;
-    if binding.origin.connection_digest != expected { bail!("MCP prompt connection changed"); }
-    let mut server = Server::start(scope, binding)?;
-    server.get_prompt(scope, prompt, Value::Object(arguments)).map(inert_mentions)
+
+    pub(crate) fn is_alias(&self, command: &str) -> bool {
+        command.strip_prefix('/').and_then(|name| name.split_once(':'))
+            .is_some_and(|(server, prompt)| server == self.server && prompt == self.prompt)
+    }
+
+    pub(crate) fn execute(&self, scope: &Scope) -> Result<String> {
+        let words: Vec<&str> = self.argument.split_whitespace().collect();
+        let mut arguments = serde_json::Map::new();
+        for (index, name) in self.names.iter().enumerate() {
+            let value = if index + 1 == self.names.len() {
+                words.get(index..).map(|words| words.join(" ")).unwrap_or_default()
+            } else {
+                words.get(index).copied().unwrap_or("").to_owned()
+            };
+            if !value.is_empty() { arguments.insert(name.clone(), json!(value)); }
+        }
+        let binding = Binding::current(&scope.root, &self.server, true)?;
+        if binding.origin.connection_digest != self.digest { bail!("MCP prompt connection changed"); }
+        Server::start(scope, binding)?.get_prompt(scope, &self.prompt, Value::Object(arguments))
+    }
 }
 
 /// The servers of Codex's `~/.codex/config.toml`, `~/.hrns/mcp.json` (every workspace) and
@@ -1297,10 +1314,14 @@ pub(crate) fn declared_digest(root: &Path) -> Result<String> {
     Ok(dispatcher::digest(&serde_json::to_vec(&bindings)?))
 }
 
-const TOOL_CACHE: &str = "mcp-tools.json";
+const TOOL_CACHE: &str = "tools.json";
+
+fn tool_cache(root: &Path) -> Result<crate::confined::Confined> {
+    crate::confined::Confined::private_state(root)?.private_subdirectory("mcp-cache", false)
+}
 
 pub(crate) fn cached_tools(root: &Path, digest: &str) -> Option<Catalogue> {
-    let state = crate::confined::Confined::private_state(root).ok()?;
+    let state = tool_cache(root).ok()?;
     let mut text = String::new();
     state.private_file(TOOL_CACHE, libc::O_RDONLY | libc::O_NONBLOCK).ok()?
         .take(MAX_LINE as u64).read_to_string(&mut text).ok()?;
@@ -1319,7 +1340,7 @@ pub(crate) fn cached_tools(root: &Path, digest: &str) -> Option<Catalogue> {
 }
 
 pub(crate) fn forget_tools(root: &Path) {
-    if let Ok(state) = crate::confined::Confined::private_state(root) { let _ = state.write_private(TOOL_CACHE, b"{}"); }
+    if let Ok(state) = tool_cache(root) { let _ = state.write_private(TOOL_CACHE, b"{}"); }
 }
 
 pub(crate) fn keep_tools(root: &Path, digest: &str, tools: &Catalogue) {
@@ -1327,7 +1348,7 @@ pub(crate) fn keep_tools(root: &Path, digest: &str, tools: &Catalogue) {
         "origin":origin, "tool":t.tool, "name":t.name, "description":t.description,
         "schema":t.schema,"ui":t.ui,"for_model":t.for_model,"for_app":t.for_app
     })).collect();
-    if let Ok(state) = crate::confined::Confined::private_state(root) {
+    if let Ok(state) = tool_cache(root) {
         let _ = state.write_private(TOOL_CACHE, &serde_json::to_vec(&json!({"version":2,"digest":digest,"tools":listed})).unwrap_or_default());
     }
 }
@@ -1340,6 +1361,10 @@ pub(crate) fn connect(scope: &Scope, name: &str) -> Result<Server> {
 fn connect_for_model(scope: &Scope, name: &str) -> Result<Server> {
     let binding = Binding::current(&scope.root, name, true)
         .map_err(|_| err!("MCP connection unavailable"))?;
+    start_for_model(scope, binding)
+}
+
+fn start_for_model(scope: &Scope, binding: Binding) -> Result<Server> {
     let origin = binding.origin.clone();
     Server::start(scope, binding).map_err(|error| {
         let exchange = Exchange { scope, origin: &origin, operation: Operation::ConnectionError,
@@ -1421,10 +1446,10 @@ pub(crate) fn call_bound(scope: &Scope, servers: &mut Vec<Server>, exposed_name:
     expected: &Entry, arguments: Value) -> Result<Value> {
     let verify = || verify_origin(&scope.root, &expected.origin);
     let checked = (|| -> Result<_> {
-        if dispatcher::tool_bindings(scope)?.get(exposed_name)
-            .is_some_and(|previous| previous != &expected.digest())
-        {
-            bail!("MCP tool binding for the exposed name changed");
+        match dispatcher::tool_bindings(scope)?.get(exposed_name) {
+            Some(previous) if previous == &expected.digest() => {}
+            Some(_) => bail!("MCP tool binding for the exposed name changed"),
+            None => bail!("MCP tool was not presented to the model"),
         }
         verify()?;
         for name in enabled_server_names(&scope.root)? {
@@ -1432,7 +1457,7 @@ pub(crate) fn call_bound(scope: &Scope, servers: &mut Vec<Server>, exposed_name:
                 if !servers.iter().any(|server| server.name == name) {
                     let binding = Binding::current(&scope.root, &name, true)?;
                     if binding.origin != expected.origin { bail!("MCP connection binding changed before sending"); }
-                    servers.push(Server::start(scope, binding)?);
+                    servers.push(start_for_model(scope, binding)?);
                 }
             } else {
                 // A server unavailable during discovery must not prevent the other servers' tools.

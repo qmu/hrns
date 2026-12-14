@@ -46,7 +46,12 @@ pub(crate) fn journal_tail(root: &Path, session: &str) -> Result<Option<Vec<Valu
             .fold(Vec::new(), |mut events: Vec<Value>, event| {
                 // A rewind takes the last request and everything after it off the conversation.
                 if event["type"] == "rewound" {
-                    if let Some(last) = events.iter().rposition(|e| e["type"] == "user") { events.truncate(last); }
+                    let proven = event["original_input"].is_string();
+                    if let Some(last) = events.iter().rposition(|e| e["type"] == "user"
+                        && (!proven || e["original_input"] == event["original_input"]))
+                    {
+                        events.truncate(last);
+                    }
                 } else { events.push(event); }
                 events
             }),
@@ -342,15 +347,14 @@ pub(crate) fn recall(root: &Path, session: &str, previous: Option<&str>) -> Resu
                 .into_iter()
                 .filter_map(|event| {
                     (event["type"] == "user")
-                        .then(|| event["text"].as_str().map(str::to_owned))
-                        .flatten()
+                        .then(|| crate::turn_input::original_event(&event).to_owned())
                 })
                 .collect::<Vec<_>>(),
             None => crate::storage::Storage::load_snapshot(root, name)?
                 .iter()
                 .flat_map(|state| state["messages"].as_array().into_iter().flatten())
                 .filter(|message| message["role"] == "user")
-                .filter_map(|message| message["content"].as_str().map(str::to_owned))
+                .map(|message| crate::turn_input::original_message(message).to_owned())
                 .collect(),
         };
         for text in entries {
@@ -525,10 +529,10 @@ mod tests {
         let root = crate::supervisor::scoped::Directory::new().unwrap();
         let storage = crate::storage::Storage::open(&root.0).unwrap();
         storage
-            .append("main", &json!({"type":"user","text":"first"}))
+            .append("main", &json!({"type":"user","text":"first","original_input":"first"}))
             .unwrap();
         storage
-            .append("main", &json!({"type":"user","text":"second"}))
+            .append("main", &json!({"type":"user","text":"second","original_input":"second"}))
             .unwrap();
         storage.append("main", &json!({"type":"assistant","requests":3,"tokens":42,
             "estimated_total_tokens":true,"message":{"content":"reply"},"context":{"bytes":10,"limit":40}})).unwrap();

@@ -83,6 +83,12 @@ pub fn valid_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
 }
 
+pub(crate) fn valid_session(name: &str) -> bool {
+    valid_name(name) && name.len() <= 48
+        && !matches!(name, "memory" | "metrics" | "witness" | "mcp-tools"
+            | "mcp-cache" | "mcp-sessions" | "mcp-origins" | "mcp-turn-input")
+}
+
 pub fn read_bounded(path: &Path, limit: usize) -> Result<String> {
     use std::os::unix::fs::OpenOptionsExt;
     // Opening a FIFO must not block before the regular-file check.

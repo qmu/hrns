@@ -104,6 +104,7 @@ struct Tui {
     send_now: bool,
     /// The next request is notes already shown as sent: do not echo them again.
     quiet_echo: bool,
+    dropped_text: Option<(String, Vec<String>)>,
     notes_waiting: usize,
     log: VecDeque<LogLine>,
     screen: Option<Screen>,
@@ -270,7 +271,7 @@ impl Tui {
             usage_view: None, connection_view:None,connection_choices:Vec::new(),connection_resume:false,
             pending_connection:None,
             history_limit: 0, scroll: 0, worker: None, ask:None,
-            status, preview:String::new(), turn_stats:String::new(), turn_started:Instant::now(), activity:None, input, initial_submit, send_now:false, quiet_echo:false, notes_waiting:0, log, screen, recall, conversation,
+            status, preview:String::new(), turn_stats:String::new(), turn_started:Instant::now(), activity:None, input, initial_submit, send_now:false, quiet_echo:false, dropped_text:None, notes_waiting:0, log, screen, recall, conversation,
         }
     }
 
@@ -1009,7 +1010,20 @@ impl Tui {
             Event::Paste(text) if dropped_paths(&text).is_some() => {
                 for path in dropped_paths(&text).unwrap_or_default() {
                     match attach_dropped_path(&self.conversation.args.root, &path) {
-                        Ok(insert) => {self.input.paste(&insert);},
+                        Ok(crate::prompt_images::DroppedFile::Reference(insert)) => { self.input.paste(&insert); },
+                        Ok(crate::prompt_images::DroppedFile::Text(attachment)) => {
+                            let session = &self.conversation.args.session;
+                            if self.dropped_text.as_ref().is_some_and(|(name, _)| name != session) {
+                                self.dropped_text = None;
+                            }
+                            let (_, files) = self.dropped_text.get_or_insert_with(|| (session.clone(), Vec::new()));
+                            if files.len() >= 4 || files.iter().map(String::len).sum::<usize>() + attachment.len() > 16384 {
+                                push(&mut self.log, "添付できませんでした。テキスト添付は合計 16 KiB、4 件までです。");
+                            } else {
+                                files.push(attachment);
+                                push(&mut self.log, format!("テキストを {} 件添付しました。Esc で取り消せます。", files.len()));
+                            }
+                        },
                         Err(error) => push(&mut self.log, format!("添付できませんでした: {error}")),
                     }
                 }
@@ -1031,6 +1045,10 @@ impl Tui {
             },
             Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
                 KeyCode::Esc => {
+                    if self.worker.is_none() && self.dropped_text.take().is_some() {
+                        push(&mut self.log, "テキスト添付を取り消しました。");
+                        return Ok(Flow::Next);
+                    }
                     // Esc twice on an empty composer while idle puts the previous request back to edit
                     // and resend, as in Codex; /undo puts files back.
                     static LAST_ESC: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
@@ -1295,6 +1313,20 @@ impl Tui {
         self.recall.reset_navigation();
         let command = text.trim();
         self.scroll = 0;
+        if let Some((session, files)) = &self.dropped_text
+            && session == &self.conversation.args.session && !files.is_empty()
+            && !command.starts_with(['/', '!'])
+        {
+            use crate::mcp_security::turn_handoff::{DeferredInput, DeferredTurn};
+            let turn = DeferredTurn {
+                original: Some(text.clone()),
+                input: DeferredInput::Text { user: text.clone(), attachments: files.clone() },
+            };
+            let started = self.conversation.start_deferred(turn);
+            if started.is_ok() { self.dropped_text = None; }
+            self.accept_prompt(started, &text);
+            return Ok(Flow::Next);
+        }
         if command.is_empty() {
             return Ok(Flow::Next);
         }
@@ -1353,6 +1385,11 @@ impl Tui {
         }
         if matches!(name, "/skills" | "/skill") || self.conversation.skill_shorthand(name) {
             return self.skill_command(&text, false);
+        }
+        if let Some(turn) = self.conversation.deferred_mcp_prompt(&text) {
+            let started = self.conversation.start_deferred(turn);
+            self.accept_prompt(started, &text);
+            return Ok(Flow::Next);
         }
         let known = IDLE_COMMANDS.iter().any(|name| command == *name || command.strip_prefix(name).is_some_and(|rest| rest.starts_with(' ')));
         let known = known || crate::interactive::lua_prompt(self.conversation.lua_commands(), command).is_some();
@@ -1547,7 +1584,7 @@ impl Tui {
                 Effect::View(View::Skills(data)) => {
                     self.detail_view = Some(DetailView::skills(&data, self.conversation.skills().len()));
                 }
-                Effect::TurnStarted { prompt, .. } => self.start_prompt_text(&prompt, text),
+                Effect::TurnStarted { prompt, .. } => self.start_skill_prompt(&prompt, text),
                 _ => {}
             }
         }
@@ -1688,25 +1725,37 @@ impl Tui {
     }
 
     fn start_prompt(&mut self, command: &str, text: &str) {
-        let (name, argument) = command.split_once(char::is_whitespace).unwrap_or((command, ""));
-        if self.conversation.is_mcp_prompt(name) {
-            match self.conversation.mcp_prompt(name, argument.trim_start()) {
-                Ok(prompt) => self.start_prompt_text(&prompt, text),
-                Err(error) => {
-                    push(&mut self.log, format!("MCP のプロンプトを取得できませんでした: {error}"));
-                    self.input = Input::new(text.to_owned());
-                }
-            }
+        if command == "/compact" {
+            let started = self.conversation.start_compaction();
+            self.accept_prompt(started, text);
             return;
         }
-        let prompt = crate::interactive::lua_prompt(self.conversation.lua_commands(), command)
+        let started = match crate::interactive::lua_prompt(self.conversation.lua_commands(), command)
             .or_else(|| crate::interactive::approval_prompt(command))
-            .unwrap_or_else(|| text.to_owned());
-        self.start_prompt_text(&prompt, text);
+        {
+            Some(prompt) => self.conversation.start_deferred(
+                crate::mcp_security::turn_handoff::DeferredTurn::external(Some(text.to_owned()), prompt)),
+            None => self.conversation.start(text, false, None),
+        };
+        self.accept_prompt(started, text);
     }
 
-    fn start_prompt_text(&mut self, prompt: &str, text: &str) {
-        match self.conversation.start(prompt, false, None) {
+    fn start_skill_prompt(&mut self, prompt: &str, text: &str) {
+        use crate::mcp_security::turn_handoff::{DeferredInput, DeferredTurn};
+        let started = if prompt == text {
+            self.conversation.start(prompt, false, None)
+        } else {
+            let turn = DeferredTurn {
+                original: Some(text.to_owned()),
+                input: DeferredInput::Text { user: prompt.to_owned(), attachments: Vec::new() },
+            };
+            self.conversation.start_deferred(turn)
+        };
+        self.accept_prompt(started, text);
+    }
+
+    fn accept_prompt(&mut self, started: Result<WorkerStart>, text: &str) {
+        match started {
             Ok(WorkerStart{worker:p,queue_warning,started}) => {
                 if let Some(warning)=queue_warning {push(&mut self.log,warning);}
                 self.turn_started=started;
@@ -1716,7 +1765,7 @@ impl Tui {
                 self.auto_ready.retain(|(session,_,_)|session!=&self.conversation.args.session);
                 self.current_queued_jobs.clear();
                 self.status = "実行中".into();
-                if !std::mem::take(&mut self.quiet_echo) { push(&mut self.log, format!("あなた: {text}")); }
+                if !std::mem::take(&mut self.quiet_echo) && !text.trim().is_empty() { push(&mut self.log, format!("あなた: {text}")); }
                 self.recall.remember(text);
             }
             Err(e) => {
@@ -1791,12 +1840,12 @@ pub(crate) fn dropped_paths(text: &str) -> Option<Vec<std::path::PathBuf>> {
 
 /// A dropped file inside the workspace is named as `@path`; one outside it is attached by content
 /// (an image kept privately, a text file as a block).
-pub(crate) fn attach_dropped_path(root: &std::path::Path, path: &std::path::Path) -> crate::error::Result<String> {
+pub(crate) fn attach_dropped_path(root: &std::path::Path, path: &std::path::Path) -> crate::error::Result<crate::prompt_images::DroppedFile> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     if let (Ok(file), Ok(root)) = (path.canonicalize(), root.canonicalize()) {
         if let Ok(relative) = file.strip_prefix(&root) {
             let relative = relative.to_string_lossy();
-            return Ok(if relative.contains(' ') { format!("@\"{relative}\" ") } else { format!("@{relative} ") });
+            return Ok(crate::prompt_images::DroppedFile::Reference(crate::prompt_images::path_reference(&relative)));
         }
     }
     let size = std::fs::metadata(path)?.len();

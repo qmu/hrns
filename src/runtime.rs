@@ -353,6 +353,7 @@ fn register_read(ctx: &HostContext<'_>) -> Result<()> {
 fn register_files(ctx: &HostContext<'_>) -> Result<()> {
     let HostContext { lua, host, config, workspace, effects, owner, child, .. } = *ctx;
     let evidence = effects.clone();
+    crate::turn_input::register_user_text(lua, host)?;
     #[cfg(feature = "standard")]
     {
         host.set("text_sha256",lua.create_function(|_,text:String| {
@@ -2286,7 +2287,7 @@ impl Runtime {
     }
 
     pub fn run_task(&self, task: &crate::task::Task) -> Value {
-        let run = task.prompt().and_then(|prompt| self.run(&prompt));
+        let run = task.prompt().and_then(|prompt| self.run_external(&prompt));
         let outcome = match run {
             Ok(_) => self.outcome.borrow().clone().unwrap_or_else(|| json!({
                 "status":"failed", "reason_code":"missing_outcome", "summary":"No structured outcome was produced.",
@@ -2315,23 +2316,28 @@ impl Runtime {
 
     #[cfg(feature = "full")]
     pub(crate) fn run_rpc_turn(&self, args: &Args, prompt: &str) -> Result<String> {
-        use crate::mcp_security::dispatcher::{Caller, Mention, Scope};
-
-        if args.access != crate::config::Access::Full
-            || !args.selected_extensions().contains(&"mcp_servers")
-            || !prompt.contains('@')
-        {
-            return self.run(prompt);
-        }
-        let scope = Scope::session(args, Caller::Mention)?;
-        let (attachment, mentions) = crate::mcp_client::add_resource_mentions(&scope, prompt)?;
+        use crate::mcp_security::dispatcher::Mention;
+        let mut input = crate::turn_input::TurnInput::typed(prompt.to_owned());
+        let mentions = crate::expand_turn_mentions(args, &mut input)?;
         self.lua.set_app_data(mentions);
-        let result = self.run(&format!("{prompt}{attachment}"));
+        let result = self.run_input(&input);
         self.lua.remove_app_data::<Vec<Mention>>();
         result
     }
 
     pub fn run(&self, prompt: &str) -> Result<String> {
+        self.run_prompt(prompt, Some(prompt), prompt.len())
+    }
+
+    pub(crate) fn run_input(&self, input: &crate::turn_input::TurnInput) -> Result<String> {
+        self.run_prompt(&input.render(), input.original.as_deref(), input.user.len())
+    }
+
+    pub(crate) fn run_external(&self, prompt: &str) -> Result<String> {
+        self.run_prompt(prompt, None, 0)
+    }
+
+    fn run_prompt(&self, prompt: &str, original: Option<&str>, user_bytes: usize) -> Result<String> {
         self.broker_budget_stop.set(None);
         self.session_stop.set(None);
         #[cfg(feature = "full")]
@@ -2342,7 +2348,7 @@ impl Runtime {
         check_dispatch_context(&self.dispatch_claim)?;
         #[cfg(feature = "http")]
         let turn = crate::otel::turn();
-        let result=f.call(prompt).map_err(|e| crate::err!("{e}"));
+        let result=f.call((prompt, original, user_bytes)).map_err(|e| crate::err!("{e}"));
         #[cfg(feature = "http")]
         turn.end(result.is_err());
         #[cfg(feature="full")]

@@ -186,7 +186,7 @@ pub(super) fn apply_decision_for_policy(queue: &Queue, queue_path: &Path, decisi
             if decision.archive.iter().any(|key| input["id"] == *key) {
                 bail!("cannot reuse an archived job id");
             }
-            queue.enqueue(state, input)?;
+            queue.enqueue_at(state, input, now(), super::queue_store::PromptOrigin::Policy)?;
             if !identity.is_empty() {
                 state["jobs"].as_array_mut().unwrap().last_mut().unwrap()["parent_policy"] = json!(identity);
             }

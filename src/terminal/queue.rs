@@ -7,7 +7,7 @@ pub(crate) fn queue_parent_ready(status: &Value, expected: &str) -> Result<bool>
 
 pub(super) fn stop_queue_start(child: Child) {
     let mut process=Process{child,stopping:None,escalated:false,
-        failure_reason:Arc::new(Mutex::new(None)),temporary_directory:None,ask_input:None};
+        failure_reason:Arc::new(Mutex::new(None)),temporary_directory:None,turn_handoff:None,ask_input:None};
     process.stop();
 }
 

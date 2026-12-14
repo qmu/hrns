@@ -43,7 +43,7 @@ if h.config.tool_output_bytes >= 1024 then
         for index = #ctx.state.messages, 1, -1 do
           local message = ctx.state.messages[index]
           if message.role == "user" and type(message.content) == "string" then
-            prompt = message.content
+            prompt = h.user_text(message)
             break
           end
         end

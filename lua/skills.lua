@@ -233,21 +233,22 @@ end
 
 local run = h.run
 local pending
-h.run = function(prompt, ...)
-  if type(prompt) == "string" then
-    local name, start = prompt:match("^/skill%s+([%w._-]+)%s*()")
+h.run = function(prompt, original, user_bytes, ...)
+  if not host.queue_followup_ids and not host.task_mode and type(prompt) == "string" then
+    local user = host.user_text(prompt, user_bytes and 0, user_bytes)
+    local name, start = user:match("^/skill%s+([%w._-]+)%s*()")
     if not name and listing.shorthand then
-      local short, after = prompt:match("^/([%w._-]+)()")
-      if short and available[short] and (prompt:sub(after, after) == "" or prompt:sub(after, after):match("%s")) then
-        name, start = short, prompt:match("^/[%w._-]+%s*()")
+      local short, after = user:match("^/([%w._-]+)()")
+      if short and available[short] and (user:sub(after, after) == "" or user:sub(after, after):match("%s")) then
+        name, start = short, user:match("^/[%w._-]+%s*()")
       end
     end
     if name then
-      local request = prompt:sub(start):match("^(.*%S)") or ""
-      pending = {prompt=prompt, name=name, request=request}
+      local request = user:sub(start):match("^(.*%S)") or ""
+      pending = {prompt=prompt, name=name, request=request, suffix=prompt:sub(#user+1)}
     end
   end
-  local results = table.pack(pcall(run, prompt, ...))
+  local results = table.pack(pcall(run, prompt, original, user_bytes, ...))
   pending = nil
   if not results[1] then error(results[2], 0) end
   return table.unpack(results, 2, results.n)
@@ -261,9 +262,12 @@ h.on("user", function(event, state)
   pending = nil
   local block, pin = activation(state, input.name, true)
   local request = input.request ~= "" and input.request or "(none; apply the skill to the current conversation)"
-  last.content = 'The user activated Agent Skill "' .. input.name .. '".\n' .. block .. "\n\nUser request: " .. request
+  local prefix = 'The user activated Agent Skill "' .. input.name .. '".\n' .. block .. "\n\nUser request: "
+  last.content = prefix .. request .. input.suffix
+  last._hrns_user_text_span = {#prefix, #prefix + #input.request}
+  last._hrns_original_input = event.original_input
   if pin then
-    pin.input, pin.message_sha256 = input.prompt, host.text_sha256(last.content)
+    pin.input, pin.message_sha256 = event.original_input, host.text_sha256(last.content)
     add_pin(state, pin)
   end
   h.save(state)

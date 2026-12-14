@@ -33,7 +33,9 @@ Use `--access full --extensions +mcp_servers` to enable the MCP client. hrns lab
 Long MCP tool results show the server name in the first preview and on every `result_read` page. When a server asks you to open a URL, hrns displays the entire URL and declines the request if the URL cannot fit. Structured context from MCP Apps is limited to 16 levels and 1,024 nodes.
 
 
-An MCP origin consists of the server name and a digest of the connection settings and credentials. After the origin changes, a tool name previously shown to the model cannot be used to call the new connection. The session also records origins whose tool schemas reach the model. To read a resource from another origin, type `@SERVER:URI` in the current turn. Use the corresponding slash command to explicitly fetch an MCP prompt.
+An MCP origin consists of the server name and a digest of the connection settings and credentials. After the origin changes, a tool name previously shown to the model cannot be used to call the new connection. The session also records origins whose tool schemas reach the model. To read a resource, type `@SERVER:URI` in the current turn. To fetch a prompt, use `/SERVER:PROMPT` or the command shown in the catalogue. If the session has recorded a different origin, the TUI and Web ask for approval before fetching. Headless runs refuse the fetch in that case.
+
+Messages from a Web MCP App accompany the next ordinary message you send in the same session. Only the text you enter can trigger file references or commands. Prompt recall and `/rewind` return the original text you entered. You can remove individual App attachments from the composer. If a connection change causes the submission to be refused, the draft stays in the composer.
 
 The client records operations in `.hrns/mcp-sessions/<session>/audit.jsonl`. Entries contain the operation, origin, target digest and outcome. If the audit cannot be written, hrns refuses the operation before sending it. Web MCP Apps are bound to the session and origin that produced the view.
 

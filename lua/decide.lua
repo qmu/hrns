@@ -49,7 +49,7 @@ function h.decide(spec)
   end
   local request = { messages = {
     { role = "system", content = instruction },
-    { role = "user", content = spec.question .. "\n\nEvidence:\n" .. evidence .. "\n\nOptions:\n" .. table.concat(lines, "\n") },
+    h.external_user(spec.question .. "\n\nEvidence:\n" .. evidence .. "\n\nOptions:\n" .. table.concat(lines, "\n")),
   } }
   local options = { max_output_tokens = spec.max_output_tokens or D.max_output_tokens }
   local model = spec.model or D.default_model

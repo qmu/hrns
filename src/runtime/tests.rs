@@ -13,6 +13,15 @@ fn load_command_helpers(lua: &Lua) {
     lua.load(format!("local h = hrns\n{}", command_helpers())).exec().unwrap();
 }
 
+fn load_input_helpers(lua: &Lua) {
+    let host = lua.globals().get("host").unwrap();
+    crate::turn_input::register_user_text(lua, &host).unwrap();
+    let core = include_str!("../../lua/core.lua");
+    let from = core.find("function h.user_text").unwrap();
+    let to = core.find("function h.run(prompt").unwrap();
+    lua.load(format!("local h = hrns\n{}", &core[from..to])).exec().unwrap();
+}
+
 #[cfg(test)]
 mod handoff_tests {
     use super::*;
@@ -25,6 +34,7 @@ mod handoff_tests {
           host={}
           hrns={config={context_bytes=8192,automatic_native_compaction=false}}
         "#).exec().unwrap();
+        crate::runtime::tests::load_input_helpers(&lua);
         lua.load(include_str!("../../lua/compaction.lua")).exec().unwrap();
         let reproduced: bool = lua.load(r#"
           local state={messages={
@@ -51,6 +61,7 @@ mod handoff_tests {
           hrns={config={context_bytes=8192},truncate=function(s,n) return s:sub(1,n) end}
           host={complete=function() return {message={content=reply},tokens=1} end}
         "#).exec().unwrap();
+        crate::runtime::tests::load_input_helpers(&lua);
         lua.load(include_str!("../../lua/decide.lua")).exec().unwrap();
         let result:bool=lua.load(r#"
           local spec={question='Review',evidence='bounded',options={{id='accept'},{id='revise'}}}
@@ -81,6 +92,7 @@ mod handoff_tests {
             return {message={content=reply},tokens=1}
           end}
         "#).exec().unwrap();
+        crate::runtime::tests::load_input_helpers(&lua);
         lua.load(include_str!("../../lua/decide.lua")).exec().unwrap();
         let result:bool=lua.load(r#"
           local spec={question='Review',options={{id='accept'},{id='revise'}},feedback_bytes=32}
@@ -651,6 +663,7 @@ mod research_budget_tests {
             return {message={content='Source was read'},requests=1,tokens=10}
           end
         "#).exec().unwrap();
+        crate::runtime::tests::load_input_helpers(&lua);
         lua.load(include_str!("../../lua/compaction.lua")).exec().unwrap();
         let kept:bool=lua.load(r#"
           local lines={}
@@ -660,7 +673,7 @@ mod research_budget_tests {
           local seen={['lua/standard.lua']={sha256=string.rep('a',64),prefix=140,covered={{1,140}}}}
           local state={system='system',read_many_seen=seen,messages={
             {role='system',content='system'},
-            {role='user',content='Improve target_symbol in lua/standard.lua'},
+            {role='user',content='Improve target_symbol in lua/standard.lua',_hrns_original_input='Improve target_symbol in lua/standard.lua',_hrns_user_text_span={0,41}},
             {role='assistant',tool_calls={{id='read-1',['function']={name='read_many',arguments='{}'}}}},
             {role='tool',tool_call_id='read-1',content=hrns.encode({hrns.decode(source)})},
           }}
@@ -693,6 +706,7 @@ mod research_budget_tests {
             let json:serde_json::Value=serde_json::from_str(&source).map_err(mlua::Error::external)?;
             lua.to_value(&json)
         }).unwrap()).unwrap();
+        crate::runtime::tests::load_input_helpers(&lua);
         lua.load(include_str!("../../lua/compaction.lua")).exec().unwrap();
         let result:mlua::Value=lua.load(r#"
           local target='eval/test_native_terminal.py'
@@ -711,7 +725,7 @@ mod research_budget_tests {
           local first,first_result=read('first',relevant,relevant_sha)
           local second,second_result=read('second',unrelated,unrelated_sha)
           local state={system='system',messages={{role='system',content='system'},
-            {role='user',content='Improve edit_many in eval/test_native_terminal.py'},
+            {role='user',content='Improve edit_many in eval/test_native_terminal.py',_hrns_original_input='Improve edit_many in eval/test_native_terminal.py',_hrns_user_text_span={0,49}},
             first,first_result,second,second_result}}
           hrns.compact(state,8192)
           local kept=state.messages[2].content:find('RELEVANT_SOURCE_LINE',1,true)~=nil
@@ -721,7 +735,7 @@ mod research_budget_tests {
           local edit=call('edit','edit',{path=target,old='before',new='after'})
           local after,after_result=read('after',unrelated,unrelated_sha)
           local changed={system='system',messages={{role='system',content='system'},
-            {role='user',content='Improve edit_many in eval/test_native_terminal.py'},
+            {role='user',content='Improve edit_many in eval/test_native_terminal.py',_hrns_original_input='Improve edit_many in eval/test_native_terminal.py',_hrns_user_text_span={0,49}},
             first,first_result,edit,{role='tool',tool_call_id='edit',content='changed'},
             after,after_result}}
           hrns.compact(changed,8192)
@@ -1612,6 +1626,7 @@ mod research_budget_tests {
           hrns.encode=function()return '[]' end
         "#).exec().unwrap();
         super::load_command_helpers(&lua);
+        crate::runtime::tests::load_input_helpers(&lua);
         lua.load(include_str!("../../lua/model.lua")).exec().unwrap();
         lua.load(include_str!("../../lua/budget_guidance.lua")).exec().unwrap();
         lua.load(include_str!("../../lua/workflow.lua")).exec().unwrap();
@@ -1717,7 +1732,7 @@ mod research_budget_tests {
     #[test]
     fn research_tool_defaults_to_one_fifth_and_accepts_explicit_ceiling() {
         let lua=Lua::new();
-        let result:mlua::Value=lua.load(r#"
+        lua.load(r#"
           host={}; hrns={config={max_subagents=4,max_total_tokens=200000,subagent_turns=20}}
           local h=hrns
           h.object=function() return {} end
@@ -1728,7 +1743,9 @@ mod research_budget_tests {
           h.save=function() end
           h.emit=function() end
           h.agent=function(_,_,_,limit) return limit end
-        "#).exec().and_then(|()|lua.load(include_str!("../../lua/subagent.lua")).exec())
+        "#).exec().unwrap();
+        crate::runtime::tests::load_input_helpers(&lua);
+        let result:mlua::Value=lua.load(include_str!("../../lua/subagent.lua")).exec()
             .and_then(|()|lua.load(r#"
               local ctx={depth=0,state={id='parent'}}
               local default=hrns.research.run({task='inspect'},ctx)
@@ -1807,6 +1824,7 @@ mod research_budget_tests {
         lua.globals().set("host",host).unwrap();
         lua.load(include_str!("../../lua/core.lua")).exec().unwrap();
         crate::runtime::tests::load_command_helpers(&lua);
+        crate::runtime::tests::load_input_helpers(&lua);
         lua.load(include_str!("../../lua/model.lua")).exec().unwrap();
         let result:mlua::Value=lua.load(r#"
           local h=hrns
@@ -2135,13 +2153,14 @@ fn signed_compaction_requires_explicit_retention_and_removes_entire_native_tail(
       end
       state={system='current rules',messages={
         {role='system',content='old rules'},
-        {role='user',content='Complete original task'},
+        {role='user',content='Complete original task',_hrns_original_input=true,_hrns_user_text_span={0,22}},
         {role='assistant',content='Old answer',_hrns_responses_output={{
           type='reasoning',_hrns_anthropic_block={block={type='thinking',signature='opaque signature',thinking='old thought'}}}}},
-        {role='user',content='Continue with writable tools'}
+        {role='user',content='Continue with writable tools',_hrns_original_input=true,_hrns_user_text_span={0,28}}
       }}
       original=hrns.encode(state.messages)
     "#).exec().unwrap();
+    crate::runtime::tests::load_input_helpers(&lua);
     lua.load(include_str!("../../lua/compaction.lua")).exec().unwrap();
     lua.load(r#"
       local ok,why=pcall(hrns.compact,state)
@@ -2331,4 +2350,128 @@ fn core_noop_edit_does_not_record_a_change_or_clear_a_failed_edit() {
         assert(state.source_edit_failed_call and state.source_edit_failed_paths['missing.rs'])
         assert(not state.source_edit_receipts and not state.source_edit_needs_check)
     "#).exec().unwrap();
+}
+
+#[cfg(feature = "standard")]
+#[test]
+fn turn_provenance_compaction_keeps_request_and_excludes_host_metadata() {
+    let lua = Lua::new();
+    lua.load(r#"
+        host={}
+        hrns={config={context_bytes=8192}}
+        hrns.array=function(value) return value end
+        hrns.utf8_prefix=function(value,limit) return value:sub(1,limit) end
+        hrns.utf8_suffix=function(value,limit) return value:sub(-limit) end
+        hrns.truncate=hrns.utf8_prefix
+        hrns.save=function() end
+        hrns.emit=function() end
+    "#).exec().unwrap();
+    let hrns: Table = lua.globals().get("hrns").unwrap();
+    hrns.set("encode", lua.create_function(|lua, value: mlua::Value| {
+        let value: Value = lua.from_value(value)?;
+        serde_json::to_string(&value).map_err(mlua::Error::external)
+    }).unwrap()).unwrap();
+    load_input_helpers(&lua);
+    lua.load(include_str!("../../lua/compaction.lua")).exec().unwrap();
+    lua.load(r#"
+        for _, failed in ipairs({false,true}) do
+            local observed
+            hrns.model=function(_,request)
+                observed=request.messages[2].content
+                if failed then return {error='fixture error'} end
+                return {message={content='Summary'}}
+            end
+            local request={role='user',content='Rendered prompt',
+                _hrns_user_text_span={0,0},_hrns_original_input='/server:greet UNUSED_ARGUMENT'}
+            local state={messages={
+                {role='system',content='rules'}, request,
+                hrns.external_user('Continue the existing task.' .. string.rep('x',3000)),
+            }}
+            hrns.compact(state,8192)
+            assert(observed:find('Rendered prompt',1,true))
+            assert(not observed:find('UNUSED_ARGUMENT',1,true))
+            assert(not observed:find('_hrns_user_text_span',1,true))
+            assert(not state.messages[2].content:find('UNUSED_ARGUMENT',1,true))
+            assert(state.messages[3]==request)
+        end
+    "#).exec().unwrap();
+}
+
+#[cfg(feature = "full")]
+#[test]
+fn turn_provenance_skill_pin_recall_and_rewind_keep_only_the_typed_input() {
+    use crate::mcp_security::turn_handoff::{DeferredInput, DeferredTurn, Handoff};
+
+    static STOP: AtomicBool = AtomicBool::new(false);
+    let directory = crate::supervisor::scoped::Directory::new().unwrap();
+    let root = &directory.0;
+    let skill = root.join(".agents/skills/provenance-demo");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"),
+        "---\nname: provenance-demo\ndescription: Example.\n---\nExample skill body.\n").unwrap();
+    std::fs::write(root.join("private.png"), [137, 80, 78, 71]).unwrap();
+    let fixture = root.join("fixture.json");
+    std::fs::write(&fixture, r#"[{"role":"assistant","content":"Done."}]"#).unwrap();
+    let reference = "Look at @private.png";
+    for (session, typed) in [("typed", true), ("attached", false)] {
+        let original = if typed {
+            format!("/skill provenance-demo {reference}")
+        } else {
+            "/skill provenance-demo use the attachment".into()
+        };
+        let attachment = if typed { "External data." } else { reference };
+        let handoff = Handoff::create(root, session, DeferredTurn {
+            original: Some(original.clone()),
+            input: DeferredInput::Text { user: original.clone(), attachments: vec![attachment.into()] },
+        }).unwrap();
+        let mut args = Args::parse_from(std::iter::empty()).unwrap().unwrap();
+        args.root = root.clone();
+        args.session = session.into();
+        args.preset = "full".into();
+        args.fixture = Some(fixture.clone());
+        args.turn_handoff = Some(handoff.nonce.clone());
+        args.extensions = Some(vec!["skills".into()]);
+        let config = Config::load(&args).unwrap();
+        let input = crate::prepare_prompt(&mut args, &config, false).unwrap().unwrap();
+        let runtime = Runtime::new(&args, config, &STOP).unwrap();
+        runtime.run_input(&input).unwrap();
+        drop(runtime);
+        let mut state = crate::storage::Storage::load_snapshot(root, session).unwrap().unwrap();
+        assert_eq!(state["skills"]["pins"][0]["input"], original);
+        assert!(state["messages"][1]["content"].as_str().unwrap().ends_with(attachment));
+        let paths = crate::prompt_images::user_image_paths(&state);
+        crate::turn_input::strip_metadata(&mut state);
+        crate::prompt_images::attach(&mut state, root, false, paths);
+        assert_eq!(state["messages"][1]["content"][1]["type"] == "input_image", typed);
+        assert_eq!(crate::interactive::views::recall(root, session, None).unwrap(), [original.clone()]);
+        assert_eq!(crate::rewind::rewind(root, session).unwrap(), original);
+        assert!(crate::interactive::views::recall(root, session, None).unwrap().is_empty());
+    }
+}
+
+#[cfg(feature = "full")]
+#[test]
+fn turn_provenance_steering_is_rewound_with_its_request_after_reload() {
+    static STOP: AtomicBool = AtomicBool::new(false);
+    let directory = crate::supervisor::scoped::Directory::new().unwrap();
+    let root = &directory.0;
+    let fixture = root.join("fixture.json");
+    std::fs::write(&fixture, r#"[{"role":"assistant","content":"One."},{"role":"assistant","content":"Two."}]"#).unwrap();
+    let mut args = Args::parse_from(std::iter::empty()).unwrap().unwrap();
+    args.root = root.clone();
+    args.preset = "full".into();
+    args.fixture = Some(fixture);
+    args.tui_ask_worker = true;
+    let runtime = Runtime::new(&args, Config::load(&args).unwrap(), &STOP).unwrap();
+    runtime.run("first request").unwrap();
+    crate::steer::append(root, "main", "note on the second request").unwrap();
+    runtime.run("second request").unwrap();
+    drop(runtime);
+    let events = || crate::interactive::views::journal_tail(root, "main").unwrap().unwrap();
+    assert!(events().iter().any(|row| row["type"] == "user_note"));
+    assert_eq!(crate::rewind::rewind(root, "main").unwrap(), "second request");
+    assert!(!events().iter().any(|row| row["type"] == "user_note"));
+    assert_eq!(crate::interactive::views::recall(root, "main", None).unwrap(), ["first request"]);
+    assert_eq!(crate::rewind::rewind(root, "main").unwrap(), "first request");
+    assert!(crate::interactive::views::recall(root, "main", None).unwrap().is_empty());
 }
