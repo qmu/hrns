@@ -65,43 +65,262 @@ pub struct TextLines {
 /// A directory opened from a trusted canonical base by an openat chain with O_NOFOLLOW at every
 /// component. It exposes no write method.
 #[cfg(feature = "standard")]
-#[allow(dead_code)]
-pub(crate) struct ReadOnlyTree {}
+pub(crate) struct ReadOnlyTree {
+    confined: Confined,
+}
 
 #[cfg(feature = "standard")]
-#[allow(dead_code, unused_variables)]
+#[allow(dead_code)] // Activation and resource reads are wired up by the skills host.
 impl ReadOnlyTree {
-    pub(crate) fn open(trusted_base: &Path, rel: &Path, protected: &[PathBuf]) -> Result<Option<Self>> {
-        bail!("not implemented");
+    const FILE_LIMIT: usize = 1024 * 1024;
+
+    pub(crate) fn open(
+        trusted_base: &Path,
+        rel: &Path,
+        protected: &[PathBuf],
+    ) -> Result<Option<Self>> {
+        if !trusted_base.is_absolute() {
+            bail!("expected an absolute skills base");
+        }
+        let parts = Self::parts(rel)?;
+        let path = trusted_base.join(rel);
+        if Self::overlaps_protected(&path, protected) {
+            bail!("skill root overlaps managed parent state");
+        }
+        let base = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(trusted_base)?;
+        let mut tree = Self::from_dir(base, trusted_base, protected);
+        for part in parts {
+            match tree.open_child(part) {
+                Ok(child) => tree = child,
+                Err(error)
+                    if error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+                {
+                    return Ok(None);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let actual = descriptor_path(&tree.confined.0)?;
+        if Self::overlaps_protected(&actual, protected) {
+            bail!("skill root overlaps managed parent state");
+        }
+        Ok(Some(tree))
+    }
+
+    fn overlaps_protected(path: &Path, protected: &[PathBuf]) -> bool {
+        // Managed directories block overlapping roots. Protected files inside an
+        // otherwise usable root are filtered from listings and rejected on open.
+        protected
+            .iter()
+            .any(|item| path.starts_with(item) || (item.starts_with(path) && !item.is_file()))
+    }
+
+    fn from_dir(dir: File, path: &Path, protected: &[PathBuf]) -> Self {
+        let relative = protected
+            .iter()
+            .filter_map(|item| item.strip_prefix(path).ok().map(Path::to_owned))
+            .collect();
+        Self {
+            confined: Confined(
+                dir,
+                None,
+                relative,
+                Some(path.to_owned()),
+                Some(protected.to_vec()),
+            ),
+        }
+    }
+
+    fn parts(path: &Path) -> Result<Vec<&OsStr>> {
+        let parts = path
+            .strip_prefix(".")
+            .unwrap_or(path)
+            .components()
+            .map(|part| match part {
+                Component::Normal(part) if part != ".hrns" && !part.as_bytes().contains(&0) => {
+                    Ok(part)
+                }
+                _ => Err(err!("expected a relative skill path without traversal")),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if parts.is_empty() {
+            bail!("expected a relative skill path");
+        }
+        Ok(parts)
+    }
+
+    fn open_child(&self, part: &OsStr) -> Result<Self> {
+        let confined = &self.confined;
+        let relative = Path::new(part);
+        if confined.2.iter().any(|path| relative.starts_with(path)) {
+            bail!("path is managed parent state");
+        }
+        let leaf = name(part)?;
+        let dir = match open_at(&confined.0, &leaf, libc::O_RDONLY | libc::O_DIRECTORY) {
+            Ok(dir) => dir,
+            // Some platforms report ENOTDIR for a symlink opened as a directory.
+            Err(_)
+                if self
+                    .stat(&leaf)
+                    .is_ok_and(|stat| stat.st_mode & libc::S_IFMT == libc::S_IFLNK) =>
+            {
+                return Err(std::io::Error::from_raw_os_error(libc::ELOOP).into());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        confined.check_actual(&dir)?;
+        let absolute = confined
+            .3
+            .as_ref()
+            .context("missing skills directory path")?
+            .join(part);
+        let protected = confined.4.as_deref().context("missing skills protection")?;
+        Ok(Self::from_dir(dir, &absolute, protected))
     }
 
     pub(crate) fn subtree(&self, rel: &Path) -> Result<Self> {
-        bail!("not implemented");
+        let mut parts = Self::parts(rel)?.into_iter();
+        let mut tree = self.open_child(parts.next().context("expected a skill directory")?)?;
+        for part in parts {
+            tree = tree.open_child(part)?;
+        }
+        Ok(tree)
+    }
+
+    pub(crate) fn path(&self) -> Option<&Path> {
+        self.confined.3.as_deref()
     }
 
     pub(crate) fn identity(&self) -> Result<(u64, u64)> {
-        bail!("not implemented");
+        self.confined.root_identity()
     }
 
-    pub(crate) fn entries(&self, limit: usize) -> Result<(Vec<(std::ffi::OsString, EntryKind)>, bool)> {
-        bail!("not implemented");
+    fn stat(&self, leaf: &CStr) -> std::io::Result<libc::stat> {
+        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+        if unsafe {
+            libc::fstatat(
+                self.confined.0.as_raw_fd(),
+                leaf.as_ptr(),
+                stat.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } < 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(unsafe { stat.assume_init() })
+    }
+
+    pub(crate) fn entries(&self, limit: usize) -> Result<(Vec<(OsString, EntryKind)>, bool)> {
+        self.confined.check_actual(&self.confined.0)?;
+        let mut stream = Entries::open(&self.confined.0)?;
+        let mut entries = Vec::new();
+        let mut count = 0;
+        let mut truncated = false;
+        while let Some(entry) = stream.next()? {
+            if entry == "." || entry == ".." {
+                continue;
+            }
+            if count == limit {
+                truncated = true;
+                break;
+            }
+            count += 1;
+            if self
+                .confined
+                .2
+                .iter()
+                .any(|path| Path::new(&entry).starts_with(path))
+            {
+                continue;
+            }
+            let stat = match self.stat(&name(&entry)?) {
+                Ok(stat) => stat,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            };
+            let kind = match stat.st_mode & libc::S_IFMT {
+                libc::S_IFREG if stat.st_nlink == 1 => EntryKind::File,
+                libc::S_IFDIR => EntryKind::Dir,
+                _ => EntryKind::Other,
+            };
+            entries.push((entry, kind));
+        }
+        entries.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+        Ok((entries, truncated))
+    }
+
+    // Discovery reads just the frontmatter prefix. Charge the bytes even if the read fails.
+    pub(crate) fn read_prefix(
+        &self,
+        rel: &str,
+        prefix_limit: usize,
+        file_limit: usize,
+        remaining: &mut usize,
+    ) -> Result<(Vec<u8>, bool)> {
+        Self::parts(Path::new(rel))?;
+        let (parent, leaf) = self.confined.parent(rel, false)?;
+        let file = self.confined.checked_open(&parent, &leaf, libc::O_RDONLY)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.nlink() != 1 {
+            bail!("expected a regular file with one link");
+        }
+        if meta.len() > file_limit as u64 {
+            return Err(std::io::Error::from_raw_os_error(libc::EFBIG).into());
+        }
+        let limit = prefix_limit.min(*remaining);
+        let mut bytes = Vec::new();
+        let read = (&file).take(limit as u64).read_to_end(&mut bytes);
+        *remaining -= bytes.len();
+        read?;
+        let size = file.metadata()?.len();
+        if size > file_limit as u64 {
+            return Err(std::io::Error::from_raw_os_error(libc::EFBIG).into());
+        }
+        Ok((bytes, size > limit as u64))
     }
 
     pub(crate) fn read_bytes(&self, rel: &str, limit: usize) -> Result<Vec<u8>> {
-        bail!("not implemented");
+        Self::parts(Path::new(rel))?;
+        self.confined.read_bytes(rel, limit)
     }
 
-    pub(crate) fn text_lines(&self, rel: &str, first: u64, last: Option<u64>, allocation: usize) -> Result<TextLines> {
-        bail!("not implemented");
+    pub(crate) fn text_lines(
+        &self,
+        rel: &str,
+        first: u64,
+        last: Option<u64>,
+        allocation: usize,
+    ) -> Result<TextLines> {
+        Self::parts(Path::new(rel))?;
+        self.confined.text_lines(
+            rel,
+            first,
+            last.unwrap_or(u64::MAX),
+            allocation,
+            Self::FILE_LIMIT,
+            &AtomicBool::new(false),
+        )
     }
 
     pub(crate) fn text_page(&self, rel: &str, offset: u64, limit: usize) -> Result<TextPage> {
-        bail!("not implemented");
+        Self::parts(Path::new(rel))?;
+        self.confined.text_page(
+            rel,
+            offset,
+            limit,
+            Self::FILE_LIMIT,
+            &AtomicBool::new(false),
+        )
     }
 }
 
 #[cfg(feature = "standard")]
-#[allow(dead_code)]
 pub(crate) enum EntryKind {
     File,
     Dir,
