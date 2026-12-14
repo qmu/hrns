@@ -30,6 +30,8 @@ The `exec` tool accepts a `timeout_secs` up to the configured `command_timeout_s
 
 Use `--access full --extensions +mcp_servers` to enable the MCP client. hrns labels text from external servers as untrusted data and escapes markup and terminal controls before displaying it or passing it to the model. Tools with unsafe or oversized argument schemas are omitted from discovery. In hrns Web, a tool with an interactive view opens its MCP App when the tool creates a view.
 
+hrns uses the first eight server entries. With a valid tool catalogue cache, the Full runtime connects to servers as needed. It holds up to 16 connections at a time, or four on hosts with at most 1 GiB of memory. At capacity it closes the least recently used idle connection. Reconnection checks the origin digest that the runtime first resolved. Start a new runtime after changing connection settings or credentials. When an HTTP session expires, the current request fails and the next operation reconnects. A failed tool call is never replayed automatically. Each stdout line and each HTTP JSON or SSE response body has a 4 MiB limit. The client closes the SSE stream once it has received the final answer.
+
 Long MCP tool results show the server name in the first preview and on every `result_read` page. When a server asks you to open a URL, hrns displays the entire URL and declines the request if the URL cannot fit. Structured context from MCP Apps is limited to 16 levels and 1,024 nodes.
 
 

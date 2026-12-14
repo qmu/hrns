@@ -2432,8 +2432,9 @@ fn turn_provenance_skill_pin_recall_and_rewind_keep_only_the_typed_input() {
         args.turn_handoff = Some(handoff.nonce.clone());
         args.extensions = Some(vec!["skills".into()]);
         let config = Config::load(&args).unwrap();
-        let input = crate::prepare_prompt(&mut args, &config, false).unwrap().unwrap();
-        let runtime = Runtime::new(&args, config, &STOP).unwrap();
+        let mcp = std::sync::Arc::new(crate::mcp_client::McpConnectionManager::default());
+        let input = crate::prepare_prompt(&mut args, &config, false, &mcp).unwrap().unwrap();
+        let runtime = Runtime::with_mcp(&args, config, &STOP, mcp).unwrap();
         runtime.run_input(&input).unwrap();
         drop(runtime);
         let mut state = crate::storage::Storage::load_snapshot(root, session).unwrap().unwrap();

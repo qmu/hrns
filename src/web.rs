@@ -2053,9 +2053,10 @@ mod tests {
         }}}).to_string()).unwrap();
         use crate::mcp_security::dispatcher::{Caller, Scope};
         let scope = Scope::session(&args, Caller::Model).unwrap();
-        let server = crate::mcp_client::connect(&scope, "counter").unwrap();
-        let id = crate::mcp_client::keep_app(&scope, &server.origin, "show", "ui://counter/view",
-            "", &json!({}), (&json!({}), &json!({}))).unwrap();
+        let id = crate::mcp_client::with_test_server(&scope, "counter", |server|
+            crate::mcp_client::keep_app(&scope, &server.origin, "show", "ui://counter/view",
+                "", &json!({}), (&json!({}), &json!({}))),
+        ).unwrap();
         test(&args, &id);
     }
 

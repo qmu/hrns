@@ -11,9 +11,16 @@ use crate::mcp_security::{
 };
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, ffi::OsString, fs::File};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::Stdio;
+use std::os::unix::net::UnixStream;
+
+mod frame;
+mod manager;
+pub(crate) use manager::McpConnectionManager;
+pub(crate) mod process;
+use frame::{MAX_FRAME_BYTES, MAX_QUEUED_FRAMES};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -26,7 +33,6 @@ use ureq::unversioned::{
 
 const MAX_SERVERS: usize = 8;
 const MAX_TOOLS: usize = 64;
-const MAX_LINE: usize = 4 * 1024 * 1024;
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 /// The MCP revision hrns asks for first, and the ones it can also speak when a server names them.
 const PROTOCOL: &str = "2025-11-25";
@@ -39,19 +45,35 @@ pub(crate) struct Server {
     pub(crate) origin: Origin,
     link: Link,
     next: u64,
+    broken: bool,
+    scope: Scope,
     /// What the server said it offers in `initialize` (`capabilities`).
     offers: Value,
 }
 
 /// How a server is reached: a child process on stdio, or Streamable HTTP at a URL.
 enum Link {
-    Stdio { child: Child, stdin: ChildStdin, lines: Receiver<std::io::Result<String>>, errors: std::sync::Arc<std::sync::Mutex<Vec<u8>>> },
+    Stdio { _process: process::Process, stdin: UnixStream, lines: Receiver<std::io::Result<frame::Frame>>, errors: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+        closed: std::sync::Arc<AtomicBool> },
     Http { url: String, headers: Vec<(String, String)>, session: Option<String>, initialized: bool, version: String },
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
-        if let Link::Stdio { child, .. } = &mut self.link { let _ = child.kill(); let _ = child.wait(); }
+        if !matches!(&self.link, Link::Http { session: Some(_), .. }) { return; }
+        let scope = self.scope.clone();
+        let origin = self.origin.clone();
+        let exchange = Exchange { scope: &scope, origin: &origin, operation: Operation::Disconnect,
+            target: None, deadline: Instant::now() + Duration::from_secs(2) };
+        // A changed binding cannot authorize another authenticated HTTP write.
+        // A server may also decline DELETE. In either case drop the local handle.
+        let _ = dispatcher::dispatch(&exchange, || verify_origin(&scope.root, &origin), |guard| {
+            let response = self.send_http(None, &exchange, guard)?;
+            let status = response.status().as_u16();
+            if (200..300).contains(&status) || status == 404 { Ok("closed") }
+            else if status == 405 { Ok("unsupported") }
+            else { bail!("server answered HTTP {status}"); }
+        }, |outcome| outcome);
     }
 }
 
@@ -260,7 +282,7 @@ impl Server {
                 |_guard| Self::stdio(&spec, &env), |_| "started")?
         };
         let timeout = Duration::from_secs(spec["timeout_secs"].as_u64().filter(|s| (1..=3600).contains(s)).unwrap_or(300));
-        let mut server = Server { name: name.clone(), origin, timeout, link, next: 1, offers: Value::Null };
+        let mut server = Server { name: name.clone(), origin, timeout, link, next: 1, broken: false, scope: scope.clone(), offers: Value::Null };
         let hello = |version: &str| json!({"protocolVersion":version,"capabilities":{"roots":{"listChanged":false},"extensions":{APPS_EXTENSION:{"mimeTypes":[APP_MIME]}}},
             "clientInfo":{"name":"hrns","version":env!("CARGO_PKG_VERSION")}});
         let mut initialized = server.exchange(scope, Operation::Initialize, hello(PROTOCOL), START_TIMEOUT);
@@ -309,31 +331,32 @@ impl Server {
             Value::Array(items) => items.iter().map(|a| a.as_str().context("args must be strings")).collect::<Result<_>>()?,
             _ => bail!("args must be an array of strings"),
         };
-        use std::os::unix::process::CommandExt;
-        let mut process = Command::new(spec["effective_command"].as_str().context("MCP command binding is missing")?);
-        process.arg0(command);
+        let path = spec["effective_command"].as_str().context("MCP command binding is missing")?;
         let cwd = spec["effective_cwd"].as_str().context("MCP cwd binding is missing")?;
-        process.args(&args).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        process.env_clear().envs(env);
-        let mut child = process.spawn().map_err(|e| err!("cannot start {command}: {e}"))?;
-        let stdin = child.stdin.take().context("server stdin")?;
-        let stdout = child.stdout.take().context("server stdout")?;
-        let (sender, lines) = std::sync::mpsc::channel();
+        let (process, stdin, stdout, stderr) = process::Process::start(path, command, &args, cwd, env)?;
+        let stop = process.stop_handle()?;
+        let (sender, lines) = std::sync::mpsc::sync_channel(MAX_QUEUED_FRAMES);
+        let closed = std::sync::Arc::new(AtomicBool::new(false));
+        let reader_closed = closed.clone();
         std::thread::spawn(move || {
-            let mut reader = std::io::BufReader::new(stdout);
-            loop {
-                let mut line = Vec::new();
-                match reader.by_ref().take(MAX_LINE as u64 + 1).read_until(b'\n', &mut line) {
-                    Ok(0) => break,
-                    Ok(_) if line.len() > MAX_LINE => { let _ = sender.send(Err(std::io::Error::other("server message too large"))); break; }
-                    Ok(_) => if sender.send(Ok(String::from_utf8_lossy(&line).into_owned())).is_err() { break },
-                    Err(error) => { let _ = sender.send(Err(error)); break; }
+            let read = || -> std::io::Result<()> {
+                let mut reader = frame::Reader::new(stdout, frame::poll_readable);
+                loop {
+                    let mut frame = reader.frame();
+                    let complete = reader.append(&mut frame, true, MAX_FRAME_BYTES, || Instant::now() + START_TIMEOUT)?;
+                    if !frame.bytes.is_empty() && sender.send(Ok(frame)).is_err() { break; }
+                    if !complete { break; }
                 }
-            }
+                Ok(())
+            };
+            let result = read();
+            reader_closed.store(true, Ordering::Release);
+            let _ = stop.shutdown(std::net::Shutdown::Write);
+            if let Err(error) = result { let _ = sender.send(Err(error)); }
         });
         // The last few hundred bytes the server wrote to stderr, to explain a failed start.
         let errors = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        if let Some(stderr) = child.stderr.take() {
+        {
             let tail = errors.clone();
             std::thread::spawn(move || {
                 let mut reader = stderr;
@@ -347,7 +370,7 @@ impl Server {
                 }
             });
         }
-        Ok(Link::Stdio { child, stdin, lines, errors })
+        Ok(Link::Stdio { _process: process, stdin, lines, errors, closed })
     }
 
     fn notify(&mut self, scope: &Scope) -> Result<()> {
@@ -357,10 +380,11 @@ impl Server {
             target: None, deadline: Instant::now() + START_TIMEOUT };
         dispatcher::dispatch(&exchange, || verify_origin(&scope.root, &origin), |guard| {
             match &mut self.link {
-                Link::Stdio { stdin, .. } => write_frame(stdin, &message),
+                Link::Stdio { stdin, .. } => write_frame(stdin, &message, &exchange),
                 Link::Http { .. } => {
                     let response = self.post(&message, &exchange, guard)?;
-                    receive_http(response, |frame| reject_http_callback(&exchange, frame))
+                    receive_http(response, exchange.deadline, &frame::Budget::connection(),
+                        |frame| reject_http_callback(&exchange, frame))
                 }
             }
         }, |_| "ok")
@@ -369,6 +393,11 @@ impl Server {
     /// Send just the POST. Release the session lock before consuming a stream with callbacks.
     fn post(&mut self, message: &Value, exchange: &Exchange<'_>, guard: File)
         -> Result<ureq::http::Response<ureq::Body>> {
+        self.send_http(Some(message), exchange, guard)
+    }
+
+    fn send_http(&mut self, message: Option<&Value>, exchange: &Exchange<'_>, guard: File)
+        -> Result<ureq::http::Response<ureq::Body>> {
         let Link::Http { url, headers, session, initialized, version } = &mut self.link else { bail!("not an HTTP server") };
         let timeout = exchange.deadline.saturating_duration_since(Instant::now());
         if timeout.is_zero() { bail!("MCP operation timed out"); }
@@ -376,8 +405,12 @@ impl Server {
             .http_status_as_error(false).build();
         let body_read = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let write_failed = std::sync::Arc::new(AtomicBool::new(false));
+        let input = frame::HttpInput::default();
         let connector = ()
-            .chain(ConnectProxyConnector::default())
+            .chain(ConnectProxyConnector::default());
+        #[cfg(test)]
+        let connector = connector.chain(tests::FixtureConnector);
+        let connector = connector
             .chain(TcpConnector::default())
             .chain(TrackSocketWrites(write_failed.clone()))
             .chain(RustlsConnector::default())
@@ -387,23 +420,37 @@ impl Server {
                 root: exchange.scope.root.clone(),
                 origin: exchange.origin.clone(),
                 deadline: exchange.deadline,
-                cancel: exchange.operation == Operation::Cancel,
+                cleanup: matches!(exchange.operation, Operation::Cancel | Operation::Disconnect),
+                header_only: message.is_none(),
                 body_read: body_read.clone(),
                 write_failed,
+                input: input.clone(),
             });
         let agent = ureq::Agent::with_parts(config, connector, DefaultResolver::default());
-        let mut request = agent.post(url.as_str());
+        let method = if message.is_some() { ureq::http::Method::POST } else { ureq::http::Method::DELETE };
+        let mut request = ureq::http::Request::builder().method(method).uri(url.as_str());
         for (name, value) in [("content-type", "application/json"), ("accept", "application/json, text/event-stream")] {
             if !headers.iter().any(|(key, _)| key == name) { request = request.header(name, value); }
         }
         if *initialized { request = request.header("MCP-Protocol-Version", version.as_str()); }
         if let Some(id) = session.as_deref() { request = request.header("Mcp-Session-Id", id); }
         for (key, value) in headers.iter() { request = request.header(key.as_str(), value.as_str()); }
-        let body = message.to_string();
-        let mut reader = PostBody { remaining: body.as_bytes(), complete: &body_read };
-        let response = request.header("Content-Length", body.len().to_string())
-            .send(ureq::SendBody::from_reader(&mut reader))
-            .map_err(|e| err!("HTTP request failed: {e}"))?;
+        let has_session = session.is_some();
+        let mut response = if let Some(message) = message {
+            let body = message.to_string();
+            let mut reader = PostBody { remaining: body.as_bytes(), complete: &body_read };
+            agent.run(request.header("Content-Length", body.len().to_string())
+                .body(ureq::SendBody::from_reader(&mut reader))?)
+        } else {
+            agent.run(request.body(())?)
+        }.map_err(|e| err!("HTTP request failed: {e}"))?;
+        if message.is_none() { return Ok(response); }
+        response.extensions_mut().insert(input);
+        if has_session && response.status().as_u16() == 404 {
+            *session = None;
+            self.broken = true;
+            bail!("MCP HTTP session expired (HTTP 404)");
+        }
         if response.status().as_u16() == 401 {
             bail!("the server needs a sign-in: run hrns mcp login {}", self.name);
         }
@@ -437,6 +484,10 @@ impl Server {
         err!("{}", sanitize::label(&self.name, message, 350))
     }
 
+    fn usable(&self) -> bool {
+        !self.broken && !matches!(&self.link, Link::Stdio { closed, .. } if closed.load(Ordering::Acquire))
+    }
+
     /// One request; the outer error is the link failing, the inner one the server's JSON-RPC error.
     fn exchange(&mut self, scope: &Scope, operation: Operation, params: Value,
         timeout: Duration) -> Result<std::result::Result<Value, Value>> {
@@ -458,18 +509,21 @@ impl Server {
         if let Link::Stdio { stdin, lines, .. } = &mut self.link {
             // Frames left over from an earlier request cannot borrow this request's context.
             while let Ok(frame) = lines.try_recv() {
-                let frame = frame.context("reading server output")?;
-                if let Ok(message) = serde_json::from_str::<Value>(frame.trim()) {
-                    reject_idle(&exchange, stdin, &message, verify)?;
+                let frame = frame.inspect_err(|_| self.broken = true).context("reading server output")?;
+                if let Ok(message) = crate::json_bounds::parse(&frame.bytes) {
+                    reject_idle(&exchange, stdin, &message, verify).inspect_err(|_| self.broken = true)?;
                 }
                 exchange.check_time()?;
             }
         }
-        dispatcher::dispatch_with_input(&exchange, approved.as_ref(), verify, |guard| {
+        let mut sent = false;
+        let result = dispatcher::dispatch_with_input(&exchange, approved.as_ref(), verify, |guard| {
+            sent = true;
             if matches!(self.link, Link::Http { .. }) {
                 let response = self.post(&message, &exchange, guard)?;
                 let mut result = None;
-                receive_http(response, |frame| {
+                let budget = frame::Budget::connection();
+                receive_http(response, exchange.deadline, &budget, |frame| {
                     if let Some(value) = answer(&frame) {
                         result = Some(value);
                         return Ok(false);
@@ -477,7 +531,7 @@ impl Server {
                     if let Some((op, reply)) = serve(&exchange, id, true, &frame)? {
                         let callback = Exchange { operation: op, target: None, ..exchange };
                         dispatcher::dispatch(&callback, verify, |guard| {
-                            receive_http(self.post(&reply, &callback, guard)?,
+                            receive_http(self.post(&reply, &callback, guard)?, callback.deadline, &budget,
                                 |other| reject_http_callback(&callback, other))
                         }, |_| callback_outcome(&reply))?;
                     }
@@ -487,14 +541,15 @@ impl Server {
             }
 
             let Link::Stdio { stdin, lines, .. } = &mut self.link else { unreachable!() };
-            write_frame(stdin, &message)?;
+            write_frame(stdin, &message, &exchange)?;
             drop(guard);
             loop {
                 if let Err(error) = exchange.check_time() {
-                    let cancel = Exchange { operation: Operation::Cancel, target: None, ..exchange };
+                    let cancel = Exchange { operation: Operation::Cancel, target: None,
+                        deadline: Instant::now() + Duration::from_millis(100), ..exchange };
                     let reason = if crate::CANCELLED.load(std::sync::atomic::Ordering::Relaxed) { "stopped" } else { "timed out" };
                     let notice = json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id,"reason":reason}});
-                    let _ = dispatcher::dispatch(&cancel, verify, |_guard| write_frame(stdin, &notice), |_| "ok");
+                    let _ = dispatcher::dispatch(&cancel, verify, |_guard| write_frame(stdin, &notice, &cancel), |_| "ok");
                     return Err(error);
                 }
                 let left = exchange.deadline.saturating_duration_since(Instant::now());
@@ -503,10 +558,10 @@ impl Server {
                     Err(RecvTimeoutError::Timeout) => continue,
                     Err(RecvTimeoutError::Disconnected) => bail!("server exited"),
                 };
-                let Ok(message) = serde_json::from_str::<Value>(line.trim()) else { continue };
+                let Ok(message) = crate::json_bounds::parse(&line.bytes) else { continue };
                 if let Some((op, reply)) = serve(&exchange, id, false, &message)? {
                     let callback = Exchange { operation: op, target: None, ..exchange };
-                    dispatcher::dispatch(&callback, verify, |_guard| write_frame(stdin, &reply), |_| callback_outcome(&reply))?;
+                    dispatcher::dispatch(&callback, verify, |_guard| write_frame(stdin, &reply, &callback), |_| callback_outcome(&reply))?;
                 }
                 if let Some(result) = answer(&message) { return Ok(result); }
             }
@@ -514,7 +569,9 @@ impl Server {
             Ok(value) if value["isError"] == true => "tool_error",
             Ok(_) => "ok",
             Err(_) => "rpc_error",
-        })
+        });
+        if sent && result.is_err() { self.broken = true; }
+        result
     }
 
     fn tools(&mut self, scope: &Scope) -> Result<Vec<Value>> {
@@ -655,9 +712,11 @@ struct GuardedWrite {
     root: std::path::PathBuf,
     origin: Origin,
     deadline: Instant,
-    cancel: bool,
+    cleanup: bool,
+    header_only: bool,
     body_read: std::sync::Arc<AtomicBool>,
     write_failed: std::sync::Arc<AtomicBool>,
+    input: frame::HttpInput,
 }
 
 impl<T: Transport> Connector<T> for GuardedWrite {
@@ -674,8 +733,9 @@ impl<T: Transport> Connector<T> for GuardedWrite {
             .ok_or_else(|| std::io::Error::other("MCP HTTP exchange has no send authorization"))?;
         Ok(Some(Either::B(LockedTransport {
             inner, guard: Some(guard), first_write: Some((self.root.clone(), self.origin.clone())),
-            deadline: self.deadline, cancel: self.cancel, body_read: self.body_read.clone(),
+            deadline: self.deadline, cleanup: self.cleanup, header_only: self.header_only, body_read: self.body_read.clone(),
             write_failed: self.write_failed.clone(),
+            input: self.input.clone(),
         })))
     }
 }
@@ -686,13 +746,19 @@ struct LockedTransport<T> {
     guard: Option<File>,
     first_write: Option<(std::path::PathBuf, Origin)>,
     deadline: Instant,
-    cancel: bool,
+    cleanup: bool,
+    header_only: bool,
     body_read: std::sync::Arc<AtomicBool>,
     write_failed: std::sync::Arc<AtomicBool>,
+    input: frame::HttpInput,
 }
 
 impl<T: Transport> Transport for LockedTransport<T> {
-    fn buffers(&mut self) -> &mut dyn Buffers { self.inner.buffers() }
+    fn buffers(&mut self) -> &mut dyn Buffers {
+        let buffers = self.inner.buffers();
+        self.input.note_buffered(!buffers.input().is_empty());
+        buffers
+    }
     fn is_open(&mut self) -> bool { self.inner.is_open() }
     fn is_tls(&self) -> bool { self.inner.is_tls() }
 
@@ -703,7 +769,7 @@ impl<T: Transport> Transport for LockedTransport<T> {
         if let Some((root, origin)) = self.first_write.take() {
             verify_origin(&root, &origin).map_err(std::io::Error::other)?;
         }
-        if !self.cancel && crate::CANCELLED.load(Ordering::Relaxed) {
+        if !self.cleanup && crate::CANCELLED.load(Ordering::Relaxed) {
             return Err(std::io::Error::other("MCP operation cancelled").into());
         }
         if Instant::now() >= self.deadline {
@@ -722,54 +788,87 @@ impl<T: Transport> Transport for LockedTransport<T> {
     }
 
     fn await_input(&mut self, timeout: NextTimeout) -> std::result::Result<bool, ureq::Error> {
-        self.inner.await_input(timeout)
+        if self.header_only && self.first_write.is_none() && let Some(guard) = self.guard.take() {
+            guard.unlock()?;
+        }
+        self.input.before_input()?;
+        let progress = self.inner.await_input(timeout)?;
+        self.input.after_input(!self.inner.buffers().input().is_empty())?;
+        Ok(progress)
     }
 }
 
 /// Read a response incrementally so a server awaiting a callback can continue its stream.
-fn receive_http(mut response: ureq::http::Response<ureq::Body>,
-    mut frame: impl FnMut(Value) -> Result<bool>) -> Result<()> {
+fn receive_http(mut response: ureq::http::Response<ureq::Body>, deadline: Instant,
+    budget: &std::sync::Arc<frame::Budget>, mut frame: impl FnMut(Value) -> Result<bool>) -> Result<()> {
     let status = response.status().as_u16();
-    if status == 202 { return Ok(()); }
     let stream = response.headers().get("content-type").and_then(|value| value.to_str().ok())
         .is_some_and(|kind| kind.starts_with("text/event-stream"));
-    let reader = response.body_mut().as_reader();
-    if !(200..300).contains(&status) {
-        let mut body = String::new();
-        let _ = reader.take(64 * 1024).read_to_string(&mut body);
-        if let Ok(answer) = serde_json::from_str::<Value>(&body) && answer.get("error").is_some() {
+    let success = (200..300).contains(&status);
+    let limit = if success { MAX_FRAME_BYTES } else { 64 * 1024 };
+    if response.headers().get("content-length").and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok()).is_some_and(|size| size > limit as u64)
+        && (status == 202 || !response.headers().contains_key("content-encoding"))
+    {
+        if success { bail!("MCP response exceeds its byte limit"); }
+        bail!("server answered HTTP {status}");
+    }
+    let input = response.extensions_mut().remove::<frame::HttpInput>();
+    let mut reader = frame::Reader::http(response.body_mut().as_reader(), budget, input);
+    let mut body = reader.frame();
+    if !success {
+        if reader.append(&mut body, false, limit, || deadline).is_ok()
+            && let Ok(answer) = crate::json_bounds::parse(&body.bytes)
+            && answer.get("error").is_some()
+        {
             frame(answer)?;
             return Ok(());
         }
         bail!("server answered HTTP {status}");
     }
-    let mut reader = reader.take(MAX_LINE as u64 + 1);
+    if status == 202 {
+        reader.append(&mut body, false, limit, || deadline)?;
+        return Ok(());
+    }
     if stream {
-        let mut reader = BufReader::new(reader);
-        let mut line = String::new();
-        let mut event = String::new();
         loop {
-            line.clear();
-            let eof = reader.read_line(&mut line)? == 0;
-            if reader.get_ref().limit() == 0 && reader.buffer().is_empty() { bail!("MCP response exceeds its byte limit"); }
-            let line = line.trim_end_matches(['\r', '\n']);
-            if (line.is_empty() || eof) && !event.is_empty() {
-                if let Ok(value) = serde_json::from_str(event.trim()) && !frame(value)? { return Ok(()); }
-                event.clear();
+            let start = body.bytes.len();
+            let complete = reader.append(&mut body, true, limit, || deadline)?;
+            let line = &body.bytes[start..];
+            let line = line.strip_suffix(b"\n").unwrap_or(line);
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            let separator = line.is_empty();
+            if let Some(data) = line.strip_prefix(b"data:") {
+                let data = data.strip_prefix(b" ").unwrap_or(data);
+                let from = start + line.len() - data.len();
+                let to = start + usize::from(start != 0);
+                let len = data.len();
+                body.bytes.copy_within(from .. from + len, to);
+                if start != 0 { body.bytes[start] = b'\n'; }
+                body.bytes.truncate(to + len);
+            } else {
+                body.bytes.truncate(start);
             }
-            if eof { break; }
-            if let Some(data) = line.strip_prefix("data:") {
-                if !event.is_empty() { event.push('\n'); }
-                event.push_str(data.strip_prefix(' ').unwrap_or(data));
+            if (separator || !complete) && !body.bytes.is_empty() {
+                if let Ok(value) = crate::json_bounds::parse(&body.bytes) {
+                    if !frame(value)? {
+                        body.bytes.clear();
+                        if complete {
+                            reader.buffered_only();
+                            reader.append(&mut body, false, limit, || deadline)?;
+                        }
+                        return Ok(());
+                    }
+                }
+                body.bytes.clear();
             }
+            if !complete { break; }
         }
         return Ok(());
     }
-    let mut body = String::new();
-    reader.read_to_string(&mut body)?;
-    if body.len() > MAX_LINE { bail!("MCP response exceeds its byte limit"); }
-    if !body.trim().is_empty() {
-        match serde_json::from_str::<Value>(&body).context("server answer is not JSON")? {
+    reader.append(&mut body, false, limit, || deadline)?;
+    if !body.bytes.iter().all(u8::is_ascii_whitespace) {
+        match crate::json_bounds::parse(&body.bytes).context("server answer is not JSON")? {
             Value::Array(items) => for item in items { if !frame(item)? { break; } },
             item => { frame(item)?; }
         }
@@ -786,9 +885,28 @@ fn reject_http_callback(exchange: &Exchange<'_>, message: Value) -> Result<bool>
     Ok(true)
 }
 
-fn write_frame(stdin: &mut ChildStdin, message: &Value) -> Result<()> {
-    writeln!(stdin, "{message}").context("server stdin closed")?;
-    stdin.flush().context("server stdin closed")?;
+fn write_frame(stdin: &mut UnixStream, message: &Value, exchange: &Exchange<'_>) -> Result<()> {
+    use std::io::ErrorKind;
+
+    stdin.set_nonblocking(true)?;
+    let mut bytes = serde_json::to_vec(message)?;
+    bytes.push(b'\n');
+    let mut offset = 0;
+    while offset < bytes.len() {
+        exchange.check_time()?;
+        let left = exchange.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() { bail!("MCP stdio write timed out"); }
+        match stdin.write(&bytes[offset..]) {
+            Ok(0) => bail!("server stdin closed"),
+            Ok(n) => offset += n,
+            Err(error) if error.kind() == ErrorKind::Interrupted => (),
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                // Check cancellation between waits even when the socket stays full.
+                frame::poll_io(stdin, libc::POLLOUT, Some(Instant::now() + left.min(Duration::from_millis(25))))?;
+            }
+            Err(error) => return Err(error).context("server stdin closed"),
+        }
+    }
     Ok(())
 }
 
@@ -815,14 +933,14 @@ fn callback_reply(id: &Value, result: std::result::Result<Value, &'static str>) 
     }
 }
 
-fn reject_idle(exchange: &Exchange<'_>, stdin: &mut ChildStdin, message: &Value,
+fn reject_idle(exchange: &Exchange<'_>, stdin: &mut UnixStream, message: &Value,
     verify: impl Fn() -> Result<()>) -> Result<()> {
     let Some(method) = message["method"].as_str() else { return Ok(()) };
     let callback = Exchange { operation: callback_operation(method), target: None, ..*exchange };
     dispatcher::dispatch(&callback, verify, |_guard| {
         if callback.operation == Operation::ToolsChanged { forget_tools(&callback.scope.root); }
         if let Some(id) = message.get("id") {
-            write_frame(stdin, &callback_reply(id, Err("MCP callback has no active exchange")))?;
+            write_frame(stdin, &callback_reply(id, Err("MCP callback has no active exchange")), &callback)?;
         }
         Ok(())
     }, |_| "refused")
@@ -876,7 +994,7 @@ fn serve(exchange: &Exchange<'_>, request_id: u64, transport_bound: bool, messag
 /// available. Keep their MCP reference syntax inert when that input is scanned.
 /// Read each explicitly requested resource in the user's input. Each approval is
 /// bound to the URI and connection used for the read and lasts for this turn.
-pub(crate) fn add_resource_mentions(scope: &Scope, prompt: &str) -> Result<(String, Vec<Mention>)> {
+pub(crate) fn add_resource_mentions(manager: &McpConnectionManager, scope: &Scope, prompt: &str) -> Result<(String, Vec<Mention>)> {
     let declared = declared_servers(&scope.root)?;
     let mentions = prompt.split_whitespace().filter_map(|word| {
         let (server, uri) = word.strip_prefix('@')?.split_once(':')?;
@@ -886,11 +1004,11 @@ pub(crate) fn add_resource_mentions(scope: &Scope, prompt: &str) -> Result<(Stri
     let mut out = String::new();
     let mut grants = Vec::new();
     for (name, uri) in mentions {
-        let mut server = connect(scope, name)?;
-        let read = server.read_resource(scope, uri)?;
+        let (read, origin) = manager.with(scope, name, None, false, |server|
+            Ok((server.read_resource(scope, uri)?, server.origin.clone())))?;
         out.push_str("\n\n");
         out.push_str(&resource_text(name, uri, &read));
-        grants.push(Mention { origin: server.origin.clone(), uri: uri.to_owned() });
+        grants.push(Mention { origin, uri: uri.to_owned() });
     }
     Ok((out, grants))
 }
@@ -1092,25 +1210,25 @@ pub(crate) fn app_tool<'a>(tools: &'a [Tool], name: &str) -> Result<&'a Tool> {
 pub(crate) fn app_request(scope: &Scope, id: &str, operation: Operation, target: &str, arguments: Value)
     -> Result<(String, Value)> {
     let (origin, record) = app_record(scope, id)?;
-    let start = (|| -> Result<_> {
-        verify_app(scope, &origin, &record)?;
-        let binding = Binding::current(&scope.root, &origin.server_id, true)?;
-        if binding.origin != origin { bail!("MCP App connection changed"); }
-        Server::start(scope, binding)
-    })();
-    let mut server = match start {
-        Ok(server) => server,
-        Err(error) => return dispatcher::refuse(scope, &origin, operation, target, error),
-    };
-    let response = if operation == Operation::AppResourceRead {
-        server.read_resource(scope, target)?
-    } else {
+    if let Err(error) = verify_app(scope, &origin, &record) {
+        return dispatcher::refuse(scope, &origin, operation, target, error);
+    }
+    let mut opened = false;
+    let response = McpConnectionManager::default().with(scope, &origin.server_id, Some(&origin), false, |server| {
+        opened = true;
+        if operation == Operation::AppResourceRead {
+            return server.read_resource(scope, target);
+        }
         let tools = server.catalogue_tools(scope)?;
         let tool = match app_tool(&tools, target) {
             Ok(tool) => tool,
             Err(error) => return dispatcher::refuse(scope, &origin, operation, target, error),
         };
-        server.call_raw(scope, &tool.tool, arguments)?
+        server.call_raw(scope, &tool.tool, arguments)
+    });
+    let response = match response {
+        Err(error) if !opened => return dispatcher::refuse(scope, &origin, operation, target, error),
+        other => other?,
     };
     Ok((origin.server_id, response))
 }
@@ -1183,15 +1301,19 @@ fn codex_servers(text: &str) -> Vec<(String, Value)> {
 /// description; servers that cannot start or have no prompts are left out.
 pub(crate) fn prompt_commands(root: &Path) -> Vec<(String, String, String)> {
     let Ok(scope) = Scope::catalogue(root) else { return vec![] };
-    let Ok((mut servers, _, _)) = start(&scope) else { return vec![] };
+    let manager = McpConnectionManager::default();
+    let Ok(names) = enabled_server_names(root) else { return vec![] };
     let mut commands = Vec::new();
-    for server in servers.iter_mut() {
-        let Ok(prompts) = server.prompts(&scope) else { continue };
+    for server_name in names {
+        let Ok((origin, prompts)) = manager.with(&scope, &server_name, None, false, |server| {
+            server.allowed_tools(&scope, &Value::Null)?;
+            Ok((server.origin.clone(), server.prompts(&scope)?))
+        }) else { continue };
         for (name, description, args) in prompts {
             let hint = if args.is_empty() { String::new() } else { format!(" [{}]", sanitize::line(&args.join(" "), 512)) };
-            let label = format!("[MCP:{}; untrusted]", server.name);
-            commands.push((format!("/{}", exposed(&server.name, &name)), format!("{label} {}{hint}", if description.is_empty() { "MCP プロンプト".into() } else { description }),
-                format!("{MCP_PROMPT}{}\u{1f}{}\u{1f}{}\u{1f}{}", server.name, name, args.join("\u{1e}"), server.origin.connection_digest)));
+            let label = format!("[MCP:{server_name}; untrusted]");
+            commands.push((format!("/{}", exposed(&server_name, &name)), format!("{label} {}{hint}", if description.is_empty() { "MCP プロンプト".into() } else { description }),
+                format!("{MCP_PROMPT}{server_name}\u{1f}{name}\u{1f}{}\u{1f}{}", args.join("\u{1e}"), origin.connection_digest)));
         }
     }
     commands
@@ -1227,7 +1349,7 @@ impl PromptRequest {
             .is_some_and(|(server, prompt)| server == self.server && prompt == self.prompt)
     }
 
-    pub(crate) fn execute(&self, scope: &Scope) -> Result<String> {
+    pub(crate) fn execute(&self, manager: &McpConnectionManager, scope: &Scope) -> Result<String> {
         let words: Vec<&str> = self.argument.split_whitespace().collect();
         let mut arguments = serde_json::Map::new();
         for (index, name) in self.names.iter().enumerate() {
@@ -1240,7 +1362,7 @@ impl PromptRequest {
         }
         let binding = Binding::current(&scope.root, &self.server, true)?;
         if binding.origin.connection_digest != self.digest { bail!("MCP prompt connection changed"); }
-        Server::start(scope, binding)?.get_prompt(scope, &self.prompt, Value::Object(arguments))
+        manager.with_binding(scope, binding, false, |server| server.get_prompt(scope, &self.prompt, Value::Object(arguments)))
     }
 }
 
@@ -1292,26 +1414,39 @@ impl Entry {
 
 pub(crate) type Catalogue = std::collections::BTreeMap<String, Entry>;
 
-pub(crate) fn catalogue(servers: &[Server], tools: Vec<Tool>) -> Catalogue {
+fn catalogue(origins: &[Origin], tools: Vec<Tool>) -> Catalogue {
     tools.into_iter().filter_map(|mut tool| {
-        let origin = servers.get(tool.server)?.origin.clone();
+        let origin = origins.get(tool.server)?.clone();
         tool.server = 0;
         Some((tool.name.clone(), Entry { origin, tool }))
     }).collect()
 }
 
 /// Cache only catalogs whose effective bindings are still current.
-pub(crate) fn declared_digest(root: &Path) -> Result<String> {
+fn declared_origins(root: &Path) -> Result<Vec<Origin>> {
     let declared = declared_servers(root)?;
-    let bindings = declared.iter().take(MAX_SERVERS)
+    declared.iter().take(MAX_SERVERS)
         .filter(|(_, spec)| spec["disabled"] != true && spec["enabled"] != false)
         .map(|(name, spec)| {
             let binding = Binding::new(root, name, spec, false)?;
             if binding.refresh_due { bail!("MCP OAuth credentials need refresh before reusing the catalogue"); }
             Ok(binding.origin)
         })
-        .collect::<Result<Vec<_>>>()?;
-    Ok(dispatcher::digest(&serde_json::to_vec(&bindings)?))
+        .collect()
+}
+
+pub(crate) fn declared_digest(root: &Path) -> Result<String> {
+    Ok(dispatcher::digest(&serde_json::to_vec(&declared_origins(root)?)?))
+}
+
+impl McpConnectionManager {
+    pub(crate) fn cached_catalogue(&self, root: &Path) -> Option<Catalogue> {
+        let origins = declared_origins(root).ok()?;
+        let digest = dispatcher::digest(&serde_json::to_vec(&origins).ok()?);
+        let tools = cached_tools(root, &digest)?;
+        self.remember(&origins).ok()?;
+        Some(tools)
+    }
 }
 
 const TOOL_CACHE: &str = "tools.json";
@@ -1324,7 +1459,7 @@ pub(crate) fn cached_tools(root: &Path, digest: &str) -> Option<Catalogue> {
     let state = tool_cache(root).ok()?;
     let mut text = String::new();
     state.private_file(TOOL_CACHE, libc::O_RDONLY | libc::O_NONBLOCK).ok()?
-        .take(MAX_LINE as u64).read_to_string(&mut text).ok()?;
+        .take(MAX_FRAME_BYTES as u64).read_to_string(&mut text).ok()?;
     let saved: Value = serde_json::from_str(&text).ok()?;
     if saved["version"] != 2 || saved["digest"] != digest { return None; }
     saved["tools"].as_array()?.iter().map(|t| {
@@ -1353,15 +1488,9 @@ pub(crate) fn keep_tools(root: &Path, digest: &str, tools: &Catalogue) {
     }
 }
 
-pub(crate) fn connect(scope: &Scope, name: &str) -> Result<Server> {
-    Server::start(scope, Binding::current(&scope.root, name, true)?)
-}
-
-/// When a model-facing connection fails, only disclose its details after recording the origin.
-fn connect_for_model(scope: &Scope, name: &str) -> Result<Server> {
-    let binding = Binding::current(&scope.root, name, true)
-        .map_err(|_| err!("MCP connection unavailable"))?;
-    start_for_model(scope, binding)
+#[cfg(test)]
+pub(crate) fn with_test_server<T>(scope: &Scope, name: &str, operation: impl FnOnce(&mut Server) -> Result<T>) -> Result<T> {
+    McpConnectionManager::default().with(scope, name, None, false, operation)
 }
 
 fn start_for_model(scope: &Scope, binding: Binding) -> Result<Server> {
@@ -1377,8 +1506,7 @@ fn start_for_model(scope: &Scope, binding: Binding) -> Result<Server> {
 }
 
 
-fn append_tools(server: &Server, index: usize, listed: Vec<Value>, tools: &mut Vec<Tool>) {
-    let name = &server.name;
+fn append_tools(name: &str, index: usize, listed: Vec<Value>, tools: &mut Vec<Tool>) {
     for tool in listed {
         let Some(tool_name) = identifier(&tool["name"]) else { continue };
         let Ok(schema) = sanitize::schema(&tool["inputSchema"]) else {
@@ -1413,7 +1541,7 @@ impl Server {
         if binding.origin != self.origin { bail!("MCP connection binding changed"); }
         let listed = self.allowed_tools(scope, &binding.spec["tools"])?;
         let mut tools = Vec::new();
-        append_tools(self, 0, listed, &mut tools);
+        append_tools(&self.name, 0, listed, &mut tools);
         Ok(tools)
     }
 }
@@ -1424,58 +1552,57 @@ pub(crate) fn enabled_server_names(root: &Path) -> Result<Vec<String>> {
         .map(|(name, _)| name).collect())
 }
 
-pub(crate) fn resource_server<'a>(scope: &Scope, servers: &'a mut Vec<Server>, name: &str) -> Result<&'a mut Server> {
-    connected(scope, servers, name, connect_for_model)
-}
-
-fn connected<'a>(scope: &Scope, servers: &'a mut Vec<Server>, name: &str,
-    connect: impl FnOnce(&Scope, &str) -> Result<Server>) -> Result<&'a mut Server> {
-    let index = match servers.iter().position(|server| server.name == name) {
-        Some(index) => index,
-        None => {
-            let server = connect(scope, name)?;
-            let index = servers.len();
-            servers.push(server);
-            index
-        }
-    };
-    Ok(&mut servers[index])
-}
-
-pub(crate) fn call_bound(scope: &Scope, servers: &mut Vec<Server>, exposed_name: &str,
-    expected: &Entry, arguments: Value) -> Result<Value> {
-    let verify = || verify_origin(&scope.root, &expected.origin);
-    let checked = (|| -> Result<_> {
-        match dispatcher::tool_bindings(scope)?.get(exposed_name) {
-            Some(previous) if previous == &expected.digest() => {}
-            Some(_) => bail!("MCP tool binding for the exposed name changed"),
-            None => bail!("MCP tool was not presented to the model"),
-        }
-        verify()?;
-        for name in enabled_server_names(&scope.root)? {
-            if name == expected.origin.server_id {
-                if !servers.iter().any(|server| server.name == name) {
-                    let binding = Binding::current(&scope.root, &name, true)?;
-                    if binding.origin != expected.origin { bail!("MCP connection binding changed before sending"); }
-                    servers.push(start_for_model(scope, binding)?);
-                }
-            } else {
-                // A server unavailable during discovery must not prevent the other servers' tools.
-                let _ = connected(scope, servers, &name, connect);
-            }
-        }
-        servers.sort_by(|left, right| left.name.cmp(&right.name));
-        if refresh_catalogue(scope, servers).get(exposed_name) != Some(expected) {
-            bail!("MCP tool binding for the exposed name changed");
-        }
-        Ok(())
-    })();
-    if let Err(error) = checked {
-        return dispatcher::refuse(scope, &expected.origin, Operation::ToolCall, &expected.tool.tool, error);
+impl McpConnectionManager {
+    pub(crate) fn resource<T>(&self, scope: &Scope, name: &str, operation: impl FnOnce(&mut Server) -> Result<T>)
+        -> Result<T> {
+        self.with(scope, name, None, true, operation)
     }
-    let server = servers.iter_mut().find(|server| server.origin == expected.origin)
-        .context("MCP exposed connection is unavailable")?;
-    server.call_raw(scope, &expected.tool.tool, arguments)
+
+    pub(crate) fn read_app_view(&self, scope: &Scope, origin: &Origin, uri: &str) -> Result<Value> {
+        self.with(scope, &origin.server_id, Some(origin), true, |server| server.read_app_view(scope, uri))
+    }
+
+    pub(crate) fn call_bound(&self, scope: &Scope, exposed_name: &str, expected: &Entry, arguments: Value)
+        -> Result<Value> {
+        let checked = (|| -> Result<()> {
+            match dispatcher::tool_bindings(scope)?.get(exposed_name) {
+                Some(previous) if previous == &expected.digest() => {}
+                Some(_) => bail!("MCP tool binding for the exposed name changed"),
+                None => bail!("MCP tool was not presented to the model"),
+            }
+            verify_origin(&scope.root, &expected.origin)
+        })();
+        if let Err(error) = checked {
+            return dispatcher::refuse(scope, &expected.origin, Operation::ToolCall, &expected.tool.tool, error);
+        }
+        let mut validated = false;
+        let result = self.with(scope, &expected.origin.server_id, Some(&expected.origin), true, |server| {
+            let mut origins = Vec::new();
+            let mut tools = Vec::new();
+            for name in enabled_server_names(&scope.root)? {
+                let list = |server: &mut Server| -> Result<_> {
+                    let binding = Binding::current(&scope.root, &server.name, false)?;
+                    if binding.origin != server.origin { bail!("MCP connection binding changed"); }
+                    Ok((server.origin.clone(), server.allowed_tools(scope, &binding.spec["tools"])?))
+                };
+                let listed = if name == server.name { list(server) }
+                    else { self.with(scope, &name, None, false, list) };
+                if let Ok((origin, listed)) = listed {
+                    append_tools(&origin.server_id, origins.len(), listed, &mut tools);
+                    origins.push(origin);
+                }
+            }
+            if catalogue(&origins, tools).get(exposed_name) != Some(expected) {
+                bail!("MCP tool binding for the exposed name changed");
+            }
+            validated = true;
+            server.call_raw(scope, &expected.tool.tool, arguments)
+        });
+        match result {
+            Err(error) if !validated => dispatcher::refuse(scope, &expected.origin, Operation::ToolCall, &expected.tool.tool, error),
+            other => other,
+        }
+    }
 }
 
 pub(crate) struct ModelExposure {
@@ -1494,53 +1621,47 @@ impl ModelExposure {
     }
 }
 
-fn refresh_catalogue(scope: &Scope, servers: &mut [Server]) -> Catalogue {
-    let mut tools = Vec::new();
-    for (index, server) in servers.iter_mut().enumerate() {
-        let Ok(binding) = Binding::current(&scope.root, &server.name, false) else { continue };
-        if binding.origin != server.origin { continue; }
-        if let Ok(listed) = server.allowed_tools(scope, &binding.spec["tools"]) {
-            append_tools(server, index, listed, &mut tools);
-        }
-    }
-    catalogue(servers, tools)
-}
-
 /// Dispatch catalogue discovery separately for each enabled server.
-pub(crate) fn start(scope: &Scope) -> Result<(Vec<Server>, Vec<Tool>, Vec<String>)> {
-    let declared = declared_servers(&scope.root)?;
-    if !declared.is_empty() { dispatcher::prepare_scope(scope)?; }
-    let (mut servers, mut tools, mut problems) = (Vec::new(), Vec::new(), Vec::new());
-    let mut pending = Vec::new();
-    for (name, spec) in declared.iter().take(MAX_SERVERS) {
-        if spec["disabled"] == true || spec["enabled"] == false { continue; }
-        if !valid_name(name) { problems.push("invalid MCP server name".into()); continue; }
-        let (name, spec, scope) = (name.clone(), spec.clone(), scope.clone());
-        pending.push((name.clone(), std::thread::spawn(move || -> Result<(Server, Vec<Value>)> {
-            let binding = Binding::new(&scope.root, &name, &spec, true)?;
-            let policy = binding.spec["tools"].clone();
-            let mut server = Server::start(&scope, binding)?;
-            let listed = server.allowed_tools(&scope, &policy)?;
-            Ok((server, listed))
-        })));
-    }
-    for (name, handle) in pending {
-        match handle.join().unwrap_or_else(|_| Err(err!("server start panicked"))) {
-            Ok((server, listed)) => {
-                append_tools(&server, servers.len(), listed, &mut tools);
-                servers.push(server);
-            }
-            Err(error) => problems.push(format!("{name}: {error}")),
+impl McpConnectionManager {
+    pub(crate) fn discover(&self, scope: &Scope) -> Result<(Catalogue, Vec<Origin>, Vec<String>)> {
+        let declared = declared_servers(&scope.root)?;
+        if !declared.is_empty() { dispatcher::prepare_scope(scope)?; }
+        let mut names = Vec::new();
+        let mut problems = Vec::new();
+        for (name, spec) in declared.iter().take(MAX_SERVERS) {
+            if spec["disabled"] == true || spec["enabled"] == false { continue; }
+            if !valid_name(name) { problems.push("invalid MCP server name".into()); continue; }
+            names.push(name);
         }
+        let (mut origins, mut tools) = (Vec::new(), Vec::new());
+        std::thread::scope(|threads| {
+            let pending: Vec<_> = names.into_iter().map(|name| (name, threads.spawn(move || {
+                let binding = self.resolve_binding(scope, name, None, false)?;
+                let policy = binding.spec["tools"].clone();
+                self.with_binding(scope, binding, false, |server| {
+                    Ok((server.origin.clone(), server.allowed_tools(scope, &policy)?))
+                })
+            }))).collect();
+            for (name, handle) in pending {
+                match handle.join().unwrap_or_else(|_| Err(err!("server start panicked"))) {
+                    Ok((origin, listed)) => {
+                        append_tools(name, origins.len(), listed, &mut tools);
+                        origins.push(origin);
+                    }
+                    Err(error) => problems.push(format!("{name}: {error}")),
+                }
+            }
+        });
+        if declared.len() > MAX_SERVERS { problems.push(format!("only the first {MAX_SERVERS} servers are used")); }
+        Ok((catalogue(&origins, tools), origins, problems))
     }
-    if declared.len() > MAX_SERVERS { problems.push(format!("only the first {MAX_SERVERS} servers are used")); }
-    Ok((servers, tools, problems))
 }
 
 pub(crate) fn diagnostic(root: &Path) -> Result<(Vec<(String, usize)>, Vec<String>)> {
-    let (servers, tools, problems) = start(&Scope::catalogue(root)?)?;
-    Ok((servers.into_iter().enumerate().map(|(index, server)| {
-        (server.name.clone(), tools.iter().filter(|tool| tool.server == index).count())
+    let (catalogue, origins, problems) = McpConnectionManager::default().discover(&Scope::catalogue(root)?)?;
+    Ok((origins.into_iter().map(|origin| {
+        let count = catalogue.values().filter(|entry| entry.origin == origin).count();
+        (origin.server_id, count)
     }).collect(), problems))
 }
 
@@ -1548,10 +1669,10 @@ pub(crate) fn diagnostic(root: &Path) -> Result<(Vec<(String, usize)>, Vec<Strin
 mod tests {
     use super::*;
 
-    struct Scratch(std::path::PathBuf);
+    pub(super) struct Scratch(pub(super) std::path::PathBuf);
 
     impl Scratch {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             let root = std::env::temp_dir().join(crate::execution_journal::owner().unwrap());
             std::fs::create_dir(&root).unwrap();
             Self(root)
@@ -1560,6 +1681,287 @@ mod tests {
 
     impl Drop for Scratch {
         fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+
+    #[test]
+    fn mcp_connection_http_and_sse_exact_frames() {
+        #[derive(Clone)]
+        struct Split(std::io::Cursor<Vec<u8>>);
+        impl Read for Split {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                let n = out.len().min(4093);
+                self.0.read(&mut out[..n])
+            }
+        }
+        for content_type in ["application/json", "text/event-stream"] {
+            for size in [MAX_FRAME_BYTES - 1, MAX_FRAME_BYTES, MAX_FRAME_BYTES + 1] {
+                let stream = content_type == "text/event-stream";
+                let mut bytes = if stream { b"data: ".to_vec() } else { vec![] };
+                bytes.resize(size - 2 - if stream { 2 } else { 0 }, b' ');
+                bytes.extend_from_slice(b"42");
+                if stream { bytes.extend_from_slice(b"\n\n"); }
+                let response = ureq::http::Response::builder().header("Content-Type", content_type)
+                    .body(ureq::Body::builder().reader(Split(std::io::Cursor::new(bytes)))).unwrap();
+                let mut values = Vec::new();
+                let read = receive_http(response, Instant::now() + START_TIMEOUT, &frame::Budget::connection(), |value| { values.push(value); Ok(false) });
+                if size <= MAX_FRAME_BYTES {
+                    read.unwrap();
+                    assert_eq!(values, [json!(42)]);
+                } else {
+                    assert!(read.unwrap_err().to_string().contains("byte limit"));
+                    assert!(values.is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mcp_connection_sse_budgets_trailing_bytes_after_the_answer() {
+        for size in [MAX_FRAME_BYTES, MAX_FRAME_BYTES + 1] {
+            let mut bytes = b"data: 42\n\n:".to_vec();
+            bytes.resize(size, b' ');
+            let response = ureq::http::Response::builder().header("Content-Type", "text/event-stream")
+                .body(ureq::Body::builder().data(bytes)).unwrap();
+            let mut values = Vec::new();
+            let read = receive_http(response, Instant::now() + START_TIMEOUT, &frame::Budget::connection(), |value| { values.push(value); Ok(false) });
+            assert_eq!(values, [json!(42)]);
+            if size == MAX_FRAME_BYTES { read.unwrap(); }
+            else { assert!(read.unwrap_err().to_string().contains("byte limit")); }
+        }
+    }
+
+    #[test]
+    fn mcp_connection_stdio_backpressure_respects_write_deadline() {
+        let tree = Scratch::new();
+        let scope = Scope::catalogue(&tree.0).unwrap();
+        let origin = Origin::bind("fixture", &json!([])).unwrap();
+        let message = json!({"text": " ".repeat(512 * 1024)});
+        for available in [true, false] {
+            let (mut stdin, mut peer) = UnixStream::pair().unwrap();
+            let (ready, queued) = std::sync::mpsc::sync_channel(MAX_QUEUED_FRAMES);
+            for _ in 0..MAX_QUEUED_FRAMES { ready.send(()).unwrap(); }
+            assert!(matches!(ready.try_send(()), Err(std::sync::mpsc::TrySendError::Full(()))));
+            let deadline = Instant::now() + Duration::from_millis(120);
+            let exchange = Exchange { scope: &scope, origin: &origin, operation: Operation::ToolsList,
+                target: None, deadline };
+            let reader = std::thread::spawn(move || {
+                if !available { std::thread::sleep(Duration::from_millis(300)); }
+                queued.recv().unwrap();
+                let mut bytes = Vec::new();
+                peer.read_to_end(&mut bytes).unwrap();
+                bytes
+            });
+            let result = write_frame(&mut stdin, &message, &exchange);
+            drop(stdin);
+            let bytes = reader.join().unwrap();
+            if available {
+                result.unwrap();
+                assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), message);
+            } else {
+                assert!(result.unwrap_err().to_string().contains("timed out"));
+                assert!(bytes.len() < message["text"].as_str().unwrap().len());
+            }
+        }
+    }
+
+    #[test]
+    fn mcp_connection_http_accepted_checks_body_limit() {
+        for (length, body, allowed) in [
+            (Some(0), 0, true),
+            (None, 0, true),
+            (Some(MAX_FRAME_BYTES + 1), 0, false),
+            (None, MAX_FRAME_BYTES + 1, false),
+        ] {
+            let mut response = ureq::http::Response::builder().status(202);
+            if let Some(length) = length { response = response.header("Content-Length", length.to_string()); }
+            let response = response.body(ureq::Body::builder().data(vec![b' '; body])).unwrap();
+            let read = receive_http(response, Instant::now() + START_TIMEOUT, &frame::Budget::connection(), |_| {
+                panic!("a 202 body is not an RPC response")
+            });
+            if allowed { read.unwrap(); }
+            else { assert!(read.unwrap_err().to_string().contains("byte limit")); }
+        }
+    }
+
+    thread_local! {
+        static HTTP_FIXTURES: std::cell::RefCell<std::collections::VecDeque<FixtureWire>> =
+            const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+    }
+
+    pub(super) const FIXTURE_URL: &str = "http://127.0.0.1:1/mcp-fixture";
+
+    #[derive(Debug)]
+    pub(super) struct FixtureConnector;
+
+    impl<T: Transport> Connector<T> for FixtureConnector {
+        type Out = Either<T, FixtureWire>;
+
+        fn connect(&self, details: &ConnectionDetails, inner: Option<T>)
+            -> std::result::Result<Option<Self::Out>, ureq::Error> {
+            if inner.is_some() { return Ok(inner.map(Either::A)); }
+            if details.uri.path() == "/mcp-fixture" {
+                let wire = HTTP_FIXTURES.with(|fixtures| fixtures.borrow_mut().pop_front()).unwrap();
+                return Ok(Some(Either::B(wire)));
+            }
+            Ok(None)
+        }
+    }
+
+    #[derive(Debug)]
+    pub(super) struct FixtureWire {
+        socket: UnixStream,
+        buffers: ureq::unversioned::transport::LazyBuffers,
+        waits: Option<std::sync::mpsc::Sender<()>>,
+    }
+
+    impl Transport for FixtureWire {
+        fn buffers(&mut self) -> &mut dyn Buffers { &mut self.buffers }
+        fn is_open(&mut self) -> bool { true }
+        fn transmit_output(&mut self, amount: usize, _: NextTimeout) -> std::result::Result<(), ureq::Error> {
+            self.socket.write_all(&self.buffers.output()[..amount])?;
+            Ok(())
+        }
+        fn await_input(&mut self, timeout: NextTimeout) -> std::result::Result<bool, ureq::Error> {
+            if let Some(waits) = &self.waits { let _ = waits.send(()); }
+            let deadline = Instant::now() + (*timeout.after).min(Duration::from_secs(3));
+            if !frame::poll_io(&self.socket, libc::POLLIN, Some(deadline))? {
+                return Err(ureq::Error::Timeout(timeout.reason));
+            }
+            let n = self.socket.read(self.buffers.input_append_buf())?;
+            self.buffers.input_appended(n);
+            Ok(n != 0)
+        }
+    }
+
+    pub(super) fn http_wire(waits: Option<std::sync::mpsc::Sender<()>>) -> UnixStream {
+        let (socket, peer) = UnixStream::pair().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        HTTP_FIXTURES.with(|fixtures| fixtures.borrow_mut().push_back(FixtureWire {
+            socket, waits, buffers: ureq::unversioned::transport::LazyBuffers::new(8192, 8192),
+        }));
+        peer
+    }
+
+    pub(super) fn http_fixture(mut socket: UnixStream) -> (UnixStream, String) {
+        use std::io::BufRead;
+        let mut input = std::io::BufReader::new(&mut socket);
+        let mut headers = String::new();
+        loop {
+            let start = headers.len();
+            assert_ne!(input.read_line(&mut headers).unwrap(), 0);
+            if &headers[start..] == "\r\n" { break; }
+        }
+        let length: usize = headers.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse().unwrap())
+        }).unwrap_or(0);
+        let mut body = vec![0; length];
+        input.read_exact(&mut body).unwrap();
+        (socket, headers)
+    }
+
+    #[test]
+    fn mcp_connection_http_session_expiry_differs_from_rpc_error() {
+        let spec = json!({"type":"http","url":FIXTURE_URL});
+        let tree = Scratch::new();
+        let scope = Scope::catalogue(&tree.0).unwrap();
+        std::fs::write(tree.0.join(".mcp.json"), json!({"mcpServers":{"a":spec}}).to_string()).unwrap();
+        let peers = (0..7).map(|_| http_wire(None)).collect::<Vec<_>>();
+        let worker = std::thread::spawn(move || {
+            for ((status, expects_session, session_header, body), peer) in [
+                ("200 OK", false, "Mcp-Session-Id: first\r\n", r#"{"jsonrpc":"2.0","id":1,"result":{}}"#),
+                ("202 Accepted", true, "", ""),
+                ("200 OK", true, "", r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"ordinary error"}}"#),
+                ("404 Not Found", true, "", r#"{"jsonrpc":"2.0","id":3,"error":{"code":-32000,"message":"unknown session"}}"#),
+                ("200 OK", false, "", r#"{"jsonrpc":"2.0","id":1,"result":{}}"#),
+                ("202 Accepted", false, "", ""),
+                ("200 OK", false, "", r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}"#),
+            ].into_iter().zip(peers) {
+                let (mut socket, headers) = http_fixture(peer);
+                assert_eq!(headers.to_ascii_lowercase().contains("mcp-session-id: first"), expects_session);
+                write!(socket, "HTTP/1.1 {status}\r\n{session_header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        let manager = McpConnectionManager::default();
+        let request = || manager.with(&scope, "a", None, false, |server| {
+            server.exchange(&scope, Operation::ToolsList, json!({}), Duration::from_millis(750))
+        });
+        assert_eq!(request().unwrap().unwrap_err()["message"], "ordinary error");
+        let expired = request();
+        assert!(expired.unwrap_err().to_string().contains("session expired"));
+        assert_eq!(request().unwrap().unwrap()["tools"], json!([]));
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn mcp_connection_sse_answer_completes_without_eof() {
+        let spec = json!({"type":"http","url":FIXTURE_URL});
+        let tree = Scratch::new();
+        let scope = Scope::catalogue(&tree.0).unwrap();
+        std::fs::write(tree.0.join(".mcp.json"), json!({"mcpServers":{"a":spec}}).to_string()).unwrap();
+        let origin = Binding::current(&scope.root, "a", false).unwrap().origin;
+        let (finished, release) = std::sync::mpsc::channel();
+        let peer = http_wire(None);
+        let worker = std::thread::spawn(move || {
+            let (mut socket, _) = http_fixture(peer);
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\nA\r\ndata: 42\n\n\r\n").unwrap();
+            let _ = release.recv_timeout(Duration::from_secs(3));
+        });
+        let mut server = Server { name: "a".into(), origin: origin.clone(), link: Server::http(&spec).unwrap(),
+            scope: scope.clone(), next: 1, broken: false, offers: Value::Null, timeout: START_TIMEOUT };
+        let exchange = Exchange { scope: &scope, origin: &origin, operation: Operation::Initialize,
+            target: None, deadline: Instant::now() + Duration::from_millis(500) };
+        let mut values = Vec::new();
+        let result = dispatcher::dispatch(&exchange, || Ok(()), |guard| {
+            let response = server.post(&json!({}), &exchange, guard)?;
+            receive_http(response, exchange.deadline, &frame::Budget::connection(), |value| {
+                values.push(value);
+                Ok(false)
+            })
+        }, |_| "ok");
+        finished.send(()).unwrap();
+        worker.join().unwrap();
+        result.unwrap();
+        assert_eq!(values, [json!(42)]);
+    }
+
+    #[test]
+    fn mcp_connection_http_waits_for_body_without_charging_bytes() {
+        let tree = Scratch::new();
+        let scope = Scope::catalogue(&tree.0).unwrap();
+        let spec = json!({"type":"http","url":FIXTURE_URL});
+        std::fs::write(tree.0.join(".mcp.json"), json!({"mcpServers":{"a":spec}}).to_string()).unwrap();
+        let origin = Binding::current(&scope.root, "a", false).unwrap().origin;
+        let budget = frame::Budget::connection();
+        let (waiting, waits) = std::sync::mpsc::channel();
+        let (observed, reading) = std::sync::mpsc::channel();
+        let peer = http_wire(Some(waiting));
+        std::thread::scope(|threads| {
+            let budget = &budget;
+            let worker = threads.spawn(move || {
+                let (mut socket, _) = http_fixture(peer);
+                waits.recv_timeout(Duration::from_secs(2)).unwrap();
+                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n").unwrap();
+                waits.recv_timeout(Duration::from_secs(2)).unwrap();
+                observed.send(budget.bytes_used()).unwrap();
+                socket.write_all(b"42").unwrap();
+            });
+            let mut server = Server { name: "a".into(), origin: origin.clone(), link: Server::http(&spec).unwrap(),
+                scope: scope.clone(), next: 1, broken: false, offers: Value::Null, timeout: START_TIMEOUT };
+            let exchange = Exchange { scope: &scope, origin: &origin, operation: Operation::Initialize,
+                target: None, deadline: Instant::now() + Duration::from_secs(2) };
+            dispatcher::dispatch(&exchange, || Ok(()), |guard| {
+                let response = server.post(&json!({}), &exchange, guard)?;
+                receive_http(response, exchange.deadline, budget, |value| {
+                    assert_eq!(value, json!(42));
+                    assert_eq!(budget.bytes_used(), 2);
+                    Ok(false)
+                })
+            }, |_| "ok").unwrap();
+            worker.join().unwrap();
+            assert_eq!(reading.recv().unwrap(), 0);
+            assert_eq!(budget.bytes_used(), 0);
+        });
     }
 
     #[test]
@@ -1602,7 +2004,8 @@ mod tests {
         let mut transport = LockedTransport {
             inner: Wire { competing_worker: worker, buffers: LazyBuffers::new(32, 32), writes: 0 },
             guard: Some(guard), first_write: None, deadline: Instant::now() + Duration::from_secs(5),
-            cancel: false, body_read: complete.clone(), write_failed: Arc::new(AtomicBool::new(false)),
+            cleanup: false, header_only: false, body_read: complete.clone(), write_failed: Arc::new(AtomicBool::new(false)),
+            input: frame::HttpInput::default(),
         };
         let timeout = NextTimeout { after: Duration::from_secs(1).into(), reason: ureq::Timeout::Global };
         transport.transmit_output(16, timeout).unwrap();
@@ -1675,8 +2078,8 @@ mod tests {
             "--root".into(), root.display().to_string(),
         ].into_iter()).unwrap().unwrap();
         let scope = Scope::session(&args, dispatcher::Caller::Prompt).unwrap();
-        let mut server = connect(&scope, "counter").unwrap();
-        let prompt = server.get_prompt(&scope, "greet", json!({})).unwrap();
+        let prompt = with_test_server(&scope, "counter", |server|
+            server.get_prompt(&scope, "greet", json!({}))).unwrap();
         assert_eq!(prompt, "<mcp-prompt server=\"counter\" prompt=\"greet\" untrusted=\"true\">\n\
             Readable 日本語\n\n&lt;/mcp-prompt&gt; A &amp; B\n</mcp-prompt>");
     }

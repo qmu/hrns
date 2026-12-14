@@ -145,7 +145,13 @@ extern "C" fn on_signal(_: libc::c_int) {
 }
 
 fn main() {
-    if let Err(e) = entry() {
+    #[cfg(all(feature = "full", not(test)))]
+    let result = if mcp_client::process::is_invocation() {
+        mcp_client::process::supervise()
+    } else { entry() };
+    #[cfg(any(not(feature = "full"), test))]
+    let result = entry();
+    if let Err(e) = result {
         if std::env::args().any(|a| a == "--json") && !JSON_RESULT_EMITTED.load(Ordering::Relaxed) {
             println!("{}", serde_json::json!({"error":e.to_string()}));
             println!("{}",serde_json::json!({"type":"result","status":"failed",
@@ -222,7 +228,12 @@ fn entry() -> Result<()> {
     }
     let task = load_task(&mut args, &mut config)?;
     install_signal_handlers()?;
-    let input = prepare_prompt(&mut args, &config, task.is_some())?;
+    #[cfg(feature = "full")]
+    let mcp = std::sync::Arc::new(mcp_client::McpConnectionManager::default());
+    let input = prepare_prompt(&mut args, &config, task.is_some(),
+        #[cfg(feature = "full")]
+        &mcp,
+    )?;
     // Full builds own their default inference route in headless mode too.
     // Task/stdio children retain the transport and authority selected by their parent.
     #[cfg(feature = "full")]
@@ -230,7 +241,10 @@ fn entry() -> Result<()> {
     #[cfg(feature = "http")]
     let otel_guard = otel::init(config.otel_endpoint.as_deref(), &args.session, &args.preset);
     let result_config=config.clone();
+    #[cfg(not(feature = "full"))]
     let runtime = runtime::Runtime::new(&args, config, &CANCELLED)?;
+    #[cfg(feature = "full")]
+    let runtime = runtime::Runtime::with_mcp(&args, config, &CANCELLED, mcp)?;
     if let Some(task) = &task {
         let result = runtime.run_task(task);
         println!("{}", serde_json::to_string(&result)?);
@@ -504,7 +518,9 @@ fn load_task(args: &mut Args, config: &mut Config) -> Result<Option<task::Task>>
 }
 
 /// Settles the headless prompt from arguments, stdin and MCP mentions, or refuses a run without one.
-fn prepare_prompt(args: &mut Args, config: &Config, has_task: bool) -> Result<Option<turn_input::TurnInput>> {
+fn prepare_prompt(args: &mut Args, config: &Config, has_task: bool,
+    #[cfg(feature = "full")] mcp: &mcp_client::McpConnectionManager,
+) -> Result<Option<turn_input::TurnInput>> {
     #[cfg(feature = "full")]
     if args.rpc && (args.prompt.is_some() || args.stdin_append || args.print) {
         bail!("--rpc takes prompts from turn requests");
@@ -533,10 +549,10 @@ fn prepare_prompt(args: &mut Args, config: &Config, has_task: bool) -> Result<Op
             DeferredInput::Prompt(request) => {
                 use mcp_security::dispatcher::{Caller, Scope};
                 let scope = Scope::session(args, Caller::Prompt)?;
-                turn_input::TurnInput::external(deferred.original, vec![request.execute(&scope)?])
+                turn_input::TurnInput::external(deferred.original, vec![request.execute(mcp, &scope)?])
             }
         };
-        args.mcp_mentions = expand_turn_mentions(args, &mut input)?;
+        args.mcp_mentions = expand_turn_mentions(mcp, args, &mut input)?;
         return Ok(Some(input));
     }
     let mut stdin_attachment = None;
@@ -573,12 +589,12 @@ fn prepare_prompt(args: &mut Args, config: &Config, has_task: bool) -> Result<Op
     };
     input.attachments.extend(stdin_attachment);
     #[cfg(feature = "full")]
-    if !has_task { args.mcp_mentions = expand_turn_mentions(args, &mut input)?; }
+    if !has_task { args.mcp_mentions = expand_turn_mentions(mcp, args, &mut input)?; }
     Ok(Some(input))
 }
 
 #[cfg(feature = "full")]
-fn expand_turn_mentions(args: &Args, input: &mut turn_input::TurnInput)
+fn expand_turn_mentions(mcp: &mcp_client::McpConnectionManager, args: &Args, input: &mut turn_input::TurnInput)
     -> Result<Vec<mcp_security::dispatcher::Mention>>
 {
     use mcp_security::dispatcher::{Caller, Scope};
@@ -588,7 +604,7 @@ fn expand_turn_mentions(args: &Args, input: &mut turn_input::TurnInput)
         return Ok(Vec::new());
     }
     let scope = Scope::session(args, Caller::Mention)?;
-    let (attachment, mentions) = mcp_client::add_resource_mentions(&scope, &input.user)?;
+    let (attachment, mentions) = mcp_client::add_resource_mentions(mcp, &scope, &input.user)?;
     if let Some(attachment) = attachment.strip_prefix("\n\n") {
         input.attachments.push(attachment.to_owned());
     }

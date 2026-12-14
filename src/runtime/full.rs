@@ -736,7 +736,7 @@ impl Runtime {
         let (queue,job,fence)=claim;
         if job["session"].as_str()!=Some(args.session.as_str()) {bail!("queued runtime session differs from claim");}
         Self::build(args,config,cancelled,false,None,RuntimeStartup{workspace_lock:Some(workspace_lock),
-            claim:Some((queue.to_path_buf(),job.clone(),fence)),command_cache:Some(command_cache)})
+            claim:Some((queue.to_path_buf(),job.clone(),fence)),command_cache:Some(command_cache),..RuntimeStartup::default()})
     }
 
     pub fn tool_server(args: &Args, config: Config, cancelled: &'static AtomicBool, image:Option<String>) -> Result<Self> {

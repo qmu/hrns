@@ -612,3 +612,95 @@ end)"#;
         assert!(result(&shown, "read").contains("cross-origin"));
     });
 }
+
+#[test]
+fn mcp_connection_stdio_frame_boundaries_with_split_writes() {
+    with_workspace(|workspace, root| {
+        let script = workspace.0.join("frames.py");
+        fs::write(&script, r#"
+import json, sys
+limit = 4 * 1024 * 1024
+for line in sys.stdin:
+    req = json.loads(line)
+    if "id" not in req:
+        continue
+    method = req["method"]
+    if method == "initialize":
+        result = {"capabilities": {"resources": {}}}
+    elif method == "resources/read":
+        result = {"contents": [{"text": "accepted frame"}]}
+    else:
+        result = {"tools": []}
+    answer = json.dumps(dict(jsonrpc="2.0", id=req["id"], result=result)).encode()
+    if method == "resources/read":
+        size = limit + int(req["params"]["uri"].split("://")[1])
+        answer += b" " * (size - len(answer) - 1)
+    answer += b"\n"
+    for at in range(0, len(answer), 4093):
+        sys.stdout.buffer.write(answer[at:at+4093])
+        sys.stdout.buffer.flush()
+"#).unwrap();
+        fs::write(root.join(".mcp.json"), json!({"mcpServers":{"frames":{
+            "command":"python3","args":[script],"timeout_secs":5
+        }}}).to_string()).unwrap();
+        for (delta, expected) in [(-1, "accepted frame"), (0, "accepted frame"), (1, "byte limit")] {
+            let (events, _) = run_session(workspace, root, vec![call(
+                "read", "mcp_read_resource", json!({"server":"frames","uri":format!("note://{delta}")}),
+            )], "Read the resource.", None, &format!("edge{}", delta + 1));
+            assert!(result(&events, "read").contains(expected), "{}", result(&events, "read"));
+        }
+    });
+}
+
+#[test]
+fn mcp_connection_forced_worker_exit_kills_stdio_group() {
+    use std::os::unix::process::CommandExt;
+    use std::time::{Duration, Instant};
+    with_workspace(|workspace, root| {
+        let marker = workspace.0.join("running");
+        let script = workspace.0.join("waiting.py");
+        fs::write(&script, r#"
+import os, signal, subprocess, sys, time
+p = subprocess.Popen([sys.executable, "-c", "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)"])
+with open(sys.argv[1], "w") as f:
+    print(os.getpid(), p.pid, os.getpgrp(), file=f)
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+time.sleep(30)
+"#).unwrap();
+        fs::write(root.join(".mcp.json"), json!({"mcpServers":{"wait":{
+            "command":"python3","args":[script,marker]
+        }}}).to_string()).unwrap();
+        let fixture = workspace.0.join("idle.json");
+        fs::write(&fixture, r#"[{"role":"assistant","content":"done"}]"#).unwrap();
+        let mut owner = Command::new(env!("CARGO_BIN_EXE_hrns"))
+            .args(["--access", "full", "--extensions", "+mcp_servers", "--root"])
+            .arg(root).arg("--fixture").arg(fixture).args(["--tui-ask-worker", "-p", "Wait", "--json"])
+            .env("HOME", &workspace.0).env("HRNS_LAUNCHED_BY_HRNS", "1").process_group(0)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()).spawn().unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        let ids = loop {
+            if let Ok(text) = fs::read_to_string(&marker) {
+                let ids: Vec<i32> = text.split_whitespace().map(|s| s.parse().unwrap()).collect();
+                if ids.len() == 3 { break ids; }
+            }
+            if Instant::now() >= until {
+                owner.kill().unwrap();
+                owner.wait().unwrap();
+                panic!("stdio fixture did not start");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(unsafe { libc::kill(ids[1], 0) }, 0);
+        owner.kill().unwrap();
+        owner.wait().unwrap();
+        let until = Instant::now() + Duration::from_secs(3);
+        while ids[..2].iter().any(|pid| unsafe { libc::kill(*pid, 0) } == 0) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let left: Vec<_> = ids[..2].iter().filter(|pid| unsafe { libc::kill(**pid, 0) } == 0).collect();
+        for pid in &left { unsafe { libc::kill(**pid, libc::SIGKILL); } }
+        assert!(left.is_empty(), "MCP processes survived worker death: {left:?}");
+        assert_eq!(ids[0], ids[2], "stdio server must lead its own process group");
+    });
+}

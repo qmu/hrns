@@ -972,7 +972,7 @@ pub(crate) fn full_tool_output_bytes(context_bytes: usize) -> usize {
 }
 
 /// Physical memory, lowered by a numeric Linux cgroup v2 limit when present.
-fn machine_memory_bytes() -> Option<u64> {
+pub(crate) fn machine_memory_bytes() -> Option<u64> {
     let pages = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) };
     let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
     let physical = (pages > 0 && size > 0).then(|| (pages as u64).saturating_mul(size as u64));

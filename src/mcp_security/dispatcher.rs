@@ -142,6 +142,7 @@ pub(crate) enum Operation {
     Connect,
     Initialize,
     Initialized,
+    Disconnect,
     Cancel,
     ToolsList,
     ToolCall,
@@ -188,6 +189,7 @@ impl Operation {
             Self::Connect => "connect",
             Self::Initialize => "initialize",
             Self::Initialized => "initialized",
+            Self::Disconnect => "disconnect",
             Self::Cancel => "cancel",
             Self::ToolsList => "tools_list",
             Self::ToolCall => "tool_call",
@@ -246,13 +248,13 @@ pub(crate) struct Exchange<'a> {
 
 impl Exchange<'_> {
     pub(crate) fn check_time(&self) -> Result<()> {
-        if self.operation != Operation::Cancel {
-            if crate::CANCELLED.load(Ordering::Relaxed) {
-                bail!("MCP operation cancelled");
-            }
-            if Instant::now() >= self.deadline {
-                bail!("MCP operation timed out");
-            }
+        if !matches!(self.operation, Operation::Cancel | Operation::Disconnect)
+            && crate::CANCELLED.load(Ordering::Relaxed)
+        {
+            bail!("MCP operation cancelled");
+        }
+        if self.operation != Operation::Cancel && Instant::now() >= self.deadline {
+            bail!("MCP operation timed out");
         }
         Ok(())
     }

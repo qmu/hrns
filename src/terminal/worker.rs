@@ -397,6 +397,8 @@ pub(super) fn start_with_queue_delivery(args:&Args,config:Option<&PathBuf>,promp
     // daemon credentials or authority. Clear inherited negotiation for Web.
     cmd.env_remove("HRNS_TUI_QUEUE_CONTROL");
     if queue_config.is_some() { cmd.env("HRNS_TUI_QUEUE_CONTROL", "1"); }
+    // Stdio MCP servers use independent process groups. The worker owns
+    // their supervisor sockets, which the OS closes even on escalation.
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
