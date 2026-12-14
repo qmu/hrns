@@ -87,6 +87,7 @@ fn parse_fields(header: &str, parsed: &mut Parsed) -> ParseResult<()> {
         }) {
             following.push(line);
         }
+        let has_separator = value.starts_with(char::is_whitespace);
         let value = without_comment(value);
         let children: Vec<_> = following
             .iter()
@@ -111,7 +112,7 @@ fn parse_fields(header: &str, parsed: &mut Parsed) -> ParseResult<()> {
                         return Err(unsupported());
                     }
                     let item = line[indent..].strip_prefix("- ").ok_or_else(unsupported)?;
-                    let item = scalar(without_comment(item), &[], &[])?;
+                    let item = scalar(without_comment(item), &[], &[], None)?;
                     if item.is_empty() {
                         return Err(unsupported());
                     }
@@ -119,7 +120,9 @@ fn parse_fields(header: &str, parsed: &mut Parsed) -> ParseResult<()> {
                 }
             }
             _ => {
-                let scalar = scalar(value, &following, &children)?;
+                let colon_fallback =
+                    (has_separator && children.is_empty()).then_some((key, &mut parsed.warnings));
+                let scalar = scalar(value, &following, &children, colon_fallback)?;
                 match key {
                     "name" => {
                         validate_name(&scalar, &mut parsed.warnings)?;
@@ -180,7 +183,7 @@ fn field(line: &str) -> ParseResult<(&str, &str)> {
     {
         return Err(unsupported());
     }
-    Ok((key, value.trim_start()))
+    Ok((key, value))
 }
 
 fn metadata(lines: &[&str]) -> ParseResult<Vec<(String, String)>> {
@@ -192,11 +195,11 @@ fn metadata(lines: &[&str]) -> ParseResult<Vec<(String, String)>> {
             return Err(unsupported());
         }
         let (key, value) = field(&line[indent..])?;
-        let key = scalar(key, &[], &[])?;
+        let key = scalar(key, &[], &[], None)?;
         if !keys.insert(key.clone()) {
             return Err(("duplicate_key", format!("Duplicate metadata key {key}")));
         }
-        let value = scalar(without_comment(value), &[], &[])?;
+        let value = scalar(without_comment(value), &[], &[], None)?;
         entries.push((key, value));
     }
     Ok(entries)
@@ -254,7 +257,12 @@ fn without_comment(value: &str) -> &str {
     value
 }
 
-fn scalar(value: &str, following: &[&str], children: &[&str]) -> ParseResult<String> {
+fn scalar(
+    value: &str,
+    following: &[&str],
+    children: &[&str],
+    colon_fallback: Option<(&str, &mut Vec<ParseError>)>,
+) -> ParseResult<String> {
     if matches!(value, "|" | "|-" | "|+" | ">" | ">-" | ">+") {
         return block(value, following);
     }
@@ -264,11 +272,11 @@ fn scalar(value: &str, following: &[&str], children: &[&str]) -> ParseResult<Str
         }
         return quoted(value);
     }
-    plain(value)?;
+    plain(value, colon_fallback)?;
     let mut out = value.to_owned();
     for line in children {
         let line = without_comment(line);
-        plain(line)?;
+        plain(line, None)?;
         if !out.is_empty() {
             out.push(' ');
         }
@@ -277,17 +285,28 @@ fn scalar(value: &str, following: &[&str], children: &[&str]) -> ParseResult<Str
     Ok(out)
 }
 
-fn plain(value: &str) -> ParseResult<()> {
+fn plain(value: &str, colon_fallback: Option<(&str, &mut Vec<ParseError>)>) -> ParseResult<()> {
     if value.starts_with(['&', '*', '!', '[', ']', '{', '}', '|', '>', '@', '`', '%'])
         || value == "-"
         || value.starts_with("- ")
         || value.starts_with("? ")
-        || value.ends_with(':')
-        || value
-            .char_indices()
-            .any(|(i, c)| c == ':' && value[i + 1..].starts_with(char::is_whitespace))
     {
         return Err(unsupported());
+    }
+    let mut needs_fallback = false;
+    for (i, _) in value.match_indices(':') {
+        match value[i + 1..].chars().next() {
+            None | Some(' ') => needs_fallback = true,
+            Some(ch) if ch.is_whitespace() => return Err(unsupported()),
+            _ => (),
+        }
+    }
+    if needs_fallback {
+        let (key, warnings) = colon_fallback.ok_or_else(unsupported)?;
+        warnings.push((
+            "yaml_colon_fallback",
+            format!("Read unquoted value for {key} as text because it contains a colon"),
+        ));
     }
     Ok(())
 }
