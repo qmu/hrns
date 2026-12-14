@@ -73,11 +73,15 @@ pub struct Args {
     pub tui_queue_worker: Option<PathBuf>,
     pub tui_queue_policy: Option<String>,
     pub tui_ask_worker: bool,
+    #[allow(dead_code)]
+    pub ui_skills: bool,
     pub queue_autostart: bool,
     pub daemon: Option<PathBuf>,
     pub daemon_policy: Option<PathBuf>,
     pub daemon_wakes: usize,
     pub extensions: Option<Vec<String>>,
+    #[allow(dead_code)]
+    pub skills_declined: bool,
     #[cfg(feature = "full")]
     pub extensions_selection: Option<String>,
     pub lua_dir: Option<PathBuf>,
@@ -91,6 +95,8 @@ pub struct Args {
     pub access: Access,
     pub access_explicit: bool,
     pub launched_by_hrns: bool,
+    #[allow(dead_code)]
+    pub(crate) parent_pid_marker: bool,
     pub json: bool,
     /// Long-lived JSON-lines request loop on stdio (Full).
     pub rpc: bool,
@@ -152,11 +158,13 @@ impl Args {
             tui_queue_worker: None,
             tui_queue_policy: None,
             tui_ask_worker: false,
+            ui_skills: false,
             queue_autostart: true,
             daemon: None,
             daemon_policy: None,
             daemon_wakes: 0,
             extensions: None,
+            skills_declined: false,
             #[cfg(feature = "full")]
             extensions_selection: None,
             lua_dir: None,
@@ -170,6 +178,7 @@ impl Args {
             access: Access::Hermetic,
             access_explicit: false,
             launched_by_hrns: std::env::var_os(crate::spawn::LAUNCHED).is_some(),
+            parent_pid_marker: false,
             json: false,
             rpc: false,
             list_tools: false,
@@ -606,10 +615,26 @@ impl Args {
         self.default_extensions()
     }
 
+    #[allow(dead_code)]
+    pub(crate) fn skills_ui_wanted(&self) -> bool {
+        false
+    }
+
+    #[cfg(feature = "standard")]
+    #[allow(unused_variables)]
+    pub(crate) fn skills_enabled(&self, config: &Config) -> bool {
+        self.preset != "minimum" && self.task.is_none() && self.selected_extensions().contains(&"skills")
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn extensions_explicit(&self) -> bool {
+        self.extensions.is_some()
+    }
+
     fn known_extension(name:&str)->bool {
         ["memory","compaction","subagent","standard","workflow","parent_artifacts",
             "project","patch","tool_routing","resources","decide","flow","fleet",
-            "broker","builder","pipeline","verify","external_agents","orchestrate","computer_use","mcp_servers","web_fetch","todo"].contains(&name)
+            "broker","builder","pipeline","verify","external_agents","orchestrate","computer_use","mcp_servers","web_fetch","todo","skills"].contains(&name)
     }
 
     fn default_extensions(&self)->Vec<&str> {

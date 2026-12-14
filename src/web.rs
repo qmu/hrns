@@ -921,6 +921,7 @@ impl Runner {
                 Effect::View(View::Connections(data)) => json!({"kind":"view","view":{"type":"connections","data":data}}),
                 Effect::View(View::Login(id)) => json!({"kind":"view","view":{"type":"login","reconnect":id}}),
                 Effect::View(View::Memory(data)) => json!({"kind":"view","view":{"type":"memory","data":data}}),
+                Effect::View(View::Skills(data)) => json!({"kind":"view","view":{"type":"skills","data":data}}),
                 Effect::View(View::PipelineReport(data)) => json!({"kind":"view","view":{"type":"pipeline_report","data":data}}),
                 Effect::View(View::Leave) => json!({"kind":"view","view":{"type":"leave"}}),
                 Effect::View(View::Jobs(data)) => json!({"kind":"view","view":{"type":"jobs","data":data}}),

@@ -50,6 +50,8 @@ mod config;
 mod spawn;
 mod effort;
 mod confined;
+#[cfg(feature = "standard")]
+mod skills;
 mod environment;
 mod executor;
 #[cfg(feature = "full")]

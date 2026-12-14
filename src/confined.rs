@@ -62,6 +62,52 @@ pub struct TextLines {
     pub bytes_read: usize,
 }
 
+/// A directory opened from a trusted canonical base by an openat chain with O_NOFOLLOW at every
+/// component. It exposes no write method.
+#[cfg(feature = "standard")]
+#[allow(dead_code)]
+pub(crate) struct ReadOnlyTree {}
+
+#[cfg(feature = "standard")]
+#[allow(dead_code, unused_variables)]
+impl ReadOnlyTree {
+    pub(crate) fn open(trusted_base: &Path, rel: &Path, protected: &[PathBuf]) -> Result<Option<Self>> {
+        bail!("not implemented");
+    }
+
+    pub(crate) fn subtree(&self, rel: &Path) -> Result<Self> {
+        bail!("not implemented");
+    }
+
+    pub(crate) fn identity(&self) -> Result<(u64, u64)> {
+        bail!("not implemented");
+    }
+
+    pub(crate) fn entries(&self, limit: usize) -> Result<(Vec<(std::ffi::OsString, EntryKind)>, bool)> {
+        bail!("not implemented");
+    }
+
+    pub(crate) fn read_bytes(&self, rel: &str, limit: usize) -> Result<Vec<u8>> {
+        bail!("not implemented");
+    }
+
+    pub(crate) fn text_lines(&self, rel: &str, first: u64, last: Option<u64>, allocation: usize) -> Result<TextLines> {
+        bail!("not implemented");
+    }
+
+    pub(crate) fn text_page(&self, rel: &str, offset: u64, limit: usize) -> Result<TextPage> {
+        bail!("not implemented");
+    }
+}
+
+#[cfg(feature = "standard")]
+#[allow(dead_code)]
+pub(crate) enum EntryKind {
+    File,
+    Dir,
+    Other,
+}
+
 pub struct TextMatches {
     pub matches: Vec<(u64, String)>,
     pub truncated: bool,

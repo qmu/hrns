@@ -355,6 +355,8 @@ pub(crate) enum View {
     Login(Option<String>),
     Leave,
     Memory(views::MemoryPage),
+    #[allow(dead_code)]
+    Skills(Value),
     PipelineReport(Value),
 }
 

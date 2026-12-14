@@ -4,6 +4,8 @@ use crate::error::Context;
 mod children;
 #[cfg(feature = "standard")]
 mod worktree_guard;
+#[cfg(feature = "standard")]
+mod skills_host;
 #[cfg(feature = "full")]
 mod orchestrate;
 #[cfg(feature = "full")]
@@ -246,6 +248,10 @@ fn register_mode_values(ctx: &HostContext<'_>, tool_image_present: bool) -> Resu
     host.set("os", std::env::consts::OS).map_err(external)?;
     #[cfg(feature = "standard")]
     host.set("extensions", args.selected_extensions()).map_err(external)?;
+    #[cfg(feature = "standard")]
+    if args.skills_enabled(config) {
+        skills_host::register(ctx.lua, host, args, config)?;
+    }
     host.set("extensions_explicit", args.extensions.is_some()).map_err(external)?;
     host.set("core_exec_schema", args.core_preserve_exec_schema).map_err(external)?;
     // Coding-agent behaviour (verification, truthful completion, batched tools) is not UI: Standard has it too.
@@ -1638,6 +1644,7 @@ fn load_harness(lua: &Lua, args: &Args, config: &Config, flow: Option<String>,
             ("compaction", include_str!("../lua/compaction.lua")),
             ("subagent", include_str!("../lua/subagent.lua")),
             ("standard", include_str!("../lua/standard.lua")),
+            ("skills", include_str!("../lua/skills.lua")),
             ("workflow", include_str!("../lua/workflow.lua")),
             (
                 "parent_artifacts",
