@@ -14,6 +14,7 @@ import {
   type PublicRow,
 } from "plgg-cms/edge";
 import rows from "./mcp-rows.json";
+import { mcpServer } from "../mcpServer.ts";
 
 function isRow(
   value: unknown,
@@ -48,7 +49,8 @@ const mcp = edgeMcp({
     ? bundled.filter(isRow)
     : [],
   origins: ["https://hrns.qmu.co.jp"],
-  name: "hrns",
+  name: mcpServer.name,
+  title: mcpServer.title,
 });
 
 type AssetFetcher = Readonly<{
