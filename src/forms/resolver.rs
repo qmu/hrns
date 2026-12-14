@@ -166,8 +166,7 @@ fn build_plan(
     let mut catalogue = Catalogue::default();
     let mut public_names = BTreeMap::new();
     for plugin in ordered {
-        plan.ordered_modules
-            .extend(plugin.modules.iter().map(|module| module.name.clone()));
+        plan.ordered_modules.extend(load_records(plugin).map(str::to_owned));
         plan.plugins.push(plugin.id.clone());
         plan.budget
             .per_plugin_limits
@@ -324,12 +323,13 @@ fn active(plugin: &Plugin, input: &ResolutionInput) -> bool {
 
 fn automatically_active(plugin: &Plugin, input: &ResolutionInput) -> bool {
     // A broker service is a prerequisite for loading the broker extension.
-    !matches!(
-        plugin.activation,
-        Activation::WhenSelected | Activation::AfterHarness
-    ) && !plugin.modules.iter().any(|module| module.name == "broker")
-        && plugin.requires_features.is_subset(&input.features)
-        && active(plugin, input)
+    plugin.requires_features.is_subset(&input.features)
+        && match plugin.activation {
+            Activation::WhenSelected => false,
+            Activation::AfterHarness => input.services.contains(&plugin.id),
+            Activation::WhenHostService(_) if plugin.id == "broker" => false,
+            _ => active(plugin, input),
+        }
 }
 
 fn get_plugin<'a>(plugins: &BTreeMap<&str, &'a Plugin>, id: &str) -> ResolutionResult<&'a Plugin> {
@@ -386,6 +386,15 @@ enum LoadStage {
     AfterHarness,
 }
 
+fn load_records(plugin: &Plugin) -> impl Iterator<Item = &str> {
+    // These loader actions have recorded labels and no Lua source of their own.
+    let record = (plugin.origin == Origin::Builtin
+        && plugin.modules.is_empty()
+        && matches!(plugin.id.as_str(), "append_system_prompt" | "operator-flow"))
+        .then_some(plugin.id.as_str());
+    plugin.modules.iter().map(|module| module.name.as_str()).chain(record)
+}
+
 fn load_stage(plugin: &Plugin) -> LoadStage {
     use LoadStage::*;
     match plugin.origin {
@@ -403,10 +412,8 @@ fn load_stage(plugin: &Plugin) -> LoadStage {
 
     // Module names use the loader's recorded labels. Ordinary extension modules
     // share a stage so their tie-breaker follows selection order.
-    plugin
-        .modules
-        .iter()
-        .map(|module| match module.name.as_str() {
+    load_records(plugin)
+        .map(|name| match name {
             "core" => Core,
             "model" => Model,
             "budget_guidance" => BudgetGuidance,

@@ -3,6 +3,10 @@ use crate::config::{Access, Args, Config};
 use std::collections::BTreeSet;
 
 /// Translate effective arguments after entrypoint overrides and task narrowing.
+/// Host facts include `secret` for a loaded broker, `steer` for an installed
+/// `take_notes` callback, and `browser_run_unregistered` when the tool table has
+/// been checked after external plugins. `operator-flow` and `goal` denote
+/// an applied flow and an attached native goal envelope.
 #[allow(dead_code)]
 pub fn resolution_input(args: &Args, config: &Config, services: &HostServices) -> ResolutionInput {
     let features = [
@@ -67,6 +71,16 @@ pub fn resolution_input(args: &Args, config: &Config, services: &HostServices) -
     }
 
     let mut services = services.clone();
+    if allowed_ops.contains(&OperationKind::SecretBroker) {
+        services.insert("broker".into());
+        if args.preset == "full"
+            && !task_mode
+            && config.docker.get("browser").is_some_and(serde_json::Value::is_object)
+            && services.contains("browser_run_unregistered")
+        {
+            services.insert("browser".into());
+        }
+    }
     if args.append_system_prompt.is_some() {
         services.insert("append_system_prompt".into());
     }
@@ -135,7 +149,7 @@ fn allowed_operations(
     if cfg!(feature = "full") && !task_mode && services.contains("steer") {
         operations.insert(UiSteer);
     }
-    if cfg!(feature = "full") && allow_exec && services.contains("secret") {
+    if cfg!(feature = "full") && allow_exec && !config.parent_stdio && services.contains("secret") {
         operations.insert(SecretBroker);
     }
     operations

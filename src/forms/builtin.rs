@@ -39,6 +39,17 @@ fn plugin(
     declarations: &[(ContributionKind, &[&str])],
 ) -> Plugin {
     let id = module.name.strip_prefix("recipe:").unwrap_or(&module.name).to_owned();
+    inventory_entry(id, vec![module], features, activation, kind, declarations)
+}
+
+fn inventory_entry(
+    id: String,
+    modules: Vec<ModuleRef>,
+    features: &[Feature],
+    activation: Activation,
+    kind: PluginKind,
+    declarations: &[(ContributionKind, &[&str])],
+) -> Plugin {
     let owner = id.as_str();
     let contributions = declarations
         .iter()
@@ -70,7 +81,7 @@ fn plugin(
         version: env!("CARGO_PKG_VERSION").into(),
         kind,
         origin: Origin::Builtin,
-        modules: vec![module],
+        modules,
         requires_features: features.iter().copied().collect(),
         // Loading a selected source does not imply that all its conditional
         // tools exist or that the caller may execute them.
@@ -359,6 +370,14 @@ pub fn builtin_plugins() -> Vec<Plugin> {
             Adds,
             &[(Hook, &["before_request"]), (View, &["user_note"])],
         ),
+        inventory_entry(
+            "append_system_prompt".into(),
+            Vec::new(),
+            ANY_BUILD,
+            WhenHostService("append_system_prompt".into()),
+            PolicyPlugin,
+            &[(Prompt, &["~append_system_prompt"])],
+        ),
         plugin(
             embedded("recipe:ask_when_needed", include_str!("../../recipes/ask_when_needed.lua")),
             ANY_BUILD,
@@ -372,6 +391,14 @@ pub fn builtin_plugins() -> Vec<Plugin> {
             WhenHostService("browser".into()),
             Adds,
             &[(Tool, &["browser_run"])],
+        ),
+        inventory_entry(
+            "operator-flow".into(),
+            Vec::new(),
+            ANY_BUILD,
+            WhenHostService("operator-flow".into()),
+            PolicyPlugin,
+            &[],
         ),
         plugin(
             lua!("live"),
