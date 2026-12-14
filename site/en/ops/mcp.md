@@ -31,3 +31,10 @@ The `exec` tool accepts a `timeout_secs` up to the configured `command_timeout_s
 Use `--access full --extensions +mcp_servers` to enable the MCP client. hrns labels text from external servers as untrusted data and escapes markup and terminal controls before displaying it or passing it to the model. Tools with unsafe or oversized argument schemas are omitted from discovery. In hrns Web, a tool with an interactive view opens its MCP App when the tool creates a view.
 
 Long MCP tool results show the server name in the first preview and on every `result_read` page. When a server asks you to open a URL, hrns displays the entire URL and declines the request if the URL cannot fit. Structured context from MCP Apps is limited to 16 levels and 1,024 nodes.
+
+
+An MCP origin consists of the server name and a digest of the connection settings and credentials. After the origin changes, a tool name previously shown to the model cannot be used to call the new connection. The session also records origins whose tool schemas reach the model. To read a resource from another origin, type `@SERVER:URI` in the current turn. Use the corresponding slash command to explicitly fetch an MCP prompt.
+
+The client records operations in `.hrns/mcp-sessions/<session>/audit.jsonl`. Entries contain the operation, origin, target digest and outcome. If the audit cannot be written, hrns refuses the operation before sending it. Web MCP Apps are bound to the session and origin that produced the view.
+
+Stdio servers inherit a limited set of environment variables for paths, home directories, locale, and temporary directories. Declare other required values in the server’s `env`. When `env.PATH` is set, hrns uses it to locate the executable and resolves relative paths from the server’s working directory. The working directory defaults to the workspace and can be set with `cwd`.

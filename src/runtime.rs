@@ -871,71 +871,77 @@ fn register_web_fetch(ctx: &HostContext<'_>) -> Result<()> {
 /// that selected the `mcp_servers` extension. The servers live as long as this process.
 #[cfg(feature = "full")]
 fn register_mcp_servers(ctx: &HostContext<'_>) -> Result<()> {
-    use crate::mcp_security::sanitize;
-    let HostContext { lua, host, args, config, owner, child, .. } = *ctx;
+    use crate::mcp_client as client;
+    use crate::mcp_security::{dispatcher::{Caller, Scope}, sanitize};
+    let HostContext { lua, host, args, config, owner, child, provider, .. } = *ctx;
     if child || args.access != crate::config::Access::Full || !args.selected_extensions().contains(&"mcp_servers") {
         return Ok(());
     }
-    let root = args.root.canonicalize()?;
-    // A TUI or Web worker can ask its person when a server asks for input (elicitation).
-    crate::mcp_client::PERSON.store(args.tui_ask_worker, std::sync::atomic::Ordering::Relaxed);
-    if let Ok(mut flags) = crate::mcp_client::SAMPLER.lock() {
-        flags.clear();
-        for (flag, value) in [("--model", args.model.clone()), ("--base-url", args.base_url.clone()),
-            ("--config", args.config.as_ref().map(|p| p.display().to_string())), ("--fixture", args.fixture.as_ref().map(|p| p.display().to_string()))] {
-            if let Some(value) = value { flags.push(flag.into()); flags.push(value); }
+    let scope = Scope::session(args, Caller::Model)?;
+    let root = scope.root.clone();
+    let saved = client::declared_digest(&root).ok().and_then(|digest| client::cached_tools(&root, &digest));
+    let (started, tools) = match saved {
+        Some(tools) => (None, tools),
+        None => {
+            let (servers, tools, problems) = client::start(&scope)?;
+            for problem in &problems { eprintln!("hrns: MCP server not used: {problem}"); }
+            let catalog = client::catalogue(&servers, tools);
+            if problems.is_empty() && let Ok(digest) = client::declared_digest(&root)
+                && servers.iter().all(|server| client::verify_origin(&root, &server.origin).is_ok()) {
+                client::keep_tools(&root, &digest, &catalog);
+            }
+            (Some(servers), catalog)
         }
-    }
-    // With the tool list kept from an earlier start (same declared servers), the servers start only
-    // when a tool is first called, so a turn that uses none of them does not wait for them.
-    let digest = crate::mcp_client::declared_digest(&root)?;
-    let (started, tools): (Option<Vec<crate::mcp_client::Server>>, Vec<(String, crate::mcp_client::Tool)>) =
-        match crate::mcp_client::cached_tools(&root, &digest) {
-            Some(tools) => (None, tools),
-            None => {
-                let (servers, tools, problems) = crate::mcp_client::start(&root)?;
-                for problem in &problems { eprintln!("hrns: MCP server not used: {problem}"); }
-                if problems.is_empty() { crate::mcp_client::keep_tools(&root, &digest, &servers, &tools); }
-                let named = tools.into_iter().filter_map(|t| Some((servers.get(t.server)?.name.clone(), t))).collect();
-                (Some(servers), named)
-            }
+    };
+    let tools = Rc::new(tools);
+    provider.borrow_mut().mcp_exposure = Some(client::ModelExposure {
+        scope: scope.clone(), catalogue: tools.clone(),
+    });
+    let (catalogue, listing_scope) = (tools.clone(), scope.clone());
+    host.set("mcp_tools", lua.create_function(move |lua, ()| {
+        let bindings = if catalogue.is_empty() { Default::default() } else {
+            crate::mcp_security::dispatcher::tool_bindings(&listing_scope).map_err(external)?
         };
-    // A tool only an MCP App may call is not offered to the model.
-    let listed: Vec<Value> = tools.iter().filter(|(_, t)| t.for_model)
-        .map(|(_, t)| json!({"name":t.name,"description":t.description,"parameters":t.schema})).collect();
-    host.set("mcp_tools", lua.create_function(move |lua, ()| lua.to_value(&listed)).map_err(external)?).map_err(external)?;
+        let listed: Vec<Value> = catalogue.values().filter(|entry| entry.tool.for_model
+            && bindings.get(&entry.tool.name).is_none_or(|old| *old == entry.digest()))
+            .map(|entry| {
+                let tool = &entry.tool;
+                json!({"name":tool.name,"description":tool.description,"parameters":tool.schema})
+            }).collect();
+        lua.to_value(&listed)
+    }).map_err(external)?).map_err(external)?;
     let from_kept_list = started.is_none();
-    let servers = std::rc::Rc::new(std::cell::RefCell::new(started));
-    // Resources: listed and read on demand (starting the servers then, like a tool call).
+    let servers = Rc::new(RefCell::new(started.unwrap_or_default()));
     for read in [false, true] {
-        let (servers, root, claim) = (servers.clone(), root.clone(), owner.clone());
+        let (servers, scope, claim) = (servers.clone(), scope.clone(), owner.clone());
         let name = if read { "mcp_resource_read" } else { "mcp_resource_list" };
-        host.set(name, lua.create_function(move |_, (server_name, uri): (Option<String>, Option<String>)| {
+        host.set(name, lua.create_function(move |lua, (server_name, uri): (Option<String>, Option<String>)| {
             claim.check().map_err(external)?;
-            let mut servers = servers.borrow_mut();
-            if servers.is_none() {
-                let (started, _, problems) = crate::mcp_client::start(&root).map_err(external)?;
-                for problem in &problems { eprintln!("hrns: MCP server not used: {problem}"); }
-                *servers = Some(started);
+            let mut scope = scope.clone();
+            if let Some(mentions) = lua.app_data_ref::<Vec<crate::mcp_security::dispatcher::Mention>>() {
+                scope.mentions.clone_from(&mentions);
             }
-            let servers = servers.as_mut().expect("started above");
+            let mut servers = servers.borrow_mut();
             if read {
                 let server_name = server_name.ok_or_else(|| external("server required"))?;
                 let uri = uri.ok_or_else(|| external("uri required"))?;
-                let server = servers.iter_mut().find(|s| s.name == server_name).ok_or_else(|| external(format!("no MCP server {server_name}")))?;
-                let read = server.read_resource(&uri).map_err(|e| external(format!("{server_name}: {e}")))?;
-                return Ok(crate::mcp_client::resource_text(&server.name, &uri, &read));
+                let server = client::resource_server(&scope, &mut servers, &server_name).map_err(external)?;
+                let data = server.read_resource(&scope, &uri).map_err(external)?;
+                return Ok(client::resource_text(&server.name, &uri, &data));
             }
             let mut rows = String::from("<mcp-resource-list untrusted=\"true\">");
-            for server in servers.iter_mut().filter(|s| server_name.as_ref().is_none_or(|n| &s.name == n)) {
-                match server.resources() {
-                    Ok(listed) => for (uri, name, description, mime) in listed {
+            for name in client::enabled_server_names(&scope.root).map_err(external)?
+                .into_iter().filter(|name| server_name.as_ref().is_none_or(|filter| name == filter)) {
+                let entries = client::resource_server(&scope, &mut servers, &name)
+                    .and_then(|server| server.resources(&scope));
+                match entries {
+                    Ok(listed) => for (uri, title, description, mime) in listed {
                         rows.push('\n');
-                        rows.push_str(&sanitize::text_block("resource", &server.name,
-                            &[("uri", &uri), ("name", &name), ("mime", &mime)], &description, 1024));
+                        rows.push_str(&sanitize::text_block("resource", &name,
+                            &[("uri", &uri), ("name", &title), ("mime", &mime)], &description, 1024));
                     },
-                    Err(error) => rows.push_str(&format!("\n<resource-error server=\"{}\" untrusted=\"true\">{error}</resource-error>",
-                        sanitize::attribute(&server.name, 32))),
+                    Err(error) => rows.push_str(&format!("\n<resource-error server=\"{}\" untrusted=\"true\">{}</resource-error>",
+                        sanitize::attribute(&name, 32), sanitize::line(&error.to_string(), 1024))),
                 }
             }
             rows.push_str("\n</mcp-resource-list>");
@@ -947,22 +953,16 @@ fn register_mcp_servers(ctx: &HostContext<'_>) -> Result<()> {
     let config_tool_output_bytes = config.tool_output_bytes;
     host.set("mcp_call", lua.create_function(move |lua, (name, arguments): (String, mlua::Value)| {
         claim.check().map_err(external)?;
-        let (server_name, tool) = tools.iter().find(|(_, t)| t.name == name && t.for_model).ok_or_else(|| external("unknown MCP tool"))?;
+        let entry = tools.get(&name).filter(|entry| entry.tool.for_model)
+            .ok_or_else(|| external("unknown MCP tool"))?;
+        let tool = &entry.tool;
         let arguments: Value = crate::lua_json::snapshot(lua, arguments, crate::lua_json::MAX_BYTES).map_err(external)?;
         let mut servers = servers.borrow_mut();
-        if servers.is_none() {
-            let (started, _, problems) = crate::mcp_client::start(&root).inspect_err(|_| crate::mcp_client::forget_tools(&root)).map_err(external)?;
-            for problem in &problems { eprintln!("hrns: MCP server not used: {problem}"); }
-            *servers = Some(started);
-        }
-        let Some(server) = servers.as_mut().and_then(|s| s.iter_mut().find(|s| &s.name == server_name)) else {
-            crate::mcp_client::forget_tools(&root);
-            return Err(external(format!("MCP server {server_name} did not start")));
-        };
-        // A call that fails with the kept list may mean the server's tools changed: list them again next run.
-        let result = server.call_raw(&tool.tool, arguments.clone())
-            .inspect_err(|_| if from_kept_list { crate::mcp_client::forget_tools(&root) })
-            .map_err(|e| external(format!("{}: {e}", server.name)))?;
+        let result = client::call_bound(&scope, &mut servers, &name, entry, arguments.clone())
+            .inspect_err(|_| if from_kept_list { client::forget_tools(&root) })
+            .map_err(external)?;
+        let server = servers.iter_mut().find(|server| server.origin == entry.origin)
+            .ok_or_else(|| external("MCP exposed connection is unavailable"))?;
         let (mut body, images) = crate::mcp_client::rendered(&result);
         let tag = if result["isError"] == true { "mcp-tool-error" } else { "mcp-tool-result" };
         let mut prefix = sanitize::opening(tag, &server.name, &[("tool", &tool.tool)]) + "\n";
@@ -975,8 +975,10 @@ fn register_mcp_servers(ctx: &HostContext<'_>) -> Result<()> {
         // MCP Apps: a tool with a view keeps it (HTML, input, result) for the Web, which shows it to the user.
         let mut app_id = None;
         if let Some(uri) = &tool.ui {
-            let kept = server.read_resource(uri).and_then(|read| crate::mcp_client::app_html(&read))
-                .and_then(|(html, ui)| crate::mcp_client::keep_app(&root, &server.name, &tool.tool, uri, &html, &ui, (&arguments, &result)));
+            let kept = server.read_app_view(&scope, uri)
+                .and_then(|read| client::app_html(&read))
+                .and_then(|(html, ui)| client::keep_app(&scope, &entry.origin, &tool.tool, uri,
+                    &html, &ui, (&arguments, &result)));
             match kept {
                 Ok(id) => {
                     app_id = Some(id);
@@ -2310,6 +2312,24 @@ impl Runtime {
     }
 
     pub fn usage_snapshot(&self)->Value {self.provider.borrow().usage()}
+
+    #[cfg(feature = "full")]
+    pub(crate) fn run_rpc_turn(&self, args: &Args, prompt: &str) -> Result<String> {
+        use crate::mcp_security::dispatcher::{Caller, Mention, Scope};
+
+        if args.access != crate::config::Access::Full
+            || !args.selected_extensions().contains(&"mcp_servers")
+            || !prompt.contains('@')
+        {
+            return self.run(prompt);
+        }
+        let scope = Scope::session(args, Caller::Mention)?;
+        let (attachment, mentions) = crate::mcp_client::add_resource_mentions(&scope, prompt)?;
+        self.lua.set_app_data(mentions);
+        let result = self.run(&format!("{prompt}{attachment}"));
+        self.lua.remove_app_data::<Vec<Mention>>();
+        result
+    }
 
     pub fn run(&self, prompt: &str) -> Result<String> {
         self.broker_budget_stop.set(None);

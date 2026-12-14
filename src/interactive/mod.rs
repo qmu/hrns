@@ -770,6 +770,18 @@ impl Conversation {
         ])
     }
 
+    pub(crate) fn is_mcp_prompt(&self, name: &str) -> bool {
+        self.lua_commands().iter().any(|(command, _, prompt)| command == name
+            && prompt.starts_with(crate::mcp_client::MCP_PROMPT))
+    }
+
+    pub(crate) fn mcp_prompt(&self, name: &str, argument: &str) -> Result<String> {
+        use crate::mcp_security::dispatcher::{Caller, Scope};
+        let (_, _, marker) = self.lua_commands().iter().find(|(command, _, prompt)| command == name
+            && prompt.starts_with(crate::mcp_client::MCP_PROMPT)).context("MCP prompt is not in the catalogue")?;
+        crate::mcp_client::expand_prompt_command(&Scope::session(&self.args, Caller::Prompt)?, marker, argument)
+    }
+
     pub fn submit(&mut self, text: &str, running: bool) -> Result<Vec<Effect>> {
         let command = text.trim();
         if command.is_empty() {
@@ -914,13 +926,10 @@ impl Conversation {
             "/approve" | "/deny" => Effect::TurnStarted {
                 prompt: approval_prompt(command).unwrap_or_default(), resume: false,
             },
-            _ if self.lua_commands().iter().any(|(n, _, p)| n == name && p.starts_with(crate::mcp_client::MCP_PROMPT)) => {
-                let marker = self.lua_commands().iter().find(|(n, _, _)| n == name).map(|c| c.2.clone()).unwrap_or_default();
-                match crate::mcp_client::expand_prompt_command(&self.args.root, &marker, argument) {
-                    Ok(prompt) => Effect::TurnStarted { prompt, resume: false },
-                    Err(error) => Effect::Notice(format!("MCP のプロンプトを取得できませんでした: {error}")),
-                }
-            }
+            _ if self.is_mcp_prompt(name) => match self.mcp_prompt(name, argument) {
+                Ok(prompt) => Effect::TurnStarted { prompt, resume: false },
+                Err(error) => Effect::Notice(format!("MCP のプロンプトを取得できませんでした: {error}")),
+            },
             _ => match lua_prompt(self.lua_commands(), command) {
                 Some(prompt) => Effect::TurnStarted { prompt, resume: false },
                 None if name.starts_with('/') => Effect::Notice(unknown(command)),
@@ -998,11 +1007,10 @@ fn mcp_notice(args: &crate::config::Args) -> String {
     };
     if selected && full && !declared.is_empty() {
         // Start them once now, so the answer says which servers work and which do not.
-        match crate::mcp_client::start(&args.root) {
-            Ok((servers, tools, problems)) => {
-                for server in &servers {
-                    let count = tools.iter().filter(|t| t.name.starts_with(&format!("mcp__{}__", server.name))).count();
-                    text.push_str(&format!("\n  {}: 起動できました（道具 {count} 個）", server.name));
+        match crate::mcp_client::diagnostic(&args.root) {
+            Ok((servers, problems)) => {
+                for (server, count) in servers {
+                    text.push_str(&format!("\n  {server}: 起動できました（道具 {count} 個）"));
                 }
                 for problem in problems { text.push_str(&format!("\n  使えません: {problem}")); }
             }

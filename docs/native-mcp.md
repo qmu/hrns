@@ -148,8 +148,9 @@ name), in the same shape Claude Code reads:
 stay out of the file; the command, its arguments and the URL are used as written. An unset name without a
 default leaves that server out. Plain `http://` is accepted only when the host is exactly `localhost` or a
 loopback address. `"disabled": true` (or Codex's `enabled = false`) keeps an entry without starting it. An optional `"timeout_secs"` (1 to 3600, default 300) bounds one tool call. An optional `"tools": ["name", ...]` in a server's entry keeps only those tools, so a server with many
-long-described tools does not enlarge every request. Each retained server tool is offered as `mcp__SERVER__TOOL`, with a source label in its description. hrns escapes server text before displaying it or sending it to the model. MCP tool results keep their source label in the first preview and on every saved `result_read` page. hrns omits tools with unsafe schema keys or values, or schemas beyond 16 levels, 1,024 nodes or 16 KiB. A stdio server does not inherit environment variables whose names contain KEY, TOKEN, SECRET, PASSWORD,
-CREDENTIAL or AUTH; give one explicitly in the entry's `env` when the server needs it. A server is an
+long-described tools does not enlarge every request. Each retained server tool is offered as `mcp__SERVER__TOOL`, with a source label in its description. hrns escapes server text before displaying it or sending it to the model. MCP tool results keep their source label in the first preview and on every saved `result_read` page. hrns omits tools with unsafe schema keys or values, or schemas beyond 16 levels, 1,024 nodes or 16 KiB. A stdio server inherits only PATH, HOME, USER, LOGNAME, SHELL, LANG, LC_ALL, LC_CTYPE, TMPDIR, TEMP, TMP
+and the XDG config, data and cache directories; give anything else, including credentials, explicitly in the
+entry's `env`. The command is resolved with that `PATH`, and the values take part in the connection digest. A server is an
 ordinary program run with the user's authority, which is why both the extension
 and `--access full` are required; a child run never starts them. A server that cannot start or list its
 tools is reported on standard error (`hrns: MCP server not used: NAME: reason`) and left out. Stdio servers

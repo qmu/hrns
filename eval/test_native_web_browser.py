@@ -339,7 +339,8 @@ class NativeWebBrowserTests(unittest.TestCase):
                         self.assertIn("mcp-app:" + fake_id, ends["exec"]["result"])
                         self.assertNotIn("mcp_app_id", ends["exec"])
                         expect(page.locator("section.mcp-app")).to_have_count(1)
-                        expect(frame_element).to_have_attribute("src", "/mcp-app?id=" + ends["mcp__counter__show"]["mcp_app_id"])
+                        app_id = ends["mcp__counter__show"]["mcp_app_id"]
+                        expect(frame_element).to_have_attribute("src", re.compile(r"^/mcp-app\?id=" + app_id + r"&session=main&v=[0-9a-f]{64}$"))
                         self.assertNotIn("t=", frame_element.get_attribute("src"))
                         self.assertEqual(frame_element.get_attribute("sandbox"), "allow-scripts allow-forms")
                         view = page.frame_locator("iframe.pm-embed-frame")

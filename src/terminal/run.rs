@@ -1688,6 +1688,17 @@ impl Tui {
     }
 
     fn start_prompt(&mut self, command: &str, text: &str) {
+        let (name, argument) = command.split_once(char::is_whitespace).unwrap_or((command, ""));
+        if self.conversation.is_mcp_prompt(name) {
+            match self.conversation.mcp_prompt(name, argument.trim_start()) {
+                Ok(prompt) => self.start_prompt_text(&prompt, text),
+                Err(error) => {
+                    push(&mut self.log, format!("MCP のプロンプトを取得できませんでした: {error}"));
+                    self.input = Input::new(text.to_owned());
+                }
+            }
+            return;
+        }
         let prompt = crate::interactive::lua_prompt(self.conversation.lua_commands(), command)
             .or_else(|| crate::interactive::approval_prompt(command))
             .unwrap_or_else(|| text.to_owned());

@@ -113,21 +113,68 @@ fn load(server_url: &str) -> Option<Value> {
     serde_json::from_str(&std::fs::read_to_string(token_file(server_url).ok()?).ok()?).ok()
 }
 
-/// The access token for a server, refreshed first when it has expired; None when not signed in.
-pub(crate) fn access_token(server_url: &str) -> Result<Option<String>> {
-    let Some(mut record) = load(server_url) else { return Ok(None) };
+pub(crate) struct Credential {
+    pub(crate) token: String,
+    pub(crate) digest: String,
+    pub(crate) refresh_due: bool,
+}
+
+fn credential(record: &Value) -> Result<Option<Credential>> {
+    Ok(record["access_token"].as_str().map(|token| -> Result<_> {
+        Ok(Credential {
+            token: token.to_owned(),
+            digest: crate::mcp_security::dispatcher::digest(&serde_json::to_vec(record)?),
+            refresh_due: record["expires_at"].as_u64().is_some_and(|expires| expires <= now() + 60),
+        })
+    }).transpose()?)
+}
+
+/// Capture the token and binding together. Only the initial capture may refresh.
+pub(crate) fn credential_snapshot(server_url: &str, refresh: bool) -> Result<Option<Credential>> {
+    let Some(record) = load(server_url) else { return Ok(None) };
+    snapshot(record, refresh, |record| {
+        let (Some(refresh), Some(endpoint), Some(client)) = (record["refresh_token"].as_str(),
+            record["token_endpoint"].as_str(), record["client_id"].as_str())
+            else { bail!("the MCP sign-in has expired; run hrns mcp login again") };
+        let mut pairs = vec![("grant_type", "refresh_token"), ("refresh_token", refresh),
+            ("client_id", client), ("resource", server_url)];
+        if let Some(secret) = record["client_secret"].as_str() { pairs.push(("client_secret", secret)); }
+        let fresh = post(endpoint, "application/x-www-form-urlencoded", form(&pairs))
+            .map_err(|_| err!("refreshing the MCP sign-in failed; run hrns mcp login again"))?;
+        apply_tokens(record, &fresh)?;
+        save(server_url, record)
+    })
+}
+
+fn snapshot(mut record: Value, refresh: bool, renew: impl FnOnce(&mut Value) -> Result<()>)
+    -> Result<Option<Credential>> {
     let expires = record["expires_at"].as_u64().unwrap_or(u64::MAX);
-    if expires > now() + 60 { return Ok(record["access_token"].as_str().map(str::to_owned)); }
-    let (Some(refresh), Some(endpoint), Some(client)) = (record["refresh_token"].as_str(), record["token_endpoint"].as_str(), record["client_id"].as_str())
-        else { bail!("the sign-in for {server_url} has expired; run hrns mcp login again") };
-    let mut pairs = vec![("grant_type", "refresh_token"), ("refresh_token", refresh), ("client_id", client), ("resource", server_url)];
-    let secret = record["client_secret"].as_str().map(str::to_owned);
-    if let Some(secret) = &secret { pairs.push(("client_secret", secret)); }
-    let fresh = post(endpoint, "application/x-www-form-urlencoded", form(&pairs))
-        .map_err(|e| err!("refreshing the sign-in for {server_url} failed ({e}); run hrns mcp login again"))?;
-    apply_tokens(&mut record, &fresh)?;
-    save(server_url, &record)?;
-    Ok(record["access_token"].as_str().map(str::to_owned))
+    if refresh && expires <= now() + 60 {
+        renew(&mut record)?;
+    } else if expires <= now() {
+        bail!("the MCP sign-in expired before sending");
+    }
+    credential(&record)
+}
+
+#[cfg(test)]
+#[test]
+fn mcp_security_oauth_uses_the_refreshed_snapshot_for_both_token_and_digest() {
+    let expired = json!({"access_token":"old","refresh_token":"old-refresh","expires_at":1});
+    assert!(snapshot(expired.clone(), false, |_| panic!("send-time check must not refresh")).is_err());
+
+    let mut saved = Value::Null;
+    let captured = snapshot(expired, true, |record| {
+        apply_tokens(record, &json!({"access_token":"fresh","refresh_token":"fresh-refresh","expires_in":3600}))?;
+        saved = record.clone();
+        Ok(())
+    }).unwrap().unwrap();
+    assert_eq!(captured.token, "fresh");
+    let live = snapshot(saved.clone(), false, |_| panic!("a valid credential does not refresh")).unwrap().unwrap();
+    assert_eq!(captured.digest, live.digest);
+    saved["access_token"] = json!("changed");
+    let changed = snapshot(saved, false, |_| unreachable!()).unwrap().unwrap();
+    assert_ne!(captured.digest, changed.digest);
 }
 
 fn apply_tokens(record: &mut Value, tokens: &Value) -> Result<()> {

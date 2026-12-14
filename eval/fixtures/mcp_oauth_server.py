@@ -5,6 +5,7 @@ import base64
 import hashlib
 import http.server
 import json
+from pathlib import Path
 import sys
 import threading
 import urllib.parse
@@ -77,6 +78,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             elif m["method"] == "tools/list":
                 r = {"tools": [{"name": "whoami", "description": "Who is calling.", "inputSchema": {"type": "object"}}]}
             elif m["method"] == "tools/call":
+                if len(sys.argv) > 1:
+                    with Path(sys.argv[1]).open("a") as log:
+                        log.write("tools/call\n")
                 r = {"content": [{"type": "text", "text": "token " + token}]}
             else:
                 r = {}

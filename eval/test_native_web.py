@@ -91,7 +91,7 @@ FLOW = {"version": 1, "start": "work", "states": {"work": {
 
 
 class Server:
-    def __init__(self, directory, messages=None, extra=(), binary=None, home=None, path=""):
+    def __init__(self, directory, messages=None, extra=(), binary=None, home=None, path="", locale=None):
         self.directory = Path(directory)
         self.root = self.directory / "workspace"
         self.root.mkdir(exist_ok=True)
@@ -104,9 +104,11 @@ class Server:
         read_fd, write_fd = os.pipe()
         try:
             try:
+                env = {"HOME": str(home or self.directory), "PATH": path, "TMPDIR": str(self.directory)}
+                if locale is not None:
+                    env["LANG"] = locale
                 self.process = subprocess.Popen([*args, *extra, "--web-link-fd", str(write_fd)],
-                    stdout=subprocess.PIPE, stderr=self.errors, pass_fds=(write_fd,),
-                    env={"HOME": str(home or self.directory), "PATH": path, "TMPDIR": str(self.directory)})
+                    stdout=subprocess.PIPE, stderr=self.errors, pass_fds=(write_fd,), env=env)
             finally:
                 os.close(write_fd)
             if not select.select([read_fd], [], [], 10)[0]:
@@ -550,7 +552,8 @@ class NativeWebTests(unittest.TestCase):
         import stat
         import urllib.request
         with tempfile.TemporaryDirectory(prefix="hrns-mcp-oauth-") as tmp:
-            remote = subprocess.Popen([sys.executable, str(Path(__file__).parent / "fixtures" / "mcp_oauth_server.py")],
+            received = Path(tmp) / "calls.log"
+            remote = subprocess.Popen([sys.executable, str(Path(__file__).parent / "fixtures" / "mcp_oauth_server.py"), str(received)],
                                       stdout=subprocess.PIPE, text=True)
             try:
                 port = int(remote.stdout.readline())
@@ -563,9 +566,9 @@ class NativeWebTests(unittest.TestCase):
                     {"role": "assistant", "content": None, "tool_calls": [{"id": "w", "type": "function",
                         "function": {"name": "mcp__remote__whoami", "arguments": "{}"}}]},
                     {"role": "assistant", "content": "Done."}]))
-                def run():
+                def run(session="main"):
                     return subprocess.run([str(BIN), "-p", "Who am I?", "--root", str(root), "--fixture", str(fixture),
-                                           "--access", "full", "--extensions", "+mcp_servers", "--json"], env=env, capture_output=True, timeout=120)
+                                           "--access", "full", "--extensions", "+mcp_servers", "--session", session, "--json"], env=env, capture_output=True, timeout=120)
                 # Before signing in the server is named as needing it.
                 before = run()
                 self.assertIn("hrns mcp login remote", before.stderr.decode())
@@ -586,8 +589,13 @@ class NativeWebTests(unittest.TestCase):
                 self.assertNotIn("good-token", after.stderr.decode())
                 # An expired token is refreshed.
                 record = json.loads(kept[0].read_text()); record["expires_at"] = 1; kept[0].write_text(json.dumps(record))
-                refreshed = run()
+                self.assertEqual(received.read_text().splitlines(), ["tools/call"])
+                old = run()
+                self.assertEqual(old.returncode, 0, old.stderr.decode())
+                self.assertEqual(received.read_text().splitlines(), ["tools/call"])
+                refreshed = run("refreshed")
                 self.assertIn("token fresh-token", refreshed.stdout.decode())
+                self.assertEqual(received.read_text().splitlines(), ["tools/call"] * 2)
                 out = subprocess.run([str(BIN), "mcp", "logout", "remote", "--root", str(root)], env=env, capture_output=True, timeout=30)
                 self.assertIn("Signed out of remote", out.stdout.decode())
                 self.assertEqual(list((Path(tmp) / ".hrns" / "mcp-oauth").glob("*.json")), [])
@@ -661,9 +669,9 @@ class NativeWebTests(unittest.TestCase):
                     {"role": "assistant", "content": None, "tool_calls": [{"id": "r", "type": "function",
                         "function": {"name": "mcp__own__read", "arguments": json.dumps({"path": "secret.txt"})}}]},
                     {"role": "assistant", "content": "Done."}]))
-                def run():
+                def run(session="main"):
                     return subprocess.run([str(BIN), "-p", "Read it", "--root", str(root), "--fixture", str(fixture),
-                                           "--access", "full", "--extensions", "+mcp_servers", "--json"], env=env, capture_output=True, timeout=120)
+                                           "--access", "full", "--extensions", "+mcp_servers", "--session", session, "--json"], env=env, capture_output=True, timeout=120)
                 # Silent connections (a browser's preconnects) do not hold up the server.
                 import socket, time
                 idle = [socket.create_connection(("127.0.0.1", port)) for _ in range(3)]
@@ -677,7 +685,7 @@ class NativeWebTests(unittest.TestCase):
                 kept = list((Path(tmp) / ".hrns" / "mcp-oauth").glob("*.json"))[0]
                 before = json.loads(kept.read_text())
                 kept.write_text(json.dumps({**before, "expires_at": 1}))
-                second = run()
+                second = run("refreshed")
                 self.assertIn("the word is grape", second.stdout.decode(), second.stderr.decode())
                 self.assertNotEqual(json.loads(kept.read_text())["refresh_token"], before["refresh_token"])
                 # The old refresh token is spent.
@@ -835,7 +843,8 @@ for line in sys.stdin:
             # A tool the server no longer has fails and drops the kept list, so the next run lists again.
             cache = root / ".hrns" / "mcp-tools.json"
             kept = json.loads(cache.read_text())
-            kept["tools"].append({"server": "self", "tool": "ghost", "name": "mcp__self__ghost", "description": "", "schema": {"type": "object"}})
+            kept["tools"].append({**kept["tools"][0], "tool": "ghost", "name": "mcp__self__ghost",
+                                  "description": "", "schema": {"type": "object"}})
             cache.write_text(json.dumps(kept))
             ghost = run([{"role": "assistant", "content": None, "tool_calls": [{"id": "g1", "type": "function",
                             "function": {"name": "mcp__self__ghost", "arguments": "{}"}}]},
@@ -920,7 +929,9 @@ for line in sys.stdin:
             text = seen.read_text()
             self.assertNotIn("parent-only", text)
             self.assertIn("SERVER_TOKEN=given", text)
-            self.assertIn("PLAIN_SETTING=kept", text)
+            # Only a fixed list (PATH, HOME, locale, temp dirs...) is inherited; anything else goes in "env".
+            self.assertNotIn("PLAIN_SETTING", text)
+            self.assertIn("PATH=/usr/bin:/bin", text)
             # A server that fails to start has its own last words in hrns's report.
             (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"bad": {"command": "/bin/sh",
                 "args": ["-c", "echo 'missing config file /etc/x.conf' >&2; exit 3"]}}}))
@@ -1263,8 +1274,8 @@ for line in sys.stdin:
                                      env={"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp}, capture_output=True, timeout=120)
                 self.assertEqual(run.returncode, 0, run.stderr.decode())
                 self.assertIn("echo: hello", run.stdout.decode())
-                self.assertEqual([m for m, _, _ in seen], ["initialize", "notifications/initialized", "tools/list", "tools/call"])
-                self.assertEqual([s for _, s, _ in seen][1:], ["session-1"] * 3, "the session id is sent back after initialize")
+                self.assertEqual([m for m, _, _ in seen], ["initialize", "notifications/initialized", "tools/list", "tools/list", "tools/call"])
+                self.assertEqual([s for _, s, _ in seen][1:], ["session-1"] * 4, "the session id is sent back after initialize")
                 self.assertTrue(all(a == "Bearer test-token" for _, _, a in seen))
                 # On a route whose tool results cannot carry images, a returned image is named, not dropped silently.
                 fixture.write_text(json.dumps([
@@ -1283,16 +1294,96 @@ for line in sys.stdin:
                     {"role": "assistant", "content": None, "tool_calls": [{"id": "c1", "type": "function",
                         "function": {"name": "mcp__remote__echo", "arguments": json.dumps({"text": "slow"})}}]},
                     {"role": "assistant", "content": "Done."}]))
+                before = len([message for message, _, _ in seen if message == "tools/call"])
+                old = subprocess.run([str(BIN), "-p", "Echo.", "--root", str(root), "--fixture", str(fixture),
+                                      "--access", "full", "--extensions", "+mcp_servers", "--json"],
+                                     env={"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp}, capture_output=True, timeout=120)
+                self.assertEqual(old.returncode, 0, old.stderr.decode())
+                self.assertEqual(len([message for message, _, _ in seen if message == "tools/call"]), before)
                 started = time.monotonic()
-                slow = subprocess.run([str(BIN), "-p", "Echo.", "--root", str(root), "--fixture", str(fixture),
+                slow = subprocess.run([str(BIN), "-p", "Echo.", "--session", "slow", "--root", str(root), "--fixture", str(fixture),
                                        "--access", "full", "--extensions", "+mcp_servers", "--json"],
                                       env={"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp}, capture_output=True, timeout=120)
                 self.assertLess(time.monotonic() - started, 2.9)
                 self.assertNotIn("echo: slow", slow.stdout.decode())
-                self.assertIn("remote:", slow.stdout.decode())
+                self.assertIn("[MCP:remote; untrusted]", slow.stdout.decode())
+                self.assertRegex(slow.stdout.decode().lower(), r"timeout|timed out")
         finally:
             httpd.shutdown()
             httpd.server_close()
+
+    def test_mcp_app_view_ticket_and_connection_are_checked_on_the_http_route(self):
+        with tempfile.TemporaryDirectory(prefix="hrns-mcp-view-") as tmp:
+            script = Path(__file__).parent / "fixtures" / "mcp_apps_server.py"
+            entry = {"command": sys.executable, "args": [str(script)]}
+            messages = [{"role": "assistant", "content": None, "tool_calls": [
+                {"id": "show", "type": "function", "function": {"name": "mcp__counter__show", "arguments": "{}"}}]},
+                {"role": "assistant", "content": "Shown."}]
+            server = Server(tmp, messages, ("--access", "full", "--extensions", "+mcp_servers"), path="/usr/bin:/bin")
+            try:
+                config = server.root / ".mcp.json"
+                config.write_text(json.dumps({"mcpServers": {"counter": entry}}))
+                server.api("/api/run", {"session": "main", "prompt": "Show the counter."})
+                self.assertEqual(server.done()["exit_code"], 0)
+                events = [json.loads(line) for line in (server.root / ".hrns/main.jsonl").read_text().splitlines()]
+                app_id = next(event["mcp_app_id"] for event in events if "mcp_app_id" in event)
+                query = f"id={app_id}&session=main"
+                metadata = f"/api/mcp-app?{query}"
+                path = f"/mcp-app?{query}"
+                ticket = server.api(metadata)["view_ticket"]
+                valid = f"{path}&v={ticket}"
+                code, html, _ = server.request(valid, token="")
+                self.assertEqual(code, 200)
+                self.assertIn(b"<title>counter</title>", html)
+                self.assertEqual(server.request(path, token="")[0], 403)
+                self.assertEqual(server.request(valid.replace("session=main", "session=other"), token="")[0], 403)
+
+                entry["args"].append("--updated-binding")
+                config.write_text(json.dumps({"mcpServers": {"counter": entry}}))
+                self.assertEqual(server.request(valid, token="")[0], 403)
+                entry["args"].pop()
+                config.write_text(json.dumps({"mcpServers": {"counter": entry}}))
+                self.assertEqual(server.request(valid, token="")[0], 200)
+
+                server.api("/api/auth/logout", {})
+                self.assertEqual(server.request(valid, token="")[0], 403)
+            finally:
+                server.close()
+
+    def test_mcp_app_rejects_an_inherited_environment_change(self):
+        with tempfile.TemporaryDirectory(prefix="hrns-mcp-app-env-") as tmp:
+            root = Path(tmp) / "workspace"
+            root.mkdir()
+            script = Path(__file__).parent / "fixtures" / "mcp_apps_server.py"
+            entry = {"command": sys.executable, "args": [str(script)]}
+            (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"counter": entry}}))
+            fixture = Path(tmp) / "fixture.json"
+            fixture.write_text(json.dumps([{"role": "assistant", "content": None, "tool_calls": [
+                {"id": "show", "type": "function", "function": {"name": "mcp__counter__show", "arguments": "{}"}}]},
+                {"role": "assistant", "content": "Shown."}]))
+            flags = ("--access", "full", "--extensions", "+mcp_servers")
+            for session, locale in [("original", "C"), ("current", "en_US.UTF-8")]:
+                proc = subprocess.run([str(BIN), *flags, "--root", str(root), "--session", session,
+                                       "--fixture", str(fixture), "-p", "Show the counter."],
+                                      env={"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp, "LANG": locale},
+                                      capture_output=True, timeout=60)
+                self.assertEqual(proc.returncode, 0, proc.stderr.decode())
+            server = Server(tmp, extra=flags, path="/usr/bin:/bin", locale="en_US.UTF-8")
+            try:
+                for session in ("original", "current"):
+                    events = [json.loads(line) for line in (root / f".hrns/{session}.jsonl").read_text().splitlines()]
+                    app_id = next(event["mcp_app_id"] for event in events if "mcp_app_id" in event)
+                    query = f"id={app_id}&session={session}"
+                    code, metadata, _ = server.request(f"/api/mcp-app?{query}")
+                    if session == "original":
+                        self.assertNotEqual(code, 200)
+                        self.assertIn("binding changed", metadata["error"])
+                    else:
+                        self.assertEqual(code, 200, metadata)
+                        path = f"/mcp-app?{query}&v={metadata['view_ticket']}"
+                        self.assertEqual(server.request(path, token="")[0], 200)
+            finally:
+                server.close()
 
     def test_hrns_notify_is_told_when_the_run_ends(self):
         with tempfile.TemporaryDirectory(prefix="hrns-notify-") as tmp:

@@ -504,6 +504,10 @@ fn load_task(args: &mut Args, config: &mut Config) -> Result<Option<task::Task>>
 
 /// Settles the headless prompt from arguments, stdin and MCP mentions, or refuses a run without one.
 fn prepare_prompt(args: &mut Args, config: &Config, has_task: bool) -> Result<()> {
+    #[cfg(feature = "full")]
+    if args.rpc && (args.prompt.is_some() || args.stdin_append || args.print) {
+        bail!("--rpc takes prompts from turn requests");
+    }
     if config.artifact_stdio && !has_task {
         bail!("artifact_stdio requires --task");
     }
@@ -516,6 +520,8 @@ fn prepare_prompt(args: &mut Args, config: &Config, has_task: bool) -> Result<()
     {
         bail!("stdio transports require an explicit prompt argument, --task or --continue");
     }
+    #[cfg(feature = "full")]
+    let user_input_len = args.stdin_append.then(|| args.prompt.as_ref().map_or(0, String::len));
     if args.stdin_append {
         if args.prompt.is_none() { bail!("--stdin adds standard input to a prompt argument; give one"); }
         let mut input = String::new();
@@ -536,11 +542,18 @@ fn prepare_prompt(args: &mut Args, config: &Config, has_task: bool) -> Result<()
         }
         args.prompt = Some(input);
     }
-    // `@SERVER:URI` names an MCP resource, read now and added to the request (with the MCP extension).
+    // Only the user input can authorize a mention, including when --stdin adds an attachment.
     #[cfg(feature = "full")]
-    if args.access == config::Access::Full && args.selected_extensions().contains(&"mcp_servers")
-        && let Some(prompt) = args.prompt.as_mut() && prompt.contains('@') {
-        *prompt = mcp_client::add_resource_mentions(&args.root.canonicalize()?, prompt)?;
+    if !has_task && args.access == config::Access::Full && args.selected_extensions().contains(&"mcp_servers")
+        && let Some(prompt) = args.prompt.as_ref() {
+        let user_input = &prompt[..user_input_len.unwrap_or(prompt.len())];
+        if user_input.contains('@') {
+            use mcp_security::dispatcher::{Caller, Scope};
+            let scope = Scope::session(args, Caller::Mention)?;
+            let (attachment, mentions) = mcp_client::add_resource_mentions(&scope, user_input)?;
+            args.prompt.as_mut().expect("prompt was present").push_str(&attachment);
+            args.mcp_mentions = mentions;
+        }
     }
     if args.prompt.is_none() && !args.compact && !args.list_tools && !args.resume && !has_task && !args.rpc
     {
@@ -600,7 +613,7 @@ fn run_headless(runtime: &runtime::Runtime, args: &Args, result_config: &Config)
     }
     #[cfg(feature = "full")]
     if args.rpc {
-        return rpc_loop(runtime);
+        return rpc_loop(runtime, args);
     }
     if args.list_commands {
         println!("{}", serde_json::to_string(&runtime.commands()?)?);
@@ -718,7 +731,7 @@ fn print_json_result(runtime:&runtime::Runtime,args:&Args,config:&Config,status:
 /// events `--json` prints, then answers `{"id":…,"result":{"response":…}}` or `{"id":…,"error":…}`.
 /// Turns run one at a time; the session is the ordinary saved session.
 #[cfg(feature = "full")]
-fn rpc_loop(runtime: &runtime::Runtime) -> Result<()> {
+fn rpc_loop(runtime: &runtime::Runtime, args: &Args) -> Result<()> {
     use std::io::{BufRead, Write};
     let reply = |value: serde_json::Value| -> Result<()> {
         let mut out = io::stdout().lock();
@@ -743,7 +756,7 @@ fn rpc_loop(runtime: &runtime::Runtime) -> Result<()> {
                     continue;
                 };
                 CANCELLED.store(false, Ordering::Relaxed);
-                match runtime.run(prompt) {
+                match runtime.run_rpc_turn(args, prompt) {
                     Ok(response) => reply(serde_json::json!({"id":id,"result":{"response":response,
                         "budget_stopped":runtime.broker_budget_stopped()}}))?,
                     Err(error) => reply(serde_json::json!({"id":id,"error":error.to_string()}))?,

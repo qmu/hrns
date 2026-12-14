@@ -49,6 +49,8 @@ pub struct Args {
     pub core_preserve_exec_schema: bool,
     pub task_preserve_git_edits: bool,
     pub session: String,
+    #[cfg(feature = "full")]
+    pub(crate) mcp_mentions: Vec<crate::mcp_security::dispatcher::Mention>,
     pub checkpoint_slots: bool,
     pub config: Option<PathBuf>,
     pub config_fd: Option<i32>,
@@ -137,6 +139,8 @@ impl Args {
             core_preserve_exec_schema: false,
             task_preserve_git_edits: false,
             session: "main".into(),
+            #[cfg(feature = "full")]
+            mcp_mentions: Vec::new(),
             checkpoint_slots: false,
             config: None,
             config_fd: None,

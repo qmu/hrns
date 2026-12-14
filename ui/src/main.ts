@@ -3004,13 +3004,18 @@ void page.aboutReady().then(restore);
 // without allow-same-origin) under the view's CSP. The view talks JSON-RPC over postMessage; its
 // tools/call and resources/read go to the server that provided it, through hrns.
 type AppRecord = {server: string; tool: string; ui?: {csp?: Record<string, string[]>; prefersBorder?: boolean};
-  input: unknown; result: unknown; calls: boolean; error?: string};
+  input: unknown; result: unknown; calls: boolean; view_ticket: string; error?: string};
 const appFrames = new Map<string, HTMLElement>();
 /** What views asked to add to the model's context (ui/update-model-context), sent with the next request. */
-const appContext = new Map<string, Promise<string>>();
+const appContext = new Map<string, {session: string; text: Promise<string>}>();
 async function takeAppContext(): Promise<string> {
-  const pending = [...appContext.values()];
-  appContext.clear();
+  const session = page.sessionState().current;
+  const pending: Promise<string>[] = [];
+  for (const [id, context] of appContext) {
+    if (context.session !== session) continue;
+    pending.push(context.text);
+    appContext.delete(id);
+  }
   const text = (await Promise.all(pending)).filter(Boolean).join("\n\n");
   return text ? "\n\n" + text : "";
 }
@@ -3029,13 +3034,15 @@ function appApi(path: string, body?: unknown): Promise<any> {
 
 function mcpAppFrame(id: string): HTMLElement {
   const kept = appFrames.get(id);
-  if (kept) return kept;
+  if (kept && (!kept.dataset.viewExpires || Number(kept.dataset.viewExpires) > Date.now())) return kept;
   const box = node("section", undefined, "mcp-app pm-embed");
   box.dataset.mcpApp = id;
   const status = node("p", "MCP アプリを読み込んでいます…", "pm-hint pm-embed-note");
   box.append(status);
   appFrames.set(id, box);
-  void appApi("/api/mcp-app?id=" + id).then((app: AppRecord) => {
+  const session = page.sessionState().current;
+  const query = new URLSearchParams({id, session});
+  void appApi("/api/mcp-app?" + query).then((app: AppRecord) => {
     if (app.error) { status.textContent = "MCP アプリを表示できません: " + app.error; return; }
     status.textContent = `${app.server} · ${app.tool}`;
     const frame = document.createElement("iframe");
@@ -3043,14 +3050,17 @@ function mcpAppFrame(id: string): HTMLElement {
     frame.title = `${app.server} の ${app.tool} の画面`;
     frame.className = app.ui?.prefersBorder === false ? "pm-embed-frame pm-embed-bare" : "pm-embed-frame";
     // Served by hrns under the view's own CSP, without the page's capability in its address.
-    frame.src = "/mcp-app?id=" + id;
+    query.set("v", app.view_ticket);
+    box.dataset.viewExpires = String(Date.now() + 290_000);
+    frame.src = "/mcp-app?" + query;
+    frame.referrerPolicy = "no-referrer";
     box.append(frame);
-    bridgeApp(id, app, frame);
+    bridgeApp(id, session, app, frame);
   });
   return box;
 }
 
-function bridgeApp(id: string, app: AppRecord, frame: HTMLIFrameElement): void {
+function bridgeApp(id: string, session: string, app: AppRecord, frame: HTMLIFrameElement): void {
   // Leaving the page tears the view down (ui/resource-teardown), so it can save what it holds.
   window.addEventListener("pagehide", () => post({id: "teardown-" + id, method: "ui/resource-teardown", params: {reason: "page closed"}}));
   const post = (message: object) => frame.contentWindow?.postMessage({jsonrpc: "2.0", ...message}, "*");
@@ -3098,12 +3108,12 @@ function bridgeApp(id: string, app: AppRecord, frame: HTMLIFrameElement): void {
         // Sent with the next request, marked as the view's, not the user's words.
         const said = typeof params?.content === "string" ? params.content
           : Array.isArray(params?.content) ? params.content.flatMap((c: any) => typeof c?.text === "string" ? [c.text] : []).join("\n") : "";
-        const response = appApi("/api/mcp-app/context", {id, text: said.slice(0, 4000), structuredContent: params?.structuredContent});
+        const response = appApi("/api/mcp-app/context", {id, session, text: said.slice(0, 4000), structuredContent: params?.structuredContent});
         if (!appContext.has(id) && appContext.size >= 4) {
           const oldest = appContext.keys().next().value;
           if (oldest !== undefined) appContext.delete(oldest);
         }
-        appContext.set(id, response.then(context => typeof context.text === "string" ? context.text : ""));
+        appContext.set(id, {session, text: response.then(context => typeof context.text === "string" ? context.text : "")});
         reply(requestId, undefined, (await response).error);
         break;
       }
@@ -3117,13 +3127,13 @@ function bridgeApp(id: string, app: AppRecord, frame: HTMLIFrameElement): void {
       case "ui/message": {
         const said = params?.content?.text ?? (Array.isArray(params?.content) ? params.content.map((c: any) => c?.text ?? "").join("\n") : "");
         const prompt = document.getElementById("prompt") as HTMLTextAreaElement | null;
-        if (!prompt || typeof said !== "string" || !said) {
+        if (!prompt || typeof said !== "string" || !said || page.sessionState().current !== session) {
           reply(requestId, undefined, "nothing to send");
           break;
         }
         const draft = prompt.value;
-        const message = await appApi("/api/mcp-app/context", {id, text: said.slice(0, 4000)});
-        if (prompt.value !== draft) { reply(requestId, undefined, "the draft changed"); break; }
+        const message = await appApi("/api/mcp-app/context", {id, session, text: said.slice(0, 4000)});
+        if (prompt.value !== draft || page.sessionState().current !== session) { reply(requestId, undefined, "the draft changed"); break; }
         if (typeof message.text === "string") { prompt.value = message.text; prompt.focus(); }
         reply(requestId, undefined, message.error);
         break;
@@ -3131,8 +3141,8 @@ function bridgeApp(id: string, app: AppRecord, frame: HTMLIFrameElement): void {
       case "tools/call": case "resources/read": {
         if (!app.calls) { reply(requestId, undefined, "this hrns does not let apps call their server"); break; }
         const result = method === "tools/call"
-          ? await appApi("/api/mcp-app/call", {id, name: params?.name, arguments: params?.arguments ?? {}})
-          : await appApi("/api/mcp-app/read", {id, uri: params?.uri});
+          ? await appApi("/api/mcp-app/call", {id, session, name: params?.name, arguments: params?.arguments ?? {}})
+          : await appApi("/api/mcp-app/read", {id, session, uri: params?.uri});
         if (result?.error && !result.content && !result.contents) reply(requestId, undefined, String(result.error));
         else reply(requestId, result);
         break;

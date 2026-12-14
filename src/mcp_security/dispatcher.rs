@@ -1,0 +1,589 @@
+//! Authorization and durable audit at the MCP client wire boundary.
+use crate::confined::Confined;
+use crate::error::{Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+
+const AUDIT_LIMIT: u64 = 4 * 1024 * 1024;
+const STATE_LIMIT: u64 = 512 * 1024;
+
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub(crate) struct Origin {
+    pub(crate) server_id: String,
+    pub(crate) connection_digest: String,
+}
+
+impl Origin {
+    pub(crate) fn bind(server_id: &str, binding: &Value) -> Result<Self> {
+        Ok(Self {
+            server_id: server_id.to_owned(),
+            connection_digest: digest(&serde_json::to_vec(binding)?),
+        })
+    }
+
+    fn valid(&self) -> bool {
+        !self.server_id.is_empty()
+            && self.server_id.len() <= 32
+            && crate::storage::valid_name(&self.server_id)
+            && valid_digest(&self.connection_digest)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Mention {
+    pub(crate) origin: Origin,
+    pub(crate) uri: String,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Caller {
+    Catalogue,
+    Model,
+    Mention,
+    Prompt,
+    App,
+    AppView,
+}
+
+impl Caller {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Catalogue => "catalogue",
+            Self::Model => "model",
+            Self::Mention => "user_mention",
+            Self::Prompt => "user_prompt",
+            Self::App | Self::AppView => "app",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Scope {
+    pub(crate) root: PathBuf,
+    pub(crate) session: Option<String>,
+    pub(crate) caller: Caller,
+    pub(crate) mentions: Vec<Mention>,
+    pub(crate) ask: Option<Vec<String>>,
+}
+
+impl Scope {
+    pub(crate) fn catalogue(root: &Path) -> Result<Self> {
+        Ok(Self {
+            root: root.canonicalize()?,
+            session: None,
+            caller: Caller::Catalogue,
+            mentions: Vec::new(),
+            ask: None,
+        })
+    }
+
+    pub(crate) fn session(args: &crate::config::Args, caller: Caller) -> Result<Self> {
+        if args.access != crate::config::Access::Full
+            || !args.selected_extensions().contains(&"mcp_servers")
+            || matches!(caller, Caller::App) && args.read_only
+        {
+            bail!("MCP operation is unavailable for this invocation");
+        }
+        if !crate::storage::valid_name(&args.session) || args.session.len() > 48 {
+            bail!("invalid MCP session");
+        }
+        let ask = (args.tui_ask_worker && matches!(caller, Caller::Model)).then(|| {
+            let mut flags = Vec::new();
+            for (flag, value) in [
+                ("--model", args.model.clone()),
+                ("--base-url", args.base_url.clone()),
+                (
+                    "--config",
+                    args.config.as_ref().map(|p| p.display().to_string()),
+                ),
+                (
+                    "--fixture",
+                    args.fixture.as_ref().map(|p| p.display().to_string()),
+                ),
+            ] {
+                if let Some(value) = value {
+                    flags.push(flag.into());
+                    flags.push(value);
+                }
+            }
+            flags
+        });
+        Ok(Self {
+            root: args.root.canonicalize()?,
+            session: Some(args.session.clone()),
+            caller,
+            mentions: args.mcp_mentions.clone(),
+            ask,
+        })
+    }
+
+    fn directory(&self) -> Result<Confined> {
+        let state = Confined::private_state(&self.root)
+            .context("cannot open MCP workspace state")?
+            .private_subdirectory("mcp-sessions", false)
+            .context("cannot open MCP session root")?;
+        state
+            .private_subdirectory(self.session.as_deref().unwrap_or("@catalogue"), false)
+            .context("cannot open MCP session directory")
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Operation {
+    Connect,
+    Initialize,
+    Initialized,
+    Cancel,
+    ToolsList,
+    ToolCall,
+    ResourcesList,
+    ResourceRead,
+    MentionRead,
+    PromptsList,
+    PromptGet,
+    AppViewFetch,
+    AppToolCall,
+    AppResourceRead,
+    AppMetadata,
+    AppHtml,
+    AppContext,
+    Roots,
+    Sampling,
+    Elicitation,
+    Ping,
+    Progress,
+    ToolsChanged,
+    UnknownCallback,
+    ModelExposure,
+    ConnectionError,
+}
+
+impl Operation {
+    pub(crate) fn request_method(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Initialize => "initialize",
+            Self::ToolsList => "tools/list",
+            Self::ToolCall | Self::AppToolCall => "tools/call",
+            Self::ResourcesList => "resources/list",
+            Self::ResourceRead | Self::MentionRead | Self::AppViewFetch | Self::AppResourceRead => {
+                "resources/read"
+            }
+            Self::PromptsList => "prompts/list",
+            Self::PromptGet => "prompts/get",
+            _ => return None,
+        })
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Connect => "connect",
+            Self::Initialize => "initialize",
+            Self::Initialized => "initialized",
+            Self::Cancel => "cancel",
+            Self::ToolsList => "tools_list",
+            Self::ToolCall => "tool_call",
+            Self::ResourcesList => "resources_list",
+            Self::ResourceRead => "resource_read",
+            Self::MentionRead => "mention_read",
+            Self::PromptsList => "prompts_list",
+            Self::PromptGet => "prompt_get",
+            Self::AppViewFetch => "app_view_fetch",
+            Self::AppToolCall => "app_tool_call",
+            Self::AppResourceRead => "app_resource_read",
+            Self::AppMetadata => "app_metadata",
+            Self::AppHtml => "app_html",
+            Self::AppContext => "app_context",
+            Self::Roots => "roots_list",
+            Self::Sampling => "sampling",
+            Self::Elicitation => "elicitation",
+            Self::Ping => "ping",
+            Self::Progress => "progress",
+            Self::ToolsChanged => "tools_changed",
+            Self::UnknownCallback => "unknown_callback",
+            Self::ModelExposure => "model_exposure",
+            Self::ConnectionError => "connection_error",
+        }
+    }
+
+    fn restricted(self) -> bool {
+        matches!(
+            self,
+            Self::ResourcesList
+                | Self::ResourceRead
+                | Self::MentionRead
+                | Self::PromptGet
+                | Self::AppViewFetch
+                | Self::AppResourceRead
+        )
+    }
+
+    fn exposes(self) -> bool {
+        self.restricted()
+            || matches!(
+                self,
+                Self::ToolCall | Self::AppContext | Self::ConnectionError
+            )
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Exchange<'a> {
+    pub(crate) scope: &'a Scope,
+    pub(crate) origin: &'a Origin,
+    pub(crate) operation: Operation,
+    pub(crate) target: Option<&'a str>,
+    pub(crate) deadline: Instant,
+}
+
+impl Exchange<'_> {
+    pub(crate) fn check_time(&self) -> Result<()> {
+        if self.operation != Operation::Cancel {
+            if crate::CANCELLED.load(Ordering::Relaxed) {
+                bail!("MCP operation cancelled");
+            }
+            if Instant::now() >= self.deadline {
+                bail!("MCP operation timed out");
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn dispatch<T>(
+    exchange: &Exchange<'_>,
+    verify_binding: impl Fn() -> Result<()>,
+    send: impl FnOnce(File) -> Result<T>,
+    outcome: impl FnOnce(&T) -> &'static str,
+) -> Result<T> {
+    let dir = exchange.scope.directory()?;
+    let guard = lock(&dir)?;
+    let authorize = || -> Result<_> {
+        exchange.check_time()?;
+        if !exchange.origin.valid() {
+            bail!("invalid MCP origin");
+        }
+        verify_binding()?;
+        if exchange.scope.session.is_none() {
+            if exchange.operation.exposes() {
+                bail!("MCP data operation requires a session");
+            }
+            return Ok(None);
+        }
+        let mut state = session_state(&dir)?;
+        let explicit = matches!(
+            (exchange.scope.caller, exchange.operation),
+            (Caller::Mention, Operation::MentionRead) | (Caller::Prompt, Operation::PromptGet)
+        ) || exchange.scope.mentions.iter().any(|mention| {
+            mention.origin == *exchange.origin
+                && exchange.target.is_some_and(|target| target == mention.uri)
+        });
+        if exchange.operation.restricted()
+            && !explicit
+            && state.origins.iter().any(|origin| origin != exchange.origin)
+        {
+            bail!("MCP cross-origin access requires an explicit user mention in this turn");
+        }
+        if exchange.operation.exposes() && state.origins.insert(exchange.origin.clone()) {
+            return Ok(Some(state));
+        }
+        Ok(None)
+    };
+    let update = match authorize() {
+        Ok(update) => update,
+        Err(error) => {
+            audit(&dir, exchange, "refused")?;
+            return Err(error);
+        }
+    };
+    audit(&dir, exchange, "sending")?;
+    if let Some(state) = update {
+        save_state(&dir, &state)?;
+    }
+    if let Err(error) = exchange.check_time().and_then(|()| verify_binding()) {
+        audit(&dir, exchange, "refused")?;
+        return Err(error);
+    }
+    // The transport owns the lock until it writes the authorized request.
+    // Waiting for its result or asking a person must release it first.
+    let result = send(guard);
+    let _lock = lock(&dir)?;
+    audit(&dir, exchange, result.as_ref().map_or("error", outcome))?;
+    result
+}
+
+pub(crate) fn refuse<T>(
+    scope: &Scope,
+    origin: &Origin,
+    operation: Operation,
+    target: &str,
+    error: Box<dyn std::error::Error + Send + Sync>,
+) -> Result<T> {
+    let dir = scope.directory()?;
+    let _lock = lock(&dir)?;
+    audit(
+        &dir,
+        &Exchange {
+            scope,
+            origin,
+            operation,
+            target: Some(target),
+            deadline: Instant::now(),
+        },
+        "refused",
+    )?;
+    Err(error)
+}
+
+pub(crate) fn session_origins(scope: &Scope) -> Result<BTreeSet<Origin>> {
+    let dir = scope.directory()?;
+    let _lock = lock(&dir)?;
+    Ok(session_state(&dir)?.origins)
+}
+
+pub(crate) fn tool_bindings(scope: &Scope) -> Result<BTreeMap<String, String>> {
+    let dir = scope.directory()?;
+    let _lock = lock(&dir)?;
+    Ok(session_state(&dir)?.tools)
+}
+
+pub(crate) fn note_exposure(scope: &Scope, entries: &[(&Origin, &str, String)]) -> Result<()> {
+    if entries.is_empty() {
+        return Ok(());
+    }
+    if crate::CANCELLED.load(Ordering::Relaxed) {
+        bail!("MCP model exposure cancelled");
+    }
+    let dir = scope.directory()?;
+    let _lock = lock(&dir)?;
+    let mut state = session_state(&dir)?;
+    let mut changed = false;
+    for &(origin, name, ref entry_digest) in entries {
+        if !origin.valid() {
+            bail!("invalid MCP origin");
+        }
+        let exchange = Exchange {
+            scope,
+            origin,
+            operation: Operation::ModelExposure,
+            target: Some(name),
+            deadline: Instant::now(),
+        };
+        if state
+            .tools
+            .get(name)
+            .is_some_and(|previous| previous != entry_digest)
+        {
+            audit(&dir, &exchange, "refused")?;
+            bail!("MCP tool binding for the exposed name changed");
+        }
+        audit(&dir, &exchange, "recorded")?;
+        changed |= state.origins.insert(origin.clone());
+        if !state.tools.contains_key(name) {
+            state.tools.insert(name.to_owned(), entry_digest.clone());
+            changed = true;
+        }
+    }
+    if changed {
+        save_state(&dir, &state)?;
+    }
+    Ok(())
+}
+
+fn lock(dir: &Confined) -> Result<File> {
+    let flags = libc::O_RDWR | libc::O_NONBLOCK;
+    let open = || dir.private_file("lock", flags);
+    let lock = match open() {
+        Ok(file) => Ok(file),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            match dir.private_file("lock", flags | libc::O_CREAT | libc::O_EXCL) {
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::AlreadyExists | ErrorKind::NotFound) =>
+                {
+                    open()
+                }
+                created => created,
+            }
+        }
+        Err(error) => Err(error),
+    }
+    .context("cannot open MCP session lock")?;
+    lock.lock().context("cannot lock MCP session")?;
+    Ok(lock)
+}
+
+pub(crate) fn prepare_scope(scope: &Scope) -> Result<()> {
+    let dir = scope.directory()?;
+    // Publish the permanent lock before parallel server starts.
+    drop(lock(&dir)?);
+    Ok(())
+}
+
+#[derive(Default, Deserialize, Serialize)]
+struct SessionState {
+    origins: BTreeSet<Origin>,
+    tools: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredState {
+    Current(SessionState),
+    OriginsOnly(BTreeSet<Origin>),
+}
+
+fn session_state(dir: &Confined) -> Result<SessionState> {
+    let file = match dir.private_file("origins.json", libc::O_RDONLY | libc::O_NONBLOCK) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(SessionState::default()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut bytes = Vec::new();
+    file.take(STATE_LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > STATE_LIMIT {
+        bail!("MCP session origin state exceeds its limit");
+    }
+    let state = match serde_json::from_slice(&bytes).context("invalid MCP origin state")? {
+        StoredState::Current(state) => state,
+        StoredState::OriginsOnly(origins) => SessionState {
+            origins,
+            ..SessionState::default()
+        },
+    };
+    if state.origins.iter().any(|origin| !origin.valid())
+        || state.tools.values().any(|value| !valid_digest(value))
+    {
+        bail!("invalid MCP origin state");
+    }
+    Ok(state)
+}
+
+fn save_state(dir: &Confined, state: &SessionState) -> Result<()> {
+    let bytes = serde_json::to_vec(state)?;
+    if bytes.len() as u64 > STATE_LIMIT {
+        bail!("MCP session origin state exceeds its limit");
+    }
+    dir.write_private("origins.json", &bytes)
+}
+
+fn valid_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+pub(crate) fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn audit(dir: &Confined, exchange: &Exchange<'_>, outcome: &'static str) -> Result<()> {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_millis();
+    let mut record = serde_json::to_vec(&json!({
+        "v": 1,
+        "ts_ms": ts,
+        "session": exchange.scope.session,
+        "caller": exchange.scope.caller.name(),
+        "op": exchange.operation.name(),
+        "server_id": exchange.origin.server_id,
+        "connection_digest": exchange.origin.connection_digest.get(..16),
+        "target_sha256": exchange.target.map(|target| digest(target.as_bytes())),
+        "outcome": outcome,
+    }))?;
+    record.push(b'\n');
+    if record.len() > 2048 {
+        bail!("MCP audit record exceeds its limit");
+    }
+    let mut file = dir
+        .private_file(
+            "audit.jsonl",
+            libc::O_CREAT | libc::O_APPEND | libc::O_RDWR | libc::O_NONBLOCK,
+        )
+        .context("cannot open MCP audit")?;
+    let len = file.metadata()?.len();
+    if len > 0 {
+        file.seek(SeekFrom::End(-1))?;
+        let mut last = [0];
+        file.read_exact(&mut last)?;
+        if last != [b'\n'] {
+            bail!("MCP audit has an incomplete record");
+        }
+    }
+    if len.saturating_add(record.len() as u64) > AUDIT_LIMIT {
+        // Keep the newest complete records under the same permanent lock.
+        file.seek(SeekFrom::Start(len.saturating_sub(AUDIT_LIMIT / 2)))?;
+        let mut tail = Vec::new();
+        file.take(AUDIT_LIMIT / 2).read_to_end(&mut tail)?;
+        let start = tail
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(tail.len(), |i| i + 1);
+        tail.drain(..start);
+        tail.extend_from_slice(&record);
+        dir.write_private("audit.jsonl", &tail)
+            .context("cannot rotate MCP audit")?;
+    } else {
+        file.write_all(&record).context("cannot append MCP audit")?;
+        file.sync_data().context("cannot sync MCP audit")?;
+        dir.sync_directory()
+            .context("cannot sync MCP audit directory")?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mcp_security_audit_rotation_preserves_recent_complete_records() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let scratch =
+            Scratch(std::env::temp_dir().join(crate::execution_journal::owner().unwrap()));
+        std::fs::create_dir(&scratch.0).unwrap();
+        let scope = Scope::catalogue(&scratch.0).unwrap();
+        let dir = scope.directory().unwrap();
+        let old = b"{\"marker\":\"old\"}\n";
+        let recent = b"{\"marker\":\"recent\"}\n";
+        let mut log = old.repeat(AUDIT_LIMIT as usize / old.len());
+        log.extend_from_slice(recent);
+        dir.write_private("audit.jsonl", &log).unwrap();
+
+        let origin = Origin::bind("fixture", &json!(["test"])).unwrap();
+        let exchange = Exchange {
+            scope: &scope,
+            origin: &origin,
+            operation: Operation::ToolsList,
+            target: Some("private name"),
+            deadline: Instant::now(),
+        };
+        audit(&dir, &exchange, "ok").unwrap();
+        let kept =
+            std::fs::read_to_string(scratch.0.join(".hrns/mcp-sessions/@catalogue/audit.jsonl"))
+                .unwrap();
+        assert!(kept.len() < AUDIT_LIMIT as usize);
+        let mut rows = kept
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap());
+        assert_eq!(
+            rows.next_back().unwrap()["target_sha256"],
+            digest(b"private name")
+        );
+        assert_eq!(rows.next_back().unwrap()["marker"], "recent");
+        assert!(rows.all(|row| row["marker"] == "old"));
+        assert!(!kept.contains("private name"));
+    }
+}

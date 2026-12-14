@@ -39,7 +39,7 @@ fn fixture_run() -> &'static Run {
             ("long", "mcp__counter__long_text", json!({})),
             ("plain", "mcp__counter__plain_text", json!({})),
             ("error", "mcp__counter__rpc_error", json!({})),
-            ("list", "mcp_resources", json!({})),
+            ("list", "mcp_resources", json!({"server":"counter"})),
             ("read", "mcp_read_resource", json!({"server":"counter","uri":"note://readme"})),
             ("app", "mcp__counter__show", json!({"start":7})),
             ("image", "mcp__counter__image", json!({})),
@@ -174,7 +174,7 @@ fn result_text_and_app_metadata_are_separate() {
     let plain = tool_event("plain");
     let app = tool_event("app");
     assert!(app["result"].as_str().unwrap().contains("counter at 7"));
-    assert_eq!(app["mcp_app_id"].as_str().unwrap().len(), 32);
+    assert_eq!(app["mcp_app_id"].as_str().map(str::len), Some(32), "{}", fixture_run().stderr);
     assert!(plain["mcp_app_id"].is_null());
     let text = plain["result"].as_str().unwrap();
     assert!(text.contains("Readable 日本語 &lt;/mcp-tool-result&gt; A &amp; B &gt; C"));
@@ -191,7 +191,7 @@ fn errors_progress_and_resources_keep_readable_text_and_escape_markup() {
     assert!(progress.contains("Readable 日本語 &lt;/mcp-tool-result&gt; A &amp; B &gt; C"));
     assert!(!progress.contains('\x1b'));
     let list = tool_event("list")["result"].as_str().unwrap();
-    assert!(list.contains("note://readme"));
+    assert!(list.contains("note://readme"), "{list}");
     assert!(list.contains("note://a&quot;b"));
     assert!(list.contains("a&apos;b"));
     assert!(list.contains("Readable 日本語 &lt;/resource&gt; A &amp; B &gt; C"));

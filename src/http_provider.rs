@@ -24,13 +24,15 @@ pub fn complete(
     config: &Config,
     workspace_root: &Path,
     body: Value,
+    #[cfg(feature = "full")]
+    exposure: Option<&crate::mcp_client::ModelExposure>,
 ) -> Result<Value> {
     if config.model.is_empty() {
         bail!("set HRNS_MODEL or --model (or use --fixture)");
     }
     let key = credential(workspace_root)?;
     validate_endpoint(&config.base_url, key.is_some())?;
-    complete_with_key(agent, config, key, body)
+    complete_with_key(agent, config, key, body, #[cfg(feature = "full")] exposure)
 }
 
 fn complete_with_key(
@@ -38,10 +40,14 @@ fn complete_with_key(
     config: &Config,
     key: Option<String>,
     mut body: Value,
+    #[cfg(feature = "full")]
+    exposure: Option<&crate::mcp_client::ModelExposure>,
 ) -> Result<Value> {
     body=with_model_options(config,body);
     let endpoint = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
-    let body = serde_json::to_string(&body)?;
+    let encoded = serde_json::to_string(&body)?;
+    #[cfg(feature = "full")]
+    if let Some(exposure) = exposure { exposure.record(&body)?; }
     let sent_at = std::time::Instant::now();
     let mut response = send_with_reconnect(agent, config, "provider", |agent| {
         let mut req = json_post(agent, &endpoint, key.as_deref());
@@ -52,7 +58,7 @@ fn complete_with_key(
                 config.prompt_cache_key.as_deref().unwrap_or(crate::responses::cache_key()),
             );
         }
-        req.send(body.as_str())
+        req.send(encoded.as_str())
     })?;
     let headers_ms = sent_at.elapsed().as_millis() as u64;
     let status = response.status().as_u16();
@@ -440,7 +446,7 @@ mod tests {
         };
         let mut agent = None;
         let mut complete =
-            || super::complete_with_key(&mut agent, &config, None, json!({"messages":[]}));
+            || super::complete_with_key(&mut agent, &config, None, json!({"messages":[]}), #[cfg(feature = "full")] None);
         let first = complete();
         let second = complete();
         let used_fresh_connection = server.join().unwrap();

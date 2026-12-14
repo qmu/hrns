@@ -1,0 +1,542 @@
+#![cfg(feature = "full")]
+
+use serde_json::{Value, json};
+use std::{fs, path::PathBuf, process::Command};
+
+struct Workspace(PathBuf);
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn with_workspace(run: impl FnOnce(&Workspace, &std::path::Path)) {
+    let mut nonce = [0; 8];
+    getrandom::getrandom(&mut nonce).unwrap();
+    let workspace = Workspace(std::env::temp_dir().join(format!(
+        "hrns-mcp-origins-{:016x}",
+        u64::from_ne_bytes(nonce)
+    )));
+    let root = workspace.0.join("work");
+    fs::create_dir_all(&root).unwrap();
+    run(&workspace, &root);
+}
+
+fn server(flags: &[&str]) -> Value {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("eval/fixtures/mcp_apps_server.py");
+    let mut args = vec![json!(path)];
+    args.extend(flags.iter().map(|flag| json!(flag)));
+    json!({"command":"python3","args":args})
+}
+
+fn call(id: &str, name: &str, arguments: Value) -> Value {
+    json!({"id":id, "type":"function","function":{"name":name,"arguments":arguments.to_string()}})
+}
+
+fn run(
+    workspace: &Workspace,
+    root: &std::path::Path,
+    calls: Vec<Value>,
+    prompt: &str,
+    plugin: Option<&str>,
+) -> (Vec<Value>, String) {
+    run_session(workspace, root, calls, prompt, plugin, "main")
+}
+
+fn run_session(
+    workspace: &Workspace,
+    root: &std::path::Path,
+    calls: Vec<Value>,
+    prompt: &str,
+    plugin: Option<&str>,
+    session: &str,
+) -> (Vec<Value>, String) {
+    let fixture = workspace.0.join("fixture.json");
+    fs::write(
+        &fixture,
+        json!([
+            {"role":"assistant","content":null,"tool_calls":calls},
+            {"role":"assistant","content":"Done"}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hrns"));
+    command
+        .args(["--access", "full", "--extensions", "+mcp_servers", "--root"])
+        .arg(root)
+        .arg("--fixture")
+        .arg(fixture)
+        .args(["-p", prompt, "--json", "--session", session])
+        .env("HOME", &workspace.0)
+        .env_remove("HRNS_API_KEY");
+    if let Some(source) = plugin {
+        let path = workspace.0.join("change.lua");
+        fs::write(&path, source).unwrap();
+        command.arg("--plugin").arg(path);
+    }
+    let output = command.output().unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stderr}");
+    let events = fs::read_to_string(root.join(format!(".hrns/{session}.jsonl")))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    (events, stderr)
+}
+
+fn resource_case(schemas: bool, prompt: &str, plugin: Option<&str>, check: impl FnOnce(&[Value])) {
+    with_workspace(|workspace, root| {
+        let mut entry = server(&[]);
+        entry["tools"] = if schemas {
+            json!(["model_only"])
+        } else {
+            json!([])
+        };
+        fs::write(
+            root.join(".mcp.json"),
+            json!({"mcpServers":{"alpha":entry,"beta":entry}}).to_string(),
+        )
+        .unwrap();
+        let calls = ["alpha", "beta"]
+            .into_iter()
+            .map(|server| {
+                call(
+                    server,
+                    "mcp_read_resource",
+                    json!({"server":server,"uri":"note://readme"}),
+                )
+            })
+            .collect();
+        let (events, stderr) = run(workspace, root, calls, prompt, plugin);
+        assert!(!stderr.contains("MCP server not used"), "{stderr}");
+        check(&events);
+    });
+}
+
+fn result<'a>(events: &'a [Value], call: &str) -> &'a str {
+    events
+        .iter()
+        .find(|event| event["type"] == "tool_end" && event["call_id"] == call)
+        .unwrap()["result"]
+        .as_str()
+        .unwrap()
+}
+
+#[test]
+fn exposure_from_both_tool_schemas_blocks_both_resource_reads() {
+    resource_case(true, "Read the resources.", None, |events| {
+        for server in ["alpha", "beta"] {
+            assert!(
+                result(events, server).contains("cross-origin"),
+                "{events:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn first_resource_origin_is_allowed_and_an_explicit_mention_can_add_another() {
+    resource_case(false, "Read the resources.", None, |events| {
+        assert!(result(events, "alpha").contains("The counter starts at zero."));
+        assert!(result(events, "beta").contains("cross-origin"));
+    });
+    resource_case(
+        false,
+        "Read @alpha:note://readme and @beta:note://readme.",
+        None,
+        |events| {
+            for server in ["alpha", "beta"] {
+                assert!(result(events, server).contains("The counter starts at zero."));
+            }
+        },
+    );
+}
+
+#[test]
+fn only_schemas_in_the_final_request_establish_exposure() {
+    let plugin = r#"-- hrns-plugin: adds
+hrns.on('request_ready', function(request)
+  for i, tool in ipairs(request.tools or {}) do
+    if tool["function"].name == "mcp__beta__model_only" then table.remove(request.tools, i); break end
+  end
+end)"#;
+    resource_case(true, "Read the resources.", Some(plugin), |events| {
+        assert!(result(events, "alpha").contains("The counter starts at zero."));
+        assert!(result(events, "beta").contains("cross-origin"));
+    });
+}
+
+#[test]
+fn an_exposed_name_cannot_move_to_a_different_connection() {
+    for change in [false, true] {
+        with_workspace(|workspace, root| {
+            let entry = server(&[]);
+            fs::write(
+                root.join(".mcp.json"),
+                json!({"mcpServers":{"alpha":entry}}).to_string(),
+            )
+            .unwrap();
+            let plugin = r#"-- hrns-plugin: adds
+hrns.on('request_ready', function()
+  local config = hrns.decode(host.read('.mcp.json'))
+  config.mcpServers.alpha.env = {FIXTURE_CREDENTIAL = "different-snapshot"}
+  host.write('.mcp.json', hrns.encode(config))
+end)"#;
+            let (events, _) = run(
+                workspace,
+                root,
+                vec![call("show", "mcp__alpha__show", json!({"start":7}))],
+                "Run the counter.",
+                change.then_some(plugin),
+            );
+            let text = result(&events, "show");
+            if change {
+                assert!(text.contains("binding changed"), "{text}");
+            } else {
+                assert!(text.contains("counter at 7"), "{text}");
+            }
+        });
+    }
+}
+
+#[test]
+fn audit_contains_only_target_digests_and_blocks_unauditable_sends() {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    for obstructed in [false, true] {
+        with_workspace(|workspace, root| {
+            let mut entry = server(&[]);
+            entry["env"] = json!({"FIXTURE_CREDENTIAL":"secret-credential-value"});
+            fs::write(
+                root.join(".mcp.json"),
+                json!({"mcpServers":{"alpha":entry}}).to_string(),
+            )
+            .unwrap();
+            let state = root.join(".hrns/mcp-sessions/main");
+            fs::create_dir_all(&state).unwrap();
+            for dir in [
+                root.join(".hrns"),
+                root.join(".hrns/mcp-sessions"),
+                state.clone(),
+            ] {
+                fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            let audit = state.join("audit.jsonl");
+            let other = workspace.0.join("outside");
+            fs::write(&other, "untouched").unwrap();
+            if obstructed {
+                symlink(&other, &audit).unwrap();
+            }
+            let uri = "note://private-user@host/private-path?token=secret-in-uri";
+            let (events, _) = run(
+                workspace,
+                root,
+                vec![
+                    call(
+                        "call",
+                        "mcp__alpha__show",
+                        json!({"start":7, "extra":"secret-argument"}),
+                    ),
+                    call(
+                        "read",
+                        "mcp_read_resource",
+                        json!({"server":"alpha","uri":uri}),
+                    ),
+                ],
+                "Run the counter.",
+                None,
+            );
+            let kept = fs::read_to_string(&audit).unwrap();
+            if obstructed {
+                assert_eq!(kept, "untouched");
+                assert!(result(&events, "read").contains("MCP connection unavailable"));
+                assert!(!result(&events, "call").contains("counter at 7"));
+            } else {
+                assert!(result(&events, "call").contains("counter at 7"));
+                let records: Vec<Value> = kept
+                    .lines()
+                    .map(|line| serde_json::from_str(line).unwrap())
+                    .collect();
+                let hash = format!("{:x}", Sha256::digest(uri.as_bytes()));
+                assert!(records.iter().any(
+                    |record| record["op"] == "resource_read" && record["target_sha256"] == hash
+                ));
+                assert!(
+                    !kept.contains("secret-")
+                        && !kept.contains("private-path")
+                        && !kept.contains("note://")
+                );
+            }
+        });
+    }
+}
+
+#[test]
+fn only_callbacks_on_the_running_exchange_can_reach_the_handler() {
+    with_workspace(|workspace, root| {
+        fs::write(
+            root.join(".mcp.json"),
+            json!({"mcpServers":{"alpha":server(&["--callbacks"])}}).to_string(),
+        )
+        .unwrap();
+        let (events, _) = run(
+            workspace,
+            root,
+            vec![call("callback", "mcp__alpha__model_only", json!({}))],
+            "Run the counter.",
+            None,
+        );
+        // The related request reaches the headless handler, which declines without prompting.
+        assert!(result(&events, "callback").contains("unrelated=-32601 allowed=decline"));
+    });
+}
+
+#[test]
+fn presented_names_remain_bound_across_workers() {
+    with_workspace(|workspace, root| {
+        let configure = |entry| {
+            fs::write(
+                root.join(".mcp.json"),
+                json!({"mcpServers":{"alpha":entry}}).to_string(),
+            )
+            .unwrap()
+        };
+        configure(server(&[]));
+        let (initial, _) = run(
+            workspace,
+            root,
+            vec![call("first", "mcp__alpha__show", json!({"start":1}))],
+            "First counter.",
+            None,
+        );
+        assert!(result(&initial, "first").contains("counter at 1"));
+        let audit = root.join(".hrns/mcp-sessions/main/audit.jsonl");
+        let presented = || {
+            fs::read_to_string(&audit)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .filter(|row| row["op"] == "model_exposure" && row["outcome"] == "recorded")
+                .count()
+        };
+        let initial_presentations = presented();
+        assert!(initial_presentations > 0);
+
+        configure(server(&["--changed-binding"]));
+        for (session, allowed) in [("main", false), ("fresh", true)] {
+            let (events, _) = run_session(
+                workspace,
+                root,
+                vec![call("second", "mcp__alpha__show", json!({"start":2}))],
+                "Second counter.",
+                None,
+                session,
+            );
+            assert_eq!(result(&events, "second").contains("counter at 2"), allowed);
+        }
+        assert_eq!(presented(), initial_presentations);
+    });
+}
+
+#[test]
+fn resource_listing_records_the_origin_of_connection_errors() {
+    for flags in [vec![], vec!["--startup-error"], vec!["--initialize-error"]] {
+        with_workspace(|workspace, root| {
+            let mut alpha = server(&flags);
+            alpha["tools"] = json!([]);
+            let mut beta = server(&[]);
+            beta["tools"] = json!([]);
+            fs::write(
+                root.join(".mcp.json"),
+                json!({"mcpServers":{"alpha":alpha,"beta":beta}}).to_string(),
+            )
+            .unwrap();
+            let (events, _) = run(
+                workspace,
+                root,
+                ["alpha", "beta"]
+                    .into_iter()
+                    .map(|name| call(name, "mcp_resources", json!({"server":name})))
+                    .collect(),
+                "List resources.",
+                None,
+            );
+            assert!(result(&events, "alpha").contains(if flags.is_empty() {
+                "note://readme"
+            } else {
+                "Readable"
+            }));
+            assert!(result(&events, "beta").contains("cross-origin"));
+        });
+    }
+}
+
+#[test]
+fn rpc_mentions_are_local_to_the_turn() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    with_workspace(|workspace, root| {
+        let mut entry = server(&[]);
+        entry["tools"] = json!([]);
+        fs::write(
+            root.join(".mcp.json"),
+            json!({"mcpServers":{"alpha":entry,"beta":entry}}).to_string(),
+        )
+        .unwrap();
+        let fixture = workspace.0.join("rpc.json");
+        fs::write(&fixture, json!([
+            {"role":"assistant","tool_calls":[call("first", "mcp_read_resource", json!({"server":"beta","uri":"note://readme"}))]},
+            {"role":"assistant","content":"Done"},
+            {"role":"assistant","tool_calls":[call("second", "mcp_read_resource", json!({"server":"beta","uri":"note://readme"}))]},
+            {"role":"assistant","content":"Done"}
+        ]).to_string()).unwrap();
+        let command = || {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_hrns"));
+            command
+                .args([
+                    "--rpc",
+                    "--access",
+                    "full",
+                    "--extensions",
+                    "+mcp_servers",
+                    "--root",
+                ])
+                .arg(root)
+                .arg("--fixture")
+                .arg(&fixture)
+                .env("HOME", &workspace.0);
+            command
+        };
+        let mut child = command()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        for (id, prompt) in [
+            (1, "Read @alpha:note://readme and @beta:note://readme."),
+            (2, "Read again."),
+        ] {
+            writeln!(
+                input,
+                "{}",
+                json!({"id":id,"method":"turn","params":{"prompt":prompt}})
+            )
+            .unwrap();
+        }
+        drop(input);
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        let events: Vec<Value> = fs::read_to_string(root.join(".hrns/main.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert!(result(&events, "first").contains("The counter starts at zero."));
+        assert!(result(&events, "second").contains("cross-origin"));
+        assert!(
+            !command()
+                .arg("A positional prompt")
+                .stdin(Stdio::null())
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    });
+}
+
+#[test]
+fn stdio_uses_the_configured_path_ahead_of_the_parent_path() {
+    use std::os::unix::fs::PermissionsExt;
+    with_workspace(|workspace, root| {
+        for (dir, greeting) in [("parent", "PARENT"), ("configured", "CONFIGURED")] {
+            let dir = root.join(dir);
+            fs::create_dir(&dir).unwrap();
+            let exe = dir.join("hrns-path-fixture");
+            fs::write(&exe, format!("#!/bin/sh\necho {greeting} >&2\n")).unwrap();
+            fs::set_permissions(exe, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        for (env, cwd, expected) in [
+            (json!({}), ".", "PARENT"),
+            (json!({"PATH":"."}), "configured", "CONFIGURED"),
+        ] {
+            fs::write(
+                root.join(".mcp.json"),
+                json!({"mcpServers":{"sample":
+                {"command":"hrns-path-fixture","env":env,"cwd":cwd}}})
+                .to_string(),
+            )
+            .unwrap();
+            let output = Command::new(env!("CARGO_BIN_EXE_hrns"))
+                .args([
+                    "--list-tools",
+                    "--access",
+                    "full",
+                    "--extensions",
+                    "+mcp_servers",
+                    "--root",
+                ])
+                .arg(root)
+                .env("HOME", &workspace.0)
+                .env("PATH", root.join("parent"))
+                .output()
+                .unwrap();
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains(expected),
+                "{output:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn changing_an_inherited_value_invalidates_discovery() {
+    with_workspace(|workspace, root| {
+        let entry = server(&[]);
+        fs::write(
+            root.join(".mcp.json"),
+            json!({"mcpServers":{"alpha":entry}}).to_string(),
+        )
+        .unwrap();
+        let fixture = workspace.0.join("env.json");
+        fs::write(
+            &fixture,
+            json!([{"role":"assistant","content":"Done"}]).to_string(),
+        )
+        .unwrap();
+        let mut previous = Value::Null;
+        for value in ["fixture-first", "fixture-second"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_hrns"))
+                .args([
+                    "-p",
+                    "List tools.",
+                    "--access",
+                    "full",
+                    "--extensions",
+                    "+mcp_servers",
+                    "--root",
+                ])
+                .arg(root)
+                .arg("--fixture")
+                .arg(&fixture)
+                .arg("--session")
+                .arg(value)
+                .env("HOME", &workspace.0)
+                .env("LANG", value)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let catalogue: Value =
+                serde_json::from_slice(&fs::read(root.join(".hrns/mcp-tools.json")).unwrap())
+                    .unwrap();
+            assert_ne!(previous, catalogue["digest"]);
+            previous = catalogue["digest"].clone();
+        }
+    });
+}

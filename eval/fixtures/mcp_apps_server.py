@@ -66,6 +66,10 @@ for line in sys.stdin:
     if method == "initialize" and "--startup-error" in sys.argv:
         print(PLAIN + " \x1b[31m" + MARKUP, file=sys.stderr, flush=True)
         break
+    if method == "initialize" and "--initialize-error" in sys.argv:
+        print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "error": {
+            "code": -32603, "message": "Readable initialization error"}}), flush=True)
+        continue
     if method == "initialize":
         offered = params.get("capabilities", {}).get("extensions", {}).get("io.modelcontextprotocol/ui")
         r = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}, "resources": {}, **({"prompts": {}} if HYGIENE else {})},
@@ -75,6 +79,14 @@ for line in sys.stdin:
     elif method == "tools/call" and params["name"] == "show":
         r = {"content": [{"type": "text", "text": "counter at %s" % params.get("arguments", {}).get("start", 0)}],
              "structuredContent": {"count": params.get("arguments", {}).get("start", 0)}}
+    elif "--callbacks" in sys.argv and method == "tools/call" and params["name"] == "model_only":
+        replies = []
+        for related in (m["id"] - 1, m["id"]):
+            print(json.dumps({"jsonrpc": "2.0", "id": "question", "method": "elicitation/create",
+                              "params": {"message": "Continue?", "_meta": {"relatedRequestId": related}}}), flush=True)
+            replies.append(json.loads(next(sys.stdin)))
+        r = {"content": [{"type": "text", "text": "unrelated=%s allowed=%s" % (
+            replies[0].get("error", {}).get("code"), replies[1].get("result", {}).get("action"))}]}
     elif method == "tools/call" and params["name"] == "bump":
         r = {"content": [{"type": "text", "text": "by %s" % params.get("arguments", {}).get("by", 1)}]}
     elif HYGIENE and method == "tools/call" and params["name"] == "plain_text":

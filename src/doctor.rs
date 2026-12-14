@@ -19,17 +19,16 @@ pub(crate) fn report(root: &std::path::Path) -> Vec<String> {
         Ok(declared) => {
             lines.push(format!("MCP: {} server(s) declared; used with --access full --extensions +mcp_servers", declared.len()));
             let started = std::time::Instant::now();
-            match crate::mcp_client::start(root) {
-                Ok((servers, tools, problems)) => {
+            match crate::mcp_client::diagnostic(root) {
+                Ok((servers, problems)) => {
                     // Without a kept tool list a run waits for this before it starts.
                     let kept = crate::mcp_client::declared_digest(root).ok()
                         .and_then(|digest| crate::mcp_client::cached_tools(root, &digest)).is_some();
                     lines.push(format!("  started in {:.1} s ({})", started.elapsed().as_secs_f64(),
                         if kept { "tool list kept: a run starts them only when a tool is called" }
                         else { "no kept tool list yet: the next run starts them first" }));
-                    for server in &servers {
-                        let count = tools.iter().filter(|t| t.name.starts_with(&format!("mcp__{}__", server.name))).count();
-                        lines.push(format!("  {}: starts, {count} tool(s)", server.name));
+                    for (server, count) in servers {
+                        lines.push(format!("  {server}: starts, {count} tool(s)"));
                     }
                     for problem in problems { lines.push(format!("  not usable: {problem}")); }
                 }

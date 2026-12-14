@@ -905,7 +905,7 @@ impl Runner {
             self.conversation.refresh_skills_on_session_change();
         }
         let skill_command = matches!(command, "/skills" | "/skill") || self.conversation.skill_shorthand(command);
-        let effects = if skill_command || (self.worker.is_none() && matches!(command,
+        let effects = if skill_command || command.starts_with("/mcp__") || (self.worker.is_none() && matches!(command,
             "/status" | "/usage" | "/cost" | "/plan" | "/tools" | "/copy" | "/export" | "/memory")) {
             let running = self.active() && self.conversation.args.session == session;
             let previous = std::mem::replace(&mut self.conversation.args.session, session.to_owned());
@@ -1146,20 +1146,16 @@ fn mcp_apps_enabled(args: &crate::config::Args) -> bool {
     args.access == crate::config::Access::Full && !args.read_only && args.selected_extensions().contains(&"mcp_servers")
 }
 
-fn mcp_app_tool<'a>(tools: &'a [crate::mcp_client::Tool], server: usize, name: &str) -> Result<&'a crate::mcp_client::Tool> {
-    let tool = tools.iter().find(|t| t.server == server && t.tool == name)
-        .context("MCP App tool was not found")?;
-    if !tool.for_app { bail!("MCP tool is not available to apps"); }
-    Ok(tool)
-}
-
 /// A request from a shown MCP App view: a `tools/call` or `resources/read` on the server that
 /// provided the view, for a tool the server lets apps call (`_meta.ui.visibility` has "app").
 fn mcp_app_request(args: &crate::config::Args, path: &str, body: &Value) -> Result<Value> {
-    use crate::mcp_security::sanitize;
+    use crate::mcp_security::{dispatcher::{Caller, Operation, Scope}, sanitize};
     let id = body["id"].as_str().context("app id required")?;
+    let mut args = args.clone();
+    if let Some(session) = body["session"].as_str() { args.session = session.to_owned(); }
     if path == "/api/mcp-app/context" {
-        let app = crate::mcp_client::load_app(&args.root, id)?;
+        let scope = Scope::session(&args, Caller::AppView)?;
+        let app = crate::mcp_client::load_app(&scope, id, Operation::AppContext)?;
         let server = app["server"].as_str().context("app without server")?;
         let tool = app["tool"].as_str().context("app without tool")?;
         const LIMIT: usize = 3000;
@@ -1172,21 +1168,19 @@ fn mcp_app_request(args: &crate::config::Args, path: &str, body: &Value) -> Resu
             text.push_str(&safe.to_string());
         }
         let open = sanitize::opening("mcp-app-context", server, &[("tool", tool), ("app_id", id)]);
+        let text = crate::mcp_client::inert_mentions(text);
         return Ok(json!({"text":format!("{open}\n{text}\n</mcp-app-context>")}));
     }
-    if !mcp_apps_enabled(args) { bail!("MCP Apps need --access full and --extensions +mcp_servers"); }
-    let app = crate::mcp_client::load_app(&args.root, id)?;
-    let server_name = app["server"].as_str().context("app without server")?;
-    let (mut servers, tools, _) = crate::mcp_client::start(&args.root)?;
-    let index = servers.iter().position(|s| s.name == server_name).ok_or_else(|| err!("MCP server {server_name} not available"))?;
-    if path == "/api/mcp-app/read" {
-        let uri = body["uri"].as_str().context("uri required")?;
-        return mcp_app_data(&servers[index].read_resource(uri)?, server_name);
-    }
-    let name = body["name"].as_str().context("tool name required")?;
-    let tool = mcp_app_tool(&tools, index, name)?;
+    let scope = Scope::session(&args, Caller::App)?;
+    let (op, field) = if path == "/api/mcp-app/read" {
+        (Operation::AppResourceRead, "uri")
+    } else {
+        (Operation::AppToolCall, "name")
+    };
+    let target = body[field].as_str().context("MCP App target required")?;
     let arguments = if body["arguments"].is_object() { body["arguments"].clone() } else { json!({}) };
-    mcp_app_data(&servers[index].call_raw(&tool.tool, arguments)?, server_name)
+    let (server, result) = crate::mcp_client::app_request(&scope, id, op, target, arguments)?;
+    mcp_app_data(&result, &server)
 }
 
 /// An app's JSON payload, tagged using the server label from its host-owned record.
@@ -1357,8 +1351,13 @@ fn route(
                 "/api/browser/plans" => crate::web_browser::list(root,runner.conversation.args.read_only)?,
                 "/api/mcp-app" => {
                     use crate::mcp_security::sanitize;
-                    let app = crate::mcp_client::load_app(&runner.conversation.args.root,
-                        request.query.get("id").context("app id required")?)?;
+                    let mut args = runner.conversation.args.clone();
+                    args.session = request.query.get("session").context("app session required")?.clone();
+                    let id = request.query.get("id").context("app id required")?;
+                    let scope = crate::mcp_security::dispatcher::Scope::session(&args,
+                        crate::mcp_security::dispatcher::Caller::AppView)?;
+                    let app = crate::mcp_client::load_app(&scope, id,
+                        crate::mcp_security::dispatcher::Operation::AppMetadata)?;
                     let server = app["server"].as_str().context("app without server")?;
                     json!({
                         "server": sanitize::attribute(server, 32),
@@ -1444,9 +1443,9 @@ fn route(
         "/api/flow" => &["flow"],
         "/api/pipeline" => &["path", "specification", "sha256"],
         "/api/browser/plan" => &["path", "plan", "sha256"],
-        "/api/mcp-app/call" => &["id", "name", "arguments"],
-        "/api/mcp-app/read" => &["id", "uri"],
-        "/api/mcp-app/context" => &["id", "text"],
+        "/api/mcp-app/call" => &["id", "session", "name", "arguments"],
+        "/api/mcp-app/read" => &["id", "session", "uri"],
+        "/api/mcp-app/context" => &["id", "session", "text", "structuredContent"],
         "/api/pipeline/queue" => &["path", "sha256", "id", "repair_job"],
         "/api/pipeline/resume" => &["report", "sha256", "id"],
         "/api/harness/queue" => &["path", "sha256", "id"],
@@ -1462,6 +1461,7 @@ fn route(
         bail!("unsupported request field");
     }
     if matches!(request.path.as_str(), "/api/mcp-app/call" | "/api/mcp-app/read" | "/api/mcp-app/context") {
+        body["session"].as_str().context("app session required")?;
         return Ok((200, mcp_app_request(&runner.conversation.args, &request.path, &body)?));
     }
     if request.path == "/api/queue/enqueue" {
@@ -1865,13 +1865,22 @@ pub fn run(mut args: Args, config: Config) -> Result<()> {
                         return forbidden(&mut stream);
                     }
                     let audience = if expected == &origin { Audience::Local } else { Audience::External };
-                    // The MCP view keeps its independent sandbox and receives no session token.
+                    // The iframe receives a short-lived grant for this view only.
                     if request.method == "GET" && request.path == "/mcp-app" {
-                        let app = crate::mcp_client::load_app(&runner.conversation.args.root,
-                            request.query.get("id").map(String::as_str).unwrap_or(""));
+                        use crate::mcp_security::dispatcher::{Caller, Operation, Scope};
+                        let (Some(id), Some(session), Some(ticket)) = (
+                            request.query.get("id"), request.query.get("session"), request.query.get("v")
+                        ) else { return forbidden(&mut stream) };
+                        if !auth.authorize_app_view(audience, id, session, ticket, Instant::now()) {
+                            return forbidden(&mut stream);
+                        }
+                        let mut args = runner.conversation.args.clone();
+                        args.session.clone_from(session);
+                        let app = Scope::session(&args, Caller::AppView)
+                            .and_then(|scope| crate::mcp_client::load_app(&scope, id, Operation::AppHtml));
                         return match app {
                             Ok(app) => respond_app(&mut stream, &app),
-                            Err(_) => respond(&mut stream, 404, "application/json", br#"{"error":"not found"}"#),
+                            Err(_) => forbidden(&mut stream),
                         };
                     }
                     if request.method == "GET" && request.path == "/" {
@@ -1883,15 +1892,21 @@ pub fn run(mut args: Args, config: Config) -> Result<()> {
                     if request.path.starts_with("/api/auth/") {
                         return auth_route(&mut stream, &request, &mut auth, audience, expected, &instance);
                     }
-                    if session(&request, &auth, audience, Instant::now()).is_none() {
+                    let Some(web_session) = session(&request, &auth, audience, Instant::now()) else {
                         return forbidden(&mut stream);
-                    }
+                    };
                     if let Some((kind, body)) = computer_get(&request, &state)? {
                         return respond(&mut stream, 200, kind, &body);
                     }
                     let live = request.method == "GET" && request.path == "/api/live";
                     let via_proxy = external_host.as_ref().is_some_and(|host| request.headers.get("host") == Some(host));
-                    let (code, value) = route(request, &mut runner, &flow, &state, &root, via_proxy)?;
+                    let app_view = (request.method == "GET" && request.path == "/api/mcp-app")
+                        .then(|| request.query.get("id").cloned().zip(request.query.get("session").cloned()))
+                        .flatten();
+                    let (code, mut value) = route(request, &mut runner, &flow, &state, &root, via_proxy)?;
+                    if code == 200 && let Some((id, session)) = app_view {
+                        value["view_ticket"] = json!(auth.issue_app_view(audience, web_session, id, session, Instant::now())?);
+                    }
                     let bytes = serde_json::to_vec(&value)?;
                     if live {
                         stream.set_nonblocking(true)?;
@@ -1941,7 +1956,13 @@ mod tests {
         let args = crate::config::Args::parse_from([
             "--access", "full", "--extensions", "+mcp_servers", "--root", root.0.to_str().unwrap(),
         ].into_iter().map(str::to_owned)).unwrap().unwrap();
-        let id = crate::mcp_client::keep_app(&root.0, "counter", "show", "ui://counter/view",
+        std::fs::write(root.0.join(".mcp.json"), json!({"mcpServers":{"counter":{
+            "command":"python3", "args":[std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("eval/fixtures/mcp_apps_server.py")]
+        }}}).to_string()).unwrap();
+        use crate::mcp_security::dispatcher::{Caller, Scope};
+        let scope = Scope::session(&args, Caller::Model).unwrap();
+        let server = crate::mcp_client::connect(&scope, "counter").unwrap();
+        let id = crate::mcp_client::keep_app(&scope, &server.origin, "show", "ui://counter/view",
             "", &json!({}), (&json!({}), &json!({}))).unwrap();
         test(&args, &id);
     }
@@ -1954,14 +1975,14 @@ mod tests {
                 schema: json!({"type":"object"}), ui: None, for_model: !for_app, for_app,
             }
         });
-        assert_eq!(mcp_app_tool(&tools, 0, "bump").unwrap().tool, "bump");
+        assert_eq!(crate::mcp_client::app_tool(&tools, "bump").unwrap().tool, "bump");
         for (name, expected) in [
             ("missing", "MCP App tool was not found"),
             ("<sample>\x1b[31m", "MCP App tool was not found"),
             ("model_only", "MCP tool is not available to apps"),
             ("model_<sample>", "MCP tool is not available to apps"),
         ] {
-            assert_eq!(mcp_app_tool(&tools, 0, name).err().unwrap().to_string(), expected);
+            assert_eq!(crate::mcp_client::app_tool(&tools, name).err().unwrap().to_string(), expected);
         }
     }
 
@@ -1981,6 +2002,31 @@ mod tests {
                  counter · show: Readable 日本語 &lt;sample&gt;\n\
                  {{\"external\":\"&lt;sample&gt; &amp; value\",\"normal\":\"Readable\"}}\n</mcp-app-context>"
             ));
+        });
+    }
+
+    #[test]
+    fn mcp_security_app_callbacks_enforce_session_binding_and_read_only() {
+        let calls = [
+            ("/api/mcp-app/call", json!({"name":"bump","arguments":{"by":2}})),
+            ("/api/mcp-app/read", json!({"uri":"note://readme"})),
+        ];
+        with_mcp_app(|args, id| {
+            for (route, mut body) in calls {
+                body["id"] = json!(id);
+                assert!(mcp_app_request(args, route, &body).is_ok());
+                let mut read_only = args.clone();
+                read_only.read_only = true;
+                assert!(mcp_app_request(&read_only, route, &body).is_err());
+                body["session"] = json!("other");
+                assert!(mcp_app_request(args, route, &body).is_err());
+            }
+            let path = args.root.join(".mcp.json");
+            let mut changed: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            changed["mcpServers"]["counter"]["timeout_secs"] = json!(10);
+            std::fs::write(path, changed.to_string()).unwrap();
+            let error = mcp_app_request(args, "/api/mcp-app/read", &json!({"id":id,"uri":"note://readme"})).unwrap_err();
+            assert!(error.to_string().contains("binding changed"));
         });
     }
 
