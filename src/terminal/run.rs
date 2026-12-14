@@ -237,14 +237,24 @@ impl Tui {
         let status = restored_session_status(args);
         // Loaded off the main thread: the catalog takes ~0.4 s and must not delay the first frame.
         let catalog_args = args.clone();
+        let catalog_config = config.clone();
         super::input::LUA_COMMANDS_LOADING.store(true, std::sync::atomic::Ordering::Relaxed);
-        std::thread::spawn(move || match load_lua_commands(&catalog_args) {
-            Ok(commands) => { let _ = LUA_COMMANDS.set(commands); }
+        std::thread::spawn(move || match load_lua_commands(&catalog_args, &catalog_config) {
+            Ok(commands) => { let _ = LUA_COMMANDS.set(std::sync::Mutex::new(Some(commands))); }
             Err(error) => { let _ = LUA_COMMAND_ERROR.set(error.to_string()); }
         });
         conversation.queue = queue;
+        let mut tui = Self::new(conversation, input, status, log, screen, recall, initial_submit);
+        if tui.conversation.queue.is_some() {restore_auto_watches(&tui.conversation.args,&mut tui.watched_jobs,&mut tui.auto_jobs,&mut tui.auto_ready,&mut tui.log);}
+        Ok(tui)
+    }
+
+    fn new(
+        conversation: Conversation, input: Input, status: String, log: VecDeque<LogLine>,
+        screen: Option<Screen>, recall: PromptRecall, initial_submit: bool,
+    ) -> Self {
         let now = Instant::now();
-        let mut tui = Self {
+        Self {
             dirty: true, frame: 0, status_connection: None,
             detail_view: None, tools_view: None,
             job_result_errors: BTreeSet::new(), watch_error_reported: false, watched_checked: now,
@@ -261,9 +271,16 @@ impl Tui {
             pending_connection:None,
             history_limit: 0, scroll: 0, worker: None, ask:None,
             status, preview:String::new(), turn_stats:String::new(), turn_started:Instant::now(), activity:None, input, initial_submit, send_now:false, quiet_echo:false, notes_waiting:0, log, screen, recall, conversation,
-        };
-        if tui.conversation.queue.is_some() {restore_auto_watches(&tui.conversation.args,&mut tui.watched_jobs,&mut tui.auto_jobs,&tui.auto_ready,&mut tui.log);}
-        Ok(tui)
+        }
+    }
+
+    fn adopt_command_catalogue(&mut self) {
+        if let Some(commands) = LUA_COMMANDS.get()
+            && let Some(catalogue) = commands.lock().unwrap_or_else(|error| error.into_inner()).take()
+        {
+            self.conversation.adopt_catalogue(catalogue);
+            self.dirty = true;
+        }
     }
 
     fn event_loop(&mut self) -> Result<()> {
@@ -282,6 +299,7 @@ impl Tui {
             self.refresh_job_detail()?;
             self.recover_interrupted()?;
             self.resume_ready_jobs()?;
+            self.adopt_command_catalogue();
             self.redraw()?;
             let next_event = if std::mem::take(&mut self.initial_submit) {
                 Event::Key(event::KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
@@ -683,7 +701,7 @@ impl Tui {
                 self.status_connection = Some((route, label));
             }
             let (route, label) = self.status_connection.as_ref().expect("status connection resolved");
-            draw((route.provider, label), (&self.turn_stats, activity), (&self.log, &self.input), (&self.status, &self.preview), (&self.conversation.args, &self.conversation.config), (self.scroll, self.frame), Overlays {
+            draw((route.provider, label), (&self.turn_stats, activity), (&self.log, &self.input), (&self.status, &self.preview), (&self.conversation.args, &self.conversation.config), (self.scroll, self.frame), &self.conversation, Overlays {
                 ask:self.ask.as_ref(),
                 usage: self.usage_view.as_ref(), connections:self.connection_view.as_ref(), sessions: self.session_view.as_ref(), models: self.model_view.as_ref(), effort:self.effort_view.as_ref(), jobs: self.jobs_view.as_ref(),
                 detail: self.detail_view.as_ref(), tools: self.tools_view.as_ref(),
@@ -884,8 +902,8 @@ impl Tui {
                     let name = view.names[view.selected].clone();
                     self.session_view = None;
                     if name != self.conversation.args.session {
-                        drop(self.conversation.controller.take());self.conversation.worker_config=None;
-                        self.conversation.args.session = name;
+                        self.conversation.select_session(&name);
+                        self.conversation.worker_config = None;
                         self.log.clear(); self.turn_stats.clear();
                         self.recall = PromptRecall::default();
                         history(&self.conversation.args, &mut self.log, &mut self.recall);
@@ -968,7 +986,7 @@ impl Tui {
     fn composer_event(&mut self, next_event: Event) -> Result<Flow> {
         if !self.input.slash_hidden && let Event::Key(key) = &next_event
             && key.kind != KeyEventKind::Release && key.modifiers.is_empty() {
-            let names = slash_menu(&self.input, self.worker.is_some());
+            let names = slash_menu(&self.input, self.worker.is_some(), &self.conversation);
             if !names.is_empty() {
                 let index = self.input.slash_index.min(names.len()-1);
                 match key.code {
@@ -1048,9 +1066,13 @@ impl Tui {
                     self.scroll = self.scroll.min(limit).saturating_sub(page.max(1));
                 }
                 KeyCode::Tab => {
+                    if self.input.text.starts_with('/') {
+                        wait_for_command_catalog();
+                        self.adopt_command_catalogue();
+                    }
                     let message = match complete_mention(&mut self.input, &self.conversation.args.root) {
                         Some(message) => message,
-                        None => complete_slash(&mut self.input, self.worker.is_some()),
+                        None => complete_slash(&mut self.input, self.worker.is_some(), &self.conversation),
                     };
                     if let Some(message) = message { push(&mut self.log, message); }
                 }
@@ -1162,6 +1184,11 @@ impl Tui {
                 self.status = "追記を送るため停止中".into();
             }
             return Ok(Flow::Next);
+        }
+        let name = text.split_whitespace().next().unwrap_or_default();
+        if matches!(name, "/skills" | "/skill") || self.conversation.skill_shorthand(name) {
+            let text = self.input.take();
+            return self.skill_command(&text, true);
         }
         if text == "/tools" {
             self.input.take();
@@ -1319,8 +1346,16 @@ impl Tui {
             push(&mut self.log, notice);
             return Ok(Flow::Next);
         }
+        let name = command.split_whitespace().next().unwrap_or_default();
+        if name.starts_with('/') && !IDLE_COMMANDS.contains(&name) {
+            wait_for_command_catalog();
+            self.adopt_command_catalogue();
+        }
+        if matches!(name, "/skills" | "/skill") || self.conversation.skill_shorthand(name) {
+            return self.skill_command(&text, false);
+        }
         let known = IDLE_COMMANDS.iter().any(|name| command == *name || command.strip_prefix(name).is_some_and(|rest| rest.starts_with(' ')));
-        let known = known || lua_command_prompt(command).is_some();
+        let known = known || crate::interactive::lua_prompt(self.conversation.lua_commands(), command).is_some();
         if command.starts_with('/') && !known {
             push(&mut self.log, crate::interactive::unknown(command));
             return Ok(Flow::Next);
@@ -1502,6 +1537,23 @@ impl Tui {
         Ok(Flow::Next)
     }
 
+    fn skill_command(&mut self, text: &str, running: bool) -> Result<Flow> {
+        for effect in self.conversation.submit(text, running)? {
+            match effect {
+                Effect::Notice(message) => {
+                    self.input = Input::new(text.to_owned());
+                    push(&mut self.log, message);
+                }
+                Effect::View(View::Skills(data)) => {
+                    self.detail_view = Some(DetailView::skills(&data, self.conversation.skills().len()));
+                }
+                Effect::TurnStarted { prompt, .. } => self.start_prompt_text(&prompt, text),
+                _ => {}
+            }
+        }
+        Ok(Flow::Next)
+    }
+
     fn push_help(&mut self) {
         push(&mut self.log, "操作");
         push(&mut self.log, "  Enter 送信 · Ctrl+J / Shift+Enter 改行 · ↑↓ または Ctrl+P/N 入力履歴 · Tab コマンド補完・@ファイル補完");
@@ -1514,7 +1566,8 @@ impl Tui {
         if let Some(error) = LUA_COMMAND_ERROR.get() {
             push(&mut self.log, format!("  Lua コマンドを読み込めませんでした: {error}"));
         }
-        for (name, description, _) in lua_commands() {
+        push(&mut self.log, "  /skills [ページ] スキル一覧 · /skill 名前 [依頼] スキルを有効にする");
+        for (name, description, _) in self.conversation.lua_commands() {
             push(&mut self.log, format!("  {name} {description}"));
         }
         push(&mut self.log, "セッションとジョブ");
@@ -1635,10 +1688,14 @@ impl Tui {
     }
 
     fn start_prompt(&mut self, command: &str, text: &str) {
-        let prompt = lua_command_prompt(command)
+        let prompt = crate::interactive::lua_prompt(self.conversation.lua_commands(), command)
             .or_else(|| crate::interactive::approval_prompt(command))
             .unwrap_or_else(|| text.to_owned());
-        match self.conversation.start(&prompt, false, None) {
+        self.start_prompt_text(&prompt, text);
+    }
+
+    fn start_prompt_text(&mut self, prompt: &str, text: &str) {
+        match self.conversation.start(prompt, false, None) {
             Ok(WorkerStart{worker:p,queue_warning,started}) => {
                 if let Some(warning)=queue_warning {push(&mut self.log,warning);}
                 self.turn_started=started;
@@ -1735,4 +1792,22 @@ pub(crate) fn attach_dropped_path(root: &std::path::Path, path: &std::path::Path
     if size > 5 * 1024 * 1024 { crate::bail!("{name}: 5 MiB を超えるファイルは添付できません"); }
     let bytes = std::fs::read(path)?;
     crate::prompt_images::attach_dropped(root, &name, &bytes)
+}
+
+
+#[cfg(test)]
+#[test]
+fn unknown_skill_keeps_tui_input_without_starting_a_worker() {
+    let root = crate::supervisor::scoped::Directory::new().unwrap();
+    let args = Args::parse_from([
+        "--preset", "full", "--root", &root.0.to_string_lossy(), "--fixture", "offline.json",
+    ].map(str::to_owned).into_iter()).unwrap().unwrap();
+    let mut conversation = Conversation::for_test(args);
+    conversation.add_test_skills(&[("known", false)]);
+    let mut tui = Tui::new(conversation, Input::new("/skill unknown".into()), String::new(),
+        VecDeque::new(), None, PromptRecall::default(), false);
+    tui.idle_command().unwrap();
+    assert!(tui.worker.is_none());
+    assert_eq!(tui.input.text, "/skill unknown");
+    assert!(tui.log.back().unwrap().text.contains("見つかりません"));
 }

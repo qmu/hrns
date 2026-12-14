@@ -181,6 +181,60 @@ impl DetailView {
         Self { title, status, lines, scroll: 0, file: None, file_query: None, job_id: None, pipeline_report: None, resume_report: None, return_detail: None }
     }
 
+    pub(super) fn skills(data: &Value, total: usize) -> Self {
+        use crate::interactive::views::SKILLS_PER_PAGE;
+
+        if data["enabled"] == false {
+            let reason = data["reason"].as_str().unwrap_or("スキルが無効です。");
+            return Self::new("スキル".into(), "無効".into(), reason);
+        }
+        let page = data["page"].as_u64().unwrap_or(1) as usize;
+        let pages = data["pages"].as_u64().unwrap_or(1) as usize;
+        let skills = data["skills"].as_array().map_or(&[][..], Vec::as_slice);
+        let diagnostics = data["diagnostics"].as_array().map_or(&[][..], Vec::as_slice);
+        let mut lines: Vec<String> = Vec::new();
+        if skills.is_empty() {
+            lines.push("利用できるスキルが見つかりません。".into());
+        }
+        for skill in skills {
+            let mut row = safe(skill["name"].as_str().unwrap_or("?"));
+            if skill["model_invocable"] == false { row.push_str(" [手動のみ]"); }
+            if skill["active"] == true { row.push_str(" [有効]"); }
+            if skill["in_session"] == false { row.push_str(" [新しいセッションで利用可]"); }
+            row.push_str(if skill["scope"] == "project" { " · プロジェクト" } else { " · ユーザー" });
+            if let Some(description) = skill["description"].as_str() {
+                row.push_str(" · ");
+                row.push_str(&safe(description).replace('\n', " "));
+            }
+            lines.push(row.chars().take(180).collect());
+        }
+        if !diagnostics.is_empty() {
+            lines.push("診断".into());
+            let mut room = 8090usize.saturating_sub(lines.iter().map(|line| line.chars().count() + 1).sum());
+            let mut shown = 0;
+            for diagnostic in diagnostics {
+                let row = format!("{} · {} · {}",
+                    diagnostic["code"].as_str().unwrap_or("?"),
+                    diagnostic["path"].as_str().unwrap_or("?"),
+                    diagnostic["message"].as_str().unwrap_or(""));
+                let row: String = safe(&row).replace(['\n', '\r'], " ").chars().take(190).collect();
+                let len = row.chars().count() + 1;
+                if len > room { break; }
+                lines.push(row);
+                room -= len;
+                shown += 1;
+            }
+            if shown < diagnostics.len() {
+                lines.push(format!("ほかに診断 {} 件", diagnostics.len() - shown));
+            }
+        }
+        if page < pages {
+            let remaining = total.saturating_sub(page * SKILLS_PER_PAGE);
+            lines.push(format!("残り {remaining} 件 · /skills {}", page + 1));
+        }
+        Self::new("スキル".into(), format!("{total} 件 · {page}/{pages} ページ"), &lines.join("\n"))
+    }
+
     pub(super) fn refresh_job(&mut self, queue: Option<&crate::daemon::WebQueue>, width: u16, height: u16) -> bool {
         let Some(id) = self.job_id.clone() else { return false; };
         let result = queue.context("ジョブキューは未接続です").and_then(|queue| queue.result(&id));

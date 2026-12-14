@@ -8,6 +8,7 @@ pub(super) fn draw(
     (status, preview): (&str, &str),
     policy: (&Args, &Config),
     (scroll, frame): (usize, usize),
+    conversation: &crate::interactive::Conversation,
     overlays: Overlays<'_>,
 ) -> Result<()> {
     let (args,config)=policy;
@@ -169,7 +170,7 @@ pub(super) fn draw(
         paint(&mut out,2,h.saturating_sub(1),"コメントで再試行 · ↑/↓ と Enter でアカウント選択 · exit 終了",width.saturating_sub(4),Color::DarkGrey)?;
         queue!(out,EndSynchronizedUpdate)?;out.flush()?;return Ok(());
     }
-    let candidates = slash_menu(input,activity.is_some());
+    let candidates = slash_menu(input,activity.is_some(),conversation);
     let draw_commands = |out: &mut crate::terminal_frame::Frame, bottom:u16| -> Result<()> {
         let rows=candidates.len().min(6).min(usize::from(bottom));
         let selected=input.slash_index.min(candidates.len().saturating_sub(1));
@@ -178,7 +179,8 @@ pub(super) fn draw(
             let y=bottom-rows as u16+i as u16;
             paint(out,0,y,&" ".repeat(width),width,Color::Grey)?;
             let marker=if start+i==selected {"❯"} else {" "};
-            paint(out,0,y,&format!("{marker} {name}"),width,if start+i==selected {Color::Cyan}else{Color::Grey})?;
+            let badge = if skill_candidate(name, conversation.skills()).is_some_and(|skill| !skill.model_invocable) { " [手動のみ]" } else { "" };
+            paint(out,0,y,&format!("{marker} {name}{badge}"),width,if start+i==selected {Color::Cyan}else{Color::Grey})?;
         }
         Ok(())
     };

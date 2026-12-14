@@ -102,25 +102,29 @@ fn jobs_budget_reports_reservations_without_claiming_a_spend_cap() {
 
 #[test]
 fn slash_completion_respects_cursor_and_running_commands() {
+    let root = crate::supervisor::scoped::Directory::new().unwrap();
+    let args = Args::parse_from(["--root", &root.0.to_string_lossy()]
+        .map(str::to_owned).into_iter()).unwrap().unwrap();
+    let conversation = crate::interactive::Conversation::for_test(args);
     let mut status=Input::new("/stat".into());
-    assert_eq!(complete_slash(&mut status,true),None);
+    assert_eq!(complete_slash(&mut status, true, &conversation),None);
     assert_eq!(status.text,"/status");
     let mut queue=Input::new("/que".into());
-    assert!(complete_slash(&mut queue,true).is_some());
+    assert!(complete_slash(&mut queue, true, &conversation).is_some());
     assert_eq!(queue.text,"/queue");
     let mut note=Input::new("/queue-n".into());
-    assert_eq!(complete_slash(&mut note,true),None);
+    assert_eq!(complete_slash(&mut note, true, &conversation),None);
     assert_eq!(note.text,"/queue-note ");
     let mut quit=Input::new("/qui".into());
-    assert!(complete_slash(&mut quit,true).unwrap().contains("一致する"));
+    assert!(complete_slash(&mut quit, true, &conversation).unwrap().contains("一致する"));
     assert_eq!(quit.text,"/qui");
-    assert_eq!(complete_slash(&mut quit,false),None);
+    assert_eq!(complete_slash(&mut quit, false, &conversation),None);
     assert_eq!(quit.text,"/quit");
     let mut middle=Input::new("/status".into());middle.cursor=3;
-    assert_eq!(complete_slash(&mut middle,false),None);
+    assert_eq!(complete_slash(&mut middle, false, &conversation),None);
     assert_eq!(middle.text,"/status");
     let mut ambiguous=Input::new("/jo".into());
-    assert_eq!(complete_slash(&mut ambiguous,false),Some("候補: /jobs  /job".into()));
+    assert_eq!(complete_slash(&mut ambiguous, false, &conversation),Some("候補: /jobs  /job".into()));
     assert_eq!(ambiguous.text,"/job");
 }
 
@@ -1736,4 +1740,45 @@ fn a_file_dropped_on_the_terminal_is_attached_and_pasted_prose_stays_prose() {
     assert!(super::run::dropped_paths("please read /etc and fix it").is_none());
     assert!(super::run::dropped_paths(&format!("{}/missing.rs", root.display())).is_none());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+
+#[test]
+fn skill_completion_and_detail_keep_names_badges_and_page_navigation() {
+    let root = crate::supervisor::scoped::Directory::new().unwrap();
+    let args = Args::parse_from(["--root", &root.0.to_string_lossy()]
+        .map(str::to_owned).into_iter()).unwrap().unwrap();
+    let mut conversation = crate::interactive::Conversation::for_test(args);
+    conversation.add_test_skills(&[("manual-check", true), ("changelog", false)]);
+
+    let mut input = Input::new("/skill man".into());
+    assert!(slash_menu(&input, true, &conversation).is_empty());
+    let menu = slash_menu(&input, false, &conversation);
+    assert_eq!(menu, ["/skill manual-check"]);
+    assert!(!skill_candidate(&menu[0], conversation.skills()).unwrap().model_invocable);
+    assert_eq!(complete_slash(&mut input, false, &conversation), None);
+    assert_eq!(input.text, "/skill manual-check ");
+
+    let mut shorthand = Input::new("/cha".into());
+    assert_eq!(complete_slash(&mut shorthand, false, &conversation), None);
+    assert_eq!(shorthand.text, "/changelog ");
+
+    let row = json!({"name":"manual-check","model_invocable":false,"scope":"project",
+        "description":"説".repeat(1024)});
+    let diagnostic = json!({"code":"missing_description","path":".skills/broken/SKILL.md",
+        "message":"詳".repeat(1000)});
+    let view = DetailView::skills(&json!({"enabled":true,"page":1,"pages":2,
+        "skills":vec![row;40],"diagnostics":vec![diagnostic;128]}), 64);
+    assert!(view.lines[0].contains("[手動のみ]"));
+    assert!(view.lines.iter().any(|line| line.contains("missing_description")));
+    assert_eq!(view.lines.last().unwrap(), "残り 24 件 · /skills 2");
+    assert!(view.lines.len() <= 512);
+    assert!(view.lines.join("\n").chars().count() <= 8192);
+}
+
+#[test]
+fn activation_tool_result_shows_the_skill_name() {
+    let event = json!({"name":"activate_skill","arguments":r#"{"name":"changelog"}"#,
+        "result":"<skill_content>body</skill_content>"});
+    assert_eq!(tool_line(&event), "  ✓ スキル changelog");
 }

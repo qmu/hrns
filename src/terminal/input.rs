@@ -165,14 +165,11 @@ impl Input {
     }
 }
 
-pub(super) use crate::interactive::{IDLE_COMMANDS, RUNNING_COMMANDS, load_lua_commands};
+pub(super) use crate::interactive::{CommandCatalogue, IDLE_COMMANDS, RUNNING_COMMANDS, load_lua_commands};
+use crate::{interactive::Conversation, skills::Skill};
 
-/// Prompt commands declared in Lua (`h.command`), read once at TUI start.
-pub(super) static LUA_COMMANDS: std::sync::OnceLock<Vec<(String, String, String)>> = std::sync::OnceLock::new();
+pub(super) static LUA_COMMANDS: std::sync::OnceLock<std::sync::Mutex<Option<CommandCatalogue>>> = std::sync::OnceLock::new();
 pub(super) static LUA_COMMAND_ERROR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-pub(super) fn lua_commands() -> &'static [(String, String, String)] {
-    LUA_COMMANDS.get().map_or(&[], Vec::as_slice)
-}
 /// Set by the TUI while its asynchronous catalogue is loading.
 pub(super) static LUA_COMMANDS_LOADING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub(super) fn wait_for_command_catalog() {
@@ -182,11 +179,6 @@ pub(super) fn wait_for_command_catalog() {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
-/// `/name [arguments]` to the instruction it stands for.
-pub(super) fn lua_command_prompt(command: &str) -> Option<String> {
-    crate::interactive::lua_prompt(lua_commands(), command)
-}
-
 use crate::interactive::views::matching_files;
 
 /// Completes a trailing `@query` to a workspace path; the path goes to the model as text.
@@ -207,35 +199,61 @@ pub(super) fn complete_mention(input: &mut Input, root: &Path) -> Option<Option<
     })
 }
 
-pub(super) fn slash_candidates(input: &Input, running: bool) -> Vec<String> {
-    if input.cursor != input.text.len() || !input.text.starts_with('/')
-        || input.text.chars().any(char::is_whitespace) { return Vec::new(); }
-    (if running { RUNNING_COMMANDS } else { IDLE_COMMANDS })
-        .iter().map(|name| (*name).to_owned())
-        .chain(lua_commands().iter().filter(|_| !running).map(|item| item.0.clone()))
-        .filter(|name| name.starts_with(&input.text)).collect()
+fn slash_prefix(input: &Input) -> Option<(&str, bool)> {
+    if input.cursor != input.text.len() || !input.text.starts_with('/') {
+        return None;
+    }
+    let skill = input.text.strip_prefix("/skill ");
+    let prefix = skill.unwrap_or(&input.text);
+    (!prefix.chars().any(char::is_whitespace)).then_some((prefix, skill.is_some()))
 }
 
-pub(super) fn slash_menu(input: &Input, running: bool) -> Vec<String> {
+pub(super) fn slash_candidates(
+    input: &Input, running: bool, conversation: &Conversation,
+) -> Vec<String> {
+    let Some((prefix, skill_argument)) = slash_prefix(input) else { return Vec::new() };
+    if skill_argument {
+        if running { return Vec::new(); }
+        return conversation.skills().iter()
+            .filter(|skill| skill.name.starts_with(prefix))
+            .map(|skill| format!("/skill {}", skill.name))
+            .collect();
+    }
+    (if running { RUNNING_COMMANDS } else { IDLE_COMMANDS })
+        .iter().map(|name| (*name).to_owned())
+        .chain(conversation.lua_commands().iter().filter(|_| !running).map(|item| item.0.clone()))
+        .filter(|name| name.starts_with(prefix)).collect()
+}
+
+pub(super) fn slash_menu(
+    input: &Input, running: bool, conversation: &Conversation,
+) -> Vec<String> {
     if input.slash_hidden {return Vec::new();}
-    let mut names=slash_candidates(input,running);
+    let mut names=slash_candidates(input,running,conversation);
     if let Some(exact)=names.iter().position(|name|name==&input.text) {
         names[..=exact].rotate_right(1);
     }
     names
 }
 
-pub(super) fn complete_slash(input: &mut Input, running: bool) -> Option<String> {
-    if input.cursor != input.text.len() || !input.text.starts_with('/')
-        || input.text.chars().any(char::is_whitespace) { return None; }
-    let candidates = slash_candidates(input, running);
+pub(super) fn skill_candidate<'a>(name: &str, skills: &'a [Skill]) -> Option<&'a Skill> {
+    let name = name.strip_prefix("/skill ")?;
+    skills.iter().find(|skill| skill.name == name)
+}
+
+pub(super) fn complete_slash(
+    input: &mut Input, running: bool, conversation: &Conversation,
+) -> Option<String> {
+    let (_, skill_argument) = slash_prefix(input)?;
+    let candidates = slash_candidates(input, running, conversation);
     if candidates.is_empty() { return Some("一致する TUI コマンドはありません。".into()); }
     if candidates.len() == 1 {
         let command = candidates[0].as_str();
         let suffix = command[input.text.len()..].to_owned();
         input.insert(&suffix);
-        if matches!(command, "/job" | "/queue-note" | "/queue" | "/pipeline"
-            | "/harness" | "/session" | "/approve" | "/deny" | "/exec") {
+        if skill_argument || conversation.skill_shorthand(command)
+            || matches!(command, "/job" | "/queue-note" | "/queue" | "/pipeline"
+                | "/harness" | "/session" | "/approve" | "/deny" | "/exec" | "/skill") {
             input.insert(" ");
         }
         return None;
