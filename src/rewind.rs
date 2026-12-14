@@ -2,22 +2,130 @@
 //! are cut back to before that request; the event journal is only appended to (a `rewound` event),
 //! and readers drop the events from the last request on. Files are left alone (that is `/undo`).
 use crate::error::Result;
+#[cfg(feature = "standard")]
+use serde_json::Value;
 use serde_json::json;
+#[cfg(feature = "standard")]
+use sha2::{Digest, Sha256};
 use std::path::Path;
 
 /// Returns the request that was taken off.
 pub(crate) fn rewind(root: &Path, session: &str) -> Result<String> {
     let storage = crate::storage::Storage::open(root)?;
-    let Some(mut state) = storage.load(session)? else { bail!("このセッションにはまだ依頼がありません") };
-    let messages = state["messages"].as_array_mut().ok_or_else(|| err!("保存されたセッションを読めません"))?;
-    let last = messages.iter().rposition(|m| m["role"] == "user" && m["content"].is_string())
+    let Some(mut state) = storage.load(session)? else {
+        bail!("このセッションにはまだ依頼がありません")
+    };
+    let messages = state["messages"]
+        .as_array()
+        .ok_or_else(|| err!("保存されたセッションを読めません"))?;
+    #[cfg(feature = "standard")]
+    let pins = state["skills"]["pins"].as_array();
+    let last = messages
+        .iter()
+        .rposition(|message| {
+            if message["role"] != "user" || !message["content"].is_string() {
+                return false;
+            }
+            #[cfg(feature = "standard")]
+            if pins.is_some_and(|pins| {
+                pins.iter()
+                    .any(|pin| pin["restored"] == true && has_source(pin, message))
+            }) {
+                return false;
+            }
+            true
+        })
         .ok_or_else(|| err!("このセッションにはまだ依頼がありません"))?;
-    let prompt = messages[last]["content"].as_str().unwrap_or("").to_owned();
-    messages.truncate(last);
+    let prompt = messages[last]["content"].as_str().unwrap_or_default();
+    #[cfg(feature = "standard")]
+    let (prompt, retained) = match pins {
+        Some(pins) => {
+            let original = pins.iter().find_map(|pin| {
+                (pin["origin"] == "user"
+                    && pin["restored"] != true
+                    && has_source(pin, &messages[last]))
+                .then(|| pin["input"].as_str())
+                .flatten()
+            });
+            let retained: Vec<_> = pins
+                .iter()
+                .filter(|pin| {
+                    messages[..last]
+                        .iter()
+                        .any(|message| has_source(pin, message))
+                })
+                .cloned()
+                .collect();
+            (original.unwrap_or(prompt), Some(retained))
+        }
+        None => (prompt, None),
+    };
+    let prompt = prompt.to_owned();
+    state["messages"].as_array_mut().unwrap().truncate(last);
+    #[cfg(feature = "standard")]
+    if let Some(pins) = retained {
+        state["skills"]["pins"] = json!(pins);
+    }
     state["completed"] = json!(true);
     storage.save(session, &state)?;
     storage.append(session, &json!({"type":"rewound","text":prompt}))?;
     Ok(prompt)
+}
+
+#[cfg(feature = "standard")]
+const RESTORE_HEADER: &str = "Activated Agent Skills kept from earlier in this conversation (already active; do not activate again):\n\n";
+
+#[cfg(feature = "standard")]
+fn has_source(pin: &Value, message: &Value) -> bool {
+    let Some(text) = message["content"].as_str() else {
+        return false;
+    };
+    let Some(name) = pin["name"].as_str() else {
+        return false;
+    };
+    let Some(bytes) = pin["bytes"]
+        .as_u64()
+        .and_then(|bytes| usize::try_from(bytes).ok())
+    else {
+        return false;
+    };
+    let candidate = if pin["restored"] == true {
+        if message["role"] != "user" {
+            return false;
+        }
+        text.strip_prefix(RESTORE_HEADER)
+    } else if pin["origin"] == "user" && message["role"] == "user" {
+        text.strip_prefix(&format!("The user activated Agent Skill \"{name}\".\n"))
+    } else if pin["origin"] == "tool"
+        && message["role"] == "tool"
+        && pin["call_id"].is_string()
+        && message["tool_call_id"] == pin["call_id"]
+        && text.len() == bytes
+    {
+        Some(text)
+    } else {
+        None
+    };
+    let Some(candidate) = candidate else {
+        return false;
+    };
+    if message["role"] == "user" && pin["message_sha256"].as_str() != Some(digest(text).as_str()) {
+        return false;
+    }
+    let opening = format!("<skill_content name=\"{name}\"");
+    candidate.match_indices(&opening).any(|(start, _)| {
+        candidate
+            .get(start..start.saturating_add(bytes))
+            .is_some_and(|block| {
+                block.ends_with("</skill_content>")
+                    && pin["block_sha256"].as_str() == Some(digest(block).as_str())
+            })
+    })
+}
+
+#[cfg(feature = "standard")]
+fn digest(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
 #[cfg(all(test, feature = "full"))]
@@ -34,19 +142,68 @@ mod tests {
             {"role":"system","content":"s"},{"role":"user","content":"first"},{"role":"assistant","content":"one"},
             {"role":"user","content":"second"},{"role":"assistant","content":null,"tool_calls":[]},
             {"role":"tool","content":"out"},{"role":"assistant","content":"two"}]})).unwrap();
-        for event in [json!({"type":"user","text":"first"}), json!({"type":"assistant","text":"one"}),
-                      json!({"type":"user","text":"second"}), json!({"type":"assistant","text":"two"})] {
+        for event in [
+            json!({"type":"user","text":"first"}),
+            json!({"type":"assistant","text":"one"}),
+            json!({"type":"user","text":"second"}),
+            json!({"type":"assistant","text":"two"}),
+        ] {
             storage.append("main", &event).unwrap();
         }
         drop(storage);
         assert_eq!(rewind(&tree.0, "main").unwrap(), "second");
-        let state = crate::storage::Storage::load_snapshot(&tree.0, "main").unwrap().unwrap();
-        let _unused = ();
+        let state = crate::storage::Storage::load_snapshot(&tree.0, "main")
+            .unwrap()
+            .unwrap();
         assert_eq!(state["messages"].as_array().unwrap().len(), 3);
-        let events = crate::interactive::views::journal_tail(&tree.0, "main").unwrap().unwrap();
-        assert_eq!(events.iter().map(|e| e["text"].as_str().unwrap()).collect::<Vec<_>>(), ["first", "one"]);
+        let events = crate::interactive::views::journal_tail(&tree.0, "main")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .map(|e| e["text"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["first", "one"]
+        );
         assert_eq!(rewind(&tree.0, "main").unwrap(), "first");
         assert!(rewind(&tree.0, "main").is_err());
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn rewind_explicit_activation_returns_input_and_drops_cut_pins() {
+        let tmp = std::env::temp_dir().join(format!("hrns-rewind-skills-{}", std::process::id()));
+        std::fs::create_dir(&tmp).unwrap();
+        let storage = crate::storage::Storage::open(&tmp).unwrap();
+        let block = "<skill_content name=\"explicit\">\nInstructions.\n</skill_content>";
+        let explicit = format!(
+            "The user activated Agent Skill \"explicit\".\n{block}\n\nUser request: try it"
+        );
+        let prior = "<skill_content name=\"prior\">\nEarlier block.\n</skill_content>";
+        let receipt = format!("{RESTORE_HEADER}{prior}");
+        let removed = "<skill_content name=\"removed\">\nOther block.\n</skill_content>";
+        storage.save("main", &json!({"messages":[
+            {"role":"system","content":"s"}, {"role":"user","content":receipt},
+            {"role":"user","content":"Earlier request."}, {"role":"assistant","content":"Done."},
+            {"role":"user","content":explicit}, {"role":"tool","content":removed,"tool_call_id":"cut"}
+        ], "skills":{"pins":[
+            {"name":"prior","origin":"tool","restored":true,"message_sha256":digest(&receipt),
+                "block_sha256":digest(prior),"bytes":prior.len()},
+            {"name":"explicit","origin":"user","input":"/skill explicit try it","message_sha256":digest(&explicit),
+                "block_sha256":digest(block),"bytes":block.len()},
+            {"name":"removed","origin":"tool","call_id":"cut","block_sha256":digest(removed),"bytes":removed.len()}
+        ]}})).unwrap();
+        drop(storage);
+        assert_eq!(rewind(&tmp, "main").unwrap(), "/skill explicit try it");
+        let state = crate::storage::Storage::load_snapshot(&tmp, "main")
+            .unwrap()
+            .unwrap();
+        let pins = state["skills"]["pins"].as_array().unwrap();
+        assert_eq!(pins.len(), 1);
+        assert_eq!(pins[0]["name"], "prior");
+        assert_eq!(rewind(&tmp, "main").unwrap(), "Earlier request.");
+        assert!(rewind(&tmp, "main").is_err());
+        std::fs::remove_dir_all(tmp).unwrap();
     }
 }

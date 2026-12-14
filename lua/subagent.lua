@@ -250,7 +250,18 @@ if h.config.max_subagents > 0 then h.tool {
     ctx.state.child_sequence = (ctx.state.child_sequence or 0) + 1
     h.save(ctx.state)
     local id = ctx.state.id .. "-child-" .. ctx.state.child_sequence
-    local child = h.new_state(id, h.system_prompt()
+    local prompt
+    if h.policy and h.policy.skills then
+      local skills_prompt = h.prompts.skills
+      h.prompts.skills = nil
+      local ok, result = pcall(h.system_prompt)
+      h.prompts.skills = skills_prompt
+      if not ok then error(result, 0) end
+      prompt = result
+    else
+      prompt = h.system_prompt()
+    end
+    local child = h.new_state(id, prompt
       .. "\nYou are a read-only research subagent. Return concrete findings and file references to your parent.")
     child.depth = 1
     table.insert(child.messages, { role = "user", content = a.task })
