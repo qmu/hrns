@@ -11,10 +11,10 @@
     "build:en": "SITE_LOCALE=en plggpress build --config site.config.ts --contentDir en --outDir dist/en",
     "preview": "python3 -m http.server --directory dist",
     "deploy": "npm run build && wrangler deploy",
-    "build:mcp": "plgg-cms mcp-rows worker/mcp-rows.json . dist https://hrns.qmu.co.jp 0"
+    "build:mcp": "plgg-cms mcp-rows worker/mcp-rows.json . dist https://hrns.qmu.co.jp 0 && plgg-cms mcp-skills worker/mcp-skills.json skills hrns"
   },
   "devDependencies": {
-    "plgg-cms": "^0.1.6",
+    "plgg-cms": "^0.2.0",
     "wrangler": "^4.0.0"
   },
   "dependencies": {
