@@ -63,6 +63,15 @@ pub(super) fn tool_line(event: &Value) -> String {
     let raw = event["result"].as_str().map(str::to_owned).unwrap_or_else(|| event["result"].to_string());
     let preview: String = raw.chars().take(160).collect::<String>().replace('\n', " ↵ ");
     let arguments = event["arguments"].as_str().and_then(|text| crate::json_bounds::parse(text.as_bytes()).ok());
+    if name == "activate_skill" {
+        let skill = arguments.as_ref().and_then(|args| args["name"].as_str()).unwrap_or("?");
+        let label = format!("スキル {}", clip(&safe(skill).replace('\n', " "), 128));
+        return if event["is_error"] == true {
+            format!("  ✗ {label} · {preview}")
+        } else {
+            format!("  ✓ {label}")
+        };
+    }
     if name == "tool_help" && event["is_error"] != true
         && let Ok(result) = crate::json_bounds::parse(raw.as_bytes())
         && let (Some(target), Some(description)) = (result["name"].as_str(), result["description"].as_str())
@@ -245,6 +254,7 @@ pub(super) fn tool_start_line(event: &Value) -> String {
     let name=event["name"].as_str().unwrap_or("tool");
     let detail=event["display"].as_str().filter(|text|!text.is_empty())
         .map(|text|format!(" · {}",clip(&safe(text).replace('\n'," ↵ "),100))).unwrap_or_default();
+    let name = if name == "activate_skill" { "スキル" } else { name };
     format!("  ▶ {}{detail}", name)
 }
 

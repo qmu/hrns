@@ -549,3 +549,36 @@ mod tests {
         );
     }
 }
+
+pub(super) const SKILLS_DISABLED: &str = "この実行ではスキルが無効です。";
+pub(crate) const SKILLS_PER_PAGE: usize = 40;
+
+pub(super) fn skill_snapshot(args: &Args) -> Result<Option<Value>> {
+    match crate::storage::Storage::load_snapshot(&args.root, &args.session) {
+        Err(error) if error.downcast_ref::<std::io::Error>()
+            .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) => Ok(None),
+        result => result,
+    }
+}
+
+pub(super) fn skills(
+    discovery: Option<&crate::skills::Discovery>, args: &Args, page: usize,
+) -> Result<Value> {
+    let Some(discovery) = discovery else {
+        return Ok(json!({"enabled":false,"reason":SKILLS_DISABLED,"session":args.session,
+            "page":1,"pages":1,"roots":[],"skills":[],"diagnostics":[]}));
+    };
+    let state = skill_snapshot(args)?;
+    let mut view = discovery.view(state.as_ref());
+    let pages = discovery.skills.len().div_ceil(SKILLS_PER_PAGE).max(1);
+    let page = page.clamp(1, pages);
+    if let Some(rows) = view["skills"].as_array_mut() {
+        let start = (page - 1) * SKILLS_PER_PAGE;
+        rows.drain(..start);
+        rows.truncate(SKILLS_PER_PAGE);
+    }
+    view["session"] = json!(args.session);
+    view["page"] = json!(page);
+    view["pages"] = json!(pages);
+    Ok(view)
+}

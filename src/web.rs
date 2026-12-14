@@ -884,10 +884,11 @@ impl Runner {
         if self.active() && self.conversation.args.session != session {
             bail!("another session is running");
         }
-        if self.login.is_some() && !matches!(text.trim(), "/help" | "/status" | "/plan" | "/usage" | "/cost" | "/diff") {
+        let command = text.split_whitespace().next().unwrap_or_default();
+        if self.login.is_some() && command != "/skills" && !matches!(text.trim(), "/help" | "/status" | "/plan" | "/usage" | "/cost" | "/diff") {
             return Ok(json!({"effects":[{"kind":"notice","text":"ログイン中です。"}]}));
         }
-        if self.shell.is_some() && !matches!(text.trim(), "/help" | "/status" | "/plan" | "/usage" | "/cost" | "/diff") {
+        if self.shell.is_some() && command != "/skills" && !matches!(text.trim(), "/help" | "/status" | "/plan" | "/usage" | "/cost" | "/diff") {
             return Ok(json!({"effects":[{"kind":"notice","text":"シェルを実行中です。"}]}));
         }
         if text.trim() == "/rewind" {
@@ -898,8 +899,14 @@ impl Runner {
                 Err(error) => json!({"kind":"notice","text":format!("巻き戻せませんでした: {error}")}),
             }]}));
         }
-        let command = text.split_whitespace().next().unwrap_or_default();
-        let effects = if self.worker.is_none() && matches!(command, "/status" | "/usage" | "/cost" | "/plan" | "/tools" | "/copy" | "/export" | "/memory") {
+        if !self.active() && self.conversation.args.session != session
+            && command.starts_with('/') && command != "/skills" && text.trim() != "/skill"
+        {
+            self.conversation.refresh_skills_on_session_change();
+        }
+        let skill_command = matches!(command, "/skills" | "/skill") || self.conversation.skill_shorthand(command);
+        let effects = if skill_command || (self.worker.is_none() && matches!(command,
+            "/status" | "/usage" | "/cost" | "/plan" | "/tools" | "/copy" | "/export" | "/memory")) {
             let running = self.active() && self.conversation.args.session == session;
             let previous = std::mem::replace(&mut self.conversation.args.session, session.to_owned());
             let effects = self.conversation.submit(text, running);
@@ -1160,7 +1167,12 @@ fn mcp_app_request(args: &crate::config::Args, path: &str, body: &Value) -> Resu
 }
 
 /// The command catalogue, filled once by a background thread at start.
-static CATALOGUE: std::sync::OnceLock<Vec<(String, String, String)>> = std::sync::OnceLock::new();
+static CATALOGUE: std::sync::OnceLock<std::sync::Mutex<Option<interactive::CommandCatalogue>>> =
+    std::sync::OnceLock::new();
+
+fn valid_conversation_view(kind: &str) -> bool {
+    matches!(kind, "status" | "plan" | "tools" | "memory" | "skills")
+}
 
 fn route(
     request: Request,
@@ -1178,7 +1190,11 @@ fn route(
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
-    if let Some(commands) = CATALOGUE.get() { runner.conversation.adopt_catalogue(commands); }
+    if let Some(commands) = CATALOGUE.get()
+        && let Some(catalogue) = commands.lock().unwrap_or_else(|error| error.into_inner()).take()
+    {
+        runner.conversation.adopt_catalogue(catalogue);
+    }
     if request.method == "GET" {
         return Ok((
             200,
@@ -1228,7 +1244,7 @@ fn route(
                 "/api/conversation-view" => {
                     let session = request.query.get("session").context("session required")?;
                     let kind = request.query.get("type").context("view type required")?;
-                    if !valid_session(session) || !matches!(kind.as_str(), "status" | "plan" | "tools" | "memory") { bail!("invalid view"); }
+                    if !valid_session(session) || !valid_conversation_view(kind) { bail!("invalid view"); }
                     let running = runner.active() && runner.conversation.args.session == *session;
                     let previous = std::mem::replace(&mut runner.conversation.args.session, session.to_owned());
                     let result = runner.conversation.submit(&format!("/{kind}"), running);
@@ -1238,6 +1254,7 @@ fn route(
                         Some(Effect::View(View::Plan(data))) => json!(data),
                         Some(Effect::View(View::Tools(data))) => json!(data),
                         Some(Effect::View(View::Memory(data))) => json!(data),
+                        Some(Effect::View(View::Skills(data))) => data,
                         Some(Effect::Notice(text)) => json!({"error":text}),
                         _ => bail!("view unavailable"),
                     }
@@ -1255,6 +1272,12 @@ fn route(
                 "/api/connections" => runner.conversation.connection_list()?,
                 "/api/models" => runner.conversation.model_info(),
                 "/api/commands" => {
+                    if let Some(session) = request.query.get("session") {
+                        if !valid_session(session) { bail!("invalid session"); }
+                        if runner.conversation.args.session != *session {
+                            runner.conversation.refresh_skills_on_session_change();
+                        }
+                    }
                     let running = match request.query.get("running").map(String::as_str) {
                         Some("0") => false,
                         Some("1") => true,
@@ -1640,12 +1663,13 @@ pub fn run(mut args: Args, config: Config) -> Result<()> {
     // servers may take seconds, and the URL should not wait for them. Requests pick it up when ready.
     {
         let args = conversation.args.clone();
+        let config = conversation.config.clone();
         std::thread::spawn(move || {
-            let commands = interactive::load_lua_commands(&args).unwrap_or_else(|error| {
+            let commands = interactive::load_lua_commands(&args, &config).unwrap_or_else(|error| {
                 eprintln!("Lua コマンドを読み込めませんでした: {error}");
-                Vec::new()
+                interactive::CommandCatalogue::default()
             });
-            let _ = CATALOGUE.set(commands);
+            let _ = CATALOGUE.set(std::sync::Mutex::new(Some(commands)));
         });
     }
     let args = &mut conversation.args;
@@ -1858,6 +1882,16 @@ mod computer_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conversation_views_allow_skills_without_allowing_commands() {
+        for kind in ["skills", "status", "plan", "tools", "memory"] {
+            assert!(valid_conversation_view(kind), "{kind}");
+        }
+        for kind in ["skill", "skills 2", "new", "/skills", "export"] {
+            assert!(!valid_conversation_view(kind), "{kind}");
+        }
+    }
 
     #[test]
     fn larger_body_limit_requires_an_exact_upload_target() {

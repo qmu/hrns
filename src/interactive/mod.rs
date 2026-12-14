@@ -2,6 +2,7 @@
 use crate::{
     config::{Args, Config},
     error::{Context, Result},
+    skills::{self, Discovery, Roots, Skill},
     terminal::{self, Process, WorkerStart},
 };
 pub(crate) mod connections;
@@ -52,6 +53,7 @@ fn resolve(
             )?
             .context("UI extension selection missing")?;
             args.extensions = parsed.extensions;
+            args.skills_declined = parsed.skills_declined;
         }
     }
     let mut provider_model: Option<String> = None;
@@ -195,6 +197,8 @@ pub(crate) const IDLE_COMMANDS: &[&str] = &[
     "/mcp",
     "/doctor",
     "/memory",
+    "/skills",
+    "/skill",
     "/copy",
     "/export",
     "/usage",
@@ -205,18 +209,61 @@ pub(crate) const RUNNING_COMMANDS: &[&str] = &[
     "/status",
     "/plan",
     "/tools",
+    "/skills",
     "/jobs",
     "/job",
     "/queue-note",
     "/queue",
 ];
 
-pub(crate) fn load_lua_commands(args: &Args) -> Result<Vec<(String, String, String)>> {
+#[derive(Default)]
+pub(crate) struct CommandCatalogue {
+    commands: Vec<(String, String, String)>,
+    base_command_count: Option<usize>,
+    skills: Option<Discovery>,
+}
+
+impl CommandCatalogue {
+    fn set_skills(&mut self, skills: Option<Discovery>) {
+        if let Some(base_command_count) = self.base_command_count {
+            self.commands.truncate(base_command_count);
+            if let Some(discovery) = &skills {
+                let shorthand = discovery.commands(&|name| {
+                    web_builtin(name) || self.commands.iter().any(|item| item.0 == name)
+                });
+                self.commands.extend(shorthand);
+            }
+        }
+        self.skills = skills;
+    }
+}
+
+fn discover_skills(args: &Args, config: &Config) -> Result<Option<Discovery>> {
+    if !args.skills_ui_wanted() {
+        return Ok(None);
+    }
+    // Apply the same gate to UI discovery as to the worker that will use the skill.
+    let mut worker = args.clone();
+    worker.ui_skills = true;
+    if let Some(names) = &mut worker.extensions
+        && !names.iter().any(|name| name == "skills")
+    {
+        names.push("skills".into());
+    }
+    if !worker.skills_enabled(config) {
+        return Ok(None);
+    }
+    let roots = Roots::for_args(args)?;
+    Ok(Some(skills::discover(&roots, &crate::CANCELLED)))
+}
+
+pub(crate) fn load_lua_commands(args: &Args, config: &Config) -> Result<CommandCatalogue> {
     let mut command = crate::spawn::agent(args.access, crate::config::Access::Hermetic)?;
     command
         .args(["--preset", "full", "--list-commands", "--root"])
         .arg(&args.root);
     if let Some(names) = &args.extensions {
+        let names: Vec<_> = names.iter().filter(|name| name.as_str() != "skills").cloned().collect();
         command.arg("--extensions").arg(if names.is_empty() {
             "none".to_owned()
         } else {
@@ -242,7 +289,7 @@ pub(crate) fn load_lua_commands(args: &Args) -> Result<Vec<(String, String, Stri
         bail!("command catalog failed");
     }
     let list = crate::json_bounds::parse(&output.stdout)?;
-    Ok(list
+    let mut commands = list
         .as_array()
         .into_iter()
         .flatten()
@@ -259,22 +306,31 @@ pub(crate) fn load_lua_commands(args: &Args) -> Result<Vec<(String, String, Stri
                 item["prompt"].as_str()?.to_owned(),
             ))
         })
-        .collect::<Vec<_>>())
-        .map(|mut commands| {
-            // MCP servers' prompts, when this conversation uses the servers.
-            if args.access == crate::config::Access::Full && args.selected_extensions().contains(&"mcp_servers") {
-                for command in crate::mcp_client::prompt_commands(&args.root) {
-                    if !commands.iter().any(|c| c.0 == command.0) { commands.push(command); }
-                }
+        .collect::<Vec<_>>();
+    // MCP servers' prompts, when this conversation uses the servers.
+    if args.access == crate::config::Access::Full && args.selected_extensions().contains(&"mcp_servers") {
+        for command in crate::mcp_client::prompt_commands(&args.root) {
+            if !commands.iter().any(|c| c.0 == command.0) {
+                commands.push(command);
             }
-            // Claude Code's markdown commands work here too; a built-in or Lua command keeps its name.
-            for command in markdown_commands(&args.root) {
-                if !IDLE_COMMANDS.contains(&command.0.as_str()) && !commands.iter().any(|c| c.0 == command.0) {
-                    commands.push(command);
-                }
-            }
-            commands
-        })
+        }
+    }
+    // Claude Code's markdown commands work here too; a built-in or Lua command keeps its name.
+    for command in markdown_commands(&args.root) {
+        if !web_builtin(&command.0) && !commands.iter().any(|c| c.0 == command.0) {
+            commands.push(command);
+        }
+    }
+    let mut catalogue = CommandCatalogue {
+        base_command_count: Some(commands.len()),
+        commands,
+        skills: None,
+    };
+    catalogue.set_skills(discover_skills(args, config).unwrap_or_else(|error| {
+        eprintln!("スキルを検索できませんでした: {error}");
+        None
+    }));
+    Ok(catalogue)
 }
 
 /// `.claude/commands/NAME.md` (workspace, then home) and Codex's `~/.codex/prompts/NAME.md`, as
@@ -321,7 +377,7 @@ pub(crate) struct Conversation {
     pub allowed_models: Vec<String>,
     pub connection_models: BTreeMap<String, String>,
     pub model_explicit: bool,
-    commands: Vec<(String, String, String)>,
+    command_catalogue: CommandCatalogue,
     pub pending_submission: Option<String>,
 }
 
@@ -355,7 +411,6 @@ pub(crate) enum View {
     Login(Option<String>),
     Leave,
     Memory(views::MemoryPage),
-    #[allow(dead_code)]
     Skills(Value),
     PipelineReport(Value),
 }
@@ -374,22 +429,101 @@ impl Conversation {
             allowed_models,
             connection_models,
             model_explicit,
-            commands: Vec::new(),
+            command_catalogue: CommandCatalogue::default(),
             pending_submission: None,
         })
     }
 
-    /// Takes a catalogue loaded elsewhere (the Web loads it off the start path), once.
-    pub fn adopt_catalogue(&mut self, commands: &[(String, String, String)]) {
-        if self.commands.is_empty() { self.commands = commands.to_vec(); }
+    #[cfg(test)]
+    pub(crate) fn for_test(args: Args) -> Self {
+        Self {
+            args, config: Config::default(), queue: None, controller: None, worker_config: None,
+            broker_model: String::new(), model_explicit: false, allowed_models: Vec::new(),
+            connection_models: BTreeMap::new(), command_catalogue: CommandCatalogue::default(), pending_submission: None,
+        }
     }
 
-    #[allow(dead_code)]
-    pub fn load_catalogue(&mut self) {
-        self.commands = load_lua_commands(&self.args).unwrap_or_else(|error| {
-            eprintln!("Lua コマンドを読み込めませんでした: {error}");
-            Vec::new()
-        });
+    #[cfg(test)]
+    pub(crate) fn add_test_skills(&mut self, skills: &[(&str, bool)]) {
+        for &(name, manual) in skills {
+            let dir = self.args.root.join(".agents/skills").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("SKILL.md"), format!(
+                "---\nname: {name}\ndescription: Fixture skill\ndisable-model-invocation: {manual}\n---\nBody\n",
+            )).unwrap();
+        }
+        let mut roots = Roots::for_args(&self.args).unwrap();
+        roots.home = None;
+        self.command_catalogue.base_command_count.get_or_insert(0);
+        self.command_catalogue.set_skills(Some(crate::skills::discover(&roots, &crate::CANCELLED)));
+    }
+
+    pub fn adopt_catalogue(&mut self, mut catalogue: CommandCatalogue) {
+        if self.command_catalogue.skills.is_some() {
+            catalogue.set_skills(self.command_catalogue.skills.take());
+        }
+        self.command_catalogue = catalogue;
+    }
+
+    pub fn lua_commands(&self) -> &[(String, String, String)] {
+        &self.command_catalogue.commands
+    }
+
+    pub fn skills(&self) -> &[Skill] {
+        self.command_catalogue.skills.as_ref().map_or(&[], |discovery| discovery.skills.as_slice())
+    }
+
+    pub fn skill_shorthand(&self, name: &str) -> bool {
+        self.command_catalogue.base_command_count.is_some_and(|count| {
+            self.lua_commands()[count..].iter().any(|item| item.0 == name)
+        })
+    }
+
+    fn refresh_skills(&mut self) -> Result<()> {
+        let discovery = discover_skills(&self.args, &self.config)?;
+        self.command_catalogue.set_skills(discovery);
+        Ok(())
+    }
+
+    pub(crate) fn refresh_skills_on_session_change(&mut self) {
+        if let Err(error) = self.refresh_skills() {
+            self.command_catalogue.set_skills(None);
+            eprintln!("スキルを検索できませんでした: {error}");
+        }
+    }
+
+    fn skills_view(&mut self, page: usize) -> Result<View> {
+        self.refresh_skills()?;
+        Ok(View::Skills(views::skills(
+            self.command_catalogue.skills.as_ref(), &self.args, page,
+        )?))
+    }
+
+    fn skill_turn(&mut self, argument: &str) -> Result<Effect> {
+        if self.command_catalogue.skills.is_none() {
+            self.refresh_skills()?;
+        }
+        let Some(discovery) = &self.command_catalogue.skills else {
+            return Ok(Effect::Notice(views::SKILLS_DISABLED.into()));
+        };
+        let (name, request) = argument.split_once(char::is_whitespace).unwrap_or((argument, ""));
+        let Some(skill) = discovery.get(name) else {
+            let name = crate::terminal_frame::clip(&crate::terminal_frame::safe(name), 128);
+            return Ok(Effect::Notice(format!("スキル「{name}」が見つかりません。/skills で一覧を確認できます。")));
+        };
+        if let Some(state) = views::skill_snapshot(&self.args)?
+            && !["catalog", "manual"].iter().any(|key| {
+                state["skills"][key].as_array().is_some_and(|names| names.iter().any(|value| value == name))
+            })
+        {
+            return Ok(Effect::Notice(format!("スキル「{name}」はこのセッションで利用できません。/new で新しいセッションを始めてください。")));
+        }
+        let mut prompt = format!("/skill {}", skill.name);
+        if !request.trim().is_empty() {
+            prompt.push(' ');
+            prompt.push_str(request.trim());
+        }
+        Ok(Effect::TurnStarted { prompt, resume: false })
     }
 
     pub fn connection(&self) -> &str {
@@ -400,6 +534,7 @@ impl Conversation {
         if self.args.session != name {
             self.reset_broker();
             self.args.session = name.into();
+            self.refresh_skills_on_session_change();
         }
     }
 
@@ -461,6 +596,8 @@ impl Conversation {
                     "/quit" | "/exit" => "ブラウザのタブを閉じる",
                     "/exec" => "コマンド実行の設定",
                     "/memory" => "記憶の地図",
+                    "/skills" => "スキル一覧",
+                    "/skill" => "スキルを有効にして依頼を送る",
                     "/copy" => "最後の応答をコピー",
                     "/export" => "セッションを保存・ダウンロード",
                     "/usage" | "/cost" => "使用量",
@@ -475,13 +612,13 @@ impl Conversation {
                     "/pipeline" => "[--id NAME] PATH | --repair ID | --resume PATH | --report PATH",
                     "/harness" => "[--id NAME] PATH", "/model" => "[N | NAME[:effort]]",
                     "/effort" => "[VALUE]", "/exec" => "on | off", "/memory" => "[NODE_ID|-] [OFFSET] [GENERATION]",
+                    "/skill" => "名前 [依頼]", "/skills" => "[ページ]",
                     "/export" => "[パス]", "/accounts" => "[ID]", _ => "",
                 };
                 json!({"name":name,"description":description,"hint":hint,"takes_argument":!hint.is_empty(),
                     "available":reason.is_none(),"reason":reason})
             });
-        let lua = self
-            .commands
+        let lua = self.lua_commands()
             .iter()
             .filter(|(name, _, _)| !IDLE_COMMANDS.contains(&name.as_str()))
             .map(|(name, description, _)| {
@@ -489,7 +626,12 @@ impl Conversation {
                 "takes_argument":!matches!(name.as_str(), "/init" | "/review"),"available":!running,
                 "reason":running.then_some("実行中は使用できません")})
             });
-        Value::Array(builtins.chain(lua).collect())
+        let skills = self.skills().iter().map(|skill| {
+            json!({"name":format!("/skill {}", skill.name),"description":skill.description,
+                "skill_argument":true,"takes_argument":true,"available":!running,
+                "reason":running.then_some("実行中は使用できません")})
+        });
+        Value::Array(builtins.chain(lua).chain(skills).collect())
     }
 
     pub(crate) fn set_exec(&mut self, enabled: bool) -> Result<Vec<Effect>> {
@@ -499,6 +641,7 @@ impl Conversation {
             drop(self.controller.take());
             self.worker_config = None;
             self.args.session = name.clone();
+            self.refresh_skills_on_session_change();
             effects.push(Effect::SessionChanged(name));
             effects.push(Effect::Notice("◆ hrns  実行権限を広げるため新しいセッションを始めました。前のセッションは /resume で開けます。".into()));
         }
@@ -630,10 +773,28 @@ impl Conversation {
         if command.is_empty() {
             return Ok(Vec::new());
         }
-        let (name, argument) = command.split_once(' ').unwrap_or((command, ""));
+        let (name, argument) = command.split_once(char::is_whitespace).unwrap_or((command, ""));
         let argument = argument.trim();
         let effect = match name {
             "/help" => Effect::View(View::Help),
+            "/skill" if running => Effect::Notice("実行中はスキルを有効にできません。".into()),
+            "/skills" | "/skill" if name == "/skills" || argument.is_empty() => {
+                let page = if argument.is_empty() { Ok(1) } else { argument.parse::<usize>() };
+                match page {
+                    Ok(page) if page > 0 => match self.skills_view(page) {
+                        Ok(view) => Effect::View(view),
+                        Err(error) => Effect::Notice(format!("スキル一覧を取得できませんでした: {error}")),
+                    },
+                    _ => Effect::Notice("使用法: /skills [ページ番号]".into()),
+                }
+            }
+            "/skill" => self.skill_turn(argument)
+                .unwrap_or_else(|error| Effect::Notice(format!("スキルを確認できませんでした: {error}"))),
+            _ if !running && self.skill_shorthand(name) => {
+                let argument = format!("{} {argument}", &name[1..]);
+                self.skill_turn(argument.trim_end())
+                    .unwrap_or_else(|error| Effect::Notice(format!("スキルを確認できませんでした: {error}")))
+            }
             "/status" | "/usage" | "/cost" => {
                 let events = views::journal_tail(&self.args.root, &self.args.session)?.unwrap_or_default();
                 let usage = views::usage(&events).map(|(requests,tokens,estimated)| {
@@ -722,7 +883,7 @@ impl Conversation {
                 Effect::Deferred
             }
             _ if name.starts_with('!') => self.shell_effect(command.strip_prefix('!').unwrap_or_default()),
-            _ if running && (web_builtin(name) || lua_prompt(&self.commands, command).is_some()) =>
+            _ if running && (web_builtin(name) || lua_prompt(self.lua_commands(), command).is_some()) =>
                 Effect::Notice("この TUI コマンドは実行中に使えません。".into()),
             _ if running => Effect::Notice(unknown(command)),
             "/undo" if argument == "list" => Effect::Notice(match crate::undo::list(&self.args.root) {
@@ -742,7 +903,7 @@ impl Conversation {
             "/session" if valid_session(argument) => Effect::SessionChanged(argument.to_owned()),
             "/session" => Effect::Notice("無効なセッション名".into()),
             "/init" | "/review" if !self.args.selected_extensions().contains(&"project")
-                && !self.commands.iter().any(|(name, _, _)| name == command) =>
+                && !self.lua_commands().iter().any(|(name, _, _)| name == command) =>
                 Effect::Notice("/init と /review は --extensions +project を指定して新しいセッションを始めると使えます。".into()),
             "/sessions" | "/resume" => Effect::View(View::Sessions),
             "/continue" => Effect::TurnStarted { prompt: String::new(), resume: true },
@@ -751,14 +912,14 @@ impl Conversation {
             "/approve" | "/deny" => Effect::TurnStarted {
                 prompt: approval_prompt(command).unwrap_or_default(), resume: false,
             },
-            _ if self.commands.iter().any(|(n, _, p)| n == name && p.starts_with(crate::mcp_client::MCP_PROMPT)) => {
-                let marker = self.commands.iter().find(|(n, _, _)| n == name).map(|c| c.2.clone()).unwrap_or_default();
+            _ if self.lua_commands().iter().any(|(n, _, p)| n == name && p.starts_with(crate::mcp_client::MCP_PROMPT)) => {
+                let marker = self.lua_commands().iter().find(|(n, _, _)| n == name).map(|c| c.2.clone()).unwrap_or_default();
                 match crate::mcp_client::expand_prompt_command(&self.args.root, &marker, argument) {
                     Ok(prompt) => Effect::TurnStarted { prompt, resume: false },
                     Err(error) => Effect::Notice(format!("MCP のプロンプトを取得できませんでした: {error}")),
                 }
             }
-            _ => match lua_prompt(&self.commands, command) {
+            _ => match lua_prompt(self.lua_commands(), command) {
                 Some(prompt) => Effect::TurnStarted { prompt, resume: false },
                 None if name.starts_with('/') => Effect::Notice(unknown(command)),
                 None => Effect::TurnStarted { prompt: text.to_owned(), resume: false },
@@ -1021,11 +1182,7 @@ mod tests {
         let root = crate::supervisor::scoped::Directory::new().unwrap();
         let args = Args::parse_from(["--preset", "full", "--root", &root.0.to_string_lossy(), "--read-only",
             "--session", "s"].map(str::to_owned).into_iter()).unwrap().unwrap();
-        let mut conversation = Conversation {
-            args, config: Config::default(), queue: None, controller: None, worker_config: None,
-            broker_model: String::new(), model_explicit: false, allowed_models: Vec::new(),
-            connection_models: BTreeMap::new(), commands: Vec::new(), pending_submission: None,
-        };
+        let mut conversation = Conversation::for_test(args);
         assert!(matches!(conversation.submit("use tabs", true).unwrap()[..], [Effect::Noted(1)]));
         assert!(matches!(conversation.submit("and keep tests", true).unwrap()[..], [Effect::Noted(2)]));
         assert!(conversation.pending_submission.is_none());
@@ -1052,19 +1209,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        let mut conversation = Conversation {
-            args,
-            config: Config::default(),
-            queue: None,
-            controller: None,
-            worker_config: None,
-            broker_model: String::new(),
-            model_explicit: false,
-            allowed_models: Vec::new(),
-            connection_models: BTreeMap::new(),
-            commands: Vec::new(),
-            pending_submission: None,
-        };
+        let mut conversation = Conversation::for_test(args);
         for (running, names) in [(false, IDLE_COMMANDS), (true, RUNNING_COMMANDS)] {
             let catalogue = conversation.catalogue(running);
             for &name in names {
@@ -1084,4 +1229,82 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn skill_shorthand_respects_collisions_and_validates_the_frozen_session() {
+        let root = crate::supervisor::scoped::Directory::new().unwrap();
+        let args = Args::parse_from([
+            "--root", &root.0.to_string_lossy(), "--session", "skills-test",
+        ].map(str::to_owned).into_iter()).unwrap().unwrap();
+        let mut conversation = Conversation::for_test(args);
+        let commands_dir = root.0.join(".claude/commands");
+        std::fs::create_dir_all(&commands_dir).unwrap();
+        std::fs::write(commands_dir.join("overlap-t4.md"), "Markdown command $ARGUMENTS").unwrap();
+        let commands = markdown_commands(&root.0);
+        conversation.command_catalogue = CommandCatalogue {
+            base_command_count: Some(commands.len()), commands, skills: None,
+        };
+        conversation.add_test_skills(&[
+            ("help", false), ("memory", false), ("continue", false), ("diff", false),
+            ("overlap-t4", false), ("skill-t4", true),
+        ]);
+
+        for reserved in ["/help", "/memory", "/continue", "/diff", "/overlap-t4"] {
+            assert!(!conversation.skill_shorthand(reserved), "{reserved}");
+        }
+        assert!(conversation.skill_shorthand("/skill-t4"));
+        assert!(matches!(&conversation.submit("/overlap-t4 input", false).unwrap()[..],
+            [Effect::TurnStarted { prompt, resume: false }] if prompt == "Markdown command input"));
+        let catalogue = conversation.catalogue(false);
+        assert!(catalogue.as_array().unwrap().iter().any(|row| {
+            row["name"] == "/skill overlap-t4" && row["skill_argument"] == true
+                && row["takes_argument"] == true
+        }));
+        assert!(matches!(&conversation.submit("/skill-t4 input", false).unwrap()[..],
+            [Effect::TurnStarted { prompt, resume: false }] if prompt == "/skill skill-t4 input"));
+
+        let storage = crate::storage::Storage::open(&root.0).unwrap();
+        storage.save("skills-test", &json!({"skills":{"manual":["skill-t4"]}})).unwrap();
+        assert!(matches!(&conversation.submit("/skill overlap-t4", false).unwrap()[..],
+            [Effect::Notice(text)] if text.contains("/new")));
+        assert!(matches!(&conversation.submit("/skill skill-t4", false).unwrap()[..],
+            [Effect::TurnStarted { prompt, .. }] if prompt == "/skill skill-t4"));
+        for command in ["/skill", "/skill skill-t4", "/skill-t4 input"] {
+            assert!(matches!(&conversation.submit(command, true).unwrap()[..],
+                [Effect::Notice(text)] if text.contains("実行中")));
+        }
+        assert!(matches!(&conversation.submit("/skills", true).unwrap()[..], [Effect::View(View::Skills(_))]));
+    }
+
+    #[test]
+    fn skills_view_pages_forty_rows_and_marks_pinned_and_new_skills() {
+        let root = crate::supervisor::scoped::Directory::new().unwrap();
+        let args = Args::parse_from([
+            "--root", &root.0.to_string_lossy(), "--session", "skills-page",
+        ].map(str::to_owned).into_iter()).unwrap().unwrap();
+        let mut conversation = Conversation::for_test(args);
+        let names: Vec<_> = (0..43).map(|n| format!("skill-{n:02}")).collect();
+        let skills: Vec<_> = names.iter().map(|name| (name.as_str(), false)).collect();
+        conversation.add_test_skills(&skills);
+        let storage = crate::storage::Storage::open(&root.0).unwrap();
+        storage.save("skills-page", &json!({
+            "skills":{"catalog":["skill-00"],"pins":[{"name":"skill-00"}]}
+        })).unwrap();
+        let discovery = conversation.command_catalogue.skills.as_ref();
+        let first = views::skills(discovery, &conversation.args, 1).unwrap();
+        assert_eq!(first["session"], "skills-page");
+        assert_eq!(first["pages"], 2);
+        let rows = first["skills"].as_array().unwrap();
+        assert_eq!(rows.len(), 40);
+        let last = views::skills(discovery, &conversation.args, usize::MAX).unwrap();
+        assert_eq!(last["page"], 2);
+        let last_rows = last["skills"].as_array().unwrap();
+        assert_eq!(last_rows.len(), 3);
+        assert!(last_rows.iter().all(|row| !rows.contains(row)));
+        let pinned = rows.iter().chain(last_rows).find(|row| row["name"] == "skill-00").unwrap();
+        assert_eq!(pinned["active"], true);
+        assert_eq!(pinned["in_session"], true);
+        assert!(rows.iter().any(|row| row["in_session"] == false && row["active"] == false));
+    }
+
 }
