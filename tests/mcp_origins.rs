@@ -723,3 +723,129 @@ fn resource_only_server_is_cached_without_listing_tools() {
         assert!(result(&events, "read").contains("The counter starts at zero."));
     });
 }
+
+#[test]
+fn oauth_legacy_confirmation_and_logout_are_scoped_to_the_bound_entry() {
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::process::Stdio;
+
+    with_workspace(|workspace, root| {
+        let state = workspace.0.join(".hrns");
+        let tokens = state.join("mcp-oauth");
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(&tokens).unwrap();
+        let url = "https://mcp.example.invalid/mcp";
+        let entry = json!({"type":"http","url":url});
+        fs::write(state.join("mcp.json"), json!({"mcpServers":{"work":entry,"oss":entry}}).to_string()).unwrap();
+        let digest = format!("{:x}", Sha256::digest(url.as_bytes()));
+        let legacy = tokens.join(format!("{}.json", &digest[..32]));
+        fs::write(&legacy, json!({"server":url,"access_token":"fixture-secret"}).to_string()).unwrap();
+        fs::set_permissions(&legacy, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let command = |action: &str, name: &str| {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_hrns"));
+            cmd.args(["mcp", action, name, "--root"]).arg(root).env("HOME", &workspace.0);
+            cmd
+        };
+
+        let repo_file = root.join(".mcp.json");
+        fs::write(&repo_file, json!({"mcpServers":{"work":{"type":"http","url":url,"disabled":true}}}).to_string()).unwrap();
+        let refused = command("login", "work").arg("--no-browser").output().unwrap();
+        assert!(!refused.status.success());
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("invalid or disabled"));
+        assert!(legacy.is_file());
+        fs::remove_file(&repo_file).unwrap();
+
+        let adopt = |name: &str| {
+            let mut login = command("login", name).arg("--no-browser").stdin(Stdio::piped())
+                .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+            login.stdin.take().unwrap().write_all(b"yes\n").unwrap();
+            let signed_in = login.wait_with_output().unwrap();
+            assert!(signed_in.status.success(), "{}", String::from_utf8_lossy(&signed_in.stderr));
+            let output = String::from_utf8_lossy(&signed_in.stdout);
+            assert!(output.contains(&format!("Signed in to {name} (logged in (")));
+            assert!(!output.contains("fixture-secret"));
+            assert!(!legacy.exists());
+        };
+        adopt("work");
+
+        fs::write(&repo_file, json!({"mcpServers":{"work":entry}}).to_string()).unwrap();
+        for name in ["work", "oss"] {
+            let output = command("logout", name).output().unwrap();
+            assert!(output.status.success());
+            assert!(String::from_utf8_lossy(&output.stdout).contains("had no sign-in"));
+        }
+        fs::remove_file(&repo_file).unwrap();
+        // A second synthetic legacy sign-in supplies the other account
+        // without needing a socket in this CLI regression.
+        fs::write(&legacy, json!({"server":url,"access_token":"another-fixture-secret"}).to_string()).unwrap();
+        fs::set_permissions(&legacy, fs::Permissions::from_mode(0o600)).unwrap();
+        adopt("oss");
+        let records = || fs::read_dir(&tokens).unwrap().flatten()
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+            .map(|entry| serde_json::from_slice::<Value>(&fs::read(entry.path()).unwrap()).unwrap())
+            .collect::<Vec<_>>();
+        let paired = records();
+        assert_eq!(paired.len(), 2);
+        assert_ne!(paired[0]["generation_id"], paired[1]["generation_id"]);
+        assert_ne!(paired[0]["entry_key"], paired[1]["entry_key"]);
+        let output = command("logout", "work").output().unwrap();
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("Signed out of work"));
+        let remaining = records();
+        assert_eq!(remaining.len(), 1);
+        assert!(remaining[0]["access_token"] == "another-fixture-secret");
+    });
+}
+
+#[test]
+fn oauth_logout_removes_records_for_disabled_and_header_authenticated_entries() {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::process::Stdio;
+
+    with_workspace(|workspace, root| {
+        let state = workspace.0.join(".hrns");
+        let tokens = state.join("mcp-oauth");
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(&tokens).unwrap();
+        let url = "https://mcp.example.invalid/mcp";
+        let digest = format!("{:x}", Sha256::digest(url.as_bytes()));
+        let legacy = tokens.join(format!("{}.json", &digest[..32]));
+        let run = |action| {
+            Command::new(env!("CARGO_BIN_EXE_hrns"))
+                .args(["mcp", action, "work", "--root"]).arg(root).arg("--no-browser")
+                .env("HOME", &workspace.0).env_remove("HRNS_TEST_UNSET_MCP_HEADER")
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+                .spawn().unwrap()
+        };
+        for (changes, error) in [
+            (json!({"disabled":true}), "invalid or disabled"),
+            (json!({"headers":{"Authorization":"Bearer configured"}}), "configured Authorization header"),
+            (json!({"headers":{"Authorization":"${HRNS_TEST_UNSET_MCP_HEADER}"}}), "HRNS_TEST_UNSET_MCP_HEADER"),
+        ] {
+            let configure = |entry: Value| {
+                fs::write(state.join("mcp.json"), json!({"mcpServers":{"work":entry}}).to_string()).unwrap();
+            };
+            let mut entry = json!({"type":"http","url":url});
+            configure(entry.clone());
+            fs::write(&legacy, json!({"server":url,"access_token":"fixture-token"}).to_string()).unwrap();
+            fs::set_permissions(&legacy, fs::Permissions::from_mode(0o600)).unwrap();
+            let mut login = run("login");
+            std::io::Write::write_all(&mut login.stdin.take().unwrap(), b"yes\n").unwrap();
+            assert!(login.wait_with_output().unwrap().status.success());
+
+            entry.as_object_mut().unwrap().extend(changes.as_object().unwrap().clone());
+            configure(entry);
+            let refused = run("login").wait_with_output().unwrap();
+            assert!(!refused.status.success());
+            let stderr = String::from_utf8_lossy(&refused.stderr);
+            assert!(stderr.contains(error), "{stderr}");
+            let logout = run("logout").wait_with_output().unwrap();
+            assert!(logout.status.success(), "{}", String::from_utf8_lossy(&logout.stderr));
+            assert!(String::from_utf8_lossy(&logout.stdout).contains("Signed out of work"));
+            assert!(!fs::read_dir(&tokens).unwrap().flatten().any(|file|
+                file.path().extension().is_some_and(|ext| ext == "json")));
+        }
+    });
+}

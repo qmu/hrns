@@ -835,13 +835,16 @@ fn mcp_login(args: Vec<String>) -> error::Result<()> {
         }
     }
     let name = name.context("usage: hrns mcp login|logout NAME [--root DIR] [--no-browser]")?;
-    let declared = mcp_client::declared_servers(&root.canonicalize()?)?;
-    let spec = declared.get(&name).context(&format!("no MCP server named {name} in .mcp.json, ~/.hrns/mcp.json or ~/.codex/config.toml"))?;
-    if spec["type"] != "http" { bail!("{name} is not an HTTP server; only remote servers sign in"); }
+    let root = root.canonicalize()?;
     if args[0] == "logout" {
-        let url = spec["url"].as_str().context("the server has no url")?;
-        println!("{}", if mcp_oauth::logout(url)? { format!("Signed out of {name}.") } else { format!("{name} had no sign-in.") });
+        let entry = mcp_client::oauth_logout_target(&root, &name)?;
+        println!("{}", if mcp_oauth::logout(&entry)? { format!("Signed out of {name}.") } else { format!("{name} had no sign-in.") });
         return Ok(());
     }
-    mcp_oauth::login(&name, spec, browser)
+    let (entry, spec) = mcp_client::oauth_target(&root, &name)?;
+    mcp_oauth::login(&name, &entry, &spec, browser, || {
+        let (_, current) = mcp_client::oauth_target(&root, &name)?;
+        if current != spec { bail!("MCP server configuration changed during sign-in"); }
+        Ok(())
+    })
 }

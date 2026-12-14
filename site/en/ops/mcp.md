@@ -49,6 +49,32 @@ The client records operations in `.hrns/mcp-sessions/<session>/audit.jsonl`. Ent
 
 Stdio servers inherit a limited set of environment variables for paths, home directories, locale, and temporary directories. Declare other required values in the server’s `env`. When `env.PATH` is set, hrns uses it to locate the executable and resolves relative paths from the server’s working directory. The working directory defaults to the workspace and can be set with `cwd`.
 
+### Connect several Slack workspaces
+
+Add a separate entry per workspace to `~/.hrns/mcp.json`, using the same Slack MCP endpoint in both entries.
+
+```json
+{
+  "mcpServers": {
+    "slack-work": {"type": "http", "url": "https://mcp.slack.com/mcp"},
+    "slack-oss": {"type": "http", "url": "https://mcp.slack.com/mcp"}
+  }
+}
+```
+
+Slack uses a registered Slack app. Enable MCP in the app, register `http://127.0.0.1` as a redirect URL, and set each entry’s `oauth.client_id` and `oauth.client_secret` from the app that serves that workspace. Keep the user config private. [Slack app setup](https://docs.slack.dev/ai/slack-mcp-server/connect-to-harnesses/)
+
+```sh
+hrns mcp login slack-work
+hrns mcp login slack-oss
+```
+
+Choose the matching workspace at each browser sign-in. In the TUI and Web, `/mcp` shows each entry's OAuth state, with an account or workspace label when the server supplies one and `logged in` with a short sign-in ID otherwise. Use `hrns mcp logout slack-work` to sign out of that entry. Signing in again replaces its sign-in and invalidates its previous connection bindings. Each repository's `.mcp.json` has its own sign-ins. Use `--root /path/to/project` to select the repository for login or logout.
+
+`hrns mcp logout NAME` also clears an OAuth sign-in after you disable the entry or add an Authorization header. Logout takes precedence over pending sign-ins for that entry.
+
+Older sign-ins were stored by URL. With one configured entry for the URL, hrns adopts the old sign-in on first use. With multiple entries on that URL, run `hrns mcp login NAME` and explicitly confirm if you want that entry to adopt the old sign-in. Decline to sign in through the browser. An old sign-in can be adopted only once.
+
 ### Inspect connections and disclosure
 
 Run `/mcp` or `/mcp status` in the Full TUI, or choose **MCP** in the Web session menu. The view shows server status, model and App-only tool counts, tools loaded and called in the session, and the first request's MCP byte counts and savings against eager disclosure. The first request’s byte counts appear after a model response is confirmed. If the session authorization record is unreadable, the loaded count and exposure state appear as unknown. Opening the view uses saved data and starts no servers.

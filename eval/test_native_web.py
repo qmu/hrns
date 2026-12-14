@@ -228,6 +228,141 @@ def stop_test_queue_parent(pid):
     raise AssertionError("test queue parent did not stop")
 
 
+class McpOAuthConcurrencyTests(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="hrns-mcp-concurrency-")))
+        self.tokens = self.home / ".hrns" / "mcp-oauth"
+        self.gate = self.home / "refresh"
+        self.gate.mkdir()
+        self.env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "TMPDIR": str(self.home)}
+        remote = self.start([sys.executable, str(Path(__file__).parent / "fixtures" / "mcp_oauth_server.py")],
+                            self.env | {"HRNS_FIXTURE_REFRESH_DIR": str(self.gate)})
+        self.url = f"http://127.0.0.1:{int(self.read_line(remote))}/mcp"
+
+    def start(self, args, env):
+        process = subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(self.stop, process)
+        return process
+
+    @staticmethod
+    def stop(process):
+        if process.poll() is None:
+            process.kill()
+        process.communicate(timeout=5)
+
+    def read_line(self, process):
+        # Binary pipes without buffering across lines keep select reliable.
+        line = bytearray()
+        deadline = time.monotonic() + 15
+        while not line.endswith(b"\n"):
+            ready, _, _ = select.select([process.stdout], [], [], max(0, deadline - time.monotonic()))
+            self.assertTrue(ready, "timed out waiting for OAuth prompt")
+            byte = os.read(process.stdout.fileno(), 1)
+            self.assertTrue(byte, "OAuth process closed its output")
+            line.extend(byte)
+        return line.decode().strip()
+
+    def workspace(self, name):
+        root = self.home / name
+        root.mkdir()
+        (root / ".mcp.json").write_text(json.dumps({"mcpServers": {
+            "remote": {"type": "http", "url": self.url}}}))
+        return root
+
+    def begin_login(self, root, account, name="remote"):
+        from urllib.parse import parse_qsl, urlencode
+        process = self.start([str(BIN), "mcp", "login", name, "--root", str(root), "--no-browser"], self.env)
+        self.assertIn(f"Sign in to MCP server {name}", self.read_line(process))
+        address = urlsplit(self.read_line(process))
+        query = parse_qsl(address.query) + [("fixture_account", account)]
+        return process, address._replace(query=urlencode(query)).geturl()
+
+    @staticmethod
+    def finish_login(login):
+        import urllib.request
+        process, address = login
+        with urllib.request.urlopen(address, timeout=10):
+            pass
+        output, errors = process.communicate(timeout=15)
+        return process.returncode, (output + errors).decode()
+
+    def logout(self, root):
+        result = subprocess.run([str(BIN), "mcp", "logout", "remote", "--root", str(root)],
+                                env=self.env, capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+
+    def test_oauth_logout_supersedes_pending_login(self):
+        root = self.workspace("work")
+        pending = self.begin_login(root, "work")
+        self.logout(root)
+        status, message = self.finish_login(pending)
+        self.assertNotEqual(status, 0, message)
+        self.assertEqual(list(self.tokens.glob("*.json")), [])
+
+    def test_oauth_new_login_supersedes_earlier_login(self):
+        root = self.workspace("work")
+        earlier = self.begin_login(root, "work")
+        later = self.begin_login(root, "oss")
+        status, message = self.finish_login(later)
+        self.assertEqual(status, 0, message)
+        status, message = self.finish_login(earlier)
+        self.assertNotEqual(status, 0, message)
+        (saved,) = self.tokens.glob("*.json")
+        self.assertEqual(json.loads(saved.read_text())["account_label"], "Oss")
+
+    def test_oauth_refresh_serializes_per_entry(self):
+        # Two independent CLI roots can select the same user-level sign-in.
+        work, second_work, oss = (self.home / name for name in ("work", "second-work", "oss"))
+        for root, disabled in ((work, "oss"), (second_work, "oss"), (oss, "work")):
+            root.mkdir()
+            (root / ".mcp.json").write_text(json.dumps({"mcpServers": {disabled: {"disabled": True}}}))
+        self.tokens.parent.mkdir(mode=0o700)
+        (self.tokens.parent / "mcp.json").write_text(json.dumps({"mcpServers": {
+            name: {"type": "http", "url": self.url} for name in ("work", "oss")}}))
+        for root in (work, oss):
+            status, message = self.finish_login(self.begin_login(root, root.name, name=root.name))
+            self.assertEqual(status, 0, message)
+        for path in self.tokens.glob("*.json"):
+            record = json.loads(path.read_text())
+            record["expires_at"] = 1
+            path.write_text(json.dumps(record))
+
+        def call(root, account, session):
+            fixture = root / "fixture.json"
+            fixture.write_text(json.dumps([
+                {"role": "assistant", "content": None, "tool_calls": [{"id": "who", "type": "function",
+                    "function": {"name": f"mcp__{account}__whoami", "arguments": "{}"}}]},
+                {"role": "assistant", "content": "Done."}]))
+            return self.start([str(BIN), "-p", "Who am I?", "--root", str(root), "--fixture", str(fixture),
+                               "--access", "full", "--extensions", "+mcp_servers", "--session", session,
+                               "--json"], self.env)
+
+        def check_call(process, account):
+            output, errors = process.communicate(timeout=10)
+            self.assertEqual(process.returncode, 0, errors.decode())
+            self.assertIn(f"workspace {account}", output.decode(), errors.decode())
+
+        first = call(work, "work", "first")
+        work_log = self.gate / "work"
+        deadline = time.monotonic() + 10
+        while not work_log.exists():
+            self.assertLess(time.monotonic(), deadline, "first refresh did not reach the server")
+            time.sleep(0.01)
+        second = call(second_work, "work", "second")
+        try:
+            check_call(call(oss, "oss", "independent"), "oss")
+            deadline = time.monotonic() + 1
+            while time.monotonic() < deadline and len(work_log.read_text().splitlines()) < 2:
+                time.sleep(0.01)
+            self.assertEqual(work_log.read_text().splitlines(), ["refresh"])
+        finally:
+            (self.gate / "release").touch()
+        check_call(first, "work")
+        check_call(second, "work")
+        self.assertEqual(work_log.read_text().splitlines(), ["refresh"])
+        self.assertEqual((self.gate / "oss").read_text().splitlines(), ["refresh"])
+
+
 class NativeWebTests(unittest.TestCase):
     def test_main_page_uses_a_fresh_csp_nonce(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -602,6 +737,133 @@ class NativeWebTests(unittest.TestCase):
                 self.assertEqual(list((Path(tmp) / ".hrns" / "mcp-oauth").glob("*.json")), [])
             finally:
                 remote.kill(); remote.wait()
+
+    def test_mcp_oauth_entries_legacy_and_workspace_scope(self):
+        import hashlib
+        import urllib.request
+        from urllib.parse import parse_qsl, urlencode
+
+        for case in ("paired", "legacy-single", "legacy-shared", "legacy-shadow", "workspace-shadow"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory(prefix="hrns-mcp-entries-") as tmp:
+                home = Path(tmp)
+                root = home / "workspace"
+                root.mkdir()
+                state = home / ".hrns"
+                tokens = state / "mcp-oauth"
+                state.mkdir(mode=0o700)
+                tokens.mkdir(mode=0o700)
+                user = state / "mcp.json"
+                remote = subprocess.Popen([sys.executable, str(Path(__file__).parent / "fixtures" / "mcp_oauth_server.py")],
+                                          stdout=subprocess.PIPE, text=True)
+                try:
+                    url = f"http://127.0.0.1:{int(remote.stdout.readline())}/mcp"
+                    spec = {"type": "http", "url": url}
+                    def config(path, *names):
+                        path.write_text(json.dumps({"mcpServers": dict.fromkeys(names, spec)}))
+                    env = {"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp}
+                    def login(name, account=None):
+                        with subprocess.Popen([str(BIN), "mcp", "login", name, "--root", str(root), "--no-browser"],
+                                              env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+                            try:
+                                first = proc.stdout.readline()
+                                self.assertIn(name, first)
+                                if "[y/N]" in first:
+                                    self.assertIsNone(account)
+                                    proc.stdin.write("y\n")
+                                    proc.stdin.flush()
+                                else:
+                                    self.assertIn("Sign in to MCP server", first)
+                                    address = urlsplit(proc.stdout.readline().strip())
+                                    query = parse_qsl(address.query)
+                                    if account:
+                                        query.append(("fixture_account", account))
+                                    with urllib.request.urlopen(address._replace(query=urlencode(query)).geturl(), timeout=20):
+                                        pass
+                                output, errors = proc.communicate(timeout=30)
+                                self.assertEqual(proc.returncode, 0, errors)
+                                return first + output
+                            finally:
+                                if proc.poll() is None:
+                                    proc.kill()
+                    sequence = 0
+                    def call(name):
+                        nonlocal sequence
+                        sequence += 1
+                        fixture = home / "fixture.json"
+                        fixture.write_text(json.dumps([
+                            {"role": "assistant", "content": None, "tool_calls": [{"id": "who", "type": "function",
+                                "function": {"name": f"mcp__{name}__whoami", "arguments": "{}"}}]},
+                            {"role": "assistant", "content": "Done."}]))
+                        session = f"entry-{sequence}"
+                        answer = subprocess.run([str(BIN), "-p", "Who am I?", "--root", str(root),
+                            "--fixture", str(fixture), "--access", "full", "--extensions", "+mcp_servers",
+                            "--session", session, "--json"], env=env, capture_output=True, text=True, timeout=30)
+                        audit = root / ".hrns" / "mcp-sessions" / session / "audit.jsonl"
+                        rows = [json.loads(line) for line in audit.read_text().splitlines()] if audit.exists() else []
+                        origins = {row["connection_digest"] for row in rows if row["server_id"] == name
+                                   and row["op"] == "tool_call" and row["outcome"] == "sending"}
+                        return answer.stdout, origins
+
+                    names = ("work", "oss") if case in ("paired", "legacy-shared") else ("work",)
+                    config(user, *names)
+                    if case == "legacy-shadow":
+                        config(root / ".mcp.json", "work")
+                    legacy = tokens / (hashlib.sha256(url.encode()).hexdigest()[:32] + ".json")
+                    if case.startswith("legacy"):
+                        legacy.write_text(json.dumps({"server": url, "access_token": "good-token"}))
+                        legacy.chmod(0o600)
+                        if case == "legacy-shadow":
+                            self.assertNotIn("token good-token", call("work")[0])
+                            self.assertTrue(legacy.exists())
+                            (root / ".mcp.json").unlink()
+                        if case == "legacy-shared":
+                            self.assertNotIn("token good-token", call("work")[0])
+                            self.assertNotIn("token good-token", call("oss")[0])
+                            self.assertTrue(legacy.exists())
+                            # An explicit login may adopt the unassigned token for this entry.
+                            login("work")
+                            self.assertNotIn("token good-token", call("oss")[0])
+                        self.assertIn("token good-token", call("work")[0])
+                        self.assertFalse(legacy.exists())
+                        continue
+
+                    self.assertIn("Work", login("work", "work"))
+                    work, work_origin = call("work")
+                    self.assertIn("workspace work", work)
+                    self.assertEqual(len(work_origin), 1)
+                    if case == "workspace-shadow":
+                        config(root / ".mcp.json", "work")
+                        self.assertNotIn("workspace work", call("work")[0])
+                        (root / ".mcp.json").unlink()
+                        self.assertEqual(call("work")[1], work_origin)
+                        continue
+
+                    self.assertIn("Oss", login("oss", "oss"))
+                    oss, oss_origin = call("oss")
+                    self.assertIn("workspace oss", oss)
+                    self.assertEqual(len(oss_origin), 1)
+                    self.assertNotEqual(work_origin, oss_origin)
+                    self.assertEqual(call("work")[1], work_origin)
+                    login("work", "work")  # The provider reissued the same token.
+                    self.assertNotEqual(call("work")[1], work_origin)
+                    self.assertEqual(call("oss")[1], oss_origin)
+                    web = Server(tmp, messages=[], extra=["--access", "full", "--extensions", "+mcp_servers"])
+                    try:
+                        result = web.api("/api/input", {"session": "main", "text": "/mcp"})
+                        rows = result["effects"][-1]["view"]["data"]["servers"]
+                        self.assertEqual({row["name"]: row["login"] for row in rows}, {"work": "Work", "oss": "Oss"})
+                        self.assertNotIn("fixture-bearer-", json.dumps(result))
+                    finally:
+                        web.close()
+                    out = subprocess.run([str(BIN), "mcp", "logout", "work", "--root", str(root)],
+                                         env=env, capture_output=True, text=True, timeout=30, check=True)
+                    self.assertIn("Signed out of work", out.stdout)
+                    self.assertNotIn("workspace work", call("work")[0])
+                    self.assertEqual(call("oss")[1], oss_origin)
+                finally:
+                    remote.kill()
+                    remote.wait()
+                    remote.stdout.close()
 
     def test_hrns_serves_its_tools_over_http_behind_its_own_oauth(self):
         import http.client, re, urllib.request

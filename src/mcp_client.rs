@@ -194,42 +194,66 @@ struct Binding {
 
 impl Binding {
     fn current(root: &Path, name: &str, refresh: bool) -> Result<Self> {
-        let declared = declared_servers(root)?;
-        let (name, spec) = selected_servers(&declared).find(|(key, _)| *key == name)
-            .context("MCP server is no longer configured")?;
-        Self::new(root, name, spec, refresh)
+        let declarations = server_declarations(root)?;
+        let sole_entry = refresh && declarations.iter().rev().find(|(key, _)| key == name)
+            .and_then(|(_, spec)| crate::mcp_oauth::normalized_url(spec["url"].as_str()?).ok())
+            .is_some_and(|normalized| declarations.iter().filter(|(_, spec)| spec["type"] == "http"
+                && spec["url"].as_str().and_then(|url| crate::mcp_oauth::normalized_url(url).ok())
+                    .is_some_and(|url| url == normalized)).take(2).count() == 1);
+        let declared = declarations.into_iter().collect();
+        let (name, spec) = Self::selected(&declared, name)?;
+        Self::new(root, name, spec, refresh, sole_entry)
     }
 
-    fn new(root: &Path, name: &str, spec: &Value, refresh: bool) -> Result<Self> {
+    fn selected<'a>(declared: &'a serde_json::Map<String, Value>, name: &str) -> Result<(&'a str, &'a Value)> {
+        selected_servers(declared).find(|(key, _)| *key == name)
+            .map(|(name, spec)| (name.as_str(), spec)).context("MCP server is no longer configured")
+    }
+
+    fn validated(name: &str, spec: &Value) -> Result<Value> {
         if !valid_name(name) || spec["disabled"] == true || spec["enabled"] == false {
             bail!("MCP server is invalid or disabled");
         }
         let mut spec = expanded(spec)?;
-        let mut oauth_digest = None;
+        if spec["type"] == "http" {
+            let url = spec["url"].as_str().context("the server has no url")?;
+            crate::mcp_oauth::normalized_url(url)?;
+            let mut headers = serde_json::Map::new();
+            for (name, value) in spec["headers"].as_object().into_iter().flatten() {
+                ureq::http::HeaderName::from_bytes(name.as_bytes()).context("invalid MCP header name")?;
+                let key = name.to_ascii_lowercase();
+                if matches!(key.as_str(), "mcp-session-id" | "mcp-protocol-version" | "content-length" | "transfer-encoding") {
+                    bail!("configured MCP headers cannot override the protocol, session, or request framing");
+                }
+                let text = value.as_str().context("MCP header values must be strings")?;
+                ureq::http::HeaderValue::from_str(text).context("invalid MCP header value")?;
+                headers.insert(key, value.clone());
+            }
+            spec["headers"] = Value::Object(headers);
+        }
+        Ok(spec)
+    }
+
+    fn oauth_entry(root: &Path, name: &str, spec: &Value) -> Result<Option<crate::mcp_oauth::Entry>> {
+        if spec["type"] != "http" || spec["headers"].get("authorization").is_some() {
+            return Ok(None);
+        }
+        oauth_identity(root, name, spec).map(Some)
+    }
+
+    fn new(root: &Path, name: &str, spec: &Value, refresh: bool, sole_entry: bool) -> Result<Self> {
+        let mut spec = Self::validated(name, spec)?;
+        let mut oauth = None;
         let mut refresh_due = false;
         let mut env = BTreeMap::new();
         match spec["type"].as_str() {
             Some("http") => {
-                let url = spec["url"].as_str().filter(|url| url.starts_with("https://") || local_http(url))
-                    .context("url must be https:// (or http:// on this machine)")?;
-                let mut headers = serde_json::Map::new();
-                for (name, value) in spec["headers"].as_object().into_iter().flatten() {
-                    ureq::http::HeaderName::from_bytes(name.as_bytes()).context("invalid MCP header name")?;
-                    let key = name.to_ascii_lowercase();
-                    if matches!(key.as_str(), "mcp-session-id" | "mcp-protocol-version" | "content-length" | "transfer-encoding") {
-                        bail!("configured MCP headers cannot override the protocol, session, or request framing");
-                    }
-                    let text = value.as_str().context("MCP header values must be strings")?;
-                    ureq::http::HeaderValue::from_str(text).context("invalid MCP header value")?;
-                    headers.insert(key, value.clone());
-                }
-                if !headers.contains_key("authorization")
-                    && let Some(credential) = crate::mcp_oauth::credential_snapshot(url, refresh)? {
-                    headers.insert("authorization".into(), json!(format!("Bearer {}", credential.token)));
-                    oauth_digest = Some(credential.digest);
+                if let Some(entry) = Self::oauth_entry(root, name, &spec)?
+                    && let Some(credential) = crate::mcp_oauth::credential_snapshot(&entry, refresh, sole_entry)? {
+                    spec["headers"]["authorization"] = json!(format!("Bearer {}", credential.token));
+                    oauth = Some((credential.generation_id, credential.digest));
                     refresh_due = credential.refresh_due;
                 }
-                spec["headers"] = Value::Object(headers);
             }
             None | Some("stdio") => {
                 let command = spec["command"].as_str().filter(|c| !c.is_empty())
@@ -258,9 +282,47 @@ impl Binding {
             use std::os::unix::ffi::OsStrExt;
             (key.as_os_str().as_bytes(), value.as_os_str().as_bytes())
         }).collect();
-        let origin = Origin::bind(name, &json!(["hrns.mcp-conn.v2a", name, root, spec, env_values, oauth_digest]))?;
+        let origin = Origin::bind(name, &json!(["hrns.mcp-conn.v2a", name, root, spec, env_values, oauth]))?;
         Ok(Self { origin, spec, env, refresh_due })
     }
+}
+
+/// Resolve and validate the named declaration through the same binding path as
+/// MCP connections, before OAuth reads any record or probes the endpoint.
+pub(crate) fn oauth_target(root: &Path, name: &str) -> Result<(crate::mcp_oauth::Entry, Value)> {
+    let declared = declared_servers(root)?;
+    let (_, spec) = Binding::selected(&declared, name)?;
+    let spec = Binding::validated(name, spec)?;
+    let entry = Binding::oauth_entry(root, name, &spec)?
+        .context("OAuth requires an HTTP server without a configured Authorization header")?;
+    Ok((entry, spec))
+}
+
+/// Resolve the stored sign-in without expanding headers or applying connection policy.
+pub(crate) fn oauth_logout_target(root: &Path, name: &str) -> Result<crate::mcp_oauth::Entry> {
+    let declared = declared_servers(root)?;
+    let spec = declared.get(name).context("MCP server is no longer configured")?;
+    if !valid_name(name) || spec["type"] != "http" {
+        bail!("OAuth requires a valid HTTP server declaration");
+    }
+    oauth_identity(root, name, spec)
+}
+
+fn oauth_identity(root: &Path, name: &str, spec: &Value) -> Result<crate::mcp_oauth::Entry> {
+    let source = spec["_hrns_config_source"].as_str().context("MCP config source is missing")?;
+    let url = spec["url"].as_str().context("the server has no url")?;
+    crate::mcp_oauth::Entry::new(root, name, source, url)
+}
+
+pub(crate) fn oauth_login_state(root: &Path, name: &str, spec: &Value) -> Option<String> {
+    if spec["type"] != "http" || spec["disabled"] == true || spec["enabled"] == false {
+        return None;
+    }
+    let result = (|| -> Result<_> {
+        let spec = Binding::validated(name, spec)?;
+        Binding::oauth_entry(root, name, &spec)?.as_ref().map(crate::mcp_oauth::login_state).transpose()
+    })();
+    result.unwrap_or_else(|_| Some("login state unavailable".into()))
 }
 
 fn resolve_command(command: &str, root: &Path, paths: Option<&OsString>) -> Result<std::path::PathBuf> {
@@ -334,8 +396,7 @@ impl Server {
     }
 
     fn http(spec: &Value) -> Result<Link> {
-        let url = spec["url"].as_str().filter(|u| u.starts_with("https://") || local_http(u))
-            .context("url must be https:// (or http:// on this machine)")?;
+        let url = spec["url"].as_str().context("the server has no url")?;
         let mut headers = Vec::new();
         for (key, value) in spec["headers"].as_object().into_iter().flatten() {
             headers.push((key.clone(), value.as_str().context("header values must be strings")?.to_owned()));
@@ -1405,14 +1466,18 @@ impl PromptRequest {
 /// The servers of Codex's `~/.codex/config.toml`, `~/.hrns/mcp.json` (every workspace) and
 /// `ROOT/.mcp.json` (this workspace); a later file's entry wins on the same name.
 pub(crate) fn declared_servers(root: &Path) -> Result<serde_json::Map<String, Value>> {
-    let mut servers = serde_json::Map::new();
+    Ok(server_declarations(root)?.into_iter().collect())
+}
+
+fn server_declarations(root: &Path) -> Result<Vec<(String, Value)>> {
+    let mut servers = Vec::new();
     // Codex's [mcp_servers.NAME] tables come first, so hrns's own files win on the same name.
     if let Some(home) = std::env::var_os("HOME") {
         let codex = Path::new(&home).join(".codex/config.toml");
         if let Ok(text) = std::fs::read_to_string(&codex) {
             for (name, mut spec) in codex_servers(&text) {
                 spec["_hrns_config_source"] = json!("codex");
-                servers.insert(name, spec);
+                servers.push((name, spec));
             }
         }
     }
@@ -1428,7 +1493,7 @@ pub(crate) fn declared_servers(root: &Path) -> Result<serde_json::Map<String, Va
             if let Some(fields) = spec.as_object_mut() {
                 fields.insert("_hrns_config_source".into(), json!(source));
             }
-            servers.insert(name.clone(), spec);
+            servers.push((name.clone(), spec));
         }
     }
     Ok(servers)
@@ -1467,7 +1532,7 @@ fn declared_origins(root: &Path) -> Result<Vec<Origin>> {
     selected_servers(&declared)
         .filter(|(_, spec)| spec["disabled"] != true && spec["enabled"] != false)
         .map(|(name, spec)| {
-            let binding = Binding::new(root, name, spec, false)?;
+            let binding = Binding::new(root, name, spec, false, false)?;
             if binding.refresh_due { bail!("MCP OAuth credentials need refresh before reusing the catalogue"); }
             Ok(binding.origin)
         })

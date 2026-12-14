@@ -201,10 +201,11 @@ impl DetailView {
             lines.push(format!("MCP · {message}"));
         }
         let server_lines = data["servers"].as_array().into_iter().flatten().map(|row| format!(
-            "{} · {} · {} · {} · モデル {} / App 専用 {} · 読込 {} · リソース {} / プロンプト {}{}{}",
+            "{} · {} · {} · {}{} · モデル {} / App 専用 {} · 読込 {} · リソース {} / プロンプト {}{}{}",
             string(&row["name"]), string(&row["source"]), string(&row["transport"]),
             match row["state"].as_str() { Some("ready_cached") => "取得済", Some("error") => "エラー",
                 Some("disabled") => "無効", _ => "未取得" },
+            row["login"].as_str().map(|state| format!(" · OAuth {state}")).unwrap_or_default(),
             number(&row["model_tools"]), number(&row["app_only_tools"]), number(&row["loaded_in_session"]),
             row["resources"].as_bool().map_or("不明", |yes| if yes {"あり"} else {"なし"}),
             row["prompts"].as_bool().map_or("不明", |yes| if yes {"あり"} else {"なし"}),

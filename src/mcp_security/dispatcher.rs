@@ -479,12 +479,18 @@ pub(crate) fn note_exposure(scope: &Scope, entries: &[(&Origin, &str, Option<Str
 }
 
 pub(crate) fn lock(dir: &Confined) -> Result<File> {
+    let lock = open_lock(dir, "lock").context("cannot open MCP session lock")?;
+    lock.lock().context("cannot lock MCP session")?;
+    Ok(lock)
+}
+
+pub(crate) fn open_lock(dir: &Confined, name: &str) -> std::io::Result<File> {
     let flags = libc::O_RDWR | libc::O_NONBLOCK;
-    let open = || dir.private_file("lock", flags);
-    let lock = match open() {
+    let open = || dir.private_file(name, flags);
+    match open() {
         Ok(file) => Ok(file),
         Err(error) if error.kind() == ErrorKind::NotFound => {
-            match dir.private_file("lock", flags | libc::O_CREAT | libc::O_EXCL) {
+            match dir.private_file(name, flags | libc::O_CREAT | libc::O_EXCL) {
                 Err(error)
                     if matches!(error.kind(), ErrorKind::AlreadyExists | ErrorKind::NotFound) =>
                 {
@@ -495,9 +501,6 @@ pub(crate) fn lock(dir: &Confined) -> Result<File> {
         }
         Err(error) => Err(error),
     }
-    .context("cannot open MCP session lock")?;
-    lock.lock().context("cannot lock MCP session")?;
-    Ok(lock)
 }
 
 pub(crate) fn prepare_scope(scope: &Scope) -> Result<()> {

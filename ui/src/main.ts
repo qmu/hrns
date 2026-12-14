@@ -2317,7 +2317,7 @@ type McpView = {
   threshold: { tools: number; bytes: number };
   bytes: Record<string, number | null> | null;
   errors: string[];
-  servers: {name: string; source: string; state: string; transport: string; error: string | null;
+  servers: {name: string; source: string; state: string; transport: string; login: string | null; error: string | null;
     model_tools: number | null; app_only_tools: number | null; loaded_in_session: number | null;
     resources: boolean | null; prompts: boolean | null; active_origin: boolean | null; limited: boolean}[];
   tools: {id: string; name: string | null; server: string | null; schema_bytes: number | null; called: boolean | null}[];
@@ -2360,6 +2360,7 @@ function mcpView(data: McpView): Html<Message>[] {
     ...data.errors.map(error => el("p", [], [text(errors[error] ?? error)])),
     ...data.servers.map(row => el("section", [], [el("h3", [], [text(row.name)]),
       factList([["状態", states[row.state] ?? row.state], ["設定元", row.source ?? "不明"], ["接続", row.transport],
+        ...(row.login ? [["OAuth", row.login] as [string, string]] : []),
         ["道具", "モデル " + number(row.model_tools) + " · App 専用 " + number(row.app_only_tools)],
         ["リソース / プロンプト", available(row.resources) + " / " + available(row.prompts)],
         ["このセッション", number(row.loaded_in_session, " 件読込") +

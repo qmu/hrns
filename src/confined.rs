@@ -770,6 +770,29 @@ impl Confined {
         Ok(Self(dir, None, Vec::new(), None, None))
     }
 
+    #[cfg(feature = "full")]
+    pub(crate) fn private_leaf_exists(&self, leaf: &str) -> Result<bool> {
+        let (parent, leaf) = self.parent(leaf, false)?;
+        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+        if unsafe { libc::fstatat(parent.as_raw_fd(), leaf.as_ptr(), stat.as_mut_ptr(), libc::AT_SYMLINK_NOFOLLOW) } == 0 {
+            return Ok(true);
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() == std::io::ErrorKind::NotFound { return Ok(false); }
+        Err(error.into())
+    }
+
+    #[cfg(feature = "full")]
+    pub(crate) fn rename_private_leaf(&self, from: &str, to: &str) -> Result<()> {
+        let (parent, from) = self.parent(from, false)?;
+        let (destination, to) = self.parent(to, false)?;
+        if unsafe { libc::renameat(parent.as_raw_fd(), from.as_ptr(), destination.as_raw_fd(), to.as_ptr()) } < 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        destination.sync_all()?;
+        Ok(())
+    }
+
     pub fn names(&self, limit: usize) -> Result<Vec<OsString>> {
         let mut entries = Entries::open(&self.0)?;
         let mut names = Vec::new();

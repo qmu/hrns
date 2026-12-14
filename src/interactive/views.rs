@@ -646,6 +646,7 @@ pub(crate) fn mcp(
             json!({"name":name, "source":spec["_hrns_config_source"].as_str().filter(|source|
                     matches!(*source, "codex" | "user" | "workspace")),
                 "transport":mcp_transport(spec),
+                "login":client::oauth_login_state(&args.root, name, spec),
                 "state":if disabled { "disabled" } else if error.is_some() { "error" }
                     else if cached.is_some() { "ready_cached" } else { "undiscovered" },
                 "error":error, "model_tools":counts.map(|server| server.model_tools),
