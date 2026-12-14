@@ -206,7 +206,7 @@ declare global {
   }
 }
 
-const viewTitles = {conditions: "条件", status: "状況", plan: "計画", diff: "変更", tools: "操作履歴", memory: "記憶", pipeline_report: "パイプラインの報告"} as const;
+const viewTitles = {conditions: "条件", status: "状況", plan: "計画", diff: "変更", tools: "操作履歴", memory: "記憶", skills: "スキル", pipeline_report: "パイプラインの報告"} as const;
 type ConversationView = keyof typeof viewTitles;
 function isConversationView(value: string | undefined): value is ConversationView {
   return value !== undefined && Object.hasOwn(viewTitles, value);
@@ -2235,9 +2235,78 @@ function reportFields(cells: string[]): Html<Message> {
   ]);
 }
 
+function prepare(command: string): void {
+  const input = element("prompt") as HTMLTextAreaElement;
+  input.value = command;
+  input.dispatchEvent(new Event("input"));
+  input.focus();
+}
+
+type SkillsView = {
+  enabled: boolean;
+  reason: string | null;
+  page: number;
+  pages: number;
+  roots: {scope: "project" | "user"; path: string; present: boolean}[];
+  skills: {
+    name: string; description: string; scope: "project" | "user"; model_invocable: boolean;
+    in_session: boolean; active: boolean; display_path: string; license: string | null;
+    compatibility: string | null; allowed_tools: string[]; metadata: Record<string, string>;
+  }[];
+  diagnostics: {level: "error" | "warning"; code: string; path: string; skill: string | null; message: string}[];
+};
+
+function skillsView(data: SkillsView): Html<Message>[] {
+  const scope = (value: "project" | "user") => value === "project" ? "プロジェクト" : "ユーザー";
+  return [
+    ...(!data.enabled ? [el<Message>("p", [], [text(data.reason || "スキルは無効です。")])] : []),
+    ...data.skills.map(skill => {
+      const badges = [
+        scope(skill.scope),
+        ...(skill.active ? ["このセッションで有効"] : []),
+        ...(!skill.model_invocable ? ["手動のみ"] : []),
+        ...(!skill.in_session ? ["新しいセッションで利用可"] : []),
+      ];
+      const facts: [string, string][] = [
+        ["パス", skill.display_path],
+        ...Object.entries(skill.metadata),
+      ];
+      if (skill.license) facts.push(["ライセンス", skill.license]);
+      if (skill.compatibility) facts.push(["動作条件", skill.compatibility]);
+      if (skill.allowed_tools.length) facts.push(["参考表示（権限は広がりません）", skill.allowed_tools.join(", ")]);
+      return el<Message>("section", [], [
+        el("h3", [], [text(skill.name)]),
+        el("p", [attr("class", "skill-badges")], badges.map(label => el("span", [], [text(label)]))),
+        el("p", [], [text(skill.description)]),
+        factList(facts),
+        control("入力欄に用意", () => prepare("/skill " + skill.name + " "), "", !data.enabled || !skill.in_session),
+      ]);
+    }),
+    ...(data.enabled && !data.skills.length ? [el<Message>("p", [], [text("スキルは見つかりませんでした。")])] : []),
+    ...(data.pages > 1 ? [el<Message>("div", [attr("class", "pm-actions")], [
+      control("前のページ", () => void page.submit("/skills " + (data.page - 1)), "", data.page <= 1),
+      el("span", [], [text(data.page + " / " + data.pages)]),
+      control("次のページ", () => void page.submit("/skills " + (data.page + 1)), "", data.page >= data.pages),
+    ])] : []),
+    ...(data.roots.length ? [el<Message>("section", [], [
+      el("h3", [], [text("探索先")]),
+      factList(data.roots.map(root => [scope(root.scope), root.path + (root.present ? "" : "（なし）")])),
+    ])] : []),
+    ...(data.diagnostics.length ? [el<Message>("section", [], [
+      el("h3", [], [text("診断")]),
+      el("ul", [], data.diagnostics.map(row => el("li", [], [
+        text((row.level === "error" ? "エラー" : "警告") + " · "),
+        el("code", [], [text(row.code)]),
+        text(" · " + [row.path, row.skill, row.message].filter(Boolean).join(" · ")),
+      ]))),
+    ])] : []),
+  ];
+}
+
 function conversationView(kind: ConversationView, value: unknown): Html<Message>[] {
   const data = value as Record<string, unknown> | undefined;
   if (data?.error) return [el("p", [], [text(String(data.error))])];
+  if (kind === "skills") return value ? skillsView(value as SkillsView) : [];
   if (kind === "memory") {
     const page = data?.page as Record<string, unknown> | undefined;
     if (!page) return [];
@@ -2245,12 +2314,6 @@ function conversationView(kind: ConversationView, value: unknown): Html<Message>
     const next = data?.type === "map"
       ? `/memory ${data?.node ?? "-"} ${page.next_offset} ${page.generation}`
       : `/memory ${data?.mode === "search" ? "source" : data?.mode} ${data?.id} ${page.next_byte_offset}`;
-    const prepare = (command: string) => {
-      const input = element("prompt") as HTMLTextAreaElement;
-      input.value = command;
-      input.dispatchEvent(new Event("input"));
-      input.focus();
-    };
     return [
       ...nodes.map(row => el("section", [], [
         el("h3", [], [text(row.id)]), el("p", [], [text(row.summary_excerpt ?? "")]),

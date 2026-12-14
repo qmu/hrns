@@ -34,6 +34,10 @@ Minimum and Standard keep their current contracts. Full is additive: nothing it
 needs may widen the Minimum/Standard API, and a Full parent must be able to run
 Standard or Minimum clones unchanged.
 
+| Capability | Minimum | Standard | Full |
+| --- | --- | --- | --- |
+| [Agent Skills](../site/en/extend/skills.md) | Unavailable | Direct headless opt-in with `--extensions +skills` | TUI and Web by default, direct headless opt-in with `--extensions +skills` |
+
 ## What "basics of a modern coding agent" means for Full
 
 Measured against OpenCode 2.1.1 and Codex 0.163.0 on the same model

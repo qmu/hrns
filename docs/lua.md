@@ -296,6 +296,7 @@ Core modules:
 | compaction.lua | Summaries and retention of complete tool exchanges |
 | subagent.lua | Sequential, restricted child loops with shared budgets |
 | standard.lua | Search, list, skills, project context, git diff |
+| skills.lua | Agent Skills catalog, activation, and session pins |
 | workflow.lua | Plan and completion checks, repeated-action detection |
 
 Neither completion evidence supplied by the model nor a Lua source fingerprint is
@@ -387,7 +388,7 @@ encoded budget. `build` must be monotonic in encoded size.
 `--extensions LIST` replaces the preset's optional module list, preserving the
 specified order. Available embedded modules in a Standard build are `memory`,
 `compaction`, `subagent`, `standard` (project discovery/search/skills), and
-`workflow`. `none` loads no optional modules. Core protocol, model loop and base
+`workflow`, plus `skills` for Agent Skills. `none` loads no optional modules. Core protocol, model loop and base
 tools remain loaded. Omit this option to retain the preset defaults.
 
 All optional modules register through the same `hrns.tool` / `hrns.on` API used by
@@ -437,6 +438,40 @@ binary-skip behavior. This reduces working-set size, not the necessary full-file
 scan I/O. Metadata change checks are best effort, not snapshot guarantees. Normal
 path/type/link/size/cancellation guards apply. Standard assembles cross-file
 results through this public primitive and reports truncation explicitly.
+
+## Agent Skills
+
+The `skills` module is selected by default for Full TUI and Web workers. Use
+`--extensions +skills` for direct Standard or Full headless runs. The host
+functions are available only when the runtime enables the module. Minimum,
+child and queue workers, and external execution environments lack these functions.
+
+| Function | Result |
+| --- | --- |
+| `host.skills_catalog()` | A table with a `skills` array of `name`, `description`, `scope` (`project` or `user`) and Boolean `model` fields. The array follows discovery precedence and excludes shadowed entries. |
+| `host.skill_activate(name)` | A table with `name`, `scope`, `dir`, `body`, `resources`, `resources_truncated` and `sha256`. The body starts after the frontmatter. The hash covers the original `SKILL.md` bytes. A failed read or identity check raises an error. |
+| `host.skill_mark_active(name, sha256)` | Returns `true` after revalidating a saved activation against the current file and its hash, or raises an error. |
+| `host.skill_read(name, rel, options)` | Reads a relative path for an activated skill. Use `start_line` and optional `end_line`, or `byte_offset` and `limit`. Results follow the host line and byte page readers, including `content`, `next_line`, `page_offset`, `byte_offset` and `file_bytes` where applicable. |
+
+Paths for skill reads must stay within the skill directory. The reader rejects
+absolute paths, parent traversal, NULs, symbolic links, hard-linked files and
+protected paths. Project skills normally use the workspace `read` tool. For
+an activated user skill, the same tool routes a path under its directory to
+the skill reader. Scripts use the existing `exec`. `allowed-tools` is display
+metadata. The legacy `skill_load` tool and `h.skill_context` retain their APIs.
+
+`SKILL.md` uses a subset of YAML enclosed by `---` lines. Top-level pairs start
+at column zero. Scalars can be plain with indented continuation lines, single
+quoted, double quoted (with `\\`, `\"`, `\n`, `\t` and `\uXXXX` escapes), or
+`|` and `>` blocks with optional `-` or `+` suffixes. Comments use `#`.
+`metadata` is one level of key/value pairs. `allowed-tools` accepts a
+space-separated scalar or a list of `- item` entries. `disable-model-invocation`
+accepts `true` and `false`. Ambiguous values warn and use `false`.
+Unknown keys are ignored. Duplicate keys, anchors, aliases, tags, flow
+collections and deeper nesting reject the skill. A nonempty description is
+required. A missing name falls back to the directory name with a warning.
+See the [Agent Skills guide](../site/en/extend/skills.md) for precedence,
+diagnostics and limits.
 
 ## Recoverable compaction source segments (experimental)
 

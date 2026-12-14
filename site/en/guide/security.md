@@ -24,4 +24,6 @@ File tools refuse access to hrns's managed paths and key file. A command running
 
 ## Extensions and confirmation
 
+hrns labels project [Agent Skills](../extend/skills) as `source="repository"`. User skills take precedence on name collisions. The `allowed-tools` field is for reference, and bundled scripts run under the existing `exec` permissions. After activation, `read` can access files in a user skill's directory, while commands under `hermetic` cannot access it. Discovery skips symlinked roots.
+
 hrns does not run Lua files just because they are present in a project. Only load or install plugins you trust, since extensions can call host APIs from inside the process. Select an [interaction policy](../extend/ask-when-needed) if you want confirmation for particular actions. Hostile code or mutually untrusted users require additional isolation under your control, such as separate OS accounts, VMs or hosts.

@@ -64,6 +64,7 @@ export default {
       text: label("拡張", "Extensions"),
       items: [
         page("/extend/lua", "Lua 拡張", "Extending hrns with Lua"),
+        page("/extend/skills", "Agent Skills", "Agent Skills"),
         page("/extend/lua-guide", "Lua API ガイド", "Lua API guide"),
         page("/extend/lua-reference", "Lua API リファレンス", "Lua API reference"),
         page("/extend/ask-when-needed", "必要なときだけ確認", "Selective confirmation"),

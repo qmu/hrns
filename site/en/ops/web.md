@@ -23,6 +23,11 @@ For a reusable bookmark, select a fixed port and `--web-keep-url`. To revoke a s
 
 Selecting an item opens its details in the next column. Use the browser's Back and Forward buttons to navigate between columns.
 
+| Command | Use |
+| --- | --- |
+| `/skills [PAGE]` | Open the [Agent Skills](../extend/skills) list and diagnostics. You can also open スキル (Skills) from the session menu. |
+| `/skill NAME [REQUEST]` | Activate a skill. Complete its name after typing `/skill `. |
+
 ## Worker and queue lifetimes
 
 The server runs one conversation worker at a time. Closing the page leaves it running. Use Stop in the interface to cancel the worker, or Ctrl+C in the terminal to stop the server and its active worker.

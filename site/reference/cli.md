@@ -31,6 +31,7 @@ hrns --root . --session review --read-only -p "関係するテストも挙げて
 | `--access LEVEL` | ローカルコマンドの権限を `hermetic`（既定）、`workspace`、`full` から選びます。 |
 | `--no-exec`、`--read-only` | 前者はコマンドを止め、後者はさらに作業ファイルと記憶への書き込みを止めます。 |
 | `--config FILE` | [設定ファイル](/reference/config)を読みます。 |
+| `--extensions LIST` | 同梱モジュールを選びます。Standard と Full のヘッドレス実行では `+skills` で [Agent Skills](../extend/skills) を有効にします。 |
 
 ## ツールとサービス
 
