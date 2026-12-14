@@ -262,6 +262,7 @@ impl DetailView {
         }
         let page = data["page"].as_u64().unwrap_or(1) as usize;
         let pages = data["pages"].as_u64().unwrap_or(1) as usize;
+        let total = data["total"].as_u64().map_or(total, |count| count as usize);
         let skills = data["skills"].as_array().map_or(&[][..], Vec::as_slice);
         let diagnostics = data["diagnostics"].as_array().map_or(&[][..], Vec::as_slice);
         let mut lines: Vec<String> = Vec::new();
@@ -273,7 +274,12 @@ impl DetailView {
             if skill["model_invocable"] == false { row.push_str(" [手動のみ]"); }
             if skill["active"] == true { row.push_str(" [有効]"); }
             if skill["in_session"] == false { row.push_str(" [新しいセッションで利用可]"); }
-            row.push_str(if skill["scope"] == "project" { " · プロジェクト" } else { " · ユーザー" });
+            row.push_str(match skill["scope"].as_str() {
+                Some("project") => " · プロジェクト",
+                Some("mcp") if skill["approved"] == true => " · MCP（承認済み、起動不可）",
+                Some("mcp") => " · MCP（承認が必要）",
+                _ => " · ユーザー",
+            });
             if let Some(description) = skill["description"].as_str() {
                 row.push_str(" · ");
                 row.push_str(&safe(description).replace('\n', " "));

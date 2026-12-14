@@ -574,7 +574,46 @@ pub(super) fn skills(
     };
     let state = skill_snapshot(args)?;
     let mut view = discovery.view(state.as_ref());
-    let pages = discovery.skills.len().div_ceil(SKILLS_PER_PAGE).max(1);
+    if mcp_enabled(args)
+        && let Some(reference) = state.as_ref().and_then(|state| state["mcp_disclosure"].get("skills"))
+        && let Ok(scope) = crate::mcp_security::dispatcher::Scope::session(args, crate::mcp_security::dispatcher::Caller::Catalogue)
+        && let Ok(saved) = crate::skills::mcp::load_session_catalog(&scope, reference)
+    {
+        use crate::{mcp_security::sanitize, skills::mcp::CatalogSkill};
+        if let Some(rows) = view["skills"].as_array_mut() {
+            let remote: Vec<_> = saved["rows"].as_array().into_iter().flatten()
+                .take(crate::skills::mcp::MAX_TOTAL)
+                .filter_map(|row| CatalogSkill::from_snapshot(row).ok()).collect();
+            let pages = (rows.len() + remote.len()).div_ceil(SKILLS_PER_PAGE).max(1);
+            let start = (page.clamp(1, pages) - 1) * SKILLS_PER_PAGE;
+            let visible = start..start + SKILLS_PER_PAGE;
+            for row in remote {
+                let server = &row.skill.origin.server_id;
+                let approved = visible.contains(&rows.len()) && crate::mcp_client::skills::approved(&scope, &row.skill);
+                rows.push(json!({
+                    "name":sanitize::line(&row.id,192),"scope":"mcp","active":false,"in_session":true,
+                    "description":sanitize::label(server,row.skill.description(),512),
+                    "display_path":sanitize::line(row.skill.manifest.entry_uri(),512),
+                    "model_invocable":row.skill.model_invocable(),
+                    "approved":approved,
+                    "allowed_tools":[],"metadata":{}
+                }));
+            }
+        }
+        if let Some(rows) = view["diagnostics"].as_array_mut() {
+            for note in saved["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).take(128) {
+                let code = match note.split_whitespace().next() {
+                    Some("same_server_name_collision") => "same_server_name_collision",
+                    Some("cross_origin_same_name") => "cross_origin_same_name",
+                    _ => "mcp_skill_discovery",
+                };
+                rows.push(json!({"level":"warning","code":code,"path":"MCP","message":sanitize::line(note,512)}));
+            }
+        }
+    }
+    let total = view["skills"].as_array().map_or(0, Vec::len);
+    let pages = total.div_ceil(SKILLS_PER_PAGE).max(1);
+    view["total"] = json!(total);
     let page = page.clamp(1, pages);
     if let Some(rows) = view["skills"].as_array_mut() {
         let start = (page - 1) * SKILLS_PER_PAGE;
@@ -673,7 +712,9 @@ pub(crate) fn mcp(
     };
     let display = scope.as_ref().map(client::view_state::snapshot).unwrap_or_default();
     let focus_server = focus.flatten();
-    let tools: Vec<_> = records.iter().flat_map(|(_, bindings)| bindings).map(|(key, digest)| {
+    let tools: Vec<_> = records.iter().flat_map(|(_, bindings)| bindings)
+        .filter(|(key, _)| !key.starts_with("mcp-skill:") && !key.starts_with(client::SKILL_SEARCH_HISTORY))
+        .map(|(key, digest)| {
         let row = display.tools.get(key).filter(|(kept, _)| kept == digest).map(|(_, row)| row);
         let name = row.map(|row| row.name.as_str()).filter(|name| !name.is_empty());
         let id = key.strip_prefix("mcp:").filter(|target| target.len() == 64

@@ -380,6 +380,8 @@ fn mcp_review_only_confirmed_requests_set_the_first_byte_count() {
     let scope = Scope {approval: None, approval_prompt: false, root: root.clone(), session: Some("fixture".into()),
         caller: Caller::Model, mentions: Vec::new(), ask: None};
     let exposure = ModelExposure {
+        eager_skills: Vec::new(),
+        deferred_skills: Default::default(),
         scope: scope.clone(),
         eager: Default::default(),
         search: Default::default(),

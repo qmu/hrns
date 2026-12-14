@@ -9,6 +9,7 @@ local catalog_header = [[Agent Skills: when a task matches a skill's description
 local catalog_end = "\n</available_skills>"
 local tool_name = "activate_skill"
 local listing = host.skills_catalog()
+local mcp = host.mcp_skill_catalog and host.mcp_skill_catalog()
 local inventory = listing.skills
 local available = {}
 for _, skill in ipairs(inventory) do available[skill.name] = skill end
@@ -27,6 +28,10 @@ end
 
 local function decide(room)
   local settings, entries, omitted = empty(), {}, {}
+  if mcp then
+    settings.v = 2
+    settings.mcp_mode = mcp.mode
+  end
   room = room - #catalog_header - #catalog_end
   for _, skill in ipairs(inventory) do
     if skill.model then
@@ -108,6 +113,7 @@ h.on("turn_start", function(event, state)
 end)
 
 local function activation(state, name, explicit)
+  if name:find(":", 1, true) then error("MCP skill activation unavailable", 0) end
   local skills = state.skills
   assert((state.depth or 0) == 0 and not host.task_mode and skills, "skills unavailable to this agent")
   local allowed = contains(skills.catalog, name) or (explicit and contains(skills.manual, name))
@@ -156,15 +162,30 @@ end
 
 local function install(settings)
   h.prompts.skills = settings.prompt
-  if #settings.catalog == 0 then
+  local names = settings.catalog
+  local name_schema = {type="string", enum=names}
+  local description = "Load an Agent Skill's instructions and the list of its bundled files."
+  if mcp and settings.v == 2 then
+    if mcp.mode == "deferred" then
+      name_schema = {type="string", maxLength=192}
+    else
+      names = h.array({})
+      for _, name in ipairs(settings.catalog) do names[#names+1] = name end
+      for _, name in ipairs(mcp.ids) do names[#names+1] = name end
+      name_schema.enum = names
+    end
+    description = description .. " MCP skill activation is unavailable in this build." .. mcp.prompt
+  end
+  if #names == 0 and not name_schema.maxLength then
     h.tools[tool_name] = nil
   elseif h.tools[tool_name] then
-    h.tools[tool_name].parameters.properties.name.enum = settings.catalog
+    h.tools[tool_name].description = description
+    h.tools[tool_name].parameters.properties.name = name_schema
   else
     h.tool {
       name=tool_name,
-      description="Load an Agent Skill's instructions and the list of its bundled files.",
-      parameters=h.object({name={type="string", enum=settings.catalog}}, {"name"}),
+      description=description,
+      parameters=h.object({name=name_schema}, {"name"}),
       run=function(args, ctx)
         local delivery = current[coroutine.running()]
         assert(delivery and delivery.state == ctx.state, "missing skill tool call")
@@ -236,7 +257,8 @@ local pending
 h.run = function(prompt, original, user_bytes, ...)
   if not host.queue_followup_ids and not host.task_mode and type(prompt) == "string" then
     local user = host.user_text(prompt, user_bytes and 0, user_bytes)
-    local name, start = user:match("^/skill%s+([%w._-]+)%s*()")
+    local name, start = user:match("^/skill%s+([^%s:]+:%S*)%s*()")
+    if not name then name, start = user:match("^/skill%s+([%w._-]+)%s*()") end
     if not name and listing.shorthand then
       local short, after = user:match("^/([%w._-]+)()")
       if short and available[short] and (user:sub(after, after) == "" or user:sub(after, after):match("%s")) then

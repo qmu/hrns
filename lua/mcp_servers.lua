@@ -22,7 +22,13 @@ for _, tool in ipairs(eager_tools) do
   }
 end
 
-if plan.mode == "deferred" then
+local function permits(name, state)
+  return not (h.flow and h.flow.permits) or h.flow.permits(name, state)
+end
+
+local deferred_skills = type(host.mcp_search) == "function"
+  and type(plan.skills) == "table" and plan.skills.mode == "deferred"
+if plan.mode == "deferred" or deferred_skills then
   function h.mcp_preview(name, args)
     if name == "mcp_call" and type(args.target) == "string" then
       return host.mcp_target_label(args.target)
@@ -31,12 +37,10 @@ if plan.mode == "deferred" then
       return host.mcp_search_label(args.query, type(args.server) == "string" and args.server or nil)
     end
   end
-  local function permits(name, state)
-    return not (h.flow and h.flow.permits) or h.flow.permits(name, state)
-  end
   h.tool {
     name = "mcp_search",
-    description = "Search deferred MCP tools by keyword or /regex/ and return schemas for mcp_call.",
+    description = deferred_skills and "Search deferred MCP skills and tools by keyword or /regex/."
+      or "Search deferred MCP tools by keyword or /regex/ and return schemas for mcp_call.",
     parameters = {
       type = "object", additionalProperties = false, required = h.array({"query"}),
       properties = {
@@ -53,6 +57,9 @@ if plan.mode == "deferred" then
         function(name) return permits(name, ctx.state) end)
     end,
   }
+end
+
+if plan.mode == "deferred" then
   h.tool {
     name = "mcp_call",
     description = "Call an MCP tool using its target id from mcp_search.",

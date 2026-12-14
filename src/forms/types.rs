@@ -529,6 +529,25 @@ pub enum SkillRefVerifyError {
     UndeclaredResourceUri,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum McpSkillsDisclosure {
+    None,
+    Eager,
+    Deferred,
+}
+
+impl McpSkillsDisclosure {
+    pub(crate) fn mode(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Eager => "eager",
+            Self::Deferred => "deferred",
+        }
+    }
+}
+
+pub const MAX_MCP_SKILL_FILES: usize = 512;
+
 /// Structural validation alone does not grant permission to activate a skill.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct McpSkillManifest {
@@ -547,14 +566,14 @@ impl McpSkillManifest {
     ) -> Result<Self, SkillRefVerifyError> {
         if server_id.is_empty() || server_id.len() > 32
             || !server_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-            || skill_name.is_empty() || skill_name.len() > 128
+            || skill_name.is_empty() || skill_name.len() > 512
             || skill_name.contains(':') || skill_name.chars().any(char::is_control) {
             return Err(SkillRefVerifyError::InvalidCanonicalId);
         }
         if !valid_approval_digest(&connection_digest) || !valid_approval_digest(&metadata_sha256) {
             return Err(SkillRefVerifyError::InvalidDigest);
         }
-        if files.len() > 64 { return Err(SkillRefVerifyError::TooManyFiles); }
+        if files.len() > MAX_MCP_SKILL_FILES { return Err(SkillRefVerifyError::TooManyFiles); }
         if files.is_empty() { return Err(SkillRefVerifyError::EmptyOrUnsortedFiles); }
         for pair in files.windows(2) {
             match pair[0].uri.cmp(&pair[1].uri) {

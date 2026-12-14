@@ -38,10 +38,8 @@ fn ranks_exact_names_and_japanese_fields_deterministically() {
             cursor: None,
             limit: 5,
         };
-        assert_eq!(
-            index.hits(&request, |_| true).unwrap()[0].entry.tool.tool,
-            first.tool.tool
-        );
+        let hits = index.hits(&request, |_| true).unwrap();
+        assert_eq!(index.entry(&hits[0].target).unwrap().tool.tool, first.tool.tool);
     }
     let filter = Query {
         text: "*",

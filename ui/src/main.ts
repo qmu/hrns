@@ -2260,7 +2260,8 @@ type SkillsView = {
   pages: number;
   roots: {scope: "project" | "user"; path: string; present: boolean}[];
   skills: {
-    name: string; description: string; scope: "project" | "user"; model_invocable: boolean;
+    name: string; description: string; scope: "project" | "user" | "mcp"; model_invocable: boolean;
+    approved?: boolean;
     in_session: boolean; active: boolean; display_path: string; license: string | null;
     compatibility: string | null; allowed_tools: string[]; metadata: Record<string, string>;
   }[];
@@ -2273,7 +2274,7 @@ function skillsView(data: SkillsView): Html<Message>[] {
     ...(!data.enabled ? [el<Message>("p", [], [text(data.reason || "スキルは無効です。")])] : []),
     ...data.skills.map(skill => {
       const badges = [
-        scope(skill.scope),
+        skill.scope === "mcp" ? (skill.approved ? "MCP（承認済み、起動不可）" : "MCP（承認が必要）") : scope(skill.scope),
         ...(skill.active ? ["このセッションで有効"] : []),
         ...(!skill.model_invocable ? ["手動のみ"] : []),
         ...(!skill.in_session ? ["新しいセッションで利用可"] : []),
@@ -2290,7 +2291,9 @@ function skillsView(data: SkillsView): Html<Message>[] {
         el("p", [attr("class", "skill-badges")], badges.map(label => el("span", [], [text(label)]))),
         el("p", [], [text(skill.description)]),
         factList(facts),
-        control("入力欄に用意", () => prepare("/skill " + skill.name + " "), "", !data.enabled || !skill.in_session),
+        ...(skill.scope === "mcp" ? [] : [
+          control("入力欄に用意", () => prepare("/skill " + skill.name + " "), "", !data.enabled || !skill.in_session),
+        ]),
       ]);
     }),
     ...(data.enabled && !data.skills.length ? [el<Message>("p", [], [text("スキルは見つかりませんでした。")])] : []),

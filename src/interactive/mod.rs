@@ -260,7 +260,17 @@ fn discover_skills(args: &Args, config: &Config) -> Result<Option<Discovery>> {
     Ok(Some(skills::discover(&roots, &crate::CANCELLED)))
 }
 
-pub(crate) fn load_lua_commands(args: &Args, config: &Config) -> Result<CommandCatalogue> {
+pub(crate) fn command_mcp_servers(args: &Args) -> Vec<String> {
+    if args.access == crate::config::Access::Full && args.selected_extensions().contains(&"mcp_servers") {
+        crate::mcp_client::enabled_server_names(&args.root).unwrap_or_default()
+    } else {
+        Vec::new()
+    }
+}
+
+pub(crate) fn load_lua_commands(
+    args: &Args, config: &Config, mcp_servers: &[String],
+) -> Result<CommandCatalogue> {
     let mut command = crate::spawn::agent(args.access, crate::config::Access::Hermetic)?;
     command
         .args(["--preset", "full", "--list-commands", "--root"])
@@ -311,11 +321,9 @@ pub(crate) fn load_lua_commands(args: &Args, config: &Config) -> Result<CommandC
         })
         .collect::<Vec<_>>();
     // MCP servers' prompts, when this conversation uses the servers.
-    if args.access == crate::config::Access::Full && args.selected_extensions().contains(&"mcp_servers") {
-        for command in crate::mcp_client::prompt_commands(&args.root) {
-            if !commands.iter().any(|c| c.0 == command.0) {
-                commands.push(command);
-            }
+    for command in crate::mcp_client::prompt_commands(&args.root, mcp_servers) {
+        if !commands.iter().any(|c| c.0 == command.0) {
+            commands.push(command);
         }
     }
     // Claude Code's markdown commands work here too; a built-in or Lua command keeps its name.
@@ -560,7 +568,9 @@ impl Conversation {
             self.invalidate_approval_session();
         }
         if views::mcp_enabled(&self.args) && self.approval_session.is_none()
-            && crate::mcp_client::has_workspace_servers(&self.args.root).unwrap_or(false)
+            && (crate::mcp_client::has_workspace_servers(&self.args.root).unwrap_or(false)
+                || self.args.skills_ui_wanted()
+                    && crate::mcp_client::enabled_server_names(&self.args.root).is_ok_and(|servers| !servers.is_empty()))
         {
             let session = crate::approvals::interactive::Session::start(&self.args.root, &self.args.session)?;
             self.args.tui_approval_session = session.nonce(&self.args.session).map(str::to_owned);

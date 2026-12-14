@@ -349,3 +349,12 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+pub(crate) fn grant_fixture_skill(root: &Path, manifest: &McpSkillManifest) -> Result<()> {
+    let store = Store::open(true)?.ok_or_else(|| err!("fixture approval store missing"))?;
+    let proposal = skill_proposal(root, manifest)?;
+    let scope = Scope::Persistent { workspace_sha256: proposal.workspace_sha256.clone() };
+    store.grant(proposal, scope, 120)?;
+    Ok(())
+}

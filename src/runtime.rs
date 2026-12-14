@@ -1,3 +1,5 @@
+#[cfg(feature = "full")]
+mod mcp_skills_host;
 use crate::error::Result;
 #[cfg(feature = "full")]
 use crate::error::Context;
@@ -902,12 +904,17 @@ fn register_mcp_servers(
         storage,
         ..
     } = *ctx;
-    if child
-        || args.read_only
+    if child {
+        return Ok(());
+    }
+    if args.read_only
         || args.access != crate::config::Access::Full
         || !args.selected_extensions().contains(&"mcp_servers")
     {
-        return Ok(());
+        let scope = Scope::history(args)?;
+        let session = storage.load(&args.session)?;
+        let reference = session.as_ref().and_then(|state| state["mcp_disclosure"].get("skills"));
+        return mcp_skills_host::check_saved_search_history(&scope, reference);
     }
     let scope = Scope::session(args, Caller::Model)?;
     let root = scope.root.clone();
@@ -915,7 +922,10 @@ fn register_mcp_servers(
     let frozen = session
         .as_ref()
         .and_then(|state| state.get("mcp_disclosure"));
-    let need_inventory = frozen.is_none_or(|plan| plan["mode"] == "deferred");
+    if frozen.and_then(|plan| plan.get("skills")).is_none() {
+        mcp_skills_host::check_saved_search_history(&scope, None)?;
+    }
+    let need_inventory = frozen.is_none_or(|plan| plan["mode"] == "deferred" || plan["skills"]["mode"] == "deferred");
     let (inventory, from_kept_list, discovery_failed) = if need_inventory {
         if let Some(cached) = servers.cached_catalogue(&root) {
             (cached, true, false)
@@ -944,7 +954,7 @@ fn register_mcp_servers(
         eprintln!("hrns: MCP catalogue reached its configured bounds");
     }
 
-    let (plan, eager) = if let Some(plan) = frozen {
+    let (mut plan, eager) = if let Some(plan) = frozen {
         let mode = plan["mode"]
             .as_str()
             .context("invalid saved MCP disclosure")?;
@@ -1043,8 +1053,33 @@ fn register_mcp_servers(
         )
     };
 
-    let eager = Rc::new(eager);
+    use crate::forms::McpSkillsDisclosure;
+    let skill_catalog = mcp_skills_host::Catalog::resolve(ctx, &scope, &servers, &inventory, &plan, frozen.is_some())?;
+    let eager_skills: Vec<_> = skill_catalog.rows.iter()
+        .filter(|row| skill_catalog.mode == McpSkillsDisclosure::Eager && row.skill.model_invocable())
+        .cloned().collect();
     let deferred = plan["mode"] == "deferred";
+    let skills_deferred = skill_catalog.mode == McpSkillsDisclosure::Deferred;
+    if frozen.is_none() && (!skill_catalog.rows.is_empty() || !skill_catalog.warnings.is_empty()) {
+        plan["skills"] = skill_catalog.keep(&scope)?;
+        if skills_deferred {
+            let rows: Vec<_> = inventory.servers.iter().map(|server|
+                (server.origin.server_id.clone(), server.model_tools, server.offers_resources)
+            ).collect();
+            let exposed: Vec<_> = skill_catalog.rows.iter().filter(|row| row.skill.model_invocable()).cloned().collect();
+            plan["prompt"] = json!(client::search::skill_directory(&rows, &exposed, deferred, MCP_BUDGET.max_prompt_bytes - 1));
+        }
+    }
+    if skill_catalog.mode != McpSkillsDisclosure::None {
+        let ids: Vec<_> = eager_skills.iter().map(|row| row.id.clone()).collect();
+        let prompt = if eager_skills.is_empty() { String::new() }
+            else { mcp_skills_host::catalog_prompt(&eager_skills) };
+        let mode = skill_catalog.mode.mode();
+        host.set("mcp_skill_catalog", lua.create_function(move |lua, ()| {
+            lua.to_value(&json!({"mode":mode,"ids":ids,"prompt":prompt}))
+        })?)?;
+    }
+    let eager = Rc::new(eager);
     let has_resources = plan["has_resources"] == true;
     let search_exposures = Rc::new(client::SearchExposures::default());
     let first_bytes = client::view_state::snapshot(&scope).bytes.is_none()
@@ -1053,9 +1088,12 @@ fn register_mcp_servers(
             prompt: plan["prompt"].as_str().unwrap_or_default().to_owned(),
             resources: has_resources,
         });
+    let deferred_skills = if skills_deferred { skill_catalog.deferred_rows(&scope, &inventory) } else { Vec::new() };
     provider.borrow_mut().mcp_exposure = Some(client::ModelExposure {
         scope: scope.clone(),
         eager: eager.clone(),
+        eager_skills,
+        deferred_skills: Rc::new(if skills_deferred { skill_catalog.rows } else { Vec::new() }),
         search: search_exposures.clone(),
         first_bytes: std::cell::RefCell::new(first_bytes),
         pending_bytes: Default::default(),
@@ -1066,8 +1104,9 @@ fn register_mcp_servers(
         lua.create_function(move |lua, ()| Ok((lua.to_value(&plan)?, lua.to_value(&exposed)?)))?,
     )?;
 
-    let index = if deferred {
-        let index = Rc::new(client::search::SearchIndex::new(inventory.tools.values()));
+    let index = if deferred || skills_deferred {
+        let tools = inventory.tools.values().filter(|_| deferred);
+        let index = Rc::new(client::search::SearchIndex::with_skills(tools, &deferred_skills));
         let (digest_index, digest_servers, digest_scope, digest_claim) =
             (index.clone(), servers.clone(), scope.clone(), owner.clone());
         host.set("mcp_compaction_digest", lua.create_function(
@@ -1112,14 +1151,17 @@ fn register_mcp_servers(
                         cursor: cursor.as_deref(),
                         limit: limit.unwrap_or(5),
                     };
+                    let interactive = skills_deferred && client::skills::interactive(&search_scope);
                     let page = search
                         .page(
                             &query,
                             cap,
                             |target| {
                                 permits
-                                    .call::<bool>(format!("mcp:{target}"))
+                                    .call::<bool>(mcp_skills_host::permit_key(target))
                                     .unwrap_or(false)
+                                    && search.skill(target).is_none_or(|row|
+                                        interactive || client::skills::approved(&search_scope, &row.skill))
                             },
                             |entry| entry.is_deferred_callable(&bindings),
                         )
@@ -1191,8 +1233,8 @@ fn register_mcp_servers(
                     return Err(external("MCP tools require the root session"));
                 }
                 claim.check().map_err(external)?;
-                let entry = if let Some(index) = &index {
-                    index.entry(&name)
+                let entry = if deferred {
+                    index.as_ref().and_then(|index| index.entry(&name))
                 } else {
                     eager.get(&name)
                 }

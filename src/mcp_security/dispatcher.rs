@@ -132,6 +132,16 @@ impl Scope {
         })
     }
 
+    pub(crate) fn history(args: &crate::config::Args) -> Result<Self> {
+        if !crate::storage::valid_session(&args.session) {
+            bail!("invalid MCP session");
+        }
+        let mut scope = Self::catalogue(&args.root)?;
+        scope.session = Some(args.session.clone());
+        scope.approval = args.approval_context();
+        Ok(scope)
+    }
+
     pub(crate) fn existing_directory(&self) -> Result<Confined> {
         Ok(Confined::private_state_existing(&self.root)?
             .open_private_subdirectory("mcp-sessions")?
@@ -159,6 +169,10 @@ pub(crate) enum Operation {
     ToolsList,
     ToolCall,
     ResourcesList,
+    SkillsList,
+    SkillGet,
+    ResourcesDirectoryRead,
+    SkillResourceRead,
     ResourceRead,
     MentionRead,
     PromptsList,
@@ -187,7 +201,10 @@ impl Operation {
             Self::ToolsList => "tools/list",
             Self::ToolCall | Self::AppToolCall => "tools/call",
             Self::ResourcesList => "resources/list",
-            Self::ResourceRead | Self::MentionRead | Self::AppViewFetch | Self::AppResourceRead => {
+            Self::SkillsList => "skills/list",
+            Self::SkillGet => "skills/get",
+            Self::ResourcesDirectoryRead => "resources/directory/read",
+            Self::ResourceRead | Self::MentionRead | Self::AppViewFetch | Self::AppResourceRead | Self::SkillResourceRead => {
                 "resources/read"
             }
             Self::PromptsList => "prompts/list",
@@ -206,6 +223,10 @@ impl Operation {
             Self::ToolsList => "tools_list",
             Self::ToolCall => "tool_call",
             Self::ResourcesList => "resources_list",
+            Self::SkillsList => "skills_list",
+            Self::SkillGet => "skill_get",
+            Self::ResourcesDirectoryRead => "resources_directory_read",
+            Self::SkillResourceRead => "skill_resource_read",
             Self::ResourceRead => "resource_read",
             Self::MentionRead => "mention_read",
             Self::PromptsList => "prompts_list",
@@ -237,6 +258,8 @@ impl Operation {
                 | Self::PromptGet
                 | Self::AppViewFetch
                 | Self::AppResourceRead
+                | Self::ResourcesDirectoryRead
+                | Self::SkillResourceRead
         )
     }
 
@@ -341,6 +364,43 @@ pub(crate) fn dispatch_with_input<T>(
     send: impl FnOnce(File) -> Result<T>,
     outcome: impl FnOnce(&T) -> &'static str,
 ) -> Result<T> {
+    if exchange.operation == Operation::SkillResourceRead {
+        return refuse(exchange.scope, exchange.origin, exchange.operation, exchange.target.unwrap_or_default(),
+            err!("MCP skill resource read requires a content-bound approval"));
+    }
+    dispatch_checked(exchange, approved_origins, verify_binding, send, outcome)
+}
+
+pub(crate) fn dispatch_skill_read<T>(
+    exchange: &Exchange<'_>,
+    approved_origins: Option<&BTreeSet<Origin>>,
+    approval: &crate::approvals::skill_ref::ApprovedMcpSkill,
+    verify_binding: impl Fn() -> Result<()>,
+    send: impl FnOnce(File) -> Result<T>,
+    outcome: impl FnOnce(&T) -> &'static str,
+) -> Result<T> {
+    let manifest = approval.manifest();
+    let verify = || {
+        if exchange.operation != Operation::SkillResourceRead
+            || manifest.server_id() != exchange.origin.server_id
+            || manifest.connection_digest() != exchange.origin.connection_digest
+            || !manifest.files().iter().any(|file| Some(file.uri()) == exchange.target)
+        {
+            bail!("MCP skill resource is outside the approved manifest");
+        }
+        verify_binding()?;
+        approval.revalidate(&exchange.scope.root, crate::mcp_client::skills::approval_context(exchange.scope), false)
+    };
+    dispatch_checked(exchange, approved_origins, verify, send, outcome)
+}
+
+fn dispatch_checked<T>(
+    exchange: &Exchange<'_>,
+    approved_origins: Option<&BTreeSet<Origin>>,
+    verify_binding: impl Fn() -> Result<()>,
+    send: impl FnOnce(File) -> Result<T>,
+    outcome: impl FnOnce(&T) -> &'static str,
+) -> Result<T> {
     let dir = exchange.scope.directory()?;
     let guard = lock(&dir)?;
     let authorize = || -> Result<_> {
@@ -364,7 +424,8 @@ pub(crate) fn dispatch_with_input<T>(
                 mention.origin == *exchange.origin
                     && exchange.target.is_some_and(|target| target == mention.uri)
             });
-        if exchange.operation.restricted()
+        if (exchange.operation.restricted()
+            || exchange.operation == Operation::SkillGet && matches!(exchange.scope.caller, Caller::Model))
             && !explicit
             && state.origins.iter().any(|origin| origin != exchange.origin)
         {
@@ -394,7 +455,10 @@ pub(crate) fn dispatch_with_input<T>(
     // Waiting for its result or asking a person must release it first.
     let result = send(guard);
     let _lock = lock(&dir)?;
-    audit(&dir, exchange, result.as_ref().map_or("error", outcome))?;
+    audit(&dir, exchange, result.as_ref().map_or_else(|error| {
+        if exchange.operation == Operation::SkillResourceRead
+            && crate::mcp_client::skill_verification_failed(error.as_ref()) { "verify_failed" } else { "error" }
+    }, outcome))?;
     result
 }
 

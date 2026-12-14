@@ -525,7 +525,8 @@ mod tests {
         };
         let pid = loop {
             let next = lines.recv_timeout(Duration::from_secs(3)).unwrap().unwrap();
-            if let Ok(pid) = std::str::from_utf8(&next.bytes)
+            if let crate::mcp_client::Incoming::Frame(next) = next
+                && let Ok(pid) = std::str::from_utf8(&next.bytes)
                 .unwrap()
                 .trim()
                 .parse::<i32>()

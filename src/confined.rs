@@ -793,6 +793,40 @@ impl Confined {
         Ok(())
     }
 
+    #[cfg(feature = "full")]
+    pub(crate) fn write_private_with(
+        &self, name: &str, fill: impl FnOnce(&mut File) -> Result<()>,
+    ) -> Result<()> {
+        self.write_with(name, true, fill)
+    }
+
+    #[cfg(feature = "full")]
+    pub(crate) fn remove_private_leaf(&self, name: &str) -> Result<()> {
+        let (parent, leaf) = self.parent(name, false)?;
+        if unsafe { libc::unlinkat(parent.as_raw_fd(), leaf.as_ptr(), 0) } < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() != std::io::ErrorKind::NotFound { return Err(error.into()); }
+        }
+        Ok(())
+    }
+
+    /// Anonymous private scratch inode. A failed verification leaves no path.
+    #[cfg(feature = "full")]
+    pub(crate) fn private_scratch(&self) -> Result<File> {
+        use std::os::fd::FromRawFd;
+        let mut random = [0; 16];
+        getrandom::getrandom(&mut random).map_err(|_| err!("cannot allocate private scratch name"))?;
+        let name = CString::new(format!(".tmp.{}.{:032x}", std::process::id(), u128::from_ne_bytes(random)))?;
+        let fd = unsafe { libc::openat(self.0.as_raw_fd(), name.as_ptr(),
+            libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o600) };
+        if fd < 0 { return Err(std::io::Error::last_os_error().into()); }
+        let file = unsafe { File::from_raw_fd(fd) };
+        if unsafe { libc::unlinkat(self.0.as_raw_fd(), name.as_ptr(), 0) } < 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(file)
+    }
+
     pub fn names(&self, limit: usize) -> Result<Vec<OsString>> {
         let mut entries = Entries::open(&self.0)?;
         let mut names = Vec::new();

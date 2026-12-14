@@ -119,7 +119,7 @@ fn wait<'a>(
     Ok(pool.changed.wait_timeout(state, left).unwrap().0)
 }
 
-struct Lease {
+pub(super) struct Lease {
     connection: Arc<Budget>,
     bytes: usize,
     probe: bool,
@@ -258,6 +258,26 @@ impl<R: Read> Reader<R> {
         }
     }
 
+    pub(super) fn wait_ready(&self) -> io::Result<()> {
+        if self.at == self.end && let Some(ready) = self.ready {
+            ready(&self.input, None)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn charge(&self, bytes: usize, deadline: Instant) -> io::Result<Lease> {
+        let connection = &self.pending.connection;
+        let _admission = Admission::acquire(connection, deadline)?;
+        let lease = Lease::reserve(connection, bytes, deadline, true)?;
+        if lease.bytes < bytes { return Err(oversize()); }
+        Ok(lease)
+    }
+
+    pub(super) fn stream(&mut self, line: bool, deadline: Instant) -> Stream<'_, R> {
+        let frame = self.frame();
+        Stream { reader: self, frame, deadline, line, done: false }
+    }
+
     pub(super) fn frame(&self) -> Frame {
         Frame {
             bytes: Vec::new(),
@@ -367,6 +387,45 @@ impl<R: Read> Reader<R> {
             self.pending = lease;
         }
         Ok(n)
+    }
+}
+
+/// Charge each input chunk to the ordinary connection and global frame pools.
+/// Consumed bytes can be released because no wire copy survives a streaming read.
+pub(super) struct Stream<'a, R> {
+    reader: &'a mut Reader<R>,
+    frame: Frame,
+    deadline: Instant,
+    line: bool,
+    done: bool,
+}
+
+impl<R: Read> Read for Stream<'_, R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if self.done || out.is_empty() { return Ok(0); }
+        if crate::CANCELLED.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(io::Error::other("MCP stream cancelled"));
+        }
+        let reader = &mut self.reader;
+        if reader.at == reader.end {
+            if let Some(ready) = reader.ready {
+                ready(&reader.input, Some(self.deadline))?;
+            }
+            let size = reader.read_chunk(&mut self.frame, CHUNK_BYTES, self.deadline)?;
+            reader.at = 0;
+            reader.end = size;
+            if size == 0 { self.done = true; return Ok(0); }
+        }
+        let rest = &reader.chunk[reader.at..reader.end];
+        let mut count = rest.len().min(out.len());
+        if self.line && let Some(index) = rest[..count].iter().position(|&byte| byte == b'\n') {
+            count = index + 1;
+            self.done = true;
+        }
+        out[..count].copy_from_slice(&rest[..count]);
+        reader.at += count;
+        reader.pending.refund(count);
+        Ok(count)
     }
 }
 

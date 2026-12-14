@@ -65,3 +65,8 @@ pub(crate) use worker::*;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) fn test_skill_view_lines(data: &serde_json::Value) -> Vec<String> {
+    views::DetailView::skills(data, 0).lines
+}

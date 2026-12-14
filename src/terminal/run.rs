@@ -248,8 +248,9 @@ impl Tui {
         // Loaded off the main thread: the catalog takes ~0.4 s and must not delay the first frame.
         let catalog_args = args.clone();
         let catalog_config = config.clone();
+        let mcp_servers = crate::interactive::command_mcp_servers(&catalog_args);
         super::input::LUA_COMMANDS_LOADING.store(true, std::sync::atomic::Ordering::Relaxed);
-        std::thread::spawn(move || match load_lua_commands(&catalog_args, &catalog_config) {
+        std::thread::spawn(move || match load_lua_commands(&catalog_args, &catalog_config, &mcp_servers) {
             Ok(commands) => { let _ = LUA_COMMANDS.set(std::sync::Mutex::new(Some(commands))); }
             Err(error) => { let _ = LUA_COMMAND_ERROR.set(error.to_string()); }
         });

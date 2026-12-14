@@ -68,3 +68,7 @@ The model sees project skills labelled `source="repository"`. Review the skill i
 ## Deferred work
 
 Future work includes a skills section in `hrns doctor`, adding the new roots to legacy `skill_load`, access from `subagent`, `delegate` and `fan`, enforcement of `allowed-tools`, `skills-ref`-level validation, a per-repository trust setting and opt-in support for symlinked user roots.
+
+## Skills from MCP servers
+
+In Full, enable catalogs from servers that support Skills over MCP with `--access full --extensions +skills,+mcp_servers`. MCP skill names include a server label, and local skills with the same name remain visible. The model can use `mcp_search` for larger catalogs. Headless sessions expose entries to the model only when a matching prior approval is valid. A headless resume stops before sending saved search results if any disclosed skill lacks a current persistent approval. The `/skills` view reads the current approval status when opened. This increment provides catalog and search support. MCP skill activation and approval controls follow in a later increment.

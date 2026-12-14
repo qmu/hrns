@@ -3,7 +3,7 @@ mod pattern;
 mod tests;
 
 use super::{Entry, dispatcher, sanitize, valid_name};
-use crate::error::{Context, Result};
+use crate::{error::{Context, Result}, skills::mcp::CatalogSkill};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -37,8 +37,29 @@ pub(crate) fn target_id(entry: &Entry) -> String {
     )
 }
 
+enum Item {
+    Tool(Entry),
+    Skill(CatalogSkill),
+}
+
+impl Item {
+    fn server(&self) -> &str {
+        match self {
+            Self::Tool(entry) => &entry.origin.server_id,
+            Self::Skill(row) => &row.skill.origin.server_id,
+        }
+    }
+
+    fn digest(&self) -> String {
+        match self {
+            Self::Tool(entry) => entry.digest(),
+            Self::Skill(row) => row.skill.exposure_digest(),
+        }
+    }
+}
+
 struct Document {
-    entry: Entry,
+    item: Item,
     target: String,
     qualified: String,
     fields: [String; 5],
@@ -143,7 +164,14 @@ fn add_detail(detail: &mut String, text: &str) {
 }
 
 impl SearchIndex {
+    #[cfg(test)]
     pub(crate) fn new<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Self {
+        Self::with_skills(entries, &[])
+    }
+
+    pub(crate) fn with_skills<'a>(
+        entries: impl IntoIterator<Item = &'a Entry>, skills: &[CatalogSkill],
+    ) -> Self {
         let mut documents: Vec<_> = entries
             .into_iter()
             .filter(|entry| entry.tool.for_model)
@@ -166,7 +194,7 @@ impl SearchIndex {
                 let terms = originals.map(words);
                 let fields = originals.map(str::to_lowercase);
                 Document {
-                    entry: entry.clone(),
+                    item: Item::Tool(entry.clone()),
                     target: target_id(entry),
                     qualified: format!("{}/{}", entry.origin.server_id, entry.tool.tool)
                         .to_lowercase(),
@@ -175,12 +203,23 @@ impl SearchIndex {
                 }
             })
             .collect();
+        documents.extend(skills.iter().map(|row| {
+            let fields = [row.id.as_str(), row.skill.origin.server_id.as_str(),
+                row.skill.manifest.entry_uri(), row.skill.description(), ""];
+            Document {
+                item: Item::Skill(row.clone()),
+                target: row.skill.manifest.skill_id().0.clone(),
+                qualified: row.id.to_lowercase(),
+                fields: fields.map(str::to_lowercase),
+                terms: fields.map(words),
+            }
+        }));
         documents.sort_by(|a, b| order(a).cmp(&order(b)));
         let mut sizes = [0.; 5];
         let mut frequencies = BTreeMap::new();
         let mut digests = String::new();
         for document in &documents {
-            digests.push_str(&document.entry.digest());
+            digests.push_str(&document.item.digest());
             let mut unique = BTreeSet::new();
             for (size, tokens) in sizes.iter_mut().zip(&document.terms) {
                 *size += tokens.len() as f64;
@@ -205,7 +244,18 @@ impl SearchIndex {
         self.documents
             .iter()
             .find(|document| document.target == target)
-            .map(|document| &document.entry)
+            .and_then(|document| match &document.item {
+                Item::Tool(entry) => Some(entry),
+                Item::Skill(_) => None,
+            })
+    }
+
+    pub(crate) fn skill(&self, target: &str) -> Option<&CatalogSkill> {
+        self.documents.iter().find(|document| document.target == target)
+            .and_then(|document| match &document.item {
+                Item::Skill(row) => Some(row),
+                Item::Tool(_) => None,
+            })
     }
 
     fn hits(&self, query: &Query<'_>, permitted: impl Fn(&str) -> bool) -> Result<Vec<&Document>> {
@@ -235,7 +285,7 @@ impl SearchIndex {
         for document in &self.documents {
             if query
                 .server
-                .is_some_and(|id| id != document.entry.origin.server_id)
+                .is_some_and(|id| id != document.item.server())
                 || !permitted(&document.target)
             {
                 continue;
@@ -356,7 +406,10 @@ impl SearchIndex {
         let mut count = 0;
         for hit in hits.iter().skip(offset).take(query.limit.clamp(1, 8)) {
             let available = cap.saturating_sub(header(count + 1).len() + CLOSE.len() + rows.len());
-            let can_call = callable(&hit.entry);
+            let can_call = match &hit.item {
+                Item::Tool(entry) => callable(entry),
+                Item::Skill(_) => true,
+            };
             let row = item(hit, can_call);
             if row.len() <= available {
                 rows.push_str(&row);
@@ -378,7 +431,7 @@ impl SearchIndex {
             let mut servers = BTreeSet::new();
             for document in &self.documents {
                 if permitted(&document.target) {
-                    servers.insert(document.entry.origin.server_id.as_str());
+                    servers.insert(document.item.server());
                 }
             }
             const AVAILABLE: &str = "\nAvailable MCP servers:";
@@ -406,7 +459,10 @@ impl SearchIndex {
 }
 
 fn order(document: &Document) -> (&str, &str) {
-    (&document.entry.origin.server_id, &document.entry.tool.tool)
+    (document.item.server(), match &document.item {
+        Item::Tool(entry) => &entry.tool.tool,
+        Item::Skill(row) => &row.id,
+    })
 }
 
 fn no_room(cap: usize) -> Page {
@@ -422,7 +478,10 @@ pub(super) fn retained_schema(entry: &Entry, target: &str) -> String {
 }
 
 fn item(document: &Document, callable: bool) -> String {
-    schema_item(&document.entry, &document.target, callable)
+    match &document.item {
+        Item::Tool(entry) => schema_item(entry, &document.target, callable),
+        Item::Skill(row) => row.row("mcp-skill-entry"),
+    }
 }
 
 fn schema_item(entry: &Entry, target: &str, callable: bool) -> String {
@@ -446,11 +505,12 @@ fn render_item(server: &str, target: &str, data: &Value) -> String {
 }
 
 fn skeleton(document: &Document, callable: bool, cap: usize) -> Option<String> {
-    let schema = &document.entry.tool.schema;
+    let Item::Tool(entry) = &document.item else { return None; };
+    let schema = &entry.tool.schema;
     let mut data = json!({
         "callable":callable,"schema_oversized":true,"schema_bytes":schema.to_string().len()
     });
-    let minimum = render_item(&document.entry.origin.server_id, &document.target, &data);
+    let minimum = render_item(document.item.server(), &document.target, &data);
     if minimum.len() > cap {
         return None;
     }
@@ -474,7 +534,7 @@ fn skeleton(document: &Document, callable: bool, cap: usize) -> Option<String> {
     data["omitted_required"] = json!(required.map_or(0, Vec::len) - names.len());
     data["properties"] = Value::Object(displayed);
     data["required"] = Value::Array(names);
-    let expanded = render_item(&document.entry.origin.server_id, &document.target, &data);
+    let expanded = render_item(document.item.server(), &document.target, &data);
     Some(if expanded.len() <= cap {
         expanded
     } else {
@@ -509,6 +569,41 @@ pub(crate) fn directory(servers: &[(String, usize, bool)], cap: usize) -> String
         if text.len() <= cap {
             return text;
         }
+    }
+    String::new()
+}
+
+pub(crate) fn skill_directory(
+    servers: &[(String, usize, bool)], skills: &[CatalogSkill], tool_deferred: bool, cap: usize,
+) -> String {
+    let mut counts = BTreeMap::new();
+    for row in skills {
+        *counts.entry(row.skill.origin.server_id.as_str()).or_insert(0usize) += 1;
+    }
+    let tools: usize = servers.iter().map(|(_, count, _)| count).sum();
+    let header = if tool_deferred {
+        format!("MCP tools/skills deferred ({} servers, {tools} tools, {} skills): ", servers.len(), skills.len())
+    } else {
+        format!("MCP skills deferred ({} servers, {} skills): ", counts.len(), skills.len())
+    };
+    let tail = if tool_deferred { " Use mcp_search to find skills or tool schemas for mcp_call." }
+        else { " Use mcp_search to find skills." };
+    let entries: Vec<_> = servers.iter().filter(|(name, _, _)| valid_name(name))
+        .filter_map(|(name, tools, resources)| {
+            let skills = counts.get(name.as_str()).copied().unwrap_or_default();
+            if !tool_deferred && skills == 0 { return None; }
+            let tools = if tool_deferred { *tools } else { 0 };
+            let resource = if *resources && tool_deferred { ",res" } else { "" };
+            let skills = if skills == 0 { String::new() } else { format!(",{skills}sk") };
+            Some(format!("{name}({tools}{resource}{skills})"))
+        }).collect();
+    for shown in (0..=entries.len()).rev() {
+        let remaining = entries.len() - shown;
+        let omitted = if remaining == 0 { String::new() }
+            else if shown == 0 { format!("+{remaining} more servers") }
+            else { format!(", +{remaining} more servers") };
+        let text = format!("{header}{}{omitted}.{tail}", entries[..shown].join(", "));
+        if text.len() <= cap { return text; }
     }
     String::new()
 }

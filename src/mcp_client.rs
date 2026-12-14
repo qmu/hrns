@@ -19,6 +19,8 @@ use std::os::unix::net::UnixStream;
 
 mod frame;
 mod manager;
+pub(crate) mod skills;
+mod skills_stream;
 pub(crate) mod search;
 pub(crate) mod view_state;
 mod validate;
@@ -72,9 +74,23 @@ pub(crate) struct Server {
 
 /// How a server is reached: a child process on stdio, or Streamable HTTP at a URL.
 enum Link {
-    Stdio { _process: process::Process, stdin: UnixStream, lines: Receiver<std::io::Result<frame::Frame>>, errors: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    Stdio { _process: process::Process, stdin: UnixStream, lines: Receiver<std::io::Result<Incoming>>, skill_read: skills_stream::Registration, errors: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
         closed: std::sync::Arc<AtomicBool> },
     Http { url: String, headers: Vec<(String, String)>, session: Option<String>, initialized: bool, version: String, workspace: bool },
+}
+
+enum Incoming {
+    Frame(frame::Frame),
+    Skill(skills_stream::Response, frame::Lease),
+}
+
+impl Incoming {
+    fn parse(self) -> Result<(Value, bool)> {
+        match self {
+            Self::Frame(frame) => Ok((crate::json_bounds::parse(&frame.bytes)?, false)),
+            Self::Skill(response, _lease) => Ok((response.value, response.verified)),
+        }
+    }
 }
 
 impl Drop for Server {
@@ -94,6 +110,10 @@ impl Drop for Server {
             else { bail!("server answered HTTP {status}"); }
         }, |outcome| outcome);
     }
+}
+
+pub(crate) fn skill_verification_failed(error: &(dyn std::error::Error + 'static)) -> bool {
+    skills_stream::audit_error(error).is_some()
 }
 
 /// A tool as the model sees it: `mcp__SERVER__TOOL`, with the server's own description and schema.
@@ -413,8 +433,8 @@ impl Server {
         };
         let timeout = Duration::from_secs(spec["timeout_secs"].as_u64().filter(|s| (1..=3600).contains(s)).unwrap_or(300));
         let mut server = Server { name: name.clone(), origin, timeout, link, next: 1, broken: false, scope: scope.clone(), offers: Value::Null };
-        let hello = |version: &str| json!({"protocolVersion":version,"capabilities":{"roots":{"listChanged":false},"extensions":{APPS_EXTENSION:{"mimeTypes":[APP_MIME]}}},
-            "clientInfo":{"name":"hrns","version":env!("CARGO_PKG_VERSION")}});
+        let hello = |version: &str| json!({"protocolVersion":version,"capabilities":skills::client_capabilities(),
+            "clientInfo":skills::client_info()});
         let mut initialized = server.exchange(scope, Operation::Initialize, hello(PROTOCOL), START_TIMEOUT);
         // A server that refuses the revision and names the ones it speaks is asked again in one hrns knows.
         if let Ok(Err(error)) = &initialized
@@ -472,14 +492,28 @@ impl Server {
         let (sender, lines) = std::sync::mpsc::sync_channel(MAX_QUEUED_FRAMES);
         let closed = std::sync::Arc::new(AtomicBool::new(false));
         let reader_closed = closed.clone();
+        let skill_read = skills_stream::Registration::default();
+        let reader_skill = skill_read.clone();
         std::thread::spawn(move || {
             let read = || -> std::io::Result<()> {
                 let mut reader = frame::Reader::new(stdout, frame::poll_readable);
                 loop {
-                    let mut frame = reader.frame();
-                    let complete = reader.append(&mut frame, true, MAX_FRAME_BYTES, || Instant::now() + START_TIMEOUT)?;
-                    if !frame.bytes.is_empty() && sender.send(Ok(frame)).is_err() { break; }
-                    if !complete { break; }
+                    reader.wait_ready()?;
+                    let expected = reader_skill.lock().unwrap().clone();
+                    if let Some(expected) = expected {
+                        let response = skills_stream::receive(reader.stream(true, expected.deadline), &expected)
+                            .map_err(std::io::Error::other)?;
+                        if response.value["id"] == json!(expected.id) && response.value.get("method").is_none() {
+                            reader_skill.lock().unwrap().take();
+                        }
+                        let lease = reader.charge(response.envelope_bytes, expected.deadline)?;
+                        if sender.send(Ok(Incoming::Skill(response, lease))).is_err() { break; }
+                    } else {
+                        let mut frame = reader.frame();
+                        let complete = reader.append(&mut frame, true, MAX_FRAME_BYTES, || Instant::now() + START_TIMEOUT)?;
+                        if !frame.bytes.is_empty() && sender.send(Ok(Incoming::Frame(frame))).is_err() { break; }
+                        if !complete { break; }
+                    }
                 }
                 Ok(())
             };
@@ -504,7 +538,7 @@ impl Server {
                 }
             });
         }
-        Ok(Link::Stdio { _process: process, stdin, lines, errors, closed })
+        Ok(Link::Stdio { _process: process, stdin, lines, errors, closed, skill_read })
     }
 
     fn notify(&mut self, scope: &Scope) -> Result<()> {
@@ -627,6 +661,16 @@ impl Server {
     /// One request; the outer error is the link failing, the inner one the server's JSON-RPC error.
     fn exchange(&mut self, scope: &Scope, operation: Operation, params: Value,
         timeout: Duration) -> Result<std::result::Result<Value, Value>> {
+        self.exchange_inner(scope, operation, params, timeout, None)
+    }
+
+    fn exchange_inner(&mut self, scope: &Scope, operation: Operation, params: Value,
+        timeout: Duration, skill: Option<skills::ApprovedRead<'_>>) -> Result<std::result::Result<Value, Value>> {
+        if (operation == Operation::SkillResourceRead) != skill.is_some()
+            || skill.as_ref().is_some_and(|read| params["uri"] != read.binding.uri())
+        {
+            bail!("MCP skill read requires a verified approval and matching URI");
+        }
         let method = operation.request_method().context("invalid MCP request operation")?;
         let id = self.next;
         self.next += 1;
@@ -634,9 +678,19 @@ impl Server {
         let origin = self.origin.clone();
         let exchange = Exchange { scope, origin: &origin, operation,
             target: params["uri"].as_str().or(params["name"].as_str()), deadline: Instant::now() + timeout };
-        let verify = || verify_scope_origin(scope, &origin);
+        let verify = || {
+            verify_scope_origin(scope, &origin)?;
+            if let Some(read) = &skill {
+                read.verify(&origin)?;
+            }
+            Ok(())
+        };
         let approved = dispatcher::approve_input(&exchange, verify)?;
         let exchange = Exchange { deadline: Instant::now() + timeout, ..exchange };
+        let expected = skill.as_ref().map(|read| skills_stream::Expected {
+            id, binding: read.binding.clone(), deadline: exchange.deadline, output: read.output.clone(),
+            offset: read.offset,
+        });
         let answer = |message: &Value| {
             if message["id"] != json!(id) || message.get("method").is_some() { return None; }
             message.get("error").cloned().map(Err)
@@ -646,21 +700,24 @@ impl Server {
             // Frames left over from an earlier request cannot borrow this request's context.
             while let Ok(frame) = lines.try_recv() {
                 let frame = frame.inspect_err(|_| self.broken = true).context("reading server output")?;
-                if let Ok(message) = crate::json_bounds::parse(&frame.bytes) {
+                if let Ok((message, _)) = frame.parse() {
                     reject_idle(&exchange, stdin, &message, verify).inspect_err(|_| self.broken = true)?;
                 }
                 exchange.check_time()?;
             }
         }
         let mut sent = false;
-        let result = dispatcher::dispatch_with_input(&exchange, approved.as_ref(), verify, |guard| {
+        let send = |guard| {
             sent = true;
             if matches!(self.link, Link::Http { .. }) {
                 let response = self.post(&message, &exchange, guard)?;
                 let mut result = None;
                 let budget = frame::Budget::connection();
-                receive_http(response, exchange.deadline, &budget, |frame| {
+                receive_http_inner(response, exchange.deadline, &budget, expected.as_ref(), |frame, verified| {
                     if let Some(value) = answer(&frame) {
+                        if expected.is_some() && value.is_ok() && !verified {
+                            return Err(skills_stream::VerificationFailed.into());
+                        }
                         result = Some(value);
                         return Ok(false);
                     }
@@ -676,7 +733,8 @@ impl Server {
                 return result.context("MCP request had no answer");
             }
 
-            let Link::Stdio { stdin, lines, .. } = &mut self.link else { unreachable!() };
+            let Link::Stdio { stdin, lines, skill_read, .. } = &mut self.link else { unreachable!() };
+            *skill_read.lock().unwrap() = expected.clone();
             write_frame(stdin, &message, &exchange)?;
             drop(guard);
             loop {
@@ -690,22 +748,38 @@ impl Server {
                 }
                 let left = exchange.deadline.saturating_duration_since(Instant::now());
                 let line = match lines.recv_timeout(left.min(Duration::from_millis(100))) {
+                    Ok(Err(error)) if skills_stream::audit_error(&error).is_some() =>
+                        return Err(skills_stream::VerificationFailed.into()),
                     Ok(line) => line.context("reading server output")?,
                     Err(RecvTimeoutError::Timeout) => continue,
                     Err(RecvTimeoutError::Disconnected) => bail!("server exited"),
                 };
-                let Ok(message) = crate::json_bounds::parse(&line.bytes) else { continue };
+                let Ok((message, verified)) = line.parse() else { continue };
                 if let Some((op, reply)) = serve(&exchange, id, false, &message)? {
                     let callback = Exchange { operation: op, target: None, ..exchange };
                     dispatcher::dispatch(&callback, verify, |_guard| write_frame(stdin, &reply, &callback), |_| callback_outcome(&reply))?;
                 }
-                if let Some(result) = answer(&message) { return Ok(result); }
+                if let Some(result) = answer(&message) {
+                    if expected.is_some() && result.is_ok() && !verified {
+                        return Err(skills_stream::VerificationFailed.into());
+                    }
+                    return Ok(result);
+                }
             }
-        }, |result| match result {
+        };
+        let outcome = |result: &std::result::Result<Value, Value>| match result {
             Ok(value) if value["isError"] == true => "tool_error",
             Ok(_) => "ok",
             Err(_) => "rpc_error",
-        });
+        };
+        let result = if let Some(read) = &skill {
+            dispatcher::dispatch_skill_read(&exchange, approved.as_ref(), read.approval, verify, send, outcome)
+        } else {
+            dispatcher::dispatch_with_input(&exchange, approved.as_ref(), verify, send, outcome)
+        };
+        if let Link::Stdio { skill_read, .. } = &self.link {
+            skill_read.lock().unwrap().take();
+        }
         if sent && result.is_err() { self.broken = true; }
         result
     }
@@ -773,7 +847,7 @@ impl Server {
             let page = self.request(scope, Operation::ResourcesList, params, START_TIMEOUT)?;
             for r in page["resources"].as_array().into_iter().flatten() {
                 let Some(uri) = r["uri"].as_str() else { continue };
-                if uri.len() > 512 { continue; }
+                if uri.len() > 512 || self.skills_capability().is_some() && skills::is_skill_uri(uri) { continue; }
                 listed.push((uri.to_owned(), r["name"].as_str().unwrap_or("").to_owned(),
                     r["description"].as_str().unwrap_or("").to_owned(), r["mimeType"].as_str().unwrap_or("").to_owned()));
                 if listed.len() == MAX_RESOURCE_OR_PROMPT_ITEMS { break; }
@@ -792,10 +866,18 @@ impl Server {
             Caller::App => Operation::AppResourceRead,
             _ => Operation::ResourceRead,
         };
+        if self.skills_capability().is_some() && skills::is_skill_uri(uri) {
+            return dispatcher::refuse(scope, &self.origin, operation, uri,
+                err!("MCP skill resource is unavailable pending approved activation"));
+        }
         self.request(scope, operation, json!({"uri":uri}), self.timeout)
     }
 
     pub(crate) fn read_app_view(&mut self, scope: &Scope, uri: &str) -> Result<Value> {
+        if self.skills_capability().is_some() && skills::is_skill_uri(uri) {
+            return dispatcher::refuse(scope, &self.origin, Operation::AppViewFetch, uri,
+                err!("MCP skill resource is unavailable pending approved activation"));
+        }
         self.request(scope, Operation::AppViewFetch, json!({"uri":uri}), self.timeout)
     }
 
@@ -954,17 +1036,28 @@ impl<T: Transport> Transport for LockedTransport<T> {
 }
 
 /// Read a response incrementally so a server awaiting a callback can continue its stream.
-fn receive_http(mut response: ureq::http::Response<ureq::Body>, deadline: Instant,
+fn receive_http(response: ureq::http::Response<ureq::Body>, deadline: Instant,
     budget: &std::sync::Arc<frame::Budget>, mut frame: impl FnMut(Value) -> Result<bool>) -> Result<()> {
+    receive_http_inner(response, deadline, budget, None, |value, _| frame(value))
+}
+
+fn receive_http_inner(mut response: ureq::http::Response<ureq::Body>, deadline: Instant,
+    budget: &std::sync::Arc<frame::Budget>, expected: Option<&skills_stream::Expected>,
+    mut frame: impl FnMut(Value, bool) -> Result<bool>) -> Result<()> {
+    use std::io::BufRead;
     let status = response.status().as_u16();
     let stream = response.headers().get("content-type").and_then(|value| value.to_str().ok())
         .is_some_and(|kind| kind.starts_with("text/event-stream"));
     let success = (200..300).contains(&status);
-    let limit = if success { MAX_FRAME_BYTES } else { 64 * 1024 };
+    let limit = if success && !stream && status != 202 {
+        expected.map_or(MAX_FRAME_BYTES, |expected| skills_stream::wire_limit(&expected.binding))
+    } else if success { MAX_FRAME_BYTES } else { 64 * 1024 };
     if response.headers().get("content-length").and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u64>().ok()).is_some_and(|size| size > limit as u64)
+        && (!stream || expected.is_none())
         && (status == 202 || !response.headers().contains_key("content-encoding"))
     {
+        if success && expected.is_some() { return Err(skills_stream::VerificationFailed.into()); }
         if success { bail!("MCP response exceeds its byte limit"); }
         bail!("server answered HTTP {status}");
     }
@@ -976,13 +1069,30 @@ fn receive_http(mut response: ureq::http::Response<ureq::Body>, deadline: Instan
             && let Ok(answer) = crate::json_bounds::parse(&body.bytes)
             && answer.get("error").is_some()
         {
-            frame(answer)?;
+            frame(answer, false)?;
             return Ok(());
         }
         bail!("server answered HTTP {status}");
     }
     if status == 202 {
         reader.append(&mut body, false, limit, || deadline)?;
+        return Ok(());
+    }
+    if let Some(expected) = expected {
+        let input = reader.stream(false, deadline);
+        if stream {
+            let mut input = std::io::BufReader::with_capacity(8192, input);
+            while !input.fill_buf()?.is_empty() {
+                let mut event = skills_stream::Event::new(&mut input, skills_stream::wire_limit(&expected.binding));
+                let mut first = [0];
+                if event.read(&mut first)? == 0 { continue; }
+                let response = skills_stream::receive(first.as_slice().chain(event), expected)?;
+                if !frame(response.value, response.verified)? { break; }
+            }
+        } else {
+            let response = skills_stream::receive(input, expected)?;
+            frame(response.value, response.verified)?;
+        }
         return Ok(());
     }
     if stream {
@@ -1006,7 +1116,7 @@ fn receive_http(mut response: ureq::http::Response<ureq::Body>, deadline: Instan
             }
             if (separator || !complete) && !body.bytes.is_empty() {
                 if let Ok(value) = crate::json_bounds::parse(&body.bytes) {
-                    if !frame(value)? {
+                    if !frame(value, false)? {
                         body.bytes.clear();
                         if complete {
                             reader.buffered_only();
@@ -1024,8 +1134,8 @@ fn receive_http(mut response: ureq::http::Response<ureq::Body>, deadline: Instan
     reader.append(&mut body, false, limit, || deadline)?;
     if !body.bytes.iter().all(u8::is_ascii_whitespace) {
         match crate::json_bounds::parse(&body.bytes).context("server answer is not JSON")? {
-            Value::Array(items) => for item in items { if !frame(item)? { break; } },
-            item => { frame(item)?; }
+            Value::Array(items) => for item in items { if !frame(item, false)? { break; } },
+            item => { frame(item, false)?; }
         }
     }
     Ok(())
@@ -1489,21 +1599,21 @@ fn workspace_prompt_target<'a>(
     Ok(Some(*workspace))
 }
 
-/// The prompts of every declared server, as slash commands `/mcp__SERVER__PROMPT` with their
+/// The prompts of the selected servers, as slash commands `/mcp__SERVER__PROMPT` with their
 /// description; servers that cannot start or have no prompts are left out.
-pub(crate) fn prompt_commands(root: &Path) -> Vec<(String, String, String)> {
+pub(crate) fn prompt_commands(root: &Path, names: &[String]) -> Vec<(String, String, String)> {
+    if names.is_empty() { return vec![]; }
     let Ok(scope) = Scope::catalogue(root) else { return vec![] };
     let manager = McpConnectionManager::default();
-    let Ok(names) = enabled_server_names(root) else { return vec![] };
     let mut commands = Vec::new();
     for server_name in names {
-        let Ok((origin, prompts)) = manager.with(&scope, &server_name, None, false, |server| {
+        let Ok((origin, prompts)) = manager.with(&scope, server_name, None, false, |server| {
             Ok((server.origin.clone(), server.prompts(&scope)?))
         }) else { continue };
         for (name, description, args) in prompts {
             let hint = if args.is_empty() { String::new() } else { format!(" [{}]", sanitize::line(&args.join(" "), 512)) };
             let label = format!("[MCP:{server_name}; untrusted]");
-            commands.push((format!("/{}", exposed(&server_name, &name)), format!("{label} {}{hint}", if description.is_empty() { "MCP プロンプト".into() } else { description }),
+            commands.push((format!("/{}", exposed(server_name, &name)), format!("{label} {}{hint}", if description.is_empty() { "MCP プロンプト".into() } else { description }),
                 format!("{MCP_PROMPT}{server_name}\u{1f}{name}\u{1f}{}\u{1f}{}", args.join("\u{1e}"), origin.connection_digest)));
         }
     }
@@ -1674,6 +1784,8 @@ pub(crate) fn declared_digest(root: &Path) -> Result<String> {
 pub(crate) struct ServerOffers {
     pub(crate) origin: Origin,
     pub(crate) offers_resources: bool,
+    // A missing capability means this inventory predates Skills negotiation.
+    pub(crate) offers_skills: bool,
     pub(crate) offers_prompts: bool,
     pub(crate) model_tools: usize,
     pub(crate) app_only_tools: usize,
@@ -1800,6 +1912,7 @@ pub(crate) fn cached_tools(root: &Path, digest: &str) -> Option<Inventory> {
 }
 
 pub(crate) fn forget_tools(root: &Path) {
+    skills::forget_cache(root);
     if let Ok(state) = tool_cache(root) { let _ = state.write_private(TOOL_CACHE, b"{}"); }
 }
 
@@ -1956,6 +2069,7 @@ impl McpConnectionManager {
     pub(crate) fn refresh_in(&self, scope: &Scope) -> Result<Inventory> {
         let root = &scope.root;
         forget_tools(root);
+        skills::prune_verified_cache(root);
         let (inventory, _) = self.discover(scope)?;
         if let Ok(digest) = declared_digest(root)
             && inventory.servers.iter().all(|server| verify_origin(root, &server.origin).is_ok())
@@ -2041,7 +2155,8 @@ impl McpConnectionManager {
     }
 }
 
-type Exposure = (Origin, String, Option<String>, view_state::ToolRow);
+type Exposure = (Origin, String, Option<String>, Option<view_state::ToolRow>);
+pub(crate) const SKILL_SEARCH_HISTORY: &str = "skill-search-history:";
 
 #[derive(Default)]
 pub(crate) struct SearchExposures {
@@ -2064,14 +2179,16 @@ impl SearchExposures {
             .displayed
             .iter()
             .filter_map(|target| {
+                if let Some(row) = index.skill(target) {
+                    return Some((row.skill.origin.clone(), target.clone(),
+                        Some(row.skill.exposure_digest()), None));
+                }
                 let entry = index.entry(target)?;
                 Some((
                     entry.origin.clone(),
                     format!("mcp:{target}"),
-                    page.targets
-                        .contains(target)
-                        .then(|| entry.deferred_digest()),
-                    view_state::ToolRow::new(entry, true),
+                    page.targets.contains(target).then(|| entry.deferred_digest()),
+                    Some(view_state::ToolRow::new(entry, true)),
                 ))
             })
             .collect();
@@ -2082,10 +2199,14 @@ impl SearchExposures {
         if pending.len() >= 64 && !pending.contains_key(call_id) {
             bail!("too many MCP search pages awaiting model delivery");
         }
-        // Persist provenance before returning any page that can enter saved
-        // history. The separate callable binding only follows confirmed delivery.
+        // Persist the skill identity and manifest digest before the result can
+        // enter history, even if the request containing it never succeeds.
+        let history: Vec<_> = entries.iter().filter_map(|(origin, name, digest, row)| {
+            (row.is_none()).then(|| (origin, format!("{SKILL_SEARCH_HISTORY}{name}"), digest.clone()))
+        }).collect();
         let origins: Vec<_> = entries.iter()
             .map(|(origin, name, _, _)| (origin, name.as_str(), None))
+            .chain(history.iter().map(|(origin, name, digest)| (*origin, name.as_str(), digest.clone())))
             .collect();
         dispatcher::note_exposure(scope, &origins)?;
         pending.insert(
@@ -2138,7 +2259,7 @@ impl SearchExposures {
             .collect();
         dispatcher::note_exposure(scope, &exposed)?;
         view_state::loaded(scope, matching.into_iter().filter_map(|(_, key, digest, row)| {
-            digest.map(|digest| (key, digest, row))
+            Some((key, digest?, row?))
         }));
         // Both delivered and omitted pages are one-shot candidates for a
         // successful continuation. They never persist across workers.
@@ -2151,12 +2272,17 @@ pub(crate) struct ModelExposure {
     pub(crate) scope: Scope,
     pub(crate) eager: std::rc::Rc<Catalogue>,
     pub(crate) search: std::rc::Rc<SearchExposures>,
+    pub(crate) eager_skills: Vec<crate::skills::mcp::CatalogSkill>,
+    pub(crate) deferred_skills: std::rc::Rc<Vec<crate::skills::mcp::CatalogSkill>>,
     pub(crate) first_bytes: std::cell::RefCell<Option<view_state::FirstBytes>>,
     pub(crate) pending_bytes: std::cell::RefCell<Option<Value>>,
 }
 
 impl ModelExposure {
     pub(crate) fn record(&self, body: &Value) -> Result<()> {
+        if !self.deferred_skills.is_empty() {
+            skills::require_search_history_approvals(&self.scope, true, || Ok(self.deferred_skills.as_slice()))?;
+        }
         let exposed: Vec<_> = body["tools"]
             .as_array()
             .into_iter()
@@ -2169,6 +2295,18 @@ impl ModelExposure {
             })
             .collect();
         dispatcher::note_exposure(&self.scope, &exposed)?;
+        let skill_description = body["tools"].as_array().into_iter().flatten()
+            .find(|tool| tool["function"]["name"] == "activate_skill")
+            .and_then(|tool| tool["function"]["description"].as_str());
+        let rows = || self.eager_skills.iter().filter(|row| skill_description
+            .is_some_and(|description| description.contains(&row.row("skill"))));
+        if !self.eager_skills.is_empty() {
+            skills::require_eager_approvals(&self.scope, rows())?;
+        }
+        let skills: Vec<_> = rows()
+            .map(|row| (&row.skill.origin, row.skill.manifest.skill_id().0.as_str(), Some(row.skill.exposure_digest())))
+            .collect();
+        dispatcher::note_exposure(&self.scope, &skills)?;
         view_state::loaded(&self.scope, exposed.iter().filter_map(|(_, key, digest)| {
             Some((key.to_string(), digest.clone()?, view_state::ToolRow::new(self.eager.get(*key)?, false)))
         }));
@@ -2324,6 +2462,7 @@ impl McpConnectionManager {
             let offers = ServerOffers {
                 origin: server.origin.clone(),
                 offers_resources: server.offers.get("resources").is_some(),
+                offers_skills: server.skills_capability().is_some(),
                 offers_prompts: server.offers.get("prompts").is_some(),
                 model_tools: 0,
                 app_only_tools: 0,

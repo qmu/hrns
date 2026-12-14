@@ -1958,8 +1958,9 @@ pub fn run(mut args: Args, config: Config) -> Result<()> {
     {
         let args = conversation.args.clone();
         let config = conversation.config.clone();
+        let mcp_servers = interactive::command_mcp_servers(&args);
         std::thread::spawn(move || {
-            let commands = interactive::load_lua_commands(&args, &config).unwrap_or_else(|error| {
+            let commands = interactive::load_lua_commands(&args, &config, &mcp_servers).unwrap_or_else(|error| {
                 eprintln!("Lua コマンドを読み込めませんでした: {error}");
                 interactive::CommandCatalogue::default()
             });
