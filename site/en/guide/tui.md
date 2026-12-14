@@ -26,6 +26,8 @@ Type `/` to see command suggestions. Keep typing to filter them, use the arrow k
 | `/status` | Inspect usage, remaining budgets and queue status. |
 | `/model`, `/accounts` | Change the model, reasoning effort or connection. |
 | `/compact` | Summarize the conversation to free context for the next instruction. |
+| `/skills [PAGE]` | Open the [Agent Skills](../extend/skills) list and diagnostics. |
+| `/skill NAME [REQUEST]` | Activate a skill. Complete its name after typing `/skill `. |
 
 Use `hrns --root . --session review` to start with a name. Use `hrns --root . --continue` in the same workspace to reopen the last conversation.
 

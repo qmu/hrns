@@ -31,6 +31,7 @@ Using the same workspace and session name adds the second instruction to the fir
 | `--access LEVEL` | Set local command access to `hermetic` (default), `workspace` or `full`. |
 | `--no-exec`, `--read-only` | Disable commands. Read-only mode also disables workspace and memory writes. |
 | `--config FILE` | Load a [configuration file](/reference/config). |
+| `--extensions LIST` | Select bundled modules. Use `+skills` to enable [Agent Skills](../extend/skills) in Standard and Full headless runs. |
 
 ## Tools and services
 

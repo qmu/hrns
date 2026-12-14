@@ -127,6 +127,8 @@ const hrnsAuth = (() => {
 <!-- appearance init -->
 <!-- kit style -->
 <style>
+.skill-badges{display:flex;flex-wrap:wrap;gap:.35rem}
+.skill-badges span{border:1px solid;border-radius:.3rem;padding:0 .35rem;font-size:.85em}
 @media (width < 640px) {
   #sessions-strip .pm-composer-dock {
     padding-inline: .25rem;
@@ -178,6 +180,7 @@ const hrnsAuth = (() => {
 <button type="button" role="menuitem" class="pm-drop-item" data-view="status">状況</button>
 <button type="button" role="menuitem" class="pm-drop-item" data-view="plan">計画</button>
 <button type="button" role="menuitem" class="pm-drop-item" data-view="tools">操作履歴</button>
+<button type="button" role="menuitem" class="pm-drop-item" data-view="skills">スキル</button>
 <button id="session-raw" type="button" role="switch" aria-checked="false" class="pm-switch pm-end pm-drop-item" aria-label="内部の記録を表示"><span class="pm-switch-track"><span class="pm-switch-thumb"></span></span><span class="pm-switch-label">内部の記録<span class="pm-wide-only desktop-switch-suffix">を表示</span></span></button>
 </div>
 <pre id="run-error" class="pm-callout pm-callout-danger" role="status" hidden></pre>
@@ -727,11 +730,20 @@ async function submit(text = promptInput.value) {
  submitting = true;
  paintSessionControls();
  try {
+  const generation = sessionGeneration, draft = promptInput.value;
+  const name = text.trim().split(/\s+/, 1)[0];
+  const running = !!runStatus.active;
   // What MCP App views asked to tell the model goes with an ordinary request (not a command).
   const context = text.trim().startsWith("/") ? "" : (window.hrns.takeAppContext?.() ?? "");
   const result = await action("/api/input", {session, text: text + context}, "run-error");
   if (result.error) return;
-  if (promptInput.value === text) { promptInput.value = ""; promptInput.style.height = ""; }
+  const refusedSkill = result.effects.length === 1 && result.effects[0].kind === "notice" &&
+   (name === "/skill" || name.startsWith("/") && generation === sessionGeneration &&
+    (await commandCatalogue(running).request).some(command => command.name === name && skillCommand(command)));
+  if (generation === sessionGeneration && promptInput.value === draft) {
+   if (refusedSkill) { promptInput.value = text; promptInput.focus(); }
+   else if (draft === text) promptInput.value = "";
+  }
   closePalette();
   sizeDraft();
   recallPosition = null;
@@ -760,13 +772,12 @@ async function submit(text = promptInput.value) {
    }
    if (effect.kind === "session_changed") window.hrns.openNewSession(effect.session);
    if (effect.kind === "view" && effect.view.type === "help") {
-    commands = effect.view.commands;
-    renderPalette("");
+    renderPalette("", effect.view.commands);
    }
    if (effect.kind === "view" && ["models", "efforts"].includes(effect.view.type)) {
     pick(effect.view.type, effect.view.data);
    }
-   if (effect.kind === "view" && ["status", "plan", "diff", "tools", "memory", "pipeline_report"].includes(effect.view.type)) {
+   if (effect.kind === "view" && ["status", "plan", "diff", "tools", "memory", "skills", "pipeline_report"].includes(effect.view.type)) {
     window.hrns.openConversationView(effect.view.type, effect.view.data);
    }
    if (effect.kind === "view" && effect.view.type === "connections") pickConnections(effect.view.data);
@@ -945,13 +956,32 @@ async function searchRecall() {
  transcriptNotice("履歴に一致する依頼はこれ以上ありません。");
 }
 const palette = $("command-palette");
-let commands = [], choices = [], choiceIndex = 0, paletteGeneration = 0;
+let catalogue, choices = [], choiceIndex = 0, paletteGeneration = 0, commandPaletteOpen = false;
+function commandCatalogue(running = !!runStatus.active) {
+ const key = sessionGeneration + ":" + Number(running);
+ if (catalogue?.key === key) return catalogue;
+ const entry = {key, commands: null};
+ entry.request = api("/api/commands?" + new URLSearchParams({session, running: Number(running)})).then(result => {
+  if (!Array.isArray(result)) {
+   if (catalogue === entry) catalogue = undefined;
+   return [];
+  }
+  return entry.commands = result;
+ });
+ return catalogue = entry;
+}
+function skillCommand(command) {
+ return command.skill_argument || command.description?.startsWith("スキル · ");
+}
 function closePalette() {
  paletteGeneration++;
+ commandPaletteOpen = false;
  palette.hidden = true;
 }
-function renderPalette(query) {
- choices = commands.filter(command => command.name.startsWith(query));
+function renderPalette(query, commands) {
+ const argument = /^\/skill\s+/.test(query);
+ const prefix = argument ? query.replace(/^\/skill\s+/, "/skill ") : query;
+ choices = commands.filter(command => !!command.skill_argument === argument && command.name.startsWith(prefix));
  choiceIndex = Math.max(0, choices.findIndex(command => command.available));
  paintPalette();
 }
@@ -999,6 +1029,9 @@ function chooseCommand(command) {
  if (command.takes_argument && promptInput.value.trim() !== command.name) {
   promptInput.value = command.name + " ";
   sizeDraft();
+  if (command.name === "/skill") void promptInput.oninput();
+ } else if (command.name === "/skill" || skillCommand(command)) {
+  void submit(promptInput.value.trim() === command.name ? promptInput.value : command.name);
  } else {
   promptInput.value = "";
   void submit(command.name);
@@ -1021,14 +1054,14 @@ promptInput.oninput = async () => {
   paintPalette();
   return;
  }
- if (!/^\/[^\s]*$/.test(query)) return closePalette();
+ if (!/^\/(?:[^\s]*|skill\s+[^\s]*)$/.test(query)) return closePalette();
+ commandPaletteOpen = true;
  const generation = ++paletteGeneration;
- if (commands.length) renderPalette(query);
- const result = await api("/api/commands?running=" + Number(!!runStatus.active));
- if (generation === paletteGeneration && Array.isArray(result)) {
-  commands = result;
-  renderPalette(query);
- }
+ const entry = commandCatalogue();
+ if (entry.commands) return renderPalette(query, entry.commands);
+ palette.hidden = true;
+ const commands = await entry.request;
+ if (generation === paletteGeneration) renderPalette(query, commands);
 };
 promptInput.onkeydown = event => {
  if (event.isComposing) return;
@@ -1156,11 +1189,13 @@ async function pollLive() {
  try {
   const result = await api("/api/live?after=" + liveCursor);
   if (sessionPollingEnded || result.error) return;
+  const runningChanged = !!runStatus.active !== !!result.status.active;
   if (!runStatus.active && result.status.active) liveStarted = Date.now();
   const changed = result.items.length || runStatus.active !== result.status.active ||
     runStatus.session !== result.status.session || runStatus.pending !== result.status.pending ||
     runStatus.ask?.number !== result.status.ask?.number || runStatus.stop_requested !== result.status.stop_requested;
   runStatus = result.status;
+  if (runningChanged && commandPaletteOpen) void promptInput.oninput();
   if (result.next < liveCursor || result.items[0]?.seq > liveCursor + 1) live = {};
   liveCursor = result.next;
   for (const item of result.items) {
@@ -1244,10 +1279,9 @@ async function resolveApproval(name, code, yes) {
  return !result.error;
 }
 paintAbout();
-const aboutReady = Promise.all([api("/api/about"), api("/api/live?after=0"), api("/api/commands")])
- .then(([value, snapshot, catalogue]) => {
+const aboutReady = Promise.all([api("/api/about"), api("/api/live?after=0")])
+ .then(([value, snapshot]) => {
  about = value;
- if (Array.isArray(catalogue)) commands = catalogue;
  if (snapshot.status?.current_session) open(snapshot.status.current_session);
  paintAbout();
 });
