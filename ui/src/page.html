@@ -734,7 +734,8 @@ async function submit(text = promptInput.value) {
   const name = text.trim().split(/\s+/, 1)[0];
   const running = !!runStatus.active;
   // What MCP App views asked to tell the model goes with an ordinary request (not a command).
-  const context = text.trim().startsWith("/") ? "" : (window.hrns.takeAppContext?.() ?? "");
+  const context = text.trim().startsWith("/") ? "" : (await window.hrns.takeAppContext?.() ?? "");
+  if (generation !== sessionGeneration) return;
   const result = await action("/api/input", {session, text: text + context}, "run-error");
   if (result.error) return;
   const refusedSkill = result.effects.length === 1 && result.effects[0].kind === "notice" &&

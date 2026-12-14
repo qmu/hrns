@@ -25,3 +25,9 @@ hrns mcp --root /path/to/project --config /operator/tools.json --allow-exec
 ```
 
 The `exec` tool accepts a `timeout_secs` up to the configured `command_timeout_secs`. Add `--audit-log /operator/mcp-run.jsonl` to record events and method names. Choose a new file outside the workspace for each audit log.
+
+## Connect an external MCP server
+
+Use `--access full --extensions +mcp_servers` to enable the MCP client. hrns labels text from external servers as untrusted data and escapes markup and terminal controls before displaying it or passing it to the model. Tools with unsafe or oversized argument schemas are omitted from discovery. In hrns Web, a tool with an interactive view opens its MCP App when the tool creates a view.
+
+Long MCP tool results show the server name in the first preview and on every `result_read` page. When a server asks you to open a URL, hrns displays the entire URL and declines the request if the URL cannot fit. Structured context from MCP Apps is limited to 16 levels and 1,024 nodes.

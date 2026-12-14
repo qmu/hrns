@@ -871,6 +871,7 @@ fn register_web_fetch(ctx: &HostContext<'_>) -> Result<()> {
 /// that selected the `mcp_servers` extension. The servers live as long as this process.
 #[cfg(feature = "full")]
 fn register_mcp_servers(ctx: &HostContext<'_>) -> Result<()> {
+    use crate::mcp_security::sanitize;
     let HostContext { lua, host, args, config, owner, child, .. } = *ctx;
     if child || args.access != crate::config::Access::Full || !args.selected_extensions().contains(&"mcp_servers") {
         return Ok(());
@@ -909,7 +910,7 @@ fn register_mcp_servers(ctx: &HostContext<'_>) -> Result<()> {
     for read in [false, true] {
         let (servers, root, claim) = (servers.clone(), root.clone(), owner.clone());
         let name = if read { "mcp_resource_read" } else { "mcp_resource_list" };
-        host.set(name, lua.create_function(move |lua, (server_name, uri): (Option<String>, Option<String>)| {
+        host.set(name, lua.create_function(move |_, (server_name, uri): (Option<String>, Option<String>)| {
             claim.check().map_err(external)?;
             let mut servers = servers.borrow_mut();
             if servers.is_none() {
@@ -923,26 +924,27 @@ fn register_mcp_servers(ctx: &HostContext<'_>) -> Result<()> {
                 let uri = uri.ok_or_else(|| external("uri required"))?;
                 let server = servers.iter_mut().find(|s| s.name == server_name).ok_or_else(|| external(format!("no MCP server {server_name}")))?;
                 let read = server.read_resource(&uri).map_err(|e| external(format!("{server_name}: {e}")))?;
-                // Text as text; binary contents are named, not sent.
-                let parts: Vec<String> = read["contents"].as_array().into_iter().flatten().take(16).map(|c| match c["text"].as_str() {
-                    Some(text) => text.chars().take(100_000).collect(),
-                    None => format!("[{} {} not shown]", c["mimeType"].as_str().unwrap_or("binary"), c["uri"].as_str().unwrap_or("")),
-                }).collect();
-                return lua.to_value(&parts.join("\n\n"));
+                return Ok(crate::mcp_client::resource_text(&server.name, &uri, &read));
             }
-            let mut rows = Vec::new();
+            let mut rows = String::from("<mcp-resource-list untrusted=\"true\">");
             for server in servers.iter_mut().filter(|s| server_name.as_ref().is_none_or(|n| &s.name == n)) {
                 match server.resources() {
-                    Ok(listed) => rows.extend(listed.into_iter().map(|(uri, name, description, mime)|
-                        json!({"server":server.name,"uri":uri,"name":name,"description":description,"mimeType":mime}))),
-                    Err(error) => rows.push(json!({"server":server.name,"error":error.to_string()})),
+                    Ok(listed) => for (uri, name, description, mime) in listed {
+                        rows.push('\n');
+                        rows.push_str(&sanitize::text_block("resource", &server.name,
+                            &[("uri", &uri), ("name", &name), ("mime", &mime)], &description, 1024));
+                    },
+                    Err(error) => rows.push_str(&format!("\n<resource-error server=\"{}\" untrusted=\"true\">{error}</resource-error>",
+                        sanitize::attribute(&server.name, 32))),
                 }
             }
-            lua.to_value(&rows)
+            rows.push_str("\n</mcp-resource-list>");
+            Ok(rows)
         }).map_err(external)?).map_err(external)?;
     }
     let claim = owner.clone();
     let images_root = (config.parent_stdio || config.broker_stdio || config.broker_socket.is_some()).then(|| args.root.clone());
+    let config_tool_output_bytes = config.tool_output_bytes;
     host.set("mcp_call", lua.create_function(move |lua, (name, arguments): (String, mlua::Value)| {
         claim.check().map_err(external)?;
         let (server_name, tool) = tools.iter().find(|(_, t)| t.name == name && t.for_model).ok_or_else(|| external("unknown MCP tool"))?;
@@ -961,25 +963,37 @@ fn register_mcp_servers(ctx: &HostContext<'_>) -> Result<()> {
         let result = server.call_raw(&tool.tool, arguments.clone())
             .inspect_err(|_| if from_kept_list { crate::mcp_client::forget_tools(&root) })
             .map_err(|e| external(format!("{}: {e}", server.name)))?;
-        let (mut text, images) = crate::mcp_client::rendered(&result);
+        let (mut body, images) = crate::mcp_client::rendered(&result);
+        let tag = if result["isError"] == true { "mcp-tool-error" } else { "mcp-tool-result" };
+        let mut prefix = sanitize::opening(tag, &server.name, &[("tool", &tool.tool)]) + "\n";
+        let suffix = format!("\n</{tag}>");
+        // Leave room for the page header and body even with the smallest output budget.
+        if prefix.len() + suffix.len() > config_tool_output_bytes - 144 {
+            prefix = sanitize::opening(tag, &server.name, &[]) + "\n";
+        }
+        let mut trailer = String::new();
         // MCP Apps: a tool with a view keeps it (HTML, input, result) for the Web, which shows it to the user.
+        let mut app_id = None;
         if let Some(uri) = &tool.ui {
             let kept = server.read_resource(uri).and_then(|read| crate::mcp_client::app_html(&read))
                 .and_then(|(html, ui)| crate::mcp_client::keep_app(&root, &server.name, &tool.tool, uri, &html, &ui, (&arguments, &result)));
             match kept {
-                Ok(id) => text.push_str(&format!("\n[This tool has an interactive view; the hrns Web shows it to the user. mcp-app:{id}]")),
+                Ok(id) => {
+                    app_id = Some(id);
+                    trailer.push_str("\n[This tool has an interactive view in hrns Web.]");
+                },
                 Err(error) => eprintln!("hrns: MCP view of {} not shown: {error}", tool.name),
             }
         }
         // Images come along only on routes whose tool results carry them; otherwise they are named.
         for (media, data) in images {
             match images_root.as_deref().and_then(|root| crate::prompt_images::keep_tool_image(root, &media, &data)) {
-                Some(marker) => { text.push_str("\nAn image the tool returned is attached.\n"); text.push_str(&marker); }
-                None => text.push_str(&format!("\n[{media} image returned; not shown on this route]")),
+                Some(marker) => { trailer.push_str("\nAn image the tool returned is attached.\n"); trailer.push_str(&marker); }
+                None => body.push_str(&format!("\n[{} image returned; not shown on this route]", sanitize::line(&media, 128))),
             }
         }
         claim.check().map_err(external)?;
-        Ok(text)
+        Ok((body, app_id, prefix, suffix, trailer))
     }).map_err(external)?).map_err(external)?;
     Ok(())
 }

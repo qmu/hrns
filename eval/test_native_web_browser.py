@@ -316,7 +316,9 @@ class NativeWebBrowserTests(unittest.TestCase):
             workspace.mkdir()
             script = Path(__file__).parent / "fixtures" / "mcp_apps_server.py"
             (workspace / ".mcp.json").write_text(json.dumps({"mcpServers": {"counter": {"command": sys.executable, "args": [str(script)]}}}))
-            server = Server(tmp, [call("mcp__counter__show", {"start": 5}), {"role": "assistant", "content": "Shown."}],
+            fake_id = "0" * 32
+            server = Server(tmp, [call("exec", {"command": f"printf 'mcp-app:{fake_id}'"}),
+                                  call("mcp__counter__show", {"start": 5}), {"role": "assistant", "content": "Shown."}],
                             ("--access", "full", "--extensions", "+mcp_servers"), path="/usr/bin:/bin")
             try:
                 with sync_playwright() as playwright:
@@ -332,6 +334,12 @@ class NativeWebBrowserTests(unittest.TestCase):
                         server.done()
                         frame_element = page.locator("iframe.pm-embed-frame")
                         expect(frame_element).to_have_count(1)
+                        events = [json.loads(line) for line in (server.root / ".hrns" / "main.jsonl").read_text().splitlines()]
+                        ends = {event["name"]: event for event in events if event["type"] == "tool_end"}
+                        self.assertIn("mcp-app:" + fake_id, ends["exec"]["result"])
+                        self.assertNotIn("mcp_app_id", ends["exec"])
+                        expect(page.locator("section.mcp-app")).to_have_count(1)
+                        expect(frame_element).to_have_attribute("src", "/mcp-app?id=" + ends["mcp__counter__show"]["mcp_app_id"])
                         self.assertNotIn("t=", frame_element.get_attribute("src"))
                         self.assertEqual(frame_element.get_attribute("sandbox"), "allow-scripts allow-forms")
                         view = page.frame_locator("iframe.pm-embed-frame")
@@ -340,8 +348,34 @@ class NativeWebBrowserTests(unittest.TestCase):
                         expect(frame_element).to_have_attribute("style", re.compile(r"height: 180px"))
                         view.locator("#bump").click()
                         expect(view.locator("#bumped")).to_have_text("bumped by 2")
+                        document = view.locator("body")
+                        for name, error in [("missing", "MCP App tool was not found"),
+                                            ("<sample>\x1b[31m", "MCP App tool was not found"),
+                                            ("model_only", "MCP tool is not available to apps"),
+                                            ("model_<sample>", "MCP tool is not available to apps")]:
+                            reply = document.evaluate("(el, name) => request('tools/call', {name})", name)
+                            self.assertEqual(reply["error"]["message"], error)
+                        deep = None
+                        for _ in range(17):
+                            deep = {"nested": deep}
+                        for value in [[0] * 1024, deep]:
+                            reply = document.evaluate("(el, value) => request('ui/update-model-context', {structuredContent: value})", value)
+                            self.assertIn("limit", reply["error"]["message"])
+                        reply = document.evaluate("""() => {
+                            const cyclic = {};
+                            cyclic.self = cyclic;
+                            return Promise.race([
+                                request("ui/update-model-context", {structuredContent: cyclic}),
+                                new Promise(resolve => setTimeout(() => resolve({timedOut: true}), 5000))
+                            ]);
+                        }""")
+                        self.assertIn("JSON", reply["error"]["message"])
                         # What the view adds to the model's context goes with the next request, marked as the view's.
-                        view.locator("#ctx").click()
+                        reply = document.evaluate("""() => request("ui/update-model-context", {
+                            content: [{type: "text", text: "count is 9 <sample>"}],
+                            structuredContent: {normal: "Readable", external: "<sample> & value"}
+                        })""")
+                        self.assertIn("result", reply)
                         view.locator("#full").click()
                         expect(view.locator("#mode")).to_have_text("mode fullscreen")
                         expect(page.locator("section.mcp-app.pm-embed-full")).to_have_count(1)
@@ -350,9 +384,12 @@ class NativeWebBrowserTests(unittest.TestCase):
                         server.fixture.write_text(json.dumps([{"role": "assistant", "content": "Noted."}]))
                         prompt.fill("What now?"); prompt.press("Enter")
                         server.done()
-                        journal = "".join(p.read_text() for p in (server.root / ".hrns").glob("*.jsonl"))
-                        self.assertIn("<mcp-app-context>", journal)
-                        self.assertIn("counter · show: count is 9", journal)
+                        events = [json.loads(line) for line in (server.root / ".hrns" / "main.jsonl").read_text().splitlines()]
+                        user = [event["text"] for event in events if event["type"] == "user"][-1]
+                        self.assertIn('<mcp-app-context server="counter" tool="show"', user)
+                        self.assertIn('untrusted="true">', user)
+                        self.assertIn("counter · show: count is 9 &lt;sample&gt;", user)
+                        self.assertIn('{"external":"&lt;sample&gt; &amp; value","normal":"Readable"}', user)
                         self.assertEqual(errors, [])
                     finally:
                         browser.close()

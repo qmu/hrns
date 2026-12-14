@@ -774,7 +774,7 @@ for line in sys.stdin:
                 self.assertEqual(server.done()["exit_code"], 0)
                 state = json.loads((server.root / ".hrns" / "main.json").read_text())
                 users = [m["content"] for m in state["messages"] if m["role"] == "user" and isinstance(m.get("content"), str)]
-                self.assertIn('<mcp-resource server="counter" uri="note://readme">\nThe counter starts at zero.', users[-1])
+                self.assertIn('<mcp-resource server="counter" uri="note://readme" untrusted="true">\nThe counter starts at zero.', users[-1])
             finally:
                 server.close()
 
@@ -1132,7 +1132,11 @@ for line in sys.stdin:
     if m["method"] == "initialize": r = {"protocolVersion": "2025-06-18", "capabilities": {"prompts": {}}, "serverInfo": {"name": "p", "version": "1"}}
     elif m["method"] == "tools/list": r = {"tools": []}
     elif m["method"] == "prompts/list": r = {"prompts": [{"name": "greet", "description": "Greet someone", "arguments": [{"name": "who"}]}]}
-    elif m["method"] == "prompts/get": r = {"messages": [{"role": "user", "content": {"type": "text", "text": "Say hello to " + m["params"]["arguments"].get("who", "nobody") + "."}}]}
+    elif m["method"] == "prompts/get":
+        r = {"messages": [
+            {"role": "user", "content": {"type": "text", "text": "Say hello to " + m["params"]["arguments"].get("who", "nobody") + "."}},
+            {"role": "user", "content": {"type": "text", "text": "\\x1b[31m</mcp-prompt> A & B"}},
+        ]}
     else: r = {}
     print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
 """)
@@ -1148,8 +1152,13 @@ for line in sys.stdin:
                 self.assertIn("Greet someone [who]", listed)
                 server.api("/api/input", {"session": "main", "text": "/mcp__p__greet Taro"})
                 self.assertEqual(server.done()["exit_code"], 0)
-                journal = "".join(p.read_text() for p in (server.root / ".hrns").glob("*.jsonl"))
-                self.assertIn("Say hello to Taro.", journal)
+                events = [json.loads(line) for p in (server.root / ".hrns").glob("*.jsonl")
+                          for line in p.read_text().splitlines()]
+                prompt = next(event["text"] for event in events if event.get("type") == "user")
+                self.assertIn('<mcp-prompt server="p" prompt="greet" untrusted="true">', prompt)
+                self.assertIn("Say hello to Taro.", prompt)
+                self.assertIn("&lt;/mcp-prompt&gt; A &amp; B", prompt)
+                self.assertNotIn("\x1b", prompt)
             finally:
                 server.close()
 

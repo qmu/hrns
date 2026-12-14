@@ -64,6 +64,7 @@ type EventRecord = {
   display?: string;
   arguments?: string;
   result?: string;
+  mcp_app_id?: string;
   child?: string;
   task?: string;
   diff?: string;
@@ -183,7 +184,7 @@ declare global {
       };
     };
     hrns: {
-      takeAppContext(): string;
+      takeAppContext(): Promise<string>;
       openSession(name: string): void;
       openQueueForm(form: "new" | "build"): void;
       openFleetReport(path: string, step: string): void;
@@ -1297,8 +1298,10 @@ function paintTranscript(force = false, saveScroll = true): void {
       }
       for (const [ordinal, event] of run.events.entries()) {
         const code = callCodes.get(event);
-        const app = event.type === "tool_end" && typeof event.result === "string" ? /mcp-app:([0-9a-f]{32})/.exec(event.result) : null;
-        if (app) block.append(mcpAppFrame(app[1]));
+        const app = event.mcp_app_id;
+        if (event.type === "tool_end" && typeof app === "string" && /^[0-9a-f]{32}$/.test(app)) {
+          block.append(mcpAppFrame(app));
+        }
         // The todo extension's list shows as a checklist, as in the terminal; the latest one stays.
         if (event.type === "tool_end" && event.name === "todo" && typeof event.result === "string" && !event.is_error) {
           block.querySelector(":scope > .todo-list")?.remove();
@@ -3000,21 +3003,27 @@ void page.aboutReady().then(restore);
 // MCP Apps (SEP-1865): a tool's interactive view, in an iframe of its own opaque origin (sandbox
 // without allow-same-origin) under the view's CSP. The view talks JSON-RPC over postMessage; its
 // tools/call and resources/read go to the server that provided it, through hrns.
-type AppRecord = {server: string; tool: string; html: string; ui?: {csp?: Record<string, string[]>; prefersBorder?: boolean};
+type AppRecord = {server: string; tool: string; ui?: {csp?: Record<string, string[]>; prefersBorder?: boolean};
   input: unknown; result: unknown; calls: boolean; error?: string};
 const appFrames = new Map<string, HTMLElement>();
 /** What views asked to add to the model's context (ui/update-model-context), sent with the next request. */
-const appContext = new Map<string, string>();
-function takeAppContext(): string {
-  if (!appContext.size) return "";
-  const text = [...appContext.values()].join("\n\n");
+const appContext = new Map<string, Promise<string>>();
+async function takeAppContext(): Promise<string> {
+  const pending = [...appContext.values()];
   appContext.clear();
-  return "\n\n<mcp-app-context>\nWhat the MCP App views on screen reported (not the user's words):\n" + text + "\n</mcp-app-context>";
+  const text = (await Promise.all(pending)).filter(Boolean).join("\n\n");
+  return text ? "\n\n" + text : "";
 }
 
 function appApi(path: string, body?: unknown): Promise<any> {
-  return hrnsAuth.request(path,
-    body ? {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)} : {})
+  let encoded: string | undefined;
+  try {
+    encoded = body === undefined ? undefined : JSON.stringify(body);
+  } catch {
+    return Promise.resolve({error: "MCP App request must be JSON-serializable."});
+  }
+  return hrnsAuth.request(path, encoded === undefined ? {}
+    : {method: "POST", headers: {"Content-Type": "application/json"}, body: encoded})
     .then(response => response.json()).catch(() => ({error: "hrns に接続できません。"}));
 }
 
@@ -3088,10 +3097,14 @@ function bridgeApp(id: string, app: AppRecord, frame: HTMLIFrameElement): void {
       case "ui/update-model-context": {
         // Sent with the next request, marked as the view's, not the user's words.
         const said = typeof params?.content === "string" ? params.content
-          : Array.isArray(params?.content) ? params.content.map((c: any) => c?.text ?? "").join("\n") : "";
-        const structured = params?.structuredContent === undefined ? "" : JSON.stringify(params.structuredContent);
-        appContext.set(id, `${app.server} · ${app.tool}: ${[said, structured].filter(Boolean).join("\n")}`.slice(0, 4000));
-        reply(requestId);
+          : Array.isArray(params?.content) ? params.content.flatMap((c: any) => typeof c?.text === "string" ? [c.text] : []).join("\n") : "";
+        const response = appApi("/api/mcp-app/context", {id, text: said.slice(0, 4000), structuredContent: params?.structuredContent});
+        if (!appContext.has(id) && appContext.size >= 4) {
+          const oldest = appContext.keys().next().value;
+          if (oldest !== undefined) appContext.delete(oldest);
+        }
+        appContext.set(id, response.then(context => typeof context.text === "string" ? context.text : ""));
+        reply(requestId, undefined, (await response).error);
         break;
       }
       case "ui/notifications/size-changed":
@@ -3104,8 +3117,15 @@ function bridgeApp(id: string, app: AppRecord, frame: HTMLIFrameElement): void {
       case "ui/message": {
         const said = params?.content?.text ?? (Array.isArray(params?.content) ? params.content.map((c: any) => c?.text ?? "").join("\n") : "");
         const prompt = document.getElementById("prompt") as HTMLTextAreaElement | null;
-        if (prompt && typeof said === "string" && said) { prompt.value = said; prompt.focus(); reply(requestId); }
-        else reply(requestId, undefined, "nothing to send");
+        if (!prompt || typeof said !== "string" || !said) {
+          reply(requestId, undefined, "nothing to send");
+          break;
+        }
+        const draft = prompt.value;
+        const message = await appApi("/api/mcp-app/context", {id, text: said.slice(0, 4000)});
+        if (prompt.value !== draft) { reply(requestId, undefined, "the draft changed"); break; }
+        if (typeof message.text === "string") { prompt.value = message.text; prompt.focus(); }
+        reply(requestId, undefined, message.error);
         break;
       }
       case "tools/call": case "resources/read": {

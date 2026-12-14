@@ -411,6 +411,7 @@ function h.call_function(call)
 end
 
 function h.execute(call, state, allowed, request_finish)
+  local ctx
   local ok, result = pcall(function()
     host.check()
     local name = call["function"].name
@@ -448,8 +449,9 @@ function h.execute(call, state, allowed, request_finish)
       host.check_tool({type="function",["function"]={name=name,description=tool.description,parameters=tool.parameters}})
     end
     local finish=request_finish;if invoked_as then finish=nil end
-    return tool.run(args, { state = state, depth = state.depth or 0,
-      allowed = allowed, finish = finish, invoked_as=invoked_as })
+    ctx = { state = state, depth = state.depth or 0,
+      allowed = allowed, finish = finish, invoked_as=invoked_as }
+    return tool.run(args, ctx)
   end)
   host.check()
   if not ok then
@@ -463,6 +465,27 @@ function h.execute(call, state, allowed, request_finish)
     result = { error = message }
   end
   local text = type(result) == "string" and result or h.encode(result)
+  local mcp = ok and ctx.mcp_result
+  if mcp then
+    local limit = cfg.tool_output_bytes - #mcp.prefix - #mcp.suffix
+    local trailer, reference = mcp.trailer, ""
+    if #text + #trailer > limit then
+      local key = "artifact-" .. state.id .. "-" .. state.tool_sequence
+      reference = "\n[result_read id=" .. key .. "]"
+      if #text <= limit then
+        -- A host-generated trailer may exceed the available room on its own.
+        trailer, reference = "", ""
+      else
+        local stored = pcall(host.save, key, {
+          content = text, total_bytes = #text, mcp = { prefix = mcp.prefix, suffix = mcp.suffix },
+        })
+        if not stored then reference = "\n[output truncated; artifact unavailable]" end
+        if #trailer + #reference + 4 > limit then trailer = "" end
+        text = h.utf8_prefix(text, limit - #trailer - #reference)
+      end
+    end
+    return mcp.prefix .. text .. mcp.suffix .. trailer .. reference, false, ctx.mcp_app_id
+  end
   if #text > cfg.tool_output_bytes then
     local key = "artifact-" .. state.id .. "-" .. state.tool_sequence
     local stored, failure = pcall(host.save, key, { content = h.truncate(text, 1024 * 1024), total_bytes = #text })
@@ -487,7 +510,7 @@ function h.execute(call, state, allowed, request_finish)
         .. h.truncate(tostring(failure), 120) .. "]"
     end
   end
-  return h.truncate(text, cfg.tool_output_bytes), not ok
+  return h.truncate(text, cfg.tool_output_bytes), not ok, ok and ctx.mcp_app_id or nil
 end
 
 -- Final metadata and selected lifecycle policy share the session checkpoint.
@@ -907,7 +930,7 @@ function h.agent(state, allowed, max_turns, token_limit)
           end
           h.emit(state, { type = "tool_start", name = call["function"].name, call_id = call.id,
             display = preview, invoked_as=invoked_as })
-          local result, is_error
+          local result, is_error, mcp_app_id
           local signature = call["function"].name .. ":" .. call["function"].arguments
           if not deferred_reason and h.hooks.before_tool_call then
             deferred_reason = yield_reason("before_tool_call", host.budget_status and host.budget_status(), state, call)
@@ -945,7 +968,7 @@ function h.agent(state, allowed, max_turns, token_limit)
             result = "error: tool call limit of " .. cfg.max_tool_calls .. " per response reached; this call was not executed. Re-issue it in a later response."
             is_error = true
           else
-            result, is_error = h.execute(original_call, state, allowed, function(text)
+            result, is_error, mcp_app_id = h.execute(original_call, state, allowed, function(text)
             assert(index == #message.tool_calls and not batch_failed, "completion requires the last call of a successful batch")
             for previous = 1, index - 1 do
               local tool = h.tools[message.tool_calls[previous]["function"].name]
@@ -977,7 +1000,7 @@ function h.agent(state, allowed, max_turns, token_limit)
           h.save(state)
           h.emit(state, { type = "tool_end", name = call["function"].name, call_id = call.id,
             arguments = call["function"].arguments, result = result, is_error = is_error,
-            deferred = deferred_reason and true or nil, invoked_as=invoked_as })
+            deferred = deferred_reason and true or nil, invoked_as=invoked_as, mcp_app_id=mcp_app_id })
         end
       end
       if host.live_batch_begin then

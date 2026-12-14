@@ -1424,14 +1424,23 @@ h.tool {
       match_note = match_start and (" match_offset=" .. (match_start - 1)) or " match_found=false"
     end
     local page_limit = math.floor(h.config.tool_output_bytes / 2) - #match_note
+    local function header(next_offset, eof)
+      return "next_offset=" .. next_offset .. " saved_bytes=" .. #data.content
+        .. " total_bytes=" .. data.total_bytes .. " saved_eof=" .. tostring(eof)
+        .. " saved_truncated=" .. tostring(#data.content < data.total_bytes) .. match_note .. "\n"
+    end
+    local mcp = data.mcp
+    if mcp then
+      local overhead = #mcp.prefix + #mcp.suffix + #header(#data.content, false)
+      page_limit = math.min(page_limit, h.config.tool_output_bytes - overhead)
+    end
     local stop = math.min(#data.content, start + page_limit - 1)
     local chunk = data.content:sub(start, stop)
     local _, bad = utf8.len(chunk)
     if bad then chunk = chunk:sub(1, bad - 1) end
     local next_offset = start - 1 + #chunk
-    return "next_offset=" .. next_offset .. " saved_bytes=" .. #data.content
-      .. " total_bytes=" .. data.total_bytes .. " saved_eof=" .. tostring(next_offset >= #data.content)
-      .. " saved_truncated=" .. tostring(#data.content < data.total_bytes) .. match_note .. "\n" .. chunk
+    if mcp then chunk = mcp.prefix .. chunk .. mcp.suffix end
+    return header(next_offset, next_offset >= #data.content) .. chunk
   end,
 }
 

@@ -11,7 +11,10 @@ if host.mcp_tools and not host.task_mode then
       parameters = tool.parameters,
       run = function(a, ctx)
         assert((ctx.depth or 0) == 0, "MCP tools are not nested")
-        return host.mcp_call(tool.name, a)
+        local text, app_id, prefix, suffix, trailer = host.mcp_call(tool.name, a)
+        ctx.mcp_app_id = app_id
+        ctx.mcp_result = { prefix = prefix, suffix = suffix, trailer = trailer }
+        return text
       end,
     }
   end

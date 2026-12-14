@@ -88,6 +88,8 @@ mod update_check;
 #[cfg(feature = "full")]
 mod mcp_client;
 #[cfg(feature = "full")]
+mod mcp_security;
+#[cfg(feature = "full")]
 mod mcp_oauth;
 #[cfg(all(feature = "full", feature = "http"))]
 mod prompt_images;

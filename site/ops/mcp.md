@@ -25,3 +25,9 @@ hrns mcp --root /path/to/project --config /operator/tools.json --allow-exec
 ```
 
 `exec` の `timeout_secs` は設定の `command_timeout_secs` までです。`--audit-log /operator/mcp-run.jsonl` を加えると、サーバーは新規ファイルにイベントとメソッド名を記録します。監査ログには作業領域外の未使用のパスを指定してください。
+
+## 外部 MCP サーバーに接続する
+
+`--access full --extensions +mcp_servers` で MCP クライアントを有効にします。外部サーバーから届いたテキストにはサーバー名と信頼されていないデータであることを示し、表示やモデルへの送信の前にマークアップをエスケープして端末の制御文字を除去します。引数スキーマを安全に扱えないツールや、スキーマが上限を超えるツールは一覧から除外します。hrns Web では、ツールがインタラクティブなビューを作成すると MCP App が開きます。
+
+長い MCP ツール結果は、最初の表示と `result_read` の各ページにサーバー名を表示します。外部サーバーから URL を開く確認が来た場合は URL 全体を表示し、収まらない場合は確認を表示せずに拒否します。MCP App が送る構造化コンテキストの上限は深さ 16、ノード数 1,024 です。

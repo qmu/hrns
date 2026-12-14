@@ -5,6 +5,7 @@
 //! because a server is an arbitrary program run with the user's own authority. A server that fails to
 //! start or answer is reported and left out; it never stops the run.
 use crate::error::{Context, Result};
+use crate::mcp_security::sanitize;
 use serde_json::{json, Value};
 use std::io::{BufRead, Read, Write};
 use std::path::Path;
@@ -34,7 +35,7 @@ pub(crate) struct Server {
 
 /// How a server is reached: a child process on stdio, or Streamable HTTP at a URL.
 enum Link {
-    Stdio { child: Child, stdin: ChildStdin, lines: Receiver<std::io::Result<String>>, errors: std::sync::Arc<std::sync::Mutex<String>> },
+    Stdio { child: Child, stdin: ChildStdin, lines: Receiver<std::io::Result<String>>, errors: std::sync::Arc<std::sync::Mutex<Vec<u8>>> },
     Http { url: String, headers: Vec<(String, String)>, session: Option<String>, initialized: bool, version: String },
 }
 
@@ -129,6 +130,11 @@ fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 32 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+fn identifier(value: &Value) -> Option<String> {
+    let name = value.as_str()?;
+    (!name.is_empty() && name.len() <= 512 && !name.chars().any(char::is_control)).then(|| name.to_owned())
+}
+
 fn exposed(server: &str, tool: &str) -> String {
     let tool: String = tool.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
     format!("mcp__{server}__{tool}").chars().take(64).collect()
@@ -148,22 +154,25 @@ impl Server {
                 .filter_map(Value::as_str).find(|v| PROTOCOLS.contains(v) && *v != PROTOCOL).map(str::to_owned) {
             initialized = server.exchange("initialize", hello(&other), START_TIMEOUT);
         }
-        let initialized = initialized.and_then(|answer| answer.map_err(|error| err!("{}", error["message"].as_str().unwrap_or("server error"))));
+        let initialized = initialized
+            .map_err(|error| err!("{}", sanitize::label(name, &error.to_string(), 350)))
+            .and_then(|answer| answer.map_err(|error| server.rpc_error(&error)));
         if let Ok(answer) = &initialized {
             server.offers = answer["capabilities"].clone();
             // Later requests carry the revision the server chose.
-            if let (Link::Http { version, .. }, Some(chosen)) = (&mut server.link, answer["protocolVersion"].as_str()) {
+            if let (Link::Http { version, .. }, Some(chosen)) = (&mut server.link, answer["protocolVersion"].as_str().filter(|v| PROTOCOLS.contains(v))) {
                 *version = chosen.to_owned();
             }
         }
         if let Err(error) = initialized {
             std::thread::sleep(Duration::from_millis(100));  // let the stderr reader catch the last lines
-            let said = match &server.link { Link::Stdio { errors, .. } => errors.lock().map(|t| t.trim().to_owned()).unwrap_or_default(), _ => String::new() };
+            let said = match &server.link { Link::Stdio { errors, .. } => errors.lock().map(|t| String::from_utf8_lossy(&t).trim().to_owned()).unwrap_or_default(), _ => String::new() };
             if said.is_empty() { return Err(error); }
-            bail!("{error}; the server said: {said}");
+            bail!("{error}; the server said: {}", sanitize::label(name, &said, 512));
         }
         if let Link::Http { initialized, .. } = &mut server.link { *initialized = true; }
-        server.notify("notifications/initialized")?;
+        server.notify("notifications/initialized")
+            .map_err(|error| err!("{}", sanitize::label(name, &error.to_string(), 350)))?;
         Ok(server)
     }
 
@@ -211,19 +220,18 @@ impl Server {
             }
         });
         // The last few hundred bytes the server wrote to stderr, to explain a failed start.
-        let errors = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let errors = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         if let Some(stderr) = child.stderr.take() {
             let tail = errors.clone();
             std::thread::spawn(move || {
-                let mut reader = std::io::BufReader::new(stderr);
-                let mut line = String::new();
-                while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
+                let mut reader = stderr;
+                let mut chunk = [0; 512];
+                while let Ok(n @ 1..) = reader.read(&mut chunk) {
                     if let Ok(mut tail) = tail.lock() {
-                        tail.push_str(&line);
-                        let excess = tail.len().saturating_sub(400);
-                        if excess > 0 { let cut = (excess..tail.len()).find(|i| tail.is_char_boundary(*i)).unwrap_or(tail.len()); tail.drain(..cut); }
+                        tail.extend_from_slice(&chunk[..n]);
+                        let excess = tail.len().saturating_sub(512);
+                        tail.drain(..excess);
                     }
-                    line.clear();
                 }
             });
         }
@@ -281,8 +289,22 @@ impl Server {
     }
 
     fn request(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
-        self.exchange(method, params, timeout)?
-            .map_err(|error| err!("{}", error["message"].as_str().unwrap_or("server error")))
+        let tool = (method == "tools/call").then(|| params["name"].as_str().unwrap_or("").to_owned());
+        let response = self.exchange(method, params, timeout)
+            .map_err(|error| err!("{}", sanitize::label(&self.name, &error.to_string(), 350)))?;
+        response.map_err(|error| match tool {
+            Some(tool) => {
+                let open = sanitize::opening("mcp-tool-error", &self.name, &[("tool", &tool)]);
+                let message = sanitize::line(error["message"].as_str().unwrap_or("server error"), 350);
+                err!("{open}{message}</mcp-tool-error>")
+            }
+            None => self.rpc_error(&error),
+        })
+    }
+
+    fn rpc_error(&self, error: &Value) -> Box<dyn std::error::Error + Send + Sync> {
+        let message = error["message"].as_str().unwrap_or("server error");
+        err!("{}", sanitize::label(&self.name, message, 350))
     }
 
     /// One request; the outer error is the link failing, the inner one the server's JSON-RPC error object.
@@ -300,7 +322,7 @@ impl Server {
         if matches!(self.link, Link::Http { .. }) {
             let received = self.post(&message, timeout)?;
             for other in received.iter().filter(|m| m.get("method").is_some()) {
-                if let Some(reply) = serve(&self.root, other) { self.post(&reply, START_TIMEOUT)?; }
+                if let Some(reply) = serve(&self.root, &self.name, other) { self.post(&reply, START_TIMEOUT)?; }
             }
             return received.iter().find_map(answer).unwrap_or_else(|| Err(err!("{method}: no answer")));
         }
@@ -327,7 +349,7 @@ impl Server {
             // Servers may print notifications or log lines in between; only our answer counts.
             let Ok(message) = serde_json::from_str::<Value>(line.trim()) else { continue };
             if message.get("method").is_some() {
-                if let Some(reply) = serve(&root, &message) {
+                if let Some(reply) = serve(&root, &self.name, &message) {
                     writeln!(stdin, "{reply}").context("server stdin closed")?;
                     stdin.flush().context("server stdin closed")?;
                 }
@@ -357,9 +379,9 @@ impl Server {
         if self.offers.get("prompts").is_none() { return Ok(vec![]); }
         let page = self.request("prompts/list", json!({}), START_TIMEOUT)?;
         Ok(page["prompts"].as_array().into_iter().flatten().take(MAX_TOOLS).filter_map(|p| {
-            let name = p["name"].as_str()?.to_owned();
-            let args = p["arguments"].as_array().into_iter().flatten().filter_map(|a| a["name"].as_str().map(str::to_owned)).collect();
-            Some((name, p["description"].as_str().unwrap_or("").chars().take(200).collect(), args))
+            let name = identifier(&p["name"])?;
+            let args = p["arguments"].as_array().into_iter().flatten().take(MAX_TOOLS).filter_map(|a| identifier(&a["name"])).collect();
+            Some((name, sanitize::line(p["description"].as_str().unwrap_or(""), 512), args))
         }).collect())
     }
 
@@ -367,9 +389,9 @@ impl Server {
     pub fn get_prompt(&mut self, name: &str, arguments: Value) -> Result<String> {
         let result = self.request("prompts/get", json!({"name":name,"arguments":arguments}), START_TIMEOUT)?;
         let parts: Vec<String> = result["messages"].as_array().into_iter().flatten()
-            .filter_map(|m| m["content"]["text"].as_str().map(str::to_owned)).collect();
+            .filter_map(|m| m["content"]["text"].as_str().map(str::to_owned)).take(sanitize::MAX_NODES).collect();
         if parts.is_empty() { bail!("the prompt has no text"); }
-        Ok(parts.join("\n\n"))
+        Ok(sanitize::text_block("mcp-prompt", &self.name, &[("prompt", name)], &parts.join("\n\n"), sanitize::BODY_BYTES))
     }
 
     /// The resources a server lists, as (uri, name, description, mimeType); empty when it has none.
@@ -382,8 +404,10 @@ impl Server {
             let page = self.request("resources/list", params, START_TIMEOUT)?;
             for r in page["resources"].as_array().into_iter().flatten() {
                 let Some(uri) = r["uri"].as_str() else { continue };
-                listed.push((uri.chars().take(512).collect(), r["name"].as_str().unwrap_or("").chars().take(200).collect(),
-                    r["description"].as_str().unwrap_or("").chars().take(500).collect(), r["mimeType"].as_str().unwrap_or("").to_owned()));
+                if uri.len() > 512 { continue; }
+                listed.push((uri.to_owned(), r["name"].as_str().unwrap_or("").to_owned(),
+                    r["description"].as_str().unwrap_or("").to_owned(), r["mimeType"].as_str().unwrap_or("").to_owned()));
+                if listed.len() == MAX_TOOLS { break; }
             }
             cursor = page["nextCursor"].clone();
             if cursor.is_null() || listed.len() >= MAX_TOOLS { break; }
@@ -410,21 +434,22 @@ impl Server {
 /// What a server asks of hrns while it works. Requests get an answer; notifications none.
 /// Sampling runs only on the person's yes (see `sample`). Elicitation is asked
 /// of the person when one is at a TUI or Web and no typed fields are needed; otherwise declined.
-fn serve(root: &Path, message: &Value) -> Option<Value> {
+fn serve(root: &Path, server: &str, message: &Value) -> Option<Value> {
     let method = message["method"].as_str().unwrap_or("");
     if method == "notifications/tools/list_changed" { forget_tools(root); }
     if method == "notifications/progress" {
         let p = &message["params"];
         let total = p["total"].as_f64().map(|t| format!("/{t}")).unwrap_or_default();
-        eprintln!("hrns: MCP progress {}{total}{}", p["progress"].as_f64().unwrap_or(0.0),
-            p["message"].as_str().map(|m| format!(" {}", m.chars().take(200).collect::<String>())).unwrap_or_default());
+        let message = sanitize::line(p["message"].as_str().unwrap_or(""), 200);
+        eprintln!("hrns: MCP progress {}{total} {message} [MCP:{server}; untrusted]",
+            p["progress"].as_f64().unwrap_or(0.0));
     }
     let id = message.get("id")?.clone();
     let result = match method {
         "ping" => Ok(json!({})),
         "roots/list" => Ok(json!({"roots":[{"uri":format!("file://{}", root.display()),"name":"workspace"}]})),
-        "elicitation/create" => Ok(elicit(&message["params"])),
-        "sampling/createMessage" => sample(root, &message["params"]),
+        "elicitation/create" => Ok(elicit(server, &message["params"])),
+        "sampling/createMessage" => sample(root, server, &message["params"]),
         _ => Err("not supported by hrns"),
     };
     Some(match result {
@@ -450,38 +475,54 @@ pub(crate) fn add_resource_mentions(root: &Path, prompt: &str) -> Result<String>
             bail!("@{name}:{uri}: the server did not start{}", problems.first().map(|p| format!(" ({p})")).unwrap_or_default());
         };
         let read = server.read_resource(&uri).map_err(|e| err!("@{name}:{uri}: {e}"))?;
-        let text: Vec<String> = read["contents"].as_array().into_iter().flatten().map(|c| match c["text"].as_str() {
-            Some(text) => text.chars().take(100_000).collect(),
-            None => format!("[{} not shown]", c["mimeType"].as_str().unwrap_or("binary")),
-        }).collect();
-        out.push_str(&format!("\n\n<mcp-resource server=\"{name}\" uri=\"{uri}\">\n{}\n</mcp-resource>", text.join("\n")));
+        out.push_str("\n\n");
+        out.push_str(&resource_text(&name, &uri, &read));
     }
     Ok(out)
 }
 
-/// An elicitation: asked of the person at a TUI or Web when it needs no typed fields (a confirmation,
-/// or a URL to open); accepted only on their yes. Typed fields, or no person, are declined.
-fn elicit(params: &Value) -> Value {
+pub(crate) fn resource_text(server: &str, uri: &str, read: &Value) -> String {
+    let parts: Vec<_> = read["contents"].as_array().into_iter().flatten().take(16).map(|c| match c["text"].as_str() {
+        Some(text) => std::borrow::Cow::Borrowed(text),
+        None => format!("[{} not shown]", c["mimeType"].as_str().unwrap_or("binary")).into(),
+    }).collect();
+    sanitize::text_block("mcp-resource", server, &[("uri", uri)], &parts.join("\n"), sanitize::BODY_BYTES)
+}
+
+fn elicitation_question(server: &str, params: &Value) -> Option<String> {
+    const LIMIT: usize = 1024;
     let required = params["requestedSchema"]["required"].as_array().is_some_and(|r| !r.is_empty());
-    let url = params["url"].as_str().filter(|u| u.starts_with("https://") || u.starts_with("http://"));
-    if !PERSON.load(std::sync::atomic::Ordering::Relaxed) || (required && url.is_none()) {
+    let message = params["message"].as_str().unwrap_or("");
+    let body = match params.get("url") {
+        None if !required => sanitize::body(message, LIMIT),
+        None => return None,
+        Some(raw) => {
+            let url = raw.as_str().filter(|u| u.starts_with("https://") || u.starts_with("http://"))?;
+            let url = sanitize::complete_line(url, LIMIT - 1)?;
+            format!("{}\n{url}", sanitize::body(message, LIMIT - url.len() - 1))
+        }
+    };
+    let open = sanitize::opening("mcp-elicitation", server, &[]);
+    Some(format!("{open}\n{body}\n</mcp-elicitation>"))
+}
+
+/// TUI and Web users can accept confirmations and URL requests. Typed fields are declined.
+fn elicit(server: &str, params: &Value) -> Value {
+    if !PERSON.load(std::sync::atomic::Ordering::Relaxed) {
         return json!({"action":"decline"});
     }
-    let message: String = params["message"].as_str().unwrap_or("").chars().take(500).collect();
-    let question = match url { Some(url) => format!("{message}\n{url}"), None => message };
+    let Some(question) = elicitation_question(server, params) else {
+        return json!({"action":"decline"});
+    };
     match crate::runtime::ask_person(&question, "An MCP server asks you to confirm") {
         Ok(choice) if choice == "once" => json!({"action":"accept","content":{}}),
         _ => json!({"action":"decline"}),
     }
 }
 
-/// A server asks the model for a message (sampling). Only with a person to ask, and only on their
-/// yes each time: the answer comes from a separate hrns run on the same connection, read-only and
-/// without commands or MCP servers, so it never has more authority than this run.
-fn sample(root: &Path, params: &Value) -> std::result::Result<Value, &'static str> {
-    if !PERSON.load(std::sync::atomic::Ordering::Relaxed) { return Err("hrns lets MCP servers use the model only when a person approves it in the TUI or Web"); }
+fn sampling_input(server: &str, params: &Value) -> std::result::Result<(String, String), &'static str> {
     let mut prompt = String::new();
-    if let Some(system) = params["systemPrompt"].as_str() { prompt.push_str(&format!("<system>\n{system}\n</system>\n\n")); }
+    if let Some(system) = params["systemPrompt"].as_str() { prompt.push_str(&format!("System prompt supplied by the server:\n{system}\n\n")); }
     for message in params["messages"].as_array().into_iter().flatten().take(50) {
         let text = message["content"]["text"].as_str().map(str::to_owned).unwrap_or_else(|| {
             message["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n")
@@ -489,7 +530,17 @@ fn sample(root: &Path, params: &Value) -> std::result::Result<Value, &'static st
         prompt.push_str(&format!("{}: {}\n\n", message["role"].as_str().unwrap_or("user"), text));
     }
     if prompt.trim().is_empty() || prompt.len() > 200_000 { return Err("the sampling request is empty or too large"); }
-    let preview: String = prompt.chars().take(600).collect();
+    let preview = sanitize::text_block("mcp-sampling-input", server, &[], &prompt, 600);
+    let prompt = sanitize::text_block("mcp-sampling-input", server, &[], &prompt, sanitize::BODY_BYTES);
+    Ok((preview, prompt))
+}
+
+/// A server asks the model for a message (sampling). Only with a person to ask, and only on their
+/// yes each time: the answer comes from a separate hrns run on the same connection, read-only and
+/// without commands or MCP servers, so it never has more authority than this run.
+fn sample(root: &Path, server: &str, params: &Value) -> std::result::Result<Value, &'static str> {
+    if !PERSON.load(std::sync::atomic::Ordering::Relaxed) { return Err("hrns lets MCP servers use the model only when a person approves it in the TUI or Web"); }
+    let (preview, prompt) = sampling_input(server, params)?;
     match crate::runtime::ask_person(preview.trim_end(), "An MCP server asks to use the model for this") {
         Ok(choice) if choice == "once" => {}
         _ => return Err("the person declined"),
@@ -511,11 +562,11 @@ fn sample(root: &Path, params: &Value) -> std::result::Result<Value, &'static st
     }
 }
 
-/// A tool result as text for the model, with up to four images, marked when the server says it failed.
+/// A sanitized tool result body for the model, with up to four images.
 pub(crate) fn rendered(result: &Value) -> (String, Vec<(String, String)>) {
     let mut images = Vec::new();
     let mut parts = Vec::new();
-    for block in result["content"].as_array().into_iter().flatten() {
+    for block in result["content"].as_array().into_iter().flatten().take(sanitize::MAX_NODES) {
         match block["type"].as_str() {
             Some("text") => parts.push(block["text"].as_str().unwrap_or("").to_owned()),
             Some("image") if block["data"].is_string() && images.len() < 4 => {
@@ -525,9 +576,13 @@ pub(crate) fn rendered(result: &Value) -> (String, Vec<(String, String)>) {
             None => {}
         }
     }
-    if parts.is_empty() && !result["structuredContent"].is_null() { parts.push(result["structuredContent"].to_string()); }
-    let text = parts.join("\n");
-    (if result["isError"] == true { format!("MCP tool error: {text}") } else { text }, images)
+    if parts.is_empty() && !result["structuredContent"].is_null() {
+        // Validate structure before rendering it as escaped text.
+        let display = sanitize::display_json(&result["structuredContent"], sanitize::BODY_BYTES);
+        let safe = display.map(|v| v.to_string()).unwrap_or_else(|_| "[structured content exceeds MCP display limits]".into());
+        return (safe, images);
+    }
+    (sanitize::body(&parts.join("\n"), sanitize::BODY_BYTES), images)
 }
 
 /// The HTML of an MCP App's view from a `resources/read` result, with the resource's `_meta.ui`
@@ -542,7 +597,9 @@ pub(crate) fn app_html(read: &Value) -> Result<(String, Value)> {
         _ => bail!("the UI resource has no HTML"),
     };
     if html.len() > 2 * 1024 * 1024 { bail!("the UI resource is larger than 2 MiB"); }
-    Ok((html, item["_meta"]["ui"].clone()))
+    let raw_ui = &item["_meta"]["ui"];
+    let ui = sanitize::display_json(raw_ui, 16 * 1024)?;
+    Ok((html, ui))
 }
 
 /// Keeps one MCP App view (its HTML, the tool's input and result) for the Web to show; returns its id.
@@ -638,8 +695,9 @@ pub(crate) fn prompt_commands(root: &Path) -> Vec<(String, String, String)> {
     for server in servers.iter_mut() {
         let Ok(prompts) = server.prompts() else { continue };
         for (name, description, args) in prompts {
-            let hint = if args.is_empty() { String::new() } else { format!(" [{}]", args.join(" ")) };
-            commands.push((format!("/{}", exposed(&server.name, &name)), format!("{}{hint}", if description.is_empty() { "MCP プロンプト".into() } else { description }),
+            let hint = if args.is_empty() { String::new() } else { format!(" [{}]", sanitize::line(&args.join(" "), 512)) };
+            let label = format!("[MCP:{}; untrusted]", server.name);
+            commands.push((format!("/{}", exposed(&server.name, &name)), format!("{label} {}{hint}", if description.is_empty() { "MCP プロンプト".into() } else { description }),
                 format!("{MCP_PROMPT}{}\u{1f}{}\u{1f}{}", server.name, name, args.join("\u{1e}"))));
         }
     }
@@ -697,7 +755,7 @@ pub(crate) fn declared_servers(root: &Path) -> Result<serde_json::Map<String, Va
 /// again only while it is unchanged.
 pub(crate) fn declared_digest(root: &Path) -> Result<String> {
     use sha2::{Digest, Sha256};
-    let declared = serde_json::to_vec(&json!(["v2", declared_servers(root)?]))?;
+    let declared = serde_json::to_vec(&json!(["v3", declared_servers(root)?]))?;
     Ok(Sha256::digest(&declared).iter().map(|b| format!("{b:02x}")).collect())
 }
 
@@ -709,7 +767,7 @@ pub(crate) fn cached_tools(root: &Path, digest: &str) -> Option<Vec<(String, Too
     let mut text = String::new();
     std::io::Read::read_to_string(&mut state.private_file(TOOL_CACHE, libc::O_RDONLY).ok()?.take(4 * 1024 * 1024), &mut text).ok()?;
     let saved: Value = serde_json::from_str(&text).ok()?;
-    if saved["digest"] != digest { return None; }
+    if saved["version"] != 1 || saved["digest"] != digest { return None; }
     saved["tools"].as_array()?.iter().map(|t| Some((t["server"].as_str()?.to_owned(), Tool {
         server: 0, tool: t["tool"].as_str()?.to_owned(), name: t["name"].as_str()?.to_owned(),
         description: t["description"].as_str().unwrap_or("").to_owned(), schema: t["schema"].clone(),
@@ -727,7 +785,7 @@ pub(crate) fn keep_tools(root: &Path, digest: &str, servers: &[Server], tools: &
     let listed: Vec<Value> = tools.iter().filter_map(|t| Some(json!({"server":servers.get(t.server)?.name,"tool":t.tool,
         "name":t.name,"description":t.description,"schema":t.schema,"ui":t.ui,"for_model":t.for_model,"for_app":t.for_app}))).collect();
     if let Ok(state) = crate::confined::Confined::private_state(root) {
-        let _ = state.write_private(TOOL_CACHE, &serde_json::to_vec(&json!({"digest":digest,"tools":listed})).unwrap_or_default());
+        let _ = state.write_private(TOOL_CACHE, &serde_json::to_vec(&json!({"version":1,"digest":digest,"tools":listed})).unwrap_or_default());
     }
 }
 
@@ -765,20 +823,23 @@ pub(crate) fn start(root: &Path) -> Result<(Vec<Server>, Vec<Tool>, Vec<String>)
             Ok((server, listed)) => {
                 let index = servers.len();
                 for tool in listed {
-                    let Some(tool_name) = tool["name"].as_str() else { continue };
-                    let schema = tool["inputSchema"].clone();
-                    let mut exposed_name = exposed(name, tool_name);
+                    let Some(tool_name) = identifier(&tool["name"]) else { continue };
+                    let Ok(schema) = sanitize::schema(&tool["inputSchema"]) else {
+                        eprintln!("hrns: {}", sanitize::label(name, &format!("tool {tool_name} skipped: unsafe or oversized schema"), 512));
+                        continue;
+                    };
+                    let mut exposed_name = exposed(name, &tool_name);
                     // Two tools that reduce to the same name get a number, so the request never repeats one.
                     let mut n = 2;
                     while tools.iter().any(|t: &Tool| t.name == exposed_name) {
                         let suffix = format!("_{n}");
-                        exposed_name = format!("{}{suffix}", exposed(name, tool_name).chars().take(64 - suffix.len()).collect::<String>());
+                        exposed_name = format!("{}{suffix}", exposed(name, &tool_name).chars().take(64 - suffix.len()).collect::<String>());
                         n += 1;
                     }
                     let (ui, for_model, for_app) = tool_ui(&tool);
-                    tools.push(Tool { server: index, tool: tool_name.to_owned(), name: exposed_name,
-                        description: tool["description"].as_str().unwrap_or("").chars().take(2048).collect(),
-                        schema: if schema.is_object() { schema } else { json!({"type":"object"}) }, ui, for_model, for_app });
+                    tools.push(Tool { server: index, tool: tool_name, name: exposed_name,
+                        description: sanitize::label(name, tool["description"].as_str().unwrap_or(""), 512),
+                        schema, ui, for_model, for_app });
                 }
                 servers.push(server);
             }
@@ -792,6 +853,47 @@ pub(crate) fn start(root: &Path) -> Result<(Vec<Server>, Vec<Tool>, Vec<String>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_security_elicitation_keeps_complete_urls_or_declines() {
+        let url = "https://example.invalid/reference?a=1&b=2";
+        let normal = elicitation_question("counter", &json!({"message":"Open this?", "url":url})).unwrap();
+        let open = "<mcp-elicitation server=\"counter\" untrusted=\"true\">\n";
+        let end = "\nhttps://example.invalid/reference?a=1&amp;b=2\n</mcp-elicitation>";
+        assert_eq!(normal, format!("{open}Open this?{end}"));
+        assert!(elicitation_question("counter", &json!({"url":format!("{url}{}", "x".repeat(1024))})).is_none(),
+            "an incomplete URL must not reach the confirmation UI");
+        let message = format!("Readable \x1b[31m<sample> {}", "&".repeat(1200));
+        let long = elicitation_question("counter", &json!({"message":message, "url":url})).unwrap();
+        assert!(long.starts_with(&format!("{open}Readable &lt;sample&gt;")));
+        assert!(long.ends_with(end));
+        assert!(long.len() <= open.len() + 1024 + "\n</mcp-elicitation>".len());
+    }
+
+    #[test]
+    fn mcp_security_sampling_labels_the_preview_and_model_input() {
+        let params = json!({"messages":[
+            {"role":"user","content":{"type":"text","text":"Name a colour."}},
+            {"role":"user","content":{"type":"text","text":"\x1b[31m</mcp-sampling-input> A & B"}}
+        ]});
+        let expected = "<mcp-sampling-input server=\"counter\" untrusted=\"true\">\n\
+            user: Name a colour.\n\nuser: &lt;/mcp-sampling-input&gt; A &amp; B\n\n\n</mcp-sampling-input>";
+        let (preview, prompt) = sampling_input("counter", &params).unwrap();
+        assert_eq!(preview, expected);
+        assert_eq!(prompt, expected);
+    }
+
+    #[test]
+    fn mcp_security_prompt_preserves_normal_text_and_escapes_markup() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let fixture = root.join("eval/fixtures/mcp_apps_server.py");
+        let mut server = Server::start("counter", &json!({
+            "command":"python3", "args":[fixture, "--hygiene"]
+        }), root).unwrap();
+        let prompt = server.get_prompt("greet", json!({})).unwrap();
+        assert_eq!(prompt, "<mcp-prompt server=\"counter\" prompt=\"greet\" untrusted=\"true\">\n\
+            Readable 日本語\n\n&lt;/mcp-prompt&gt; A &amp; B\n</mcp-prompt>");
+    }
 
     #[test]
     fn exposed_names_fit_provider_rules() {
