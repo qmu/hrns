@@ -274,7 +274,12 @@ fn events(state: &Confined, session: &str, offset: u64) -> Result<Value> {
         }
         consumed += line.len();
         match crate::json_bounds::parse(line) {
-            Ok(value) => out.push(value),
+            Ok(mut value) => {
+                if let Some(label) = crate::mcp_client::view_state::event_label(&value) {
+                    value["display"] = json!(label);
+                }
+                out.push(value);
+            }
             Err(_) => malformed += 1,
         }
     }
@@ -931,6 +936,9 @@ impl Runner {
         {
             self.conversation.refresh_skills_on_session_change();
         }
+        if command == "/mcp" && !self.active() {
+            self.conversation.select_session(session);
+        }
         let skill_command = matches!(command, "/skills" | "/skill") || self.conversation.skill_shorthand(command);
         let effects = if skill_command || command.starts_with("/mcp__") || (self.worker.is_none() && matches!(command,
             "/status" | "/usage" | "/cost" | "/plan" | "/tools" | "/copy" | "/export" | "/memory")) {
@@ -940,7 +948,7 @@ impl Runner {
             self.conversation.args.session = previous;
             effects?
         } else {
-            self.conversation.submit(text, self.worker.is_some())?
+            self.conversation.submit(text, self.active())?
         };
         let mut result = Vec::new();
         for effect in effects {
@@ -954,6 +962,7 @@ impl Runner {
                 }
                 Effect::View(View::Connections(data)) => json!({"kind":"view","view":{"type":"connections","data":data}}),
                 Effect::View(View::Login(id)) => json!({"kind":"view","view":{"type":"login","reconnect":id}}),
+                Effect::View(View::Mcp(data)) => json!({"kind":"view","view":{"type":"mcp","data":data}}),
                 Effect::View(View::Memory(data)) => json!({"kind":"view","view":{"type":"memory","data":data}}),
                 Effect::View(View::Skills(data)) => json!({"kind":"view","view":{"type":"skills","data":data}}),
                 Effect::View(View::PipelineReport(data)) => json!({"kind":"view","view":{"type":"pipeline_report","data":data}}),
@@ -1288,7 +1297,7 @@ static CATALOGUE: std::sync::OnceLock<std::sync::Mutex<Option<interactive::Comma
     std::sync::OnceLock::new();
 
 fn valid_conversation_view(kind: &str) -> bool {
-    matches!(kind, "status" | "plan" | "tools" | "memory" | "skills")
+    matches!(kind, "status" | "plan" | "tools" | "memory" | "skills" | "mcp")
 }
 
 fn route(
@@ -1362,7 +1371,7 @@ fn route(
                     let session = request.query.get("session").context("session required")?;
                     let kind = request.query.get("type").context("view type required")?;
                     if !valid_session(session) || !valid_conversation_view(kind) { bail!("invalid view"); }
-                    let running = runner.active() && runner.conversation.args.session == *session;
+                    let running = runner.active() && (kind == "mcp" || runner.conversation.args.session == *session);
                     let previous = std::mem::replace(&mut runner.conversation.args.session, session.to_owned());
                     let result = runner.conversation.submit(&format!("/{kind}"), running);
                     runner.conversation.args.session = previous;
@@ -1371,7 +1380,7 @@ fn route(
                         Some(Effect::View(View::Plan(data))) => json!(data),
                         Some(Effect::View(View::Tools(data))) => json!(data),
                         Some(Effect::View(View::Memory(data))) => json!(data),
-                        Some(Effect::View(View::Skills(data))) => data,
+                        Some(Effect::View(View::Skills(data) | View::Mcp(data))) => data,
                         Some(Effect::Notice(text)) => json!({"error":text}),
                         _ => bail!("view unavailable"),
                     }
@@ -1531,6 +1540,8 @@ fn route(
         "/api/flow" => &["flow"],
         "/api/pipeline" => &["path", "specification", "sha256"],
         "/api/browser/plan" => &["path", "plan", "sha256"],
+        "/api/mcp/refresh" => &["session"],
+        "/api/mcp/mode" => &["session", "mode"],
         "/api/mcp-app/call" => &["id", "session", "name", "arguments"],
         "/api/mcp-app/read" => &["id", "session", "uri"],
         "/api/mcp-app/context" => &["id", "session", "text", "structuredContent"],
@@ -1608,6 +1619,28 @@ fn route(
             409,
             json!({"error":"a run is active; stop or wait before starting work or editing its workflow"}),
         ));
+    }
+    if matches!(request.path.as_str(), "/api/mcp/refresh" | "/api/mcp/mode") {
+        let session = body["session"].as_str().unwrap_or(&runner.conversation.args.session);
+        if !valid_session(session) { bail!("invalid session"); }
+        let argument = if request.path == "/api/mcp/refresh" { "refresh".to_owned() } else {
+            let mode = body["mode"].as_str().filter(|mode| matches!(*mode, "adaptive" | "eager" | "deferred"))
+                .context("invalid MCP disclosure mode")?;
+            format!("mode {mode}")
+        };
+        let session = session.to_owned();
+        runner.conversation.select_session(&session);
+        let effects = runner.conversation.mcp_command(&argument, false)?;
+        let mut notice = None;
+        let mut view = Value::Null;
+        for effect in effects {
+            match effect {
+                Effect::Notice(text) => notice = Some(text),
+                Effect::View(View::Mcp(data)) => view = data,
+                _ => {}
+            }
+        }
+        return Ok((200, json!({"session":runner.conversation.args.session, "notice":notice,"view":view})));
     }
     if request.path == "/api/pipeline/queue" {
         let queue=runner.conversation.queue.as_ref().context("no Web queue configured")?;
@@ -2139,11 +2172,11 @@ mod tests {
     }
 
     #[test]
-    fn conversation_views_allow_skills_without_allowing_commands() {
-        for kind in ["skills", "status", "plan", "tools", "memory"] {
+    fn conversation_views_allow_skills_and_mcp_without_allowing_commands() {
+        for kind in ["skills", "status", "plan", "tools", "memory", "mcp"] {
             assert!(valid_conversation_view(kind), "{kind}");
         }
-        for kind in ["skill", "skills 2", "new", "/skills", "export"] {
+        for kind in ["skill", "skills 2", "new", "/skills", "export", "mcp refresh", "mcp mode eager"] {
             assert!(!valid_conversation_view(kind), "{kind}");
         }
     }

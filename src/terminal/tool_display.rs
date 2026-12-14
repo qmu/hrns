@@ -63,6 +63,27 @@ pub(super) fn tool_line(event: &Value) -> String {
     let raw = event["result"].as_str().map(str::to_owned).unwrap_or_else(|| event["result"].to_string());
     let preview: String = raw.chars().take(160).collect::<String>().replace('\n', " ↵ ");
     let arguments = event["arguments"].as_str().and_then(|text| crate::json_bounds::parse(text.as_bytes()).ok());
+    if matches!(name, "mcp_search" | "mcp_call") {
+        let detail = crate::mcp_client::view_state::event_label(event);
+        let label = format!("{name} · {}", clip(detail.as_deref().unwrap_or("?"), 120));
+        if event["is_error"] == true || raw.starts_with("<mcp-tool-error ") {
+            return format!("  ✗ {label} · {preview}");
+        }
+        if name == "mcp_search" {
+            let mut counts = raw.lines().next().unwrap_or("").split_ascii_whitespace();
+            if counts.next() == Some("<mcp-search-results") {
+                let total = counts.next().and_then(|part| part.strip_prefix("total=\""))
+                    .and_then(|part| part.strip_suffix('"')).and_then(|n| n.parse::<usize>().ok());
+                let returned = counts.next().and_then(|part| part.strip_prefix("returned=\""))
+                    .and_then(|part| part.strip_suffix('"')).and_then(|n| n.parse::<usize>().ok());
+                if let (Some(total), Some(returned)) = (total, returned) {
+                    return format!("  ✓ {label} → {returned}/{total} 件");
+                }
+            }
+            return format!("  ✓ {label} · {preview}");
+        }
+        return format!("  ✓ {label}");
+    }
     if name == "activate_skill" {
         let skill = arguments.as_ref().and_then(|args| args["name"].as_str()).unwrap_or("?");
         let label = format!("スキル {}", clip(&safe(skill).replace('\n', " "), 128));
@@ -252,8 +273,13 @@ pub(super) fn push_event(log: &mut VecDeque<LogLine>, text: String) {
 
 pub(super) fn tool_start_line(event: &Value) -> String {
     let name=event["name"].as_str().unwrap_or("tool");
-    let detail=event["display"].as_str().filter(|text|!text.is_empty())
-        .map(|text|format!(" · {}",clip(&safe(text).replace('\n'," ↵ "),100))).unwrap_or_default();
+    let display = if matches!(name, "mcp_search" | "mcp_call") {
+        crate::mcp_client::view_state::event_label(event)
+    } else {
+        event["display"].as_str().map(|text| safe(text).replace('\n', " ↵ "))
+    };
+    let detail = display.as_deref().filter(|text| !text.is_empty())
+        .map(|text| format!(" · {}", clip(text, 100))).unwrap_or_default();
     let name = if name == "activate_skill" { "スキル" } else { name };
     format!("  ▶ {}{detail}", name)
 }
@@ -365,4 +391,27 @@ mod usage_tests {
         let tools=json!({"message":{"content":"thinking","tool_calls":[{"id":"x"}]}});
         assert!(assistant_usage_line(&tools).is_none());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn mcp_transcript_shows_search_counts_and_call_target() {
+    let search = serde_json::json!({"name":"mcp_search","arguments":"{\"query\":\"issue\",\"server\":\"github\"}",
+        "result":"<mcp-search-results total=\"14\" returned=\"3\" untrusted=\"true\">\n</mcp-search-results>"});
+    assert_eq!(tool_line(&search), "  ✓ mcp_search · github: issue → 3/14 件");
+    let call = serde_json::json!({"name":"mcp_call","display":"github/create_issue","result":"fixture"});
+    assert_eq!(tool_start_line(&call), "  ▶ mcp_call · github/create_issue");
+    assert_eq!(tool_line(&call), "  ✓ mcp_call · github/create_issue");
+}
+
+#[cfg(test)]
+#[test]
+fn mcp_review_old_events_sanitize_bidi_and_preserve_japanese() {
+    let search = serde_json::json!({"name":"mcp_search",
+        "arguments":serde_json::json!({"query":"日\u{202e}本語","server":"a\u{2067}lpha"}).to_string(),
+        "result":"<mcp-search-results total=\"1\" returned=\"1\" untrusted=\"true\">"});
+    assert_eq!(tool_line(&search), "  ✓ mcp_search · alpha: 日本語 → 1/1 件");
+    let call = serde_json::json!({"name":"mcp_call","display":"未\u{202e}解決","result":"fixture"});
+    assert_eq!(tool_start_line(&call), "  ▶ mcp_call · 未解決");
+    assert_eq!(tool_line(&call), "  ✓ mcp_call · 未解決");
 }

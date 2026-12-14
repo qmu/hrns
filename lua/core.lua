@@ -934,8 +934,9 @@ function h.agent(state, allowed, max_turns, token_limit)
               preview = #args.path > 160 and (h.utf8_prefix(args.path, 156) .. "…") or args.path
             end
           end
+          local mcp_display = h.mcp_preview and type(args) == "table" and h.mcp_preview(call["function"].name, args) or nil
           h.emit(state, { type = "tool_start", name = call["function"].name, call_id = call.id,
-            display = preview, invoked_as=invoked_as })
+            display = mcp_display or preview, invoked_as=invoked_as })
           local result, is_error, mcp_app_id
           local signature = call["function"].name .. ":" .. call["function"].arguments
           if not deferred_reason and h.hooks.before_tool_call then
@@ -1005,7 +1006,7 @@ function h.agent(state, allowed, max_turns, token_limit)
           table.insert(state.messages, { role = "tool", tool_call_id = call.id, content = result })
           h.save(state)
           h.emit(state, { type = "tool_end", name = call["function"].name, call_id = call.id,
-            arguments = call["function"].arguments, result = result, is_error = is_error,
+            arguments = call["function"].arguments, result = result, is_error = is_error, display = mcp_display,
             deferred = deferred_reason and true or nil, invoked_as=invoked_as, mcp_app_id=mcp_app_id })
         end
       end

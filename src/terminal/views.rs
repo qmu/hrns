@@ -181,6 +181,63 @@ impl DetailView {
         Self { title, status, lines, scroll: 0, file: None, file_query: None, job_id: None, pipeline_report: None, resume_report: None, return_detail: None }
     }
 
+    pub(super) fn mcp(data: &Value) -> Self {
+        let string = |value: &Value| value.as_str().unwrap_or("未取得").to_owned();
+        let number = |value: &Value| value.as_u64().map_or("不明".into(), |n| n.to_string());
+        let bytes = &data["bytes"];
+        let mut lines = vec![format!("モード {} · 設定 {} · 自動のしきい値 {} 件 / {} B",
+            string(&data["mode"]), string(&data["policy"]), data["threshold"]["tools"], data["threshold"]["bytes"]),
+            format!("初回の節約 {} B（{} %） · 全件即時 {} B · 送信 {} B（定義 {} B、案内 {} B）",
+                number(&bytes["saved_bytes"]), number(&bytes["saved_percent"]), number(&bytes["raw_eager_tool_bytes"]),
+                number(&bytes["sent_total_bytes"]), number(&bytes["sent_tool_bytes"]), number(&bytes["sent_prompt_bytes"]))];
+        if data["enabled"] != true {
+            lines.push("有効化するには --access full --extensions +mcp_servers".into());
+        }
+        for error in data["errors"].as_array().into_iter().flatten() {
+            let message = match error.as_str() {
+                Some("origin_state_unavailable") => "認可記録を読めません".into(),
+                _ => string(error),
+            };
+            lines.push(format!("MCP · {message}"));
+        }
+        let server_lines = data["servers"].as_array().into_iter().flatten().map(|row| format!(
+            "{} · {} · {} · {} · モデル {} / App 専用 {} · 読込 {} · リソース {} / プロンプト {}{}{}",
+            string(&row["name"]), string(&row["source"]), string(&row["transport"]),
+            match row["state"].as_str() { Some("ready_cached") => "取得済", Some("error") => "エラー",
+                Some("disabled") => "無効", _ => "未取得" },
+            number(&row["model_tools"]), number(&row["app_only_tools"]), number(&row["loaded_in_session"]),
+            row["resources"].as_bool().map_or("不明", |yes| if yes {"あり"} else {"なし"}),
+            row["prompts"].as_bool().map_or("不明", |yes| if yes {"あり"} else {"なし"}),
+            match row["active_origin"].as_bool() {
+                Some(true) => " · 公開済", Some(false) => "", None => " · 公開状態不明",
+            },
+            row["error"].as_str().map(|error| format!(" · {error}"))
+                .unwrap_or_else(|| if row["limited"] == true { " · 上限到達".into() } else { String::new() })
+        ));
+        let mut loaded = vec!["このセッションで読み込んだ道具".into()];
+        loaded.extend(data["tools"].as_array().into_iter().flatten().map(|row| {
+            let label = match row["called"].as_bool() {
+                Some(true) => "呼出済", Some(false) if data["mode"] == "deferred" => "検索読込",
+                Some(false) => "公開済", None => "呼出不明",
+            };
+            format!("[{label}] {} · {} B", row["name"].as_str().map_or_else(|| string(&row["id"]),
+                |name| format!("{}/{}", string(&row["server"]), name)), number(&row["schema_bytes"]))
+        }));
+        if data["focused"] == true {
+            lines.extend(loaded);
+            lines.push("キャッシュされた道具".into());
+            lines.extend(data["cached_tools"].as_array().into_iter().flatten().map(|row| format!("{}/{} · {} B",
+                string(&row["server"]), string(&row["name"]), number(&row["schema_bytes"]))));
+            lines.extend(server_lines);
+        } else {
+            lines.extend(server_lines);
+            lines.extend(loaded);
+        }
+        let mut view = Self::new("MCP".into(), "↑↓ スクロール · Esc 閉じる".into(), "");
+        view.lines = lines.into_iter().map(|line| safe(&line)).collect();
+        view
+    }
+
     pub(super) fn skills(data: &Value, total: usize) -> Self {
         use crate::interactive::views::SKILLS_PER_PAGE;
 

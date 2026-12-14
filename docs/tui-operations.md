@@ -32,6 +32,7 @@ Web GUI のキーとコマンドの対応状況は [端末版との対応表](de
 | Copy the last answer | `/copy` (macOS `pbcopy` only) | checked |
 | Save the conversation | `/export [path]`; also printed to scrollback on exit | checked |
 | See past tool calls | `/tools` | existing |
+| Inspect MCP | `/mcp` or `/mcp status`. Use `/mcp tools [SERVER]` for tools and `Esc` to close | Full |
 | Create project instructions | `/init` (asks the model to write AGENTS.md) | checked 2026-12-09: wrote an AGENTS.md fitted to the workspace |
 | Review my changes | `/review` (asks the model; no edits requested) | checked 2026-12-09: read the diff and reported findings without editing |
 | See usage and limits | `/status`, `/usage`, `/cost` | checked (tokens, no money) |
@@ -93,6 +94,7 @@ Web GUI のキーとコマンドの対応状況は [端末版との対応表](de
 | `/team` | 動作 | `+orchestrate` と `--access full`。動いているメンバーは入力欄の上に一人一行、Web は「カラムで並べる」 |
 | `/approve CODE`、`/deny CODE`、`tui_ask` | 動作 | コードの送信、または承認ダイアログの 1・2・3 |
 | `/status`、`/usage`、`/cost` | 動作 | 状況の列 |
+| `/mcp` | 動作 | セッションメニューの「MCP」。モード、初回の送信量、サーバーと道具の取得状況を表示 |
 | `/plan`、`/tools`、`/memory` | 動作 | 計画、操作履歴、記憶の列。記憶は `recoverable_compaction=true` が必要 |
 | `/jobs`、`/job ID` | 動作 | キューの一覧とジョブの詳細 |
 | `/queue`、`/queue-note` | 動作 | ジョブの予約と継続ジョブへの追記 |
@@ -110,6 +112,13 @@ Web GUI のキーとコマンドの対応状況は [端末版との対応表](de
 | Ctrl+G の外部エディタ | 代替 | 入力欄が伸び、会話ごとの下書きをタブ内に保存 |
 | 会話のスクロール、選択とコピー | 代替 | ブラウザのスクロールとテキスト選択。「最新へ」で末尾を表示 |
 | `/diff` | Web 専用 | 変更の列。Git の差分と未追跡ファイル |
+
+## MCP の確認
+
+- `/mcp` は実行中にも開けます。↑↓ または PgUp/PgDn で移動し、Esc で閉じます。表示を開くと保存済みの情報を読み、サーバーへの接続は開始しません。
+- `/mcp tools [SERVER]` では読み込んだ道具とキャッシュ内の道具を確認できます。会話には `mcp_search` の検索語と件数、`mcp_call` の呼び出し先を表示します。
+- 初回の送信量はモデルの応答を確認してから表示します。認可記録を読み込めないときは読込件数と公開状態が不明になります。URI などを含む道具名は一覧と遅延呼び出しの表示で対象 ID に置き換えます。
+- 待機中は `/mcp refresh` で一覧を再取得できます。`/mcp mode adaptive|eager|deferred` で開示方式を変更できます。メッセージがあるセッションで変更すると新しいセッションを開始します。操作には `--access full --extensions +mcp_servers` が必要です。Web の「再取得」と「自動」「即時」「遅延」も同じ操作です。
 
 ## Adding your own command
 
@@ -144,7 +153,7 @@ When a run ends, hrns starts it detached with one JSON argument:
 | Undo to an earlier message | `Esc Esc` | `/undo` (TUI and Web) or `hrns undo` (`hrns undo --list` shows what is recorded) puts back the files one run changed with write/edit, newest run first, up to ten runs; files a command changed, created or deleted are put back too when the workspace is small (about 5,000 entries, 4 MiB of text files up to 256 KiB each) and named otherwise; the conversation is not rewound. `Esc Esc` on an empty composer puts the previous request back to edit and resend |
 | Take the last request off the conversation | `/rewind` (Claude Code) | `/rewind` (TUI and Web) cuts the saved conversation back to before the last request and hides it and what followed; the journal keeps it. Files stay as they are; `/undo` puts them back. |
 | Expand a tool's output inline | `Ctrl+O` / `Ctrl+T` | `Ctrl+O` opens and closes finished tools' output (first 30 lines) in the conversation; `/tools` opens the full history |
-| Manage MCP, memory, settings in the TUI | `/mcp`, `/memory`, `/config` | config file only; `/mcp` lists the servers in `.mcp.json` and whether this conversation uses them (`--extensions +mcp_servers`, see native-mcp.md) |
+| Manage settings in the TUI | `/config` | Config file |
 | Drop a file | supported | dropping files on the TUI (the terminal pastes their paths) or on the Web composer attaches them: a workspace file is named as `@path`; from outside the workspace an image (PNG, JPEG, GIF, WebP up to 5 MiB) is kept privately as `@pasted-<16 hex>.<ext>` and a UTF-8 text file (up to 256 KiB) goes in as a fenced block under its name. Pasted prose stays prose: only text that is wholly paths of existing files counts as a drop |
 | Collapse a long paste | `[Pasted text #N]` | a paste of 20 lines or more than 2,000 characters shows as `[貼り付け #N: L 行]` and is put back when sent (up to 128 KiB each) |
 

@@ -126,7 +126,13 @@ impl Scope {
         })
     }
 
-    fn directory(&self) -> Result<Confined> {
+    pub(crate) fn existing_directory(&self) -> Result<Confined> {
+        Ok(Confined::private_state_existing(&self.root)?
+            .open_private_subdirectory("mcp-sessions")?
+            .open_private_subdirectory(self.session.as_deref().unwrap_or("@catalogue"))?)
+    }
+
+    pub(crate) fn directory(&self) -> Result<Confined> {
         let state = Confined::private_state(&self.root)
             .context("cannot open MCP workspace state")?
             .private_subdirectory("mcp-sessions", false)
@@ -409,6 +415,17 @@ pub(crate) fn refuse<T>(
     Err(error)
 }
 
+pub(crate) fn view_bindings(scope: &Scope) -> Result<(BTreeSet<Origin>, BTreeMap<String, String>)> {
+    let dir = match scope.existing_directory() {
+        Ok(dir) => dir,
+        Err(error) if error.downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) => return Ok(Default::default()),
+        Err(error) => return Err(error),
+    };
+    let state = session_state(&dir)?;
+    Ok((state.origins, state.tools))
+}
+
 pub(crate) fn session_origins(scope: &Scope) -> Result<BTreeSet<Origin>> {
     let dir = scope.directory()?;
     let _lock = lock(&dir)?;
@@ -461,7 +478,7 @@ pub(crate) fn note_exposure(scope: &Scope, entries: &[(&Origin, &str, Option<Str
     Ok(())
 }
 
-fn lock(dir: &Confined) -> Result<File> {
+pub(crate) fn lock(dir: &Confined) -> Result<File> {
     let flags = libc::O_RDWR | libc::O_NONBLOCK;
     let open = || dir.private_file("lock", flags);
     let lock = match open() {

@@ -233,6 +233,15 @@ fn unpresented_target_and_same_batch_are_refused_then_only_target_is_started() {
             .contains("called srv10/tool_01")
     );
     assert_eq!(env.starts(), ["srv10"]);
+    let view: Value = serde_json::from_slice(&fs::read(
+        env.root.join(".hrns/mcp-sessions/main/view.json")
+    ).unwrap()).unwrap();
+    let key = format!("mcp:{}", target("srv10", "tool_01"));
+    assert_eq!(view["tools"][&key][1]["called"], true);
+    assert_eq!(view["tools"][&key][1]["server"], "srv10");
+    assert_eq!(view["bytes"]["sent_tool_bytes"], 1326);
+    assert!(view["bytes"]["sent_prompt_bytes"].as_u64().is_some_and(|bytes| bytes > 0));
+
 }
 
 #[test]
@@ -563,4 +572,55 @@ end)
         env.result("main", "rechecked")
             .contains("fixture target denied at execution")
     );
+}
+
+#[test]
+fn compaction_packs_whole_called_schemas_within_2048b_drops_changed_digests_and_preserves_taint() {
+    let env = Workspace::new(2, 20);
+    let mut replies = vec![calls(vec![call(
+        "directory",
+        "mcp_search",
+        json!({"query":"/^tool_0[1-4]$/","limit":8}),
+    )])];
+    replies.push(calls(vec![
+        invoke("changed", "srv01"),
+        invoke("retained", "srv02"),
+        call("second", "mcp_call", json!({"target":target("srv02","tool_02"),"arguments":{}})),
+        call("third", "mcp_call", json!({"target":target("srv02","tool_03"),"arguments":{}})),
+        call("fourth", "mcp_call", json!({"target":target("srv02","tool_04"),"arguments":{}})),
+    ]));
+    replies.push(done());
+    env.run("main", true, replies, "");
+    assert!(env.result("main", "fourth").contains("called srv02/tool_04"));
+    fs::write(env.home.join("srv01-changed"), "").unwrap();
+
+    let unsearched = target("srv02", "tool_20");
+    let compacted = env.request(
+        "main", true,
+        vec![json!({"role":"assistant","content":format!("Fixture summary mentions {unsearched}.")})],
+        "", &["--compact"],
+    );
+    assert!(compacted.status.success(), "{}", String::from_utf8_lossy(&compacted.stderr));
+    let state: Value = serde_json::from_slice(&fs::read(env.root.join(".hrns/main.json")).unwrap()).unwrap();
+    let summary = &state["messages"][1];
+    assert_eq!(summary["_hrns_user_text_span"], json!([0, 0]));
+    let body = summary["content"].as_str().unwrap();
+    let block = body.split_once("<recent_mcp_tools untrusted=\"true\">").expect(body).1;
+    assert!(block.ends_with("</recent_mcp_tools>"));
+    assert!(block.len() + "<recent_mcp_tools untrusted=\"true\">".len() <= 2048);
+    assert_eq!(block.matches("<mcp-tool-schema ").count(), block.matches("</mcp-tool-schema>").count());
+    assert!(block.contains(&target("srv02", "tool_04")));
+    assert!(block.contains("Previously called"));
+    assert!(!block.contains(&target("srv01", "tool_01")));
+    assert!(!block.contains(&unsearched));
+    env.run("main", true, vec![
+        calls(vec![
+            invoke("after", "srv02"),
+            call("forged", "mcp_call", json!({"target":unsearched,"arguments":{}})),
+            call("resource", "mcp_read_resource", json!({"server":"srv02","uri":"note://example"})),
+        ]), done(),
+    ], "");
+    assert!(env.result("main", "after").contains("called srv02/tool_01"));
+    assert!(env.result("main", "forged").contains("not presented"));
+    assert!(env.result("main", "resource").contains("cross-origin"));
 }

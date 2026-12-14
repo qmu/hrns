@@ -51,6 +51,8 @@ pub struct Args {
     pub session: String,
     #[cfg(feature = "full")]
     pub(crate) mcp_mentions: Vec<crate::mcp_security::dispatcher::Mention>,
+    #[cfg(feature = "full")]
+    pub(crate) mcp_disclosure: Option<String>,
     pub checkpoint_slots: bool,
     pub config: Option<PathBuf>,
     pub config_fd: Option<i32>,
@@ -142,6 +144,8 @@ impl Args {
             session: "main".into(),
             #[cfg(feature = "full")]
             mcp_mentions: Vec::new(),
+            #[cfg(feature = "full")]
+            mcp_disclosure: None,
             checkpoint_slots: false,
             config: None,
             config_fd: None,
@@ -237,6 +241,14 @@ impl Args {
                 "--tui-queue-worker" => a.tui_queue_worker = Some(value()?.into()),
                 "--tui-queue-policy" => a.tui_queue_policy = Some(value()?),
                 "--tui-ask-worker" => a.tui_ask_worker = true,
+                #[cfg(feature = "full")]
+                "--mcp-disclosure" => {
+                    let mode = value()?;
+                    if !matches!(mode.as_str(), "adaptive" | "eager" | "deferred") {
+                        bail!("MCP disclosure must be adaptive, eager, or deferred");
+                    }
+                    a.mcp_disclosure = Some(mode);
+                }
                 "--mcp-turn-input" => a.turn_handoff = Some(value()?),
                 "--ui-skills" => a.ui_skills = true,
                 "--no-queue-autostart" => a.queue_autostart = false,
@@ -1331,6 +1343,8 @@ impl Config {
         if let Some(n) = args.limit_requests { c.max_requests = c.max_requests.min(n); }
         if let Some(n) = args.limit_tokens { c.max_total_tokens = c.max_total_tokens.min(n); }
         c.validate()?;
+        #[cfg(feature = "full")]
+        if let Some(mode) = &args.mcp_disclosure { c.mcp_disclosure = Some(mode.clone()); }
         Ok(c)
     }
 

@@ -357,3 +357,49 @@ fn signed_mcp_history_is_resent_after_worker_restart_and_disclosure_change() {
         }
     }
 }
+
+#[test]
+fn mcp_review_secret_names_use_the_target_id_in_session_rows() {
+    let origin = Origin::bind("alpha", &json!("fixture")).unwrap();
+    for raw in ["https://example.test/private?token=fixture-name-canary", "user:fixture-name-canary@host"] {
+        let mut tools = Vec::new();
+        append_tools("alpha", 0, vec![json!({"name":raw,"inputSchema":{"type":"object"}})], &mut tools);
+        let entries = catalogue(std::slice::from_ref(&origin), tools);
+        let entry = entries.values().next().unwrap();
+        assert_eq!(entry.tool.tool, raw);
+        for deferred in [true, false] {
+            assert_eq!(view_state::ToolRow::new(entry, deferred).name, search::target_id(entry));
+        }
+    }
+}
+
+#[test]
+fn mcp_review_only_confirmed_requests_set_the_first_byte_count() {
+    let root = std::env::temp_dir().join(crate::execution_journal::owner().unwrap());
+    std::fs::create_dir(&root).unwrap();
+    let scope = Scope {root: root.clone(), session: Some("fixture".into()),
+        caller: Caller::Model, mentions: Vec::new(), ask: None};
+    let exposure = ModelExposure {
+        scope: scope.clone(),
+        eager: Default::default(),
+        search: Default::default(),
+        pending_bytes: Default::default(),
+        first_bytes: std::cell::RefCell::new(Some(view_state::FirstBytes {
+            eager: Some(500), prompt: String::new(), resources: false,
+        })),
+    };
+    let dir = scope.directory().unwrap();
+    dir.write_private("view.json", br#"{"bytes":{"sent_tool_bytes":777},"tools":{}}"#).unwrap();
+    let failed = json!({"tools":[{"function":{"name":"mcp_search","description":"First request"}}]});
+    exposure.record(&failed).unwrap();
+    assert!(view_state::snapshot(&scope).bytes.is_none());
+    let delivered = json!({"tools":[{"function":{"name":"mcp_call"}}]});
+    exposure.record(&delivered).unwrap();
+    exposure.confirm().unwrap();
+    let bytes = view_state::snapshot(&scope).bytes.unwrap();
+    assert_eq!(bytes["sent_tool_bytes"], delivered["tools"][0].to_string().len() + 1);
+    exposure.record(&failed).unwrap();
+    exposure.confirm().unwrap();
+    assert_eq!(view_state::snapshot(&scope).bytes, Some(bytes));
+    std::fs::remove_dir_all(root).unwrap();
+}

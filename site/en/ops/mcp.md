@@ -48,3 +48,13 @@ Messages from a Web MCP App accompany the next ordinary message you send in the 
 The client records operations in `.hrns/mcp-sessions/<session>/audit.jsonl`. Entries contain the operation, origin, target digest and outcome. If the audit cannot be written, hrns refuses the operation before sending it. Web MCP Apps are bound to the session and origin that produced the view.
 
 Stdio servers inherit a limited set of environment variables for paths, home directories, locale, and temporary directories. Declare other required values in the server’s `env`. When `env.PATH` is set, hrns uses it to locate the executable and resolves relative paths from the server’s working directory. The working directory defaults to the workspace and can be set with `cwd`.
+
+### Inspect connections and disclosure
+
+Run `/mcp` or `/mcp status` in the Full TUI, or choose **MCP** in the Web session menu. The view shows server status, model and App-only tool counts, tools loaded and called in the session, and the first request's MCP byte counts and savings against eager disclosure. The first request’s byte counts appear after a model response is confirmed. If the session authorization record is unreadable, the loaded count and exposure state appear as unknown. Opening the view uses saved data and starts no servers.
+
+- Run `/mcp tools [SERVER]` to inspect tool lists, including during a turn. Press Esc to close the view.
+- While idle, run `/mcp refresh` or use the Web refresh button to connect to the servers and update the catalogue.
+- Use `/mcp mode adaptive|eager|deferred` or the corresponding Web buttons to choose a policy. Adaptive mode discloses tools eagerly when there are at most 10 model tools and their definitions occupy at most 3,072 bytes. Forced eager mode still enforces its safety limits. Changing policy after messages exist starts a fresh session.
+
+With deferred disclosure, the transcript shows `mcp_search` and `mcp_call` activity. Compaction revalidates called tools and retains definitions within its byte allowance. The session keeps its tool bindings and recorded origins.

@@ -23,7 +23,8 @@ pub(crate) fn report(root: &std::path::Path) -> Vec<String> {
                 Ok((servers, problems)) => {
                     // Without a kept tool list a run waits for this before it starts.
                     let kept = crate::mcp_client::declared_digest(root).ok()
-                        .and_then(|digest| crate::mcp_client::cached_tools(root, &digest)).is_some();
+                        .and_then(|digest| crate::mcp_client::cached_tools(root, &digest))
+                        .is_some_and(|catalogue| catalogue.errors.is_empty());
                     lines.push(format!("  started in {:.1} s ({})", started.elapsed().as_secs_f64(),
                         if kept { "tool list kept: a run starts them only when a tool is called" }
                         else { "no kept tool list yet: the next run starts them first" }));

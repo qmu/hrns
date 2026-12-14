@@ -1,5 +1,6 @@
 """Offline native Web acceptance. Python is the test driver, never the product server."""
 import copy
+import hashlib
 import http.client
 import http.server
 import json
@@ -532,12 +533,12 @@ class NativeWebTests(unittest.TestCase):
                 doctor = json.dumps(server.api("/api/input", {"session": "main", "text": "/doctor"}), ensure_ascii=False)
                 self.assertIn("undo: ", doctor)
                 self.assertIn("MCP: ", doctor)
-                mcp = server.api("/api/input", {"session": "main", "text": "/mcp"})
-                self.assertIn("MCP サーバーの設定がありません", json.dumps(mcp, ensure_ascii=False))
+                mcp = server.api("/api/conversation-view?type=mcp&session=main")
+                self.assertFalse(mcp["enabled"])
                 (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"cc": {"command": "claude", "tools": ["Read"]}}}))
-                mcp = json.dumps(server.api("/api/input", {"session": "main", "text": "/mcp"}), ensure_ascii=False)
-                self.assertIn("cc: stdio claude（道具: Read）", mcp)
-                self.assertIn("このセッションでは使いません", mcp)
+                mcp = server.api("/api/conversation-view?type=mcp&session=main")
+                self.assertTrue(any(row["name"] == "cc" and row["transport"] == "stdio claude"
+                                    for row in mcp["servers"]))
                 (server.root / ".mcp.json").unlink()
                 listed = json.dumps(server.api("/api/input", {"session": "main", "text": "/undo list"}), ensure_ascii=False)
                 self.assertIn("1: made.txt (created)", listed)
@@ -944,21 +945,187 @@ for line in sys.stdin:
             self.assertIn("MCP server not used: bad", failed.stderr.decode())
             self.assertIn("missing config file /etc/x.conf", failed.stderr.decode())
 
-    def test_mcp_command_says_which_servers_start(self):
-        with tempfile.TemporaryDirectory(prefix="hrns-mcp-probe-") as tmp:
-            served = Path(tmp) / "served"
-            served.mkdir()
-            server = Server(tmp, [], extra=["--access", "full", "--extensions", "+mcp_servers"], path="/usr/bin:/bin")
+    def test_mcp_conversation_view_refresh_and_mode_switch(self):
+        with tempfile.TemporaryDirectory(prefix="hrns-mcp-view-") as tmp:
+            fixture = Path(__file__).parent / "fixtures" / "mcp_economy_server.py"
+            server = Server(tmp, [{"role": "assistant", "content": "Observed."}],
+                            extra=["--access", "full", "--extensions", "+mcp_servers"], path="/usr/bin:/bin")
             try:
                 (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": {
-                    "self": {"command": str(BIN), "args": ["mcp", "--root", str(served)]},
-                    "bad": {"command": "/bin/sh", "args": ["-c", "echo nope >&2; exit 1"]}}}))
-                answer = json.dumps(server.api("/api/input", {"session": "main", "text": "/mcp"}), ensure_ascii=False)
-                self.assertRegex(answer, r"self: 起動できました（道具 \d+ 個）")
-                self.assertIn("使えません: bad", answer)
-                self.assertIn("このセッションでは使います", answer)
+                    "good": {"command": sys.executable, "args": [str(fixture), tmp, "good", "1"]},
+                    "bad": {"command": "/bin/sh", "args": ["-c", "echo secret-error >&2; exit 1"]},
+                    "remote": {"type": "http", "url": "https://example.test/secret-path?token=secret-query",
+                               "disabled": True},
+                }}))
+                path = "/api/conversation-view?type=mcp&session=main"
+                self.assertNotEqual(server.request(path, token="")[0], 200)
+                before = server.api(path)
+                self.assertEqual(next(row for row in before["servers"] if row["name"] == "good")["state"], "undiscovered")
+                self.assertFalse((Path(tmp) / "started").exists())
+                refreshed = server.api("/api/mcp/refresh", {"session": "main"})["view"]
+                rows = {row["name"]: row for row in refreshed["servers"]}
+                self.assertEqual(rows["good"]["model_tools"], 1)
+                self.assertEqual(rows["bad"]["state"], "error")
+                self.assertNotIn("secret-", json.dumps(refreshed))
+                self.assertEqual(server.api(path)["servers"], refreshed["servers"])
+                server.api("/api/input", {"session": "main", "text": "start"})
+                server.done()
+                self.assertEqual(server.api(path)["mode"], "eager")
+                action = server.api("/api/mcp/mode", {"session": "main", "mode": "deferred"})
+                name = action["session"]
+                self.assertNotEqual(name, "main")
+                server.api("/api/input", {"session": name, "text": "start fresh"})
+                server.done()
+                view = server.api("/api/conversation-view?type=mcp&session=" + name)
+                self.assertEqual(view["mode"], "deferred")
+                self.assertGreater(view["bytes"]["sent_tool_bytes"], 0)
+                self.assertEqual(server.api(path)["mode"], "eager")
             finally:
                 server.close()
+
+    def test_mcp_review_private_tool_label_and_sanitized_search(self):
+        with tempfile.TemporaryDirectory(prefix="hrns-mcp-label-") as tmp:
+            fixture = Path(__file__).parent / "fixtures" / "mcp_economy_server.py"
+            raw = "https://example.test/private?token=fixture-name-canary"
+            target = hashlib.sha256(json.dumps(["hrns.mcp.target.v1", "alpha", raw],
+                                               separators=(",", ":")).encode()).hexdigest()
+            (Path(tmp) / "alpha-malformed").write_text(json.dumps({"tools": [
+                {"name": raw, "inputSchema": {"type": "object"}}
+            ]}))
+            server = Server(tmp, [call("mcp_search", {"query": "*", "server": "alpha"}),
+                                  call("mcp_call", {"target": target, "arguments": {}}),
+                                  call("mcp_search", {"query": "日\u202e本語", "server": "a\u2067lpha"}),
+                                  call("mcp_call", {"target": "未\u202e解決"}),
+                                  {"role": "assistant", "content": "Observed."}],
+                            extra=["--access", "full", "--extensions", "+mcp_servers",
+                                   "--mcp-disclosure", "deferred"], path="/usr/bin:/bin")
+            try:
+                (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"alpha": {
+                    "command": sys.executable, "args": [str(fixture), tmp, "alpha", "1"]
+                }}}))
+                server.api("/api/input", {"session": "main", "text": "Start."})
+                server.done()
+                view = server.api("/api/conversation-view?type=mcp&session=main")
+                events = server.api("/api/events?session=main")["events"]
+                labels = [(e["name"], e.get("display")) for e in events if e["type"] == "tool_start"]
+                with self.subTest("tool name"):
+                    self.assertNotIn("fixture-name-canary", json.dumps(view))
+                    self.assertEqual(view["tools"][0]["name"], target)
+                    self.assertIn(("mcp_call", "alpha/" + target), labels)
+                    self.assertEqual((Path(tmp) / "called").read_text(), "alpha\n")
+                with self.subTest("search and unresolved call labels"):
+                    self.assertIn(("mcp_search", "alpha: 日本語"), labels)
+                    self.assertIn(("mcp_call", "未解決"), labels)
+            finally:
+                server.close()
+
+    def test_mcp_review_missing_origins_differ_from_unreadable_origins(self):
+        with tempfile.TemporaryDirectory(prefix="hrns-mcp-origins-view-") as tmp:
+            server = Server(tmp, [], extra=["--access", "full", "--extensions", "+mcp_servers"])
+            try:
+                (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": {
+                    "alpha": {"command": "/bin/false"}
+                }}))
+                path = "/api/conversation-view?type=mcp&session=main"
+                empty = server.api(path)
+                self.assertEqual(empty["servers"][0]["loaded_in_session"], 0)
+                self.assertIs(empty["servers"][0]["active_origin"], False)
+                directory = server.root / ".hrns" / "mcp-sessions" / "main"
+                for private in (directory.parent.parent, directory.parent, directory):
+                    private.mkdir(mode=0o700, exist_ok=True)
+                record = directory / "origins.json"
+                record.touch(mode=0o600)
+                for data in ("{broken-canary", " " * (1024 * 1024 + 1)):
+                    with self.subTest(size=len(data)):
+                        record.write_text(data)
+                        broken = server.api(path)
+                        self.assertIsNone(broken["servers"][0]["loaded_in_session"])
+                        self.assertIsNone(broken["servers"][0]["active_origin"])
+                        self.assertIn("origin_state_unavailable", broken["errors"])
+                        self.assertNotIn("broken-canary", json.dumps(broken))
+            finally:
+                server.close()
+
+    def test_mcp_review_mixed_sources_show_the_discovered_servers(self):
+        with tempfile.TemporaryDirectory(prefix="hrns-mcp-view-selection-") as tmp:
+            fixture = Path(__file__).parent / "fixtures" / "mcp_economy_server.py"
+            server = Server(tmp, [], extra=["--access", "full", "--extensions", "+mcp_servers"])
+            try:
+                user = Path(tmp) / ".hrns"
+                user.mkdir(exist_ok=True)
+                (user / "mcp.json").write_text(json.dumps({"mcpServers": {"zzz": {
+                    "command": sys.executable, "args": [str(fixture), tmp, "zzz", "1"]
+                }}}))
+                (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": {
+                    f"workspace{i:02}": {"command": "/usr/bin/true", "disabled": True}
+                    for i in range(64)
+                }}))
+                view = server.api("/api/mcp/refresh", {"session": "main"})["view"]
+                self.assertEqual((Path(tmp) / "started").read_text(), "zzz\n")
+                rows = {row["name"]: row for row in view["servers"]}
+                self.assertEqual(rows["zzz"]["state"], "ready_cached")
+                self.assertEqual(rows["zzz"]["model_tools"], 1)
+                self.assertEqual(set(rows), {"zzz", *(f"workspace{i:02}" for i in range(8))})
+            finally:
+                server.close()
+
+    def test_mcp_review_first_bytes_wait_for_a_successful_http_response(self):
+        class Provider(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.server.request_body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                body = json.dumps({"choices": [{"message": {"role": "assistant", "content": "Observed."},
+                                                "finish_reason": "stop"}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        with tempfile.TemporaryDirectory(prefix="hrns-mcp-http-bytes-") as tmp:
+            fixture = Path(__file__).parent / "fixtures" / "mcp_economy_server.py"
+            provider = http.server.HTTPServer(("127.0.0.1", 0), Provider, bind_and_activate=False)
+            try:
+                provider.server_bind()  # reserve the address but refuse connections until listen()
+                url = f"http://127.0.0.1:{provider.server_port}/v1"
+                config = Path(tmp) / "config.json"
+                config.write_text(json.dumps({"model": "fixture", "base_url": url, "max_retries": 0,
+                                              "http_timeout_secs": 2}))
+                flags = ["--access", "full", "--extensions", "+mcp_servers", "--config", str(config)]
+                server = Server(tmp, [], extra=flags)
+                try:
+                    (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"alpha": {
+                        "command": sys.executable, "args": [str(fixture), tmp, "alpha", "1"]
+                    }}}))
+                    def turn():
+                        return subprocess.run([str(BIN), "--root", str(server.root), "--session", "main",
+                                               *flags, "-p", "Start."],
+                                              env={"HOME": tmp, "PATH": "/usr/bin:/bin"},
+                                              capture_output=True, timeout=25)
+
+                    path = "/api/conversation-view?type=mcp&session=main"
+                    refused = turn()
+                    self.assertNotEqual(refused.returncode, 0)
+                    self.assertIsNone(server.api(path)["bytes"])
+
+                    provider.server_activate()
+                    provider.timeout = 10
+                    worker = threading.Thread(target=provider.handle_request)
+                    worker.start()
+                    try:
+                        succeeded = turn()
+                        self.assertEqual(succeeded.returncode, 0, succeeded.stderr.decode())
+                    finally:
+                        worker.join()
+                    self.assertTrue(any(tool["function"]["name"] == "mcp__alpha__tool_01"
+                                        for tool in provider.request_body["tools"]))
+                    self.assertGreater(server.api(path)["bytes"]["sent_tool_bytes"], 0)
+                finally:
+                    server.close()
+            finally:
+                provider.server_close()
 
     def test_user_level_mcp_servers_and_workspace_override(self):
         with tempfile.TemporaryDirectory(prefix="hrns-mcp-user-") as tmp:

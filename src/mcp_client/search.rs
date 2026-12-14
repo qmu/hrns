@@ -417,10 +417,18 @@ fn no_room(cap: usize) -> Page {
     }
 }
 
+pub(super) fn retained_schema(entry: &Entry, target: &str) -> String {
+    schema_item(entry, target, true)
+}
+
 fn item(document: &Document, callable: bool) -> String {
-    let tool = &document.entry.tool;
+    schema_item(&document.entry, &document.target, callable)
+}
+
+fn schema_item(entry: &Entry, target: &str, callable: bool) -> String {
+    let tool = &entry.tool;
     render_item(
-        document,
+        &entry.origin.server_id, target,
         &json!({
             "callable":callable, "name":sanitize::line(&tool.tool, 512),
             "description":tool.description, "input_schema":tool.schema,
@@ -428,11 +436,11 @@ fn item(document: &Document, callable: bool) -> String {
     )
 }
 
-fn render_item(document: &Document, data: &Value) -> String {
+fn render_item(server: &str, target: &str, data: &Value) -> String {
     let open = sanitize::opening(
         "mcp-tool-schema",
-        &document.entry.origin.server_id,
-        &[("target", &document.target)],
+        server,
+        &[("target", target)],
     );
     format!("\n{open}\n{data}\n</mcp-tool-schema>")
 }
@@ -442,7 +450,7 @@ fn skeleton(document: &Document, callable: bool, cap: usize) -> Option<String> {
     let mut data = json!({
         "callable":callable,"schema_oversized":true,"schema_bytes":schema.to_string().len()
     });
-    let minimum = render_item(document, &data);
+    let minimum = render_item(&document.entry.origin.server_id, &document.target, &data);
     if minimum.len() > cap {
         return None;
     }
@@ -466,7 +474,7 @@ fn skeleton(document: &Document, callable: bool, cap: usize) -> Option<String> {
     data["omitted_required"] = json!(required.map_or(0, Vec::len) - names.len());
     data["properties"] = Value::Object(displayed);
     data["required"] = Value::Array(names);
-    let expanded = render_item(document, &data);
+    let expanded = render_item(&document.entry.origin.server_id, &document.target, &data);
     Some(if expanded.len() <= cap {
         expanded
     } else {

@@ -3,6 +3,7 @@ import json
 import time
 import re
 import tempfile
+import sys
 import unittest
 from pathlib import Path
 
@@ -15,6 +16,73 @@ def session_log(root):
 
 
 class NativeTuiComposerTests(unittest.TestCase):
+    def test_mcp_opens_detail_without_starting_a_turn(self):
+        with tempfile.TemporaryDirectory(prefix="hrns-tui-mcp-", dir="/tmp") as tmp:
+            root = Path(tmp) / "workspace"
+            root.mkdir()
+            fixture = Path(tmp) / "fixture.json"
+            fixture.write_text(json.dumps([{"role": "assistant", "content": "Fixture reply."}]))
+            script = Path(__file__).with_name("fixtures") / "mcp_economy_server.py"
+            (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"fixture-server": {
+                "command": sys.executable, "args": [str(script), tmp, "fixture-server", "1"]}}}))
+            terminal = harness.Terminal(root, fixture, access="full", extensions="+mcp_servers")
+            try:
+                terminal.wait("| C:")
+                terminal.send("/mcp\r")
+                terminal.wait("fixture-server")
+                self.assertFalse((Path(tmp) / "started").exists())
+                if session_log(root).exists():
+                    events = [json.loads(line) for line in session_log(root).read_text().splitlines()]
+                    self.assertFalse(any(event.get("type") == "user" for event in events))
+                start = len(terminal.data)
+                terminal.send("\x1b")
+                terminal.wait("| C:", start)
+                start = len(terminal.data)
+                terminal.send("/mcp mode deferred\r")
+                terminal.wait("設定 deferred", start)
+                start = len(terminal.data)
+                terminal.send("\x1b")
+                terminal.wait("| C:", start)
+                terminal.send("Continue normally\r")
+                terminal.wait("Fixture reply.")
+                terminal.wait("終了 0")
+                state = json.loads((root / ".hrns" / "main.json").read_text())
+                self.assertEqual(state["mcp_disclosure"]["mode"], "deferred")
+                terminal.send("/quit\r")
+                self.assertEqual(terminal.finish(), 0)
+            finally:
+                terminal.close()
+
+    def test_mcp_review_cached_tool_name_uses_an_opaque_label(self):
+        with tempfile.TemporaryDirectory(prefix="hrns-tui-mcp-label-", dir="/tmp") as tmp:
+            root = Path(tmp) / "workspace"
+            root.mkdir()
+            fixture = Path(tmp) / "fixture.json"
+            fixture.write_text(json.dumps([{"role": "assistant", "content": "Ready."}]))
+            script = Path(__file__).with_name("fixtures") / "mcp_economy_server.py"
+            (Path(tmp) / "alpha-malformed").write_text(json.dumps({"tools": [{
+                "name": "https://example.test/private?token=fixture-name-canary",
+                "inputSchema": {"type": "object"},
+            }]}))
+            (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"alpha": {
+                "command": sys.executable, "args": [str(script), tmp, "alpha", "1"]}}}))
+            terminal = harness.Terminal(root, fixture, access="full", extensions="+mcp_servers")
+            try:
+                terminal.wait("| C:")
+                terminal.send("/mcp refresh\r")
+                terminal.wait("取得済")
+                start = len(terminal.data)
+                terminal.send("\x1b")
+                terminal.wait("| C:", start)
+                start = len(terminal.data)
+                terminal.send("/mcp tools alpha\r")
+                terminal.wait("キャッシュされた道具", start)
+                terminal.wait("alpha/", start)
+                self.assertNotIn(b"example.test", terminal.data[start:])
+                self.assertNotIn(b"fixture-name-canary", terminal.data[start:])
+            finally:
+                terminal.close()
+
     def test_idle_ctrl_c_preserves_exact_draft_then_empty_ctrl_c_exits(self):
         with tempfile.TemporaryDirectory(prefix="hrns-tui-idle-ctrl-c-", dir="/tmp") as tmp:
             root = Path(tmp) / "workspace"

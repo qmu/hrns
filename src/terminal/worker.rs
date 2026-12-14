@@ -335,6 +335,7 @@ pub(super) fn start_with_queue_delivery(args:&Args,config:Option<&PathBuf>,promp
     if let Some(path) = config {
         cmd.arg("--config").arg(path);
     }
+    if let Some(mode) = &args.mcp_disclosure { cmd.arg("--mcp-disclosure").arg(mode); }
     if let Some(path) = &args.fixture {
         cmd.arg("--fixture").arg(path);
     }

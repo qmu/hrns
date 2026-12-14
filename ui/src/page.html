@@ -180,6 +180,7 @@ const hrnsAuth = (() => {
 <button type="button" role="menuitem" class="pm-drop-item" data-view="status">状況</button>
 <button type="button" role="menuitem" class="pm-drop-item" data-view="plan">計画</button>
 <button type="button" role="menuitem" class="pm-drop-item" data-view="tools">操作履歴</button>
+<button type="button" role="menuitem" class="pm-drop-item" data-view="mcp">MCP</button>
 <button type="button" role="menuitem" class="pm-drop-item" data-view="skills">スキル</button>
 <button id="session-raw" type="button" role="switch" aria-checked="false" class="pm-switch pm-end pm-drop-item" aria-label="内部の記録を表示"><span class="pm-switch-track"><span class="pm-switch-thumb"></span></span><span class="pm-switch-label">内部の記録<span class="pm-wide-only desktop-switch-suffix">を表示</span></span></button>
 </div>
@@ -808,7 +809,7 @@ async function submit(text = promptInput.value) {
    if (effect.kind === "view" && ["models", "efforts"].includes(effect.view.type)) {
     pick(effect.view.type, effect.view.data);
    }
-   if (effect.kind === "view" && ["status", "plan", "diff", "tools", "memory", "skills", "pipeline_report"].includes(effect.view.type)) {
+   if (effect.kind === "view" && ["status", "plan", "diff", "tools", "memory", "skills", "mcp", "pipeline_report"].includes(effect.view.type)) {
     window.hrns.openConversationView(effect.view.type, effect.view.data);
    }
    if (effect.kind === "view" && effect.view.type === "connections") pickConnections(effect.view.data);

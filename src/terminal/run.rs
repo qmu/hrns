@@ -1204,6 +1204,11 @@ impl Tui {
             return Ok(Flow::Next);
         }
         let name = text.split_whitespace().next().unwrap_or_default();
+        if name == "/mcp" {
+            let text = self.input.take();
+            self.recall.reset_navigation();
+            return self.mcp_command(&text, true);
+        }
         if matches!(name, "/skills" | "/skill") || self.conversation.skill_shorthand(name) {
             let text = self.input.take();
             return self.skill_command(&text, true);
@@ -1329,6 +1334,9 @@ impl Tui {
         }
         if command.is_empty() {
             return Ok(Flow::Next);
+        }
+        if command.split_whitespace().next() == Some("/mcp") {
+            return self.mcp_command(command, false);
         }
         if (command == "/init" || command == "/review")
             && !self.conversation.args.selected_extensions().contains(&"project") {
@@ -1574,6 +1582,28 @@ impl Tui {
         Ok(Flow::Next)
     }
 
+    fn mcp_command(&mut self, text: &str, running: bool) -> Result<Flow> {
+        match self.conversation.submit(text, running) {
+            Ok(effects) => for effect in effects {
+                match effect {
+                    Effect::View(View::Mcp(data)) => self.detail_view = Some(DetailView::mcp(&data)),
+                    Effect::SessionChanged(_) => {
+                        reset_context_meter();
+                        self.log.clear();
+                        self.turn_stats.clear();
+                        self.recall = PromptRecall::default();
+                        self.scroll = 0;
+                        self.status = restored_session_status(&self.conversation.args);
+                    }
+                    Effect::Notice(text) => push(&mut self.log, text),
+                    _ => {}
+                }
+            },
+            Err(error) => push(&mut self.log, format!("{error}")),
+        }
+        Ok(Flow::Next)
+    }
+
     fn skill_command(&mut self, text: &str, running: bool) -> Result<Flow> {
         for effect in self.conversation.submit(text, running)? {
             match effect {
@@ -1603,6 +1633,7 @@ impl Tui {
         if let Some(error) = LUA_COMMAND_ERROR.get() {
             push(&mut self.log, format!("  Lua コマンドを読み込めませんでした: {error}"));
         }
+        push(&mut self.log, "  /mcp [status | tools [SERVER] | refresh | mode [adaptive|eager|deferred]]");
         push(&mut self.log, "  /skills [ページ] スキル一覧 · /skill 名前 [依頼] スキルを有効にする");
         for (name, description, _) in self.conversation.lua_commands() {
             push(&mut self.log, format!("  {name} {description}"));

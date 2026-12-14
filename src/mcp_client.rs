@@ -20,6 +20,7 @@ use std::os::unix::net::UnixStream;
 mod frame;
 mod manager;
 pub(crate) mod search;
+pub(crate) mod view_state;
 mod validate;
 #[cfg(test)]
 mod economy_tests;
@@ -44,7 +45,7 @@ const MAX_TOTAL_TOOLS: usize = 2_048;
 const MAX_CATALOGUE_BYTES: usize = 3 * 1024 * 1024;
 const MAX_CATALOGUE_NODES: usize = 128 * 1024;
 // Additional workspace programs need the approval boundary from Phase 2B.
-fn selected_servers(declared: &serde_json::Map<String, Value>) -> impl Iterator<Item = (&String, &Value)> {
+pub(crate) fn selected_servers(declared: &serde_json::Map<String, Value>) -> impl Iterator<Item = (&String, &Value)> {
     declared.iter().enumerate()
         .filter(|(index, (_, spec))| *index < LEGACY_MAX_SERVERS
             || matches!(spec["_hrns_config_source"].as_str(), Some("codex" | "user")))
@@ -170,7 +171,7 @@ pub(crate) fn local_http(url: &str) -> bool {
     host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 32 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
@@ -1489,6 +1490,7 @@ pub(crate) struct ServerOffers {
 
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Inventory {
+    pub(crate) errors: BTreeMap<String, String>,
     pub(crate) tools: Catalogue,
     pub(crate) servers: Vec<ServerOffers>,
     pub(crate) limited: bool,
@@ -1501,7 +1503,7 @@ fn tool_cache(root: &Path) -> Result<crate::confined::Confined> {
 }
 
 impl Entry {
-    fn deferred_digest(&self) -> String {
+    pub(crate) fn deferred_digest(&self) -> String {
         let t = &self.tool;
         dispatcher::digest(json!(["hrns.mcp.deferred.v1", self.origin, t.tool, t.description, t.schema,
             t.ui, t.for_model, t.for_app]).to_string().as_bytes())
@@ -1575,6 +1577,7 @@ impl McpConnectionManager {
         let digest = dispatcher::digest(&serde_json::to_vec(&origins).ok()?);
         let inventory = cached_tools(root, &digest)?;
         if !inventory.servers.iter().all(|server| origins.contains(&server.origin)) { return None; }
+        if !inventory.errors.is_empty() { return None; }
         self.remember(&origins).ok()?;
         Some(inventory)
     }
@@ -1582,7 +1585,8 @@ impl McpConnectionManager {
 
 pub(crate) fn cached_tools(root: &Path, digest: &str) -> Option<Inventory> {
     let mut bytes = Vec::new();
-    tool_cache(root).ok()?.private_file(TOOL_CACHE, libc::O_RDONLY | libc::O_NONBLOCK).ok()?
+    crate::confined::Confined::private_state_existing(root).ok()?
+        .open_private_subdirectory("mcp-cache").ok()?.private_file(TOOL_CACHE, libc::O_RDONLY | libc::O_NONBLOCK).ok()?
         .take(MAX_FRAME_BYTES as u64 + 1).read_to_end(&mut bytes).ok()?;
     if bytes.len() > MAX_FRAME_BYTES { return None; }
     let saved: Value = serde_json::from_slice(&bytes).ok()?;
@@ -1599,7 +1603,8 @@ pub(crate) fn cached_tools(root: &Path, digest: &str) -> Option<Inventory> {
             || !budget.reserve(&entry)
             || tools.insert(entry.tool.name.clone(), entry).is_some() { return None; }
     }
-    Some(Inventory { tools, servers, limited: saved["limited"].as_bool()? })
+    let errors = saved.get("errors").cloned().map(serde_json::from_value).transpose().ok()?.unwrap_or_default();
+    Some(Inventory { tools, servers, errors, limited: saved["limited"].as_bool()? })
 }
 
 pub(crate) fn forget_tools(root: &Path) {
@@ -1609,7 +1614,7 @@ pub(crate) fn forget_tools(root: &Path) {
 pub(crate) fn keep_tools(root: &Path, digest: &str, inventory: &Inventory) -> Result<()> {
     let listed: Vec<_> = inventory.tools.values().map(Entry::snapshot).collect();
     let bytes = serde_json::to_vec(&json!({"version":3,"digest":digest,
-        "expanded":true,"servers":inventory.servers,"limited":inventory.limited,"tools":listed}))?;
+        "expanded":true,"servers":inventory.servers,"limited":inventory.limited,"tools":listed,"errors":inventory.errors}))?;
     if bytes.len() > MAX_FRAME_BYTES { bail!("MCP catalogue exceeds cache limit"); }
     tool_cache(root)?.write_private(TOOL_CACHE, &bytes)
 }
@@ -1747,6 +1752,61 @@ impl McpConnectionManager {
         }
     }
 
+    pub(crate) fn refresh_catalogue(&self, root: &Path) -> Result<Inventory> {
+        forget_tools(root);
+        let (inventory, _) = self.discover(&Scope::catalogue(root)?)?;
+        if let Ok(digest) = declared_digest(root)
+            && inventory.servers.iter().all(|server| verify_origin(root, &server.origin).is_ok())
+        {
+            keep_tools(root, &digest, &inventory)?;
+        }
+        Ok(inventory)
+    }
+
+    pub(crate) fn compaction_digest(
+        &self, scope: &Scope, index: &search::SearchIndex, targets: &[String], budget: usize,
+    ) -> Result<String> {
+        const OPEN: &str = "\n<recent_mcp_tools untrusted=\"true\">";
+        const CLOSE: &str = "\n</recent_mcp_tools>";
+        let bindings = dispatcher::tool_bindings(scope)?;
+        let mut verified = BTreeMap::new();
+        let mut output = OPEN.to_owned();
+        let mut overflow = String::new();
+        let fits = |body: &str, append: &str, handles: &str| {
+            json!(format!("{body}{append}{handles}{CLOSE}")).to_string().len() - 2 <= budget
+        };
+        for target in targets.iter().take(32) {
+            let Some(expected) = index.entry(target) else { continue };
+            if bindings.get(&format!("mcp:{target}")) != Some(&expected.deferred_digest()) {
+                continue;
+            }
+            let current = verified.entry(expected.origin.clone()).or_insert_with(|| {
+                verify_origin(&scope.root, &expected.origin).ok()?;
+                self.with(scope, &expected.origin.server_id, Some(&expected.origin), true, |server| {
+                    server.catalogue_tools(scope).map(|tools| catalogue(&[server.origin.clone()], tools))
+                }).ok()
+            });
+            let Some(entry) = current.as_ref().and_then(|tools| tools.values().find(|entry| {
+                entry.tool.tool == expected.tool.tool && entry.deferred_digest() == expected.deferred_digest()
+            })) else { continue };
+            let schema = search::retained_schema(entry, target);
+            if fits(&output, &schema, &overflow) {
+                output.push_str(&schema);
+            } else {
+                let separator = if overflow.is_empty() {
+                    "\nPreviously called (re-run mcp_search for schema): "
+                } else { ", " };
+                let handle = format!("{separator}{}/{}",
+                    sanitize::line(&entry.origin.server_id, 32), sanitize::line(&entry.tool.tool, 512));
+                if fits(&output, &overflow, &handle) {
+                    overflow.push_str(&handle);
+                }
+            }
+        }
+        if output == OPEN && overflow.is_empty() { return Ok(String::new()); }
+        Ok(output + &overflow + CLOSE)
+    }
+
     pub(crate) fn call_deferred_bound(&self, scope: &Scope, target: &str, expected: &Entry, arguments: Value)
         -> Result<Value> {
         let checked = (|| -> Result<()> {
@@ -1779,7 +1839,7 @@ impl McpConnectionManager {
     }
 }
 
-type Exposure = (Origin, String, Option<String>);
+type Exposure = (Origin, String, Option<String>, view_state::ToolRow);
 
 #[derive(Default)]
 pub(crate) struct SearchExposures {
@@ -1809,6 +1869,7 @@ impl SearchExposures {
                     page.targets
                         .contains(target)
                         .then(|| entry.deferred_digest()),
+                    view_state::ToolRow::new(entry, true),
                 ))
             })
             .collect();
@@ -1822,7 +1883,7 @@ impl SearchExposures {
         // Persist provenance before returning any page that can enter saved
         // history. The separate callable binding only follows confirmed delivery.
         let origins: Vec<_> = entries.iter()
-            .map(|(origin, name, _)| (origin, name.as_str(), None))
+            .map(|(origin, name, _, _)| (origin, name.as_str(), None))
             .collect();
         dispatcher::note_exposure(scope, &origins)?;
         pending.insert(
@@ -1869,11 +1930,14 @@ impl SearchExposures {
         let matching = self.matching.take();
         let exposed: Vec<_> = matching
             .iter()
-            .filter_map(|(origin, name, digest)| {
+            .filter_map(|(origin, name, digest, _)| {
                 Some((origin, name.as_str(), Some(digest.as_ref()?.clone())))
             })
             .collect();
         dispatcher::note_exposure(scope, &exposed)?;
+        view_state::loaded(scope, matching.into_iter().filter_map(|(_, key, digest, row)| {
+            digest.map(|digest| (key, digest, row))
+        }));
         // Both delivered and omitted pages are one-shot candidates for a
         // successful continuation. They never persist across workers.
         self.pending.borrow_mut().clear();
@@ -1885,6 +1949,8 @@ pub(crate) struct ModelExposure {
     pub(crate) scope: Scope,
     pub(crate) eager: std::rc::Rc<Catalogue>,
     pub(crate) search: std::rc::Rc<SearchExposures>,
+    pub(crate) first_bytes: std::cell::RefCell<Option<view_state::FirstBytes>>,
+    pub(crate) pending_bytes: std::cell::RefCell<Option<Value>>,
 }
 
 impl ModelExposure {
@@ -1901,12 +1967,22 @@ impl ModelExposure {
             })
             .collect();
         dispatcher::note_exposure(&self.scope, &exposed)?;
+        view_state::loaded(&self.scope, exposed.iter().filter_map(|(_, key, digest)| {
+            Some((key.to_string(), digest.clone()?, view_state::ToolRow::new(self.eager.get(*key)?, false)))
+        }));
+        *self.pending_bytes.borrow_mut() = self.first_bytes.borrow().as_ref()
+            .and_then(|first| first.measure(body, &self.eager));
         self.search.record(body);
         Ok(())
     }
 
     pub(crate) fn confirm(&self) -> Result<()> {
-        self.search.confirm(&self.scope)
+        self.search.confirm(&self.scope)?;
+        if let Some(bytes) = self.pending_bytes.take() {
+            view_state::confirm_bytes(&self.scope, bytes);
+            self.first_bytes.take();
+        }
+        Ok(())
     }
 }
 
@@ -1949,6 +2025,7 @@ impl McpConnectionManager {
             match discovered {
                 Ok((mut server, tools, enumeration_error)) => {
                     if let Some(error) = enumeration_error {
+                        inventory.errors.insert(name.into(), "tool_list_failed".into());
                         problems.push(format!("{name}: MCP tool list unavailable: {error}"));
                     }
                     for mut tool in tools {
@@ -1970,7 +2047,10 @@ impl McpConnectionManager {
                     inventory.limited |= server.tools_limited;
                     inventory.servers.push(server);
                 }
-                Err(error) => problems.push(format!("{name}: {error}")),
+                Err(error) => {
+                    inventory.errors.insert(name.into(), "connection_failed".into());
+                    problems.push(format!("{name}: {error}"));
+                }
             }
         };
         std::thread::scope(|threads| {

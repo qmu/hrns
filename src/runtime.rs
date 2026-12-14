@@ -921,8 +921,8 @@ fn register_mcp_servers(
             for problem in &problems {
                 eprintln!("hrns: MCP server not used: {problem}");
             }
-            if problems.is_empty()
-                && let Ok(digest) = client::declared_digest(&root)
+            if let Ok(digest) = client::declared_digest(&root)
+                && (problems.is_empty() || !catalogue.errors.is_empty())
                 && catalogue
                     .servers
                     .iter()
@@ -1032,8 +1032,10 @@ fn register_mcp_servers(
         };
         let saved: Vec<_> = tools.values().map(client::Entry::snapshot).collect();
         (
-            json!({"mode":mode, "has_resources":resources, "prompt":prompt, "entries":saved,
-            "resource_discovery_failed":!resources && discovery_failed}),
+            json!({"mode":mode, "policy":config.mcp_disclosure.as_deref().unwrap_or("adaptive"),
+                "has_resources":resources, "prompt":prompt, "entries":saved,
+            "resource_discovery_failed":!resources && discovery_failed,
+            "eager_tool_bytes":(!inventory.limited && !discovery_failed).then_some(bytes)}),
             tools,
         )
     };
@@ -1042,10 +1044,18 @@ fn register_mcp_servers(
     let deferred = plan["mode"] == "deferred";
     let has_resources = plan["has_resources"] == true;
     let search_exposures = Rc::new(client::SearchExposures::default());
+    let first_bytes = client::view_state::snapshot(&scope).bytes.is_none()
+        .then(|| client::view_state::FirstBytes {
+            eager: plan["eager_tool_bytes"].as_u64().and_then(|count| usize::try_from(count).ok()),
+            prompt: plan["prompt"].as_str().unwrap_or_default().to_owned(),
+            resources: has_resources,
+        });
     provider.borrow_mut().mcp_exposure = Some(client::ModelExposure {
         scope: scope.clone(),
         eager: eager.clone(),
         search: search_exposures.clone(),
+        first_bytes: std::cell::RefCell::new(first_bytes),
+        pending_bytes: Default::default(),
     });
     let exposed: Vec<_> = eager.values().map(client::Entry::definition).collect();
     host.set(
@@ -1055,6 +1065,23 @@ fn register_mcp_servers(
 
     let index = if deferred {
         let index = Rc::new(client::search::SearchIndex::new(inventory.tools.values()));
+        let (digest_index, digest_servers, digest_scope, digest_claim) =
+            (index.clone(), servers.clone(), scope.clone(), owner.clone());
+        host.set("mcp_compaction_digest", lua.create_function(
+            move |_, (targets, budget): (Vec<String>, usize)| {
+                digest_claim.check().map_err(external)?;
+                digest_servers.compaction_digest(&digest_scope, &digest_index, &targets, budget.min(2048))
+                    .map_err(external)
+            },
+        )?)?;
+        let labels = index.clone();
+        host.set("mcp_target_label", lua.create_function(move |_, target: String| {
+            Ok(labels.entry(&target).map_or_else(|| client::view_state::unresolved_target(&target),
+                |entry| format!("{}/{}", entry.origin.server_id, client::view_state::tool_name(entry, true))))
+        })?)?;
+        host.set("mcp_search_label", lua.create_function(move |_, (query, server): (String, Option<String>)| {
+            Ok(client::view_state::search_label(&query, server.as_deref()))
+        })?)?;
         let (search, claim, search_scope) = (index.clone(), owner.clone(), scope.clone());
         let cap = config.tool_output_bytes;
         host.set(
@@ -1190,6 +1217,8 @@ fn register_mcp_servers(
                     }
                 })
                 .map_err(external)?;
+                let binding = if deferred { format!("mcp:{name}") } else { name };
+                client::view_state::called(&scope, &binding, entry, deferred);
                 let server_name = &entry.origin.server_id;
                 let (mut body, images) = crate::mcp_client::rendered(&result);
                 let tag = if result["isError"] == true {

@@ -43,7 +43,8 @@ fn strip_terminal_and_controls(raw: &str, multiline: bool) -> String {
                     clean.push(if multiline { ch } else { ' ' });
                     continue;
                 }
-                '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}' => continue,
+                '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}' | '\u{feff}' => continue,
                 c if c.is_control() => continue,
                 c => {
                     clean.push(c);
@@ -125,6 +126,13 @@ pub(crate) fn attribute(raw: &str, max_bytes: usize) -> String {
 
 pub(crate) fn line(raw: &str, max_bytes: usize) -> String {
     escape(raw, max_bytes, false, false)
+}
+
+/// For UI text rendered without markup interpretation.
+pub(crate) fn plain_line(raw: &str, max_bytes: usize) -> String {
+    let mut clean = strip_terminal_and_controls(raw, false);
+    clean.truncate(clean.floor_char_boundary(max_bytes));
+    clean
 }
 
 pub(crate) fn complete_line(raw: &str, max_bytes: usize) -> Option<String> {

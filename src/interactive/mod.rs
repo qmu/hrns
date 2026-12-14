@@ -206,6 +206,7 @@ pub(crate) const IDLE_COMMANDS: &[&str] = &[
     "/cost",
 ];
 pub(crate) const RUNNING_COMMANDS: &[&str] = &[
+    "/mcp",
     "/help",
     "/status",
     "/plan",
@@ -414,6 +415,7 @@ pub(crate) enum View {
     Login(Option<String>),
     Leave,
     Memory(views::MemoryPage),
+    Mcp(Value),
     Skills(Value),
     PipelineReport(Value),
 }
@@ -593,7 +595,7 @@ impl Conversation {
                     "/compact" => "セッションを圧縮",
                     "/undo" => "直近の実行のファイル変更を1回分戻す（/undo list で一覧）",
                     "/rewind" => "最後の依頼とその後をセッションから取り除く（ファイルは /undo）",
-                    "/mcp" => "MCP サーバーの設定",
+                    "/mcp" => "MCP サーバーとセッションの開示状況",
                     "/doctor" => "この作業場所の設定を確かめる",
                     "/approve" => "承認コードを送る",
                     "/deny" => "拒否コードを送る",
@@ -632,6 +634,7 @@ impl Conversation {
                     "/harness" => "[--id NAME] PATH", "/model" => "[N | NAME[:effort]]",
                     "/effort" => "[VALUE]", "/exec" => "on | off", "/memory" => "[NODE_ID|-] [OFFSET] [GENERATION]",
                     "/skill" => "名前 [依頼]", "/skills" => "[ページ]",
+                    "/mcp" => "[status | tools [SERVER] | refresh | mode [adaptive|eager|deferred]]",
                     "/export" => "[パス]", "/accounts" => "[ID]", _ => "",
                 };
                 json!({"name":name,"description":description,"hint":hint,"takes_argument":!hint.is_empty(),
@@ -651,6 +654,51 @@ impl Conversation {
                 "reason":running.then_some("実行中は使用できません")})
         });
         Value::Array(builtins.chain(lua).chain(skills).collect())
+    }
+
+    pub(crate) fn mcp_command(&mut self, argument: &str, running: bool) -> Result<Vec<Effect>> {
+        let mut effects = Vec::new();
+        let mut refreshed = None;
+        let mut focus = None;
+        match argument.split_whitespace().collect::<Vec<_>>().as_slice() {
+            [] | ["status"] | ["mode"] => {}
+            ["tools"] => focus = Some(None),
+            ["tools", server] if crate::mcp_client::valid_name(server) => focus = Some(Some(*server)),
+            ["refresh" | "mode", ..] if running => {
+                bail!("実行中は MCP を再取得したりモードを変更したりできません");
+            }
+            ["refresh"] if views::mcp_enabled(&self.args) => {
+                refreshed = Some(crate::mcp_client::McpConnectionManager::default()
+                    .refresh_catalogue(&self.args.root).map_err(|_| err!("MCP カタログを再取得できませんでした"))?);
+            }
+            ["mode", mode @ ("adaptive" | "eager" | "deferred")] if views::mcp_enabled(&self.args) => {
+                let previous = self.args.mcp_disclosure.as_deref().or(self.config.mcp_disclosure.as_deref())
+                    .unwrap_or("adaptive");
+                let state = views::mcp_session(&self.args)?.unwrap_or_default();
+                let disclosure = &state["mcp_disclosure"];
+                let active = state["messages"].as_array().is_some_and(|messages| !messages.is_empty());
+                let frozen_differs = disclosure["policy"].as_str().map_or_else(
+                    || matches!(*mode, "eager" | "deferred")
+                        && disclosure["mode"].as_str().is_some_and(|actual| actual != *mode),
+                    |policy| policy != *mode,
+                );
+                if *mode != previous || frozen_differs {
+                    if active {
+                        let name = terminal::fresh_session_name()?;
+                        self.select_session(&name);
+                        effects.push(Effect::SessionChanged(name));
+                        effects.push(Effect::Notice("MCP のモードを変更し、新しいセッションを始めました。".into()));
+                    }
+                    self.args.mcp_disclosure = Some((*mode).into());
+                }
+            }
+            ["refresh" | "mode", ..] if !views::mcp_enabled(&self.args) => {
+                bail!("MCP の操作には --access full と --extensions +mcp_servers が必要です");
+            }
+            _ => bail!("使用法 /mcp [status | tools [SERVER] | refresh | mode [adaptive|eager|deferred]]"),
+        }
+        effects.push(Effect::View(View::Mcp(views::mcp(&self.args, &self.config, running, focus, refreshed)?)));
+        Ok(effects)
     }
 
     pub(crate) fn set_exec(&mut self, enabled: bool) -> Result<Vec<Effect>> {
@@ -808,6 +856,7 @@ impl Conversation {
         let argument = argument.trim();
         let effect = match name {
             "/help" => Effect::View(View::Help),
+            "/mcp" => return self.mcp_command(argument, running),
             "/skill" if running => Effect::Notice("実行中はスキルを有効にできません。".into()),
             "/skills" | "/skill" if name == "/skills" || argument.is_empty() => {
                 let page = if argument.is_empty() { Ok(1) } else { argument.parse::<usize>() };
@@ -928,7 +977,6 @@ impl Conversation {
                     prompt.chars().take(80).collect::<String>())),
                 Err(error) => Effect::Notice(format!("巻き戻せませんでした: {error}")),
             },
-            "/mcp" => Effect::Notice(mcp_notice(&self.args)),
             "/doctor" => Effect::Notice(crate::doctor::report(&self.args.root).join("\n")),
             "/new" | "/clear" => Effect::SessionChanged(terminal::fresh_session_name()?),
             "/session" if valid_session(argument) => Effect::SessionChanged(argument.to_owned()),
@@ -1000,43 +1048,6 @@ fn unread_agents_md_is_noted_only_when_the_project_extension_is_off() {
     std::fs::write(dir.join("AGENTS.md"), "rules").unwrap();
     assert!(unread_instructions_note(&args(&[])).is_none(), "the core reads a root AGENTS.md always");
     std::fs::remove_dir_all(&dir).unwrap();
-}
-
-/// `/mcp`: the servers `.mcp.json` declares and whether this conversation uses them.
-fn mcp_notice(args: &crate::config::Args) -> String {
-    let path = args.root.join(".mcp.json");
-    let declared: Vec<String> = crate::mcp_client::declared_servers(&args.root).ok()
-        .map(|servers| servers.iter().map(|(name, spec)| {
-            let kind = if spec["type"] == "http" { format!("http {}", spec["url"].as_str().unwrap_or("?")) }
-                else { format!("stdio {}", spec["command"].as_str().unwrap_or("?")) };
-            let only = spec["tools"].as_array().map(|names| format!("（道具: {}）",
-                names.iter().filter_map(|n| n.as_str()).collect::<Vec<_>>().join(", "))).unwrap_or_default();
-            let off = if spec["disabled"] == true || spec["enabled"] == false { "（止めています）" } else { "" };
-            format!("  {name}: {kind}{only}{off}")
-        }).collect())
-        .unwrap_or_default();
-    let selected = args.selected_extensions().contains(&"mcp_servers");
-    let full = args.access == crate::config::Access::Full;
-    let mut text = if declared.is_empty() {
-        format!("{}・~/.hrns/mcp.json・~/.codex/config.toml のどれにも MCP サーバーの設定がありません。", path.display())
-    } else {
-        format!("MCP サーバー（{}・~/.hrns/mcp.json・~/.codex/config.toml）:\n{}", path.display(), declared.join("\n"))
-    };
-    if selected && full && !declared.is_empty() {
-        // Start them once now, so the answer says which servers work and which do not.
-        match crate::mcp_client::diagnostic(&args.root) {
-            Ok((servers, problems)) => {
-                for (server, count) in servers {
-                    text.push_str(&format!("\n  {server}: 起動できました（道具 {count} 個）"));
-                }
-                for problem in problems { text.push_str(&format!("\n  使えません: {problem}")); }
-            }
-            Err(error) => text.push_str(&format!("\n  .mcp.json を読めません: {error}")),
-        }
-    }
-    text.push_str(if selected && full { "\nこのセッションでは使います（道具名は mcp__サーバー名__道具名）。" }
-        else { "\nこのセッションでは使いません。使うには --access full と --extensions +mcp_servers（または HRNS_EXTENSIONS=+mcp_servers）で起動してください。" });
-    text
 }
 
 /// `/undo`: put back what the last run changed through write/edit, as one notice.
@@ -1348,4 +1359,32 @@ mod tests {
         assert!(rows.iter().any(|row| row["in_session"] == false && row["active"] == false));
     }
 
+}
+
+#[cfg(test)]
+#[test]
+fn mcp_view_is_zero_spawn_secret_free_and_mode_change_starts_fresh_session_when_active() {
+    let root = std::env::temp_dir().join(crate::execution_journal::owner().unwrap());
+    std::fs::create_dir(&root).unwrap();
+    let mut args = Args::parse_from(["--root", root.to_str().unwrap(), "--access", "full",
+        "--extensions", "+mcp_servers", "--session", "main"].into_iter().map(str::to_owned))
+        .unwrap().unwrap();
+    args.session = "main".into();
+    std::fs::write(root.join(".mcp.json"), json!({"mcpServers":{
+        "probe":{"type":"http","url":"https://example.test/SECRET?token=SECRET"},
+        "cold":{"command":"/bin/sh","args":["-c", "touch must-not-start"]}
+    }}).to_string()).unwrap();
+    let mut conversation = Conversation::for_test(args);
+    let effects = conversation.submit("/mcp", true).unwrap();
+    let [Effect::View(View::Mcp(view))] = effects.as_slice() else { panic!("missing MCP view") };
+    assert!(!view.to_string().contains("SECRET"));
+    assert!(!root.join("must-not-start").exists());
+    assert!(view["servers"].as_array().unwrap().iter().any(|row|
+        row["name"] == "cold" && row["state"] == "undiscovered" && row["model_tools"].is_null()));
+    let state = crate::confined::Confined::private_state(&root).unwrap();
+    state.write_private("main.json", br#"{"messages":[{"role":"user","content":"example"}]}"#).unwrap();
+    let effects = conversation.submit("/mcp mode deferred", false).unwrap();
+    assert!(matches!(effects.first(), Some(Effect::SessionChanged(name)) if name != "main"));
+    assert_eq!(conversation.args.mcp_disclosure.as_deref(), Some("deferred"));
+    std::fs::remove_dir_all(root).unwrap();
 }

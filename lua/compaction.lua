@@ -508,6 +508,25 @@ function h.compact(state, target_limit, options)
     math.min(#source_input, math.floor((summary_limit - #history_note) * 0.6)), state.archived_tool_calls) or ""
   local source_note = note_body ~= "" and "\n" .. note_body or ""
   local summary_body_limit = summary_limit - #ledger - #source_note - #history_note
+  local mcp_note = ""
+  if host.mcp_compaction_digest and state.mcp_disclosure and state.mcp_disclosure.mode == "deferred"
+      and state.mcp_called_targets and #state.mcp_called_targets > 0 then
+    local reserve = math.min(summary_body_limit, math.max(128, math.floor(summary_limit / 2)))
+    local budget = math.min(2048, math.floor(summary_limit / 4), summary_body_limit - reserve)
+    if budget >= 128 then
+      local targets = h.array({})
+      for _, target in ipairs(state.mcp_called_targets) do
+        if not (h.flow and h.flow.permits) or h.flow.permits("mcp:" .. target, state) then
+          targets[#targets + 1] = target
+        end
+      end
+      local ok, digest = pcall(host.mcp_compaction_digest, targets, budget)
+      if ok and digest ~= "" then
+        mcp_note = digest
+        summary_body_limit = summary_body_limit - (#h.encode(mcp_note) - 2)
+      end
+    end
+  end
   -- Ask for a shorter automatic handoff while preserving the storage allowance.
   local writing_target = options and options.automatic and not native_transition
     and math.min(summary_body_limit, 4096) or summary_body_limit
@@ -579,7 +598,7 @@ function h.compact(state, target_limit, options)
     system,
     h.external_user(summary_header .. summary_body
       .. source_note .. history_note
-      .. (ledger ~= "" and "\n" .. ledger or "")),
+      .. (ledger ~= "" and "\n" .. ledger or "") .. mcp_note),
   })
   if receipt then table.insert(compacted, receipt) end
   local anchor_retained = user and latest_user <= cut and is_anchor(user)
@@ -589,6 +608,9 @@ function h.compact(state, target_limit, options)
   if anchor and not anchor_retained then table.insert(compacted, anchor) end
   if user and latest_user <= cut then table.insert(compacted, user) end
   for i = cut + 1, #messages do table.insert(compacted, messages[i]) end
+  if mcp_note ~= "" and #h.encode(compacted) > limit then
+    compacted[2] = h.external_user(compacted[2].content:sub(1, -#mcp_note - 1))
+  end
   assert(#h.encode(compacted) <= limit, "compacted context still too large")
   local before = #h.encode(messages)
   local node

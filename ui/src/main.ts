@@ -207,7 +207,7 @@ declare global {
   }
 }
 
-const viewTitles = {conditions: "条件", status: "状況", plan: "計画", diff: "変更", tools: "操作履歴", memory: "記憶", skills: "スキル", pipeline_report: "パイプラインの報告"} as const;
+const viewTitles = {conditions: "条件", status: "状況", plan: "計画", diff: "変更", tools: "操作履歴", memory: "記憶", mcp: "MCP", skills: "スキル", pipeline_report: "パイプラインの報告"} as const;
 type ConversationView = keyof typeof viewTitles;
 function isConversationView(value: string | undefined): value is ConversationView {
   return value !== undefined && Object.hasOwn(viewTitles, value);
@@ -708,8 +708,10 @@ function argumentData(call: ToolCall): Record<string, unknown> | null {
 }
 
 function argumentSummary(call: ToolCall): string {
-  const args = argumentData(call);
   const name = call.start.name;
+  if (name === "mcp_call" || name === "mcp_search")
+    return firstLine(call.start.display ?? call.end?.display ?? "");
+  const args = argumentData(call);
   if (name === "exec" && Array.isArray(args?.argv)) return firstLine(JSON.stringify(args.argv));
   const preferred = name === "exec" ? args?.command :
     ["read", "write", "edit"].includes(name ?? "") ? args?.path : undefined;
@@ -726,6 +728,10 @@ function resultSummary(call: ToolCall, status: string): string {
   if (status === "実行中") return "";
   if (status === "不明") return unknownCall(call);
   const result = call.end?.result ?? "";
+  if (call.start.name === "mcp_search") {
+    const counts = /^<mcp-search-results total="(\d+)" returned="(\d+)"/.exec(result);
+    if (counts) return counts[2] + "/" + counts[1] + " 件";
+  }
   const exec = execFacts(call);
   const code = exec[0]?.[1];
   if (status === "失敗") {
@@ -2306,9 +2312,75 @@ function skillsView(data: SkillsView): Html<Message>[] {
   ];
 }
 
+type McpView = {
+  session: string; enabled: boolean; running: boolean; mode: string; policy: string;
+  threshold: { tools: number; bytes: number };
+  bytes: Record<string, number | null> | null;
+  errors: string[];
+  servers: {name: string; source: string; state: string; transport: string; error: string | null;
+    model_tools: number | null; app_only_tools: number | null; loaded_in_session: number | null;
+    resources: boolean | null; prompts: boolean | null; active_origin: boolean | null; limited: boolean}[];
+  tools: {id: string; name: string | null; server: string | null; schema_bytes: number | null; called: boolean | null}[];
+  cached_tools: {server: string; name: string; schema_bytes: number}[] | null;
+  notice?: string;
+};
+
+async function mcpAction(data: McpView, mode?: string): Promise<void> {
+  const result = await appApi(mode ? "/api/mcp/mode" : "/api/mcp/refresh",
+    mode ? {session: data.session, mode} : {session: data.session});
+  if (trail[2] !== "mcp" || trail[1] !== data.session) return;
+  const session = result.session ?? data.session;
+  suppliedView = {kind: "mcp", session, data: result.view ? {...result.view, notice: result.notice} :
+    {...data, notice: result.error ?? "MCP の操作に失敗しました"}};
+  await navigate(["sessions", session, "mcp"], session === data.session ? "replace" : "push",
+    false, session !== data.session);
+}
+
+function mcpView(data: McpView): Html<Message>[] {
+  const number = (value: number | null | undefined, unit = "") => value == null ? "不明" : value + unit;
+  const available = (value: boolean | null) => value == null ? "不明" : value ? "あり" : "なし";
+  const states: Record<string, string> = {ready_cached:"取得済", undiscovered:"未取得", disabled:"無効", error:"エラー"};
+  const errors: Record<string, string> = {invalid_configuration:"設定を読めません", catalogue_limit:"カタログの上限に到達",
+    connection_failed:"接続できません", tool_list_failed:"道具一覧を取得できません",
+    origin_state_unavailable:"認可記録を読めません"};
+  const modes: Record<string, string> = {adaptive:"自動", eager:"即時", deferred:"遅延", resources_only:"リソースのみ", inactive:"未使用"};
+  return [
+    ...(data.notice ? [el("p", [attr("role", "status")], [text(data.notice)])] : []),
+    factList([["セッションのモード", modes[data.mode] ?? data.mode], ["設定", modes[data.policy] ?? data.policy],
+      ["自動のしきい値", data.threshold.tools + " 件 / " + data.threshold.bytes + " B"],
+      ["初回の節約", number(data.bytes?.saved_bytes, " B") + " · " + number(data.bytes?.saved_percent, "%")],
+      ["全件即時", number(data.bytes?.raw_eager_tool_bytes, " B")],
+      ["初回の送信", number(data.bytes?.sent_total_bytes, " B") + " · 定義 " +
+        number(data.bytes?.sent_tool_bytes, " B") + " · 案内 " + number(data.bytes?.sent_prompt_bytes, " B")]]),
+    ...(data.enabled ? [el("div", [attr("class", "skill-badges")], [
+      control("再取得", () => void mcpAction(data), "", data.running),
+      ...["adaptive", "deferred", "eager"].map(mode =>
+        control(modes[mode], () => void mcpAction(data, mode), "", data.running)),
+    ])] : [el("p", [], [text("有効化するには --access full --extensions +mcp_servers")])]),
+    ...data.errors.map(error => el("p", [], [text(errors[error] ?? error)])),
+    ...data.servers.map(row => el("section", [], [el("h3", [], [text(row.name)]),
+      factList([["状態", states[row.state] ?? row.state], ["設定元", row.source ?? "不明"], ["接続", row.transport],
+        ["道具", "モデル " + number(row.model_tools) + " · App 専用 " + number(row.app_only_tools)],
+        ["リソース / プロンプト", available(row.resources) + " / " + available(row.prompts)],
+        ["このセッション", number(row.loaded_in_session, " 件読込") +
+          (row.active_origin == null ? " · 公開状態不明" : row.active_origin ? " · 公開済" : "")],
+        ...(row.error ? [[ "エラー", errors[row.error] ?? row.error ] as [string, string]] : []),
+        ...(row.limited ? [["取得範囲", "上限到達"] as [string, string]] : [])])
+    ])),
+    el("h3", [], [text("このセッションで読み込んだ道具")]),
+    el("ul", [], data.tools.map(tool => el("li", [], [text([
+      tool.called === true ? "呼出済" : tool.called == null ? "呼出不明" : data.mode === "deferred" ? "検索読込" : "公開済",
+      tool.name && tool.server ? tool.server + "/" + tool.name : tool.id, number(tool.schema_bytes, " B"),
+    ].join(" · "))]))),
+    ...(data.cached_tools ? [el("h3", [], [text("キャッシュされた道具")]),
+      el("ul", [], data.cached_tools.map(tool => el("li", [], [text(tool.server + "/" + tool.name + " · " + tool.schema_bytes + " B")])))] : []),
+  ];
+}
+
 function conversationView(kind: ConversationView, value: unknown): Html<Message>[] {
   const data = value as Record<string, unknown> | undefined;
   if (data?.error) return [el("p", [], [text(String(data.error))])];
+  if (kind === "mcp") return value ? mcpView(value as McpView) : [];
   if (kind === "skills") return value ? skillsView(value as SkillsView) : [];
   if (kind === "memory") {
     const page = data?.page as Record<string, unknown> | undefined;

@@ -23,6 +23,14 @@ for _, tool in ipairs(eager_tools) do
 end
 
 if plan.mode == "deferred" then
+  function h.mcp_preview(name, args)
+    if name == "mcp_call" and type(args.target) == "string" then
+      return host.mcp_target_label(args.target)
+    end
+    if name == "mcp_search" and type(args.query) == "string" then
+      return host.mcp_search_label(args.query, type(args.server) == "string" and args.server or nil)
+    end
+  end
   local function permits(name, state)
     return not (h.flow and h.flow.permits) or h.flow.permits(name, state)
   end
@@ -64,7 +72,13 @@ if plan.mode == "deferred" then
         name = name, arguments = a.arguments, session = ctx.state.id, depth = ctx.depth, invoked_as = "mcp_call",
       }, ctx.state)
       assert(allowed, reason)
-      return result(host.mcp_call_deferred, a.target, a.arguments, ctx)
+      local text = result(host.mcp_call_deferred, a.target, a.arguments, ctx)
+      local recent = h.array({a.target})
+      for _, target in ipairs(ctx.state.mcp_called_targets or {}) do
+        if target ~= a.target and #recent < 32 then recent[#recent + 1] = target end
+      end
+      ctx.state.mcp_called_targets = recent
+      return text
     end,
   }
 end
