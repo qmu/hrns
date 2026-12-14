@@ -277,6 +277,70 @@ function h.auto_compact(state, target_limit)
   return result
 end
 
+local skill_restore_header = "Activated Agent Skills kept from earlier in this conversation (already active; do not activate again):\n\n"
+
+local function skill_block(pin, content, start)
+  local opening = '<skill_content name="' .. pin.name .. '"'
+  local first = content:find(opening, start, true)
+  while first do
+    local block = content:sub(first, first + pin.bytes - 1)
+    if #block == pin.bytes and block:sub(-16) == "</skill_content>"
+      and host.text_sha256(block) == pin.block_sha256 then return block end
+    first = content:find(opening, first + #opening, true)
+  end
+end
+
+local function skill_sources(messages, pins)
+  local sources, restored = {}, {}
+  if not pins or #pins == 0 then return sources, restored end
+  for index = 2, #messages do
+    local message = messages[index]
+    local text = message.content
+    if type(text) == "string" then
+      local is_restore = message.role == "user" and text:sub(1, #skill_restore_header) == skill_restore_header
+      local is_explicit = message.role == "user" and text:find('The user activated Agent Skill "', 1, true) == 1
+      local digest
+      if is_restore or is_explicit then
+        local ok, sha256 = pcall(host.text_sha256, text)
+        if ok then digest = sha256 end
+      end
+      for n, pin in ipairs(pins) do
+        local start
+        if pin.restored then
+          if is_restore and digest and digest == pin.message_sha256 then start = #skill_restore_header + 1 end
+        elseif pin.origin == "user" then
+          if is_explicit and digest and digest == pin.message_sha256 then start = 1 end
+        elseif pin.origin == "tool" and message.role == "tool" and message.tool_call_id == pin.call_id
+          and #text == pin.bytes then
+          start = 1
+        end
+        local block = start and skill_block(pin, text, start)
+        if block then
+          sources[n] = {index=index, block=block, encoded_bytes=#h.encode(block)-2}
+          if pin.restored then restored[index] = true end
+        end
+      end
+    end
+  end
+  for n, pin in ipairs(pins) do
+    assert(sources[n], "missing verified activation for skill " .. pin.name)
+  end
+  return sources, restored
+end
+
+local function skill_receipt(sources, cut, latest_user)
+  local blocks, moved = {}, {}
+  for n, source in ipairs(sources) do
+    if source.index <= cut and source.index ~= latest_user then
+      blocks[#blocks+1] = source.block
+      moved[n] = true
+    end
+  end
+  if #blocks > 0 then
+    return {role="user", content=skill_restore_header .. table.concat(blocks, "\n\n")}, moved
+  end
+end
+
 function h.compact(state, target_limit, options)
   local limit = math.min(h.config.context_bytes, target_limit or h.config.context_bytes)
   assert(limit >= 1024, "request extensions leave insufficient context for compaction")
@@ -294,8 +358,12 @@ function h.compact(state, target_limit, options)
   end
   local system = { role = "system", content = state.system or messages[1].content }
   -- Preserve the latest user request verbatim even if its old tool work is summarized.
+  local pins = state.skills and state.skills.pins
+  local sources, restored = skill_sources(messages, pins)
   local latest_user = #messages
-  while latest_user > 1 and messages[latest_user].role ~= "user" do latest_user = latest_user - 1 end
+  while latest_user > 1 and (messages[latest_user].role ~= "user" or restored[latest_user]) do
+    latest_user = latest_user - 1
+  end
   local user = latest_user > 1 and messages[latest_user] or nil
   local anchor = state.task_prompt and { role = "user", content = state.task_prompt } or nil
   local function is_anchor(message)
@@ -306,11 +374,21 @@ function h.compact(state, target_limit, options)
   if anchor then
     assert(required + 128 <= limit, "task context and required compaction context exceed limit")
   end
-  local summary_limit = anchor and math.min(math.floor(limit / 4), limit - required)
-    or math.floor(limit / 4)
-  if host.history_commit then summary_limit = math.min(summary_limit, 8192) end
-  local reserve = required + summary_limit
-  local target = math.max(0, math.min(math.floor(limit / 3), limit - reserve))
+  local receipt_base = #sources > 0 and #h.encode({role="user", content=skill_restore_header}) + 1 or 0
+  local function allocations(cut)
+    local blocks, bytes = 0, 0
+    for _, source in ipairs(sources) do
+      if source.index <= cut and source.index ~= latest_user then
+        blocks, bytes = blocks + 1, bytes + source.encoded_bytes
+      end
+    end
+    -- The JSON separator between restored blocks is two escaped newlines.
+    local needed = required + (blocks > 0 and receipt_base + bytes + (blocks - 1) * 4 or 0)
+    local summary = math.floor(limit / 4)
+    if anchor or blocks > 0 then summary = math.min(summary, math.max(0, limit - needed)) end
+    if host.history_commit then summary = math.min(summary, 8192) end
+    return summary, math.max(0, math.min(math.floor(limit / 3), limit - needed - summary))
+  end
   local cut, retained = #messages, 0
   -- Retain complete assistant/tool groups, never an orphan tool result.
   while cut > 2 do
@@ -318,6 +396,7 @@ function h.compact(state, target_limit, options)
     while start > 2 and messages[start].role == "tool" do start = start - 1 end
     local bytes = 0
     for i = start, cut do bytes = bytes + #h.encode(messages[i]) end
+    local _, target = allocations(start - 1)
     if retained + bytes > target then break end
     retained = retained + bytes
     cut = start - 1
@@ -326,6 +405,9 @@ function h.compact(state, target_limit, options)
   -- A changed declaration/system prefix cannot continue any old native block.
   -- Explicit parent compaction starts a new chain; retain all originals first.
   if native_transition then cut = #messages end
+  local receipt, moved = skill_receipt(sources, cut, latest_user)
+  local summary_limit = allocations(cut)
+  if receipt then assert(summary_limit >= 128, "required skill context exceeds compaction limit") end
   local old, originals = h.array({}), host.history_save and h.array({})
   for i = 2, cut do
     local m = messages[i]
@@ -473,6 +555,7 @@ function h.compact(state, target_limit, options)
       .. source_note .. history_note
       .. (ledger ~= "" and "\n" .. ledger or "") },
   })
+  if receipt then table.insert(compacted, receipt) end
   local anchor_retained = user and latest_user <= cut and is_anchor(user)
   for i = cut + 1, #messages do
     if is_anchor(messages[i]) then anchor_retained = true end
@@ -496,6 +579,15 @@ function h.compact(state, target_limit, options)
       born = state.tool_sequence or 0, prefix_bytes = #summary_header, body_bytes = #summary_body }
   end
   local previous = {messages=state.messages, roots=state.history_roots, views=state.history_views, transition=state.native_memory_transition, stop=state.context_stop}
+  if pins then
+    previous.pins = h.decode(h.encode(pins))
+    if receipt then
+      local digest = host.text_sha256(receipt.content)
+      for n in pairs(moved) do
+        pins[n].restored, pins[n].message_sha256 = true, digest
+      end
+    end
+  end
   state.messages = compacted
   if native_transition then
     state.context_stop = nil
@@ -513,6 +605,7 @@ function h.compact(state, target_limit, options)
     state.messages, state.history_roots = previous.messages, previous.roots
     state.history_views, state.native_memory_transition = previous.views, previous.transition
     state.context_stop = previous.stop
+    if previous.pins then state.skills.pins = previous.pins end
     error(save_error,0)
   end
   h.emit(state, { type = "compaction", native_memory_transition = native_transition and state.native_memory_transition or nil, before_bytes = before, after_bytes = #h.encode(compacted),
