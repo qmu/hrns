@@ -48,6 +48,7 @@ Start `SKILL.md` with frontmatter enclosed by `---` lines, followed by the instr
 
 - Write top-level `key: value` at the start of a line. The parser accepts plain values, single and double quotes, `|` and `>` blocks (including `-` or `+` suffixes), indented continuation lines for plain values, and `#` comments. Double quotes support `\\`, `\"`, `\n`, `\t` and `\uXXXX` escapes.
 - `metadata` accepts one level of `key: value` entries. `allowed-tools` accepts a space-separated value or a list of `- item` entries. `license` and `compatibility` are displayed when present.
+- A single-line top-level plain value containing `: ` or ending in `:` is read as text with a `yaml_colon_fallback` warning. Trailing `#` comments are stripped as usual.
 - `disable-model-invocation` accepts `true` and `false`. Values such as `yes` and `on` produce a warning and are treated as `false`. Unknown keys are ignored.
 - Duplicate keys, anchors, aliases, tags, flow collections and deeper nesting cause the parser to skip the skill and report a diagnostic.
 

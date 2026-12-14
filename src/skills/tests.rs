@@ -171,6 +171,63 @@ fn parse_error(text: &str) -> &'static str {
 }
 
 #[test]
+fn discovery_loads_top_level_plain_colons_with_warnings() {
+    let fixture = Fixture::new();
+    fixture.add(
+        ".skills/sample",
+        "---\nname: sample\n\
+         description: Use this skill when: asked about PDFs # trailing\n\
+         license: Terms: # trailing\n\
+         compatibility: 'Platform: macOS'\n\
+         custom: Kind: value#literal\n\
+         ---\nInstructions\n",
+    );
+    let scan = fixture.scan();
+    let skill = scan.get("sample").expect("skill with plain colon skipped");
+    assert_eq!(skill.description, "Use this skill when: asked about PDFs");
+    assert_eq!(skill.license.as_deref(), Some("Terms:"));
+    assert_eq!(skill.compatibility.as_deref(), Some("Platform: macOS"));
+    assert_eq!(scan.diagnostics.len(), 3);
+    assert!(
+        scan.diagnostics
+            .iter()
+            .all(|d| { matches!(d.level, Level::Warning) && d.code == "yaml_colon_fallback" })
+    );
+    assert_eq!(scan.activate("sample").unwrap().body, "Instructions\n");
+}
+
+#[test]
+fn discovery_skips_invalid_names_and_other_malformed_yaml_with_colons() {
+    for (fields, code) in [
+        ("name: bad: name\n", "invalid_name"),
+        ("metadata:\n  author: Ada: Example\n", "unsupported_yaml"),
+        ("allowed-tools:\n  - Read: Grep\n", "unsupported_yaml"),
+        (
+            "license: Terms: value\n  continuation\n",
+            "unsupported_yaml",
+        ),
+        ("license: Terms\n  note: value\n", "unsupported_yaml"),
+        ("license: {one: two}\n", "unsupported_yaml"),
+        ("license: &anchor one: two\n", "unsupported_yaml"),
+        ("license: !tag one: two\n", "unsupported_yaml"),
+        ("license: - one: two\n", "unsupported_yaml"),
+        ("license: \"missing: close\n", "unsupported_yaml"),
+        ("license: one:\ttwo\n", "unsupported_yaml"),
+        ("license:one: two\n", "unsupported_yaml"),
+    ] {
+        let fixture = Fixture::new();
+        fixture.add(
+            ".skills/sample",
+            &format!("---\ndescription: A skill\n{fields}---\n"),
+        );
+        let scan = fixture.scan();
+        assert!(scan.skills.is_empty(), "{fields:?}");
+        assert_eq!(scan.diagnostics.len(), 1, "{fields:?}");
+        assert_eq!(scan.diagnostics[0].code, code, "{fields:?}");
+    }
+}
+
+#[test]
 fn parser_supports_scalars_lists_comments_bom_and_crlf() {
     let raw = "\u{feff}---\r\n\
         name: sample # comment\r\n\
