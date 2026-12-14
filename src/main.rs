@@ -133,6 +133,8 @@ use std::{
 };
 
 static CANCELLED: AtomicBool = AtomicBool::new(false);
+/// Set when this process was started with `HRNS_PARENT_PID`, which `follow_parent` removes before parsing.
+pub(crate) static PARENT_PID_MARKER: AtomicBool = AtomicBool::new(false);
 static JSON_RESULT_EMITTED: AtomicBool = AtomicBool::new(false);
 extern "C" fn on_signal(_: libc::c_int) {
     CANCELLED.store(true, Ordering::Relaxed);
@@ -153,6 +155,7 @@ fn main() {
 
 /// A `subagents` child stops when its parent is gone, even after SIGKILL.
 fn follow_parent() {
+    if std::env::var_os("HRNS_PARENT_PID").is_some() { PARENT_PID_MARKER.store(true, Ordering::Relaxed); }
     let Some(parent) = std::env::var("HRNS_PARENT_PID").ok().and_then(|pid| pid.parse::<i32>().ok()) else { return };
     // SAFETY: only this process is still single-threaded enough to care; nothing here reads the environment concurrently.
     unsafe { std::env::remove_var("HRNS_PARENT_PID") };

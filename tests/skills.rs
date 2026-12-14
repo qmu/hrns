@@ -389,7 +389,6 @@ fn catalog_enum_activation_and_duplicate_share_the_same_skill() {
 }
 
 #[test]
-#[ignore = "needs T1"]
 fn user_scope_read_is_confined_to_activated_regular_files() {
     let s = Sandbox::new();
     let dir = "home/.agents/skills/local";

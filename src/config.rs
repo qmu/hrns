@@ -178,7 +178,8 @@ impl Args {
             access: Access::Hermetic,
             access_explicit: false,
             launched_by_hrns: std::env::var_os(crate::spawn::LAUNCHED).is_some(),
-            parent_pid_marker: std::env::var_os("HRNS_PARENT_PID").is_some(),
+            parent_pid_marker: std::env::var_os("HRNS_PARENT_PID").is_some()
+                || crate::PARENT_PID_MARKER.load(std::sync::atomic::Ordering::Relaxed),
             json: false,
             rpc: false,
             list_tools: false,
