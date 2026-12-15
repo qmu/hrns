@@ -129,8 +129,11 @@ const hrnsAuth = (() => {
 <style>
 .skill-badges{display:flex;flex-wrap:wrap;gap:.35rem}
 .skill-badges span{border:1px solid;border-radius:.3rem;padding:0 .35rem;font-size:.85em}
+/* In a running session the dock's top rule is the composer's only frame: the text box fills the band. */
+.pm-stage:not([data-pm-empty]) .pm-composer-dock{padding:0}
+.pm-stage:not([data-pm-empty]) .pm-composer{border:0}
 @media (width < 640px) {
-  #sessions-strip .pm-composer-dock {
+  #sessions-strip .pm-stage[data-pm-empty] .pm-composer-dock {
     padding-inline: .25rem;
   }
   #mobile-bar:has(#mobile-column:not(:empty)) > :is(.pm-doc-trail, .pm-doc-trail-divider) {
