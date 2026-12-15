@@ -1172,9 +1172,10 @@ impl Runner {
         }
         self.conversation.select_session(session);
         self.mcp_refresh_result = None;
-        // A saved workflow only applies when the flow extension is loaded.
-        let enabled = self.conversation.args.selected_extensions().contains(&"flow");
-        self.conversation.args.flow = definition.filter(|_| enabled).map(|_|flow.path.clone());
+        let args=&mut self.conversation.args;
+        let selected=args.selected_extensions().contains(&"flow");
+        let automatic=args.bundle_name()=="web" && args.extensions.is_none();
+        args.flow=definition.filter(|v| selected || (automatic && v!=&initial_flow())).map(|_|flow.path.clone());
         let state = Confined::private_state(&self.conversation.args.root)?;
         let log_start = match state.private_file(&format!("{session}.jsonl"), libc::O_RDONLY) {
             Ok(file) => file.metadata()?.len(),
@@ -1452,7 +1453,7 @@ fn route(
                             && config.exec_network_loopback,
                         "extensions":about_option(args.extensions_selection.as_deref()),"plugins":args.plugin.len(),
                         "custom_tools":args.live_plugin.is_some() || args.lua_dir.is_some(),
-                        "selected_extensions":args.selected_extensions(),
+                        "selected_extensions":args.selected_extensions(),"bundle":args.bundle_name(),"profile":"core","resolved_plugins":crate::forms::bundle_store::interactive_plan(args,config)?.plugins,
                         "browser_requirements":{
                             "broker_configured":config.secret_broker.is_some(),
                             "image":config.docker["browser"]["image"].is_string(),
@@ -1937,7 +1938,7 @@ fn auth_route(
 
 pub fn run(mut args: Args, config: Config) -> Result<()> {
     let link_output = auth::link_output(args.web_link_fd)?;
-    if args.preset != "full"
+    if (args.preset != "full" && args.bundle.name.is_empty())
         || args.print
         || args.json
         || args.list_tools

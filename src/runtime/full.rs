@@ -275,9 +275,8 @@ pub(super) fn register_startup_values(context:&FullHost<'_>,tool_image:Option<St
     )
     .map_err(external)?;
     host.set("exec_image",tool_image.clone()).map_err(external)?;
-    if !child && let Ok(encoded)=std::env::var("HRNS_TUI_FOLLOWUP_IDS") {
-        if encoded.len()>1024 {bail!("followup metadata exceeds bound");}
-        let ids:Vec<String>=serde_json::from_str(&encoded)?;
+    if !child && !context.args.followup_ids.is_empty(){
+        let ids=&context.args.followup_ids;
         if ids.is_empty() || ids.len()>16 || ids.iter().collect::<std::collections::BTreeSet<_>>().len()!=ids.len() || ids.iter().any(|id|
             !crate::storage::valid_name(id) || id.len()>40) {bail!("invalid followup metadata");}
         host.set("queue_followup_ids",lua.to_value(&ids).map_err(external)?).map_err(external)?;

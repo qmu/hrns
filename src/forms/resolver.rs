@@ -79,6 +79,14 @@ pub fn resolve(
     }
 
     let (closed, parents) = dependency_closure(&plugins, roots)?;
+    // Custom bundles cannot turn unavailable network operations into a usable selection.
+    if !matches!(input.profile_name.as_str(),"minimum"|"standard"|"full"|"web") {
+        for (id,op) in [("web_fetch",super::OperationKind::NetHttpsFetch),("mcp_servers",super::OperationKind::McpClient)] {
+            if parents.contains_key(id) && !input.grant.allowed_ops.contains(&op) {
+                return Err(ResolutionError::AuthorityDenied{plugin:id.into(),missing_op:Some(op)});
+            }
+        }
+    }
     for plugin in &closed {
         let id = plugin.id.as_str();
         if selection.excluded.contains(id) || !active(plugin, input) {
@@ -179,12 +187,20 @@ fn build_plan(
             }
         }
     }
+    // Explicit fields are final limits. Omitted fields retain task and selection allowances.
+    let limits = &profile.overrides;
+    ceilings.max_eager_tools = limits.tools.unwrap_or(ceilings.max_eager_tools);
+    ceilings.max_eager_tool_bytes = limits.bytes.unwrap_or(ceilings.max_eager_tool_bytes);
+    ceilings.max_system_prompt_bytes = limits.system.unwrap_or(ceilings.max_system_prompt_bytes);
+    let mut policies = profile.policies;
+    policies.task_sleep_limit |= input.task_mode;
     let mut plan = SessionPlan {
         profile_name: profile.name.clone(),
         execution_steps: Vec::new(),
-        policies: profile.policies,
+        policies,
         ordered_modules: Vec::new(),
         plugins: Vec::new(),
+        tool_modes: BTreeMap::new(),
         eager_tools: Vec::new(),
         prompt_ids: Vec::new(),
         disclosure: BTreeMap::new(),
@@ -195,6 +211,7 @@ fn build_plan(
     };
     let mut catalogue = Catalogue::default();
     let mut public_names = BTreeMap::new();
+    let workflow = ordered.iter().any(|p| p.id=="workflow");
     for plugin in ordered {
         let condition = match plugin.activation {
             Activation::WhenRegistered(condition) => Some(condition),
@@ -267,6 +284,19 @@ fn build_plan(
             let mut contribution = declaration.clone();
             if let Some(DisclosurePolicy::Mode(mode)) = policy {
                 contribution.disclosure = *mode;
+            }
+            // MCP applies disclosure to remote targets. Its registered local proxies
+            // must remain callable through the independent MCP approval boundary.
+            if kind == Tool && plugin.id != "mcp_servers" {
+                if policy.is_none() {
+                    match plugin.id.as_str() {
+                        "standard" if input.standard_tools_explicit => contribution.disclosure = DisclosureMode::Eager,
+                        "builder" | "pipeline" | "fleet" if !input.task_mode && workflow && profile.policies.tool_routing => contribution.disclosure = DisclosureMode::Deferred,
+                        "tool_routing" => contribution.disclosure = DisclosureMode::Eager,
+                        _ => {}
+                    }
+                }
+                plan.tool_modes.insert(name.into(),contribution.disclosure);
             }
             let dynamic = plugin.id == "mcp_servers" || matches!(policy, Some(DisclosurePolicy::Adaptive(_)));
             match kind {
@@ -442,7 +472,6 @@ enum LoadStage {
     Boost,
     Steer,
     AppendSystemPrompt,
-    BeginExplicitPlugins,
     AskPolicy,
     Locked,
     External,
@@ -467,7 +496,6 @@ fn load_actions(plugin: &Plugin) -> impl Iterator<Item = LoadAction> {
     let overlay = if plugin.origin == Origin::Builtin && plugin.modules.is_empty() {
         match plugin.id.as_str() {
             "append_system_prompt" => Some(LoadAction::AppendSystemPrompt),
-            "begin_explicit_plugins" => Some(LoadAction::BeginExplicitPlugins),
             "operator-flow" => Some(LoadAction::OperatorFlow),
             "todo" => Some(LoadAction::UnknownBuiltinExtension),
             _ => None,
@@ -511,7 +539,6 @@ fn load_stage(plugin: &Plugin) -> LoadStage {
     }
     match plugin.id.as_str() {
         "mcp_skill_history" => return SkillHistory,
-        "begin_explicit_plugins" => return BeginExplicitPlugins,
         _ => {}
     }
 
@@ -710,6 +737,7 @@ mod tests {
             selectors: Vec::new(),
             conditional_defaults: Vec::new(),
             disclosure: Default::default(),
+            overrides: Default::default(),
             ceilings: RequestCeiling {
                 max_eager_tools: 2,
                 max_eager_tool_bytes: 24,

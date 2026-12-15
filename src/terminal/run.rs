@@ -245,7 +245,7 @@ impl Tui {
         let initial_submit = args.prompt.is_some();
         let input = Input::new(args.prompt.take().unwrap_or_default());
         let status = restored_session_status(args);
-        // Loaded off the main thread: the catalog takes ~0.4 s and must not delay the first frame.
+        // External plugins and skill discovery can take time. Keep the first frame responsive.
         let catalog_args = args.clone();
         let catalog_config = config.clone();
         let mcp_servers = crate::interactive::command_mcp_servers(&catalog_args);
@@ -641,8 +641,6 @@ impl Tui {
                         }
                         let hops=saved_auto_hops(&self.conversation.args.root,&self.conversation.args.session)?;
                         if hops>=8 {bail!("automatic continuation limit reached");}
-                        // The startup command catalog holds the workspace lock for a moment.
-                        super::input::wait_for_command_catalog();
                         crate::storage::Storage::open(&self.conversation.args.root)?.append(&self.conversation.args.session,
                             &json!({"type":"tui_queue_followup_resume","ids":ids}))?;
                         self.conversation.start("", true, None)
@@ -1746,9 +1744,6 @@ impl Tui {
     }
 
     fn harness_command(&mut self, command: &str, text: &str) -> Result<()> {
-        // The startup command catalog holds the workspace lock for a moment; do not
-        // report it to the operator as another process using the workspace.
-        super::input::wait_for_command_catalog();
         let Some(queue)=&self.conversation.queue else {
             push(&mut self.log,"ジョブキューは未接続です。--queue DIR で起動してください。");
             self.input=Input::new(text.to_owned());return Ok(());
@@ -1775,9 +1770,6 @@ impl Tui {
     }
 
     fn pipeline_command(&mut self, command: &str, text: &str) -> Result<()> {
-        // The startup command catalog holds the workspace lock for a moment; do not
-        // report it to the operator as another process using the workspace.
-        super::input::wait_for_command_catalog();
         let rest = command.strip_prefix("/pipeline ").unwrap_or("").trim();
         if let Some(report)=rest.strip_prefix("--report ") {
             let report=report.trim();

@@ -38,6 +38,11 @@ function h.register_tool_router(spec)
     assert(unchanged(saved),'routing target definition changed')
     return saved.tool
   end
+  -- Discovery and direct calls share the immutable selection and guards.
+  h.route_permits=function(name,state,allowed)
+    local ok=pcall(selected,name,state,allowed)
+    return ok
+  end
   h.tool {name='tool_lookup',description='Read one parent-selected tool schema without executing or enabling it. Prefer directly offered tools; for a latent tool inspect its schema here, then use tool_call. Current permissions still apply.',
     parameters=h.object({name={type='string',enum=names}},{'name'}),
     run=function(a,ctx)

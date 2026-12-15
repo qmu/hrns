@@ -23,7 +23,7 @@ local function stable_budget(state, request, allowed, tooling, conversation)
     assert(preparation < 2, "live policy kept changing during model preparation")
     request.messages = conversation and state.messages or original_messages
     if tooling then
-      local tools = h.schemas(allowed)
+      local tools = h.schemas(allowed,state)
       request.tools = #tools > 0 and tools or nil
     end
     for _, fn in ipairs(h.hooks.before_request or {}) do fn(request, state) end
@@ -73,7 +73,7 @@ local function prepare(state, request, allow_compaction, allowed, conversation)
   stable_budget(state, request, allowed, tooling, conversation)
   if conversation and not h.policy.guidance then
     request.messages=state.messages
-    if tooling then request.tools=h.schemas(allowed) end
+    if tooling then request.tools=h.schemas(allowed,state) end
   end
   if conversation and h.project_mcp_skill_history then
     request.messages = h.project_mcp_skill_history(request.messages, state)
@@ -93,7 +93,7 @@ local function prepare(state, request, allow_compaction, allowed, conversation)
   stable_budget(state, request, allowed, tooling, conversation)
   if conversation and not h.policy.guidance then
     request.messages=state.messages
-    if tooling then request.tools=h.schemas(allowed) end
+    if tooling then request.tools=h.schemas(allowed,state) end
   end
   if conversation and h.project_mcp_skill_history then
     request.messages = h.project_mcp_skill_history(request.messages, state)
@@ -114,6 +114,21 @@ local function sleep_split(delay)  -- host.sleep is bounded to 20 s per call
     local step = math.min(delay, 20000)
     host.sleep(step)
     delay = delay - step
+  end
+end
+local function check_bundle_budget(request)
+  local limits=host.bundle_limits
+  if limits then
+    local tools=request.tools or h.array({})
+    local system=0
+    for _,message in ipairs(request.messages or {}) do
+      if message.role=="system" or message.role=="developer" then
+        local content=message.content
+        system=system+(type(content)=="string" and #content or #h.encode(content))
+      end
+    end
+    assert(#tools<=limits.tools and #h.encode(tools)<=limits.bytes and system<=limits.system,
+      "bundle request budget exceeded")
   end
 end
 local function request_ready(state, request, conversation)
@@ -208,6 +223,7 @@ function h.model(state, request, recover_context, allowed, summary_request)
         error(native_prefix_guidance,0)
       end
     end
+    check_bundle_budget(request)
     local response = host.complete(request)
     if not response.error then
       if conversation and not host.task_mode and (state.depth or 0) == 0 then

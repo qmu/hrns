@@ -282,7 +282,7 @@ pub(super) fn draw(
     let line_width = if show_notice { width.saturating_sub(notice_width+4) } else { width };
     let mut fields=json!({"symbol":status_symbol,"running":status=="実行中","status":status,
         "root":root,"branch":statusline::branch(&args.root),"session":args.session,"model":model,"effort":effort,"account":account,"provider":if provider=="Claude Code" {"Anthropic"} else {provider},
-        "account_label":if provider=="Claude Code" {format!("{account_label}（Claude Code 経由）")} else {account_label.to_owned()},"access":args.access.as_str(),"profile":crate::config::PROFILE,"policy":config.policy,"context_remaining":context,
+        "account_label":if provider=="Claude Code" {format!("{account_label}（Claude Code 経由）")} else {account_label.to_owned()},"access":args.access.as_str(),"bundle":args.bundle_name(),"plugin_count":conversation.plugin_count,"profile":crate::config::PROFILE,"policy":config.policy,"context_remaining":context,
         "weekly_remaining":weekly,"width":line_width});
     let (mut line, script_failed)=statusline::status_line(&fields);
     if script_failed && !show_notice && width>60 {

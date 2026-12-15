@@ -393,7 +393,7 @@ impl Inventory<'_> {
     }
 }
 
-struct Entries(*mut libc::DIR);
+pub(crate) struct Entries(*mut libc::DIR);
 impl Drop for Entries {
     fn drop(&mut self) {
         unsafe {
@@ -413,7 +413,7 @@ unsafe fn errno_pointer() -> *mut libc::c_int {
 }
 
 impl Entries {
-    fn open(dir: &File) -> Result<Self> {
+    pub(crate) fn open(dir: &File) -> Result<Self> {
         use std::os::fd::IntoRawFd;
         // Open a fresh description so enumeration cannot move the pinned root's offset.
         let file = open_at(dir, &CString::new(".")?, libc::O_RDONLY | libc::O_DIRECTORY)?;
@@ -429,7 +429,7 @@ impl Entries {
         Ok(Self(stream))
     }
 
-    fn next(&mut self) -> Result<Option<OsString>> {
+    pub(crate) fn next(&mut self) -> Result<Option<OsString>> {
         unsafe {
             *errno_pointer() = 0;
             let entry = libc::readdir(self.0);
@@ -679,7 +679,6 @@ impl Confined {
         }
     }
 
-    #[cfg(any(feature = "full", target_os = "linux"))]
     pub fn private_state_existing(root: &Path) -> Result<Self> {
         Self::open(root)?.open_private_state_existing()
     }

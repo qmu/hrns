@@ -174,7 +174,7 @@ fn ui_skills_requires_the_launch_marker() {
     assert!(!output.status.success());
     let error = failure_text(&output);
     assert!(
-        error.contains("invalid Full UI skills worker context"),
+        error.contains("unknown option --ui-skills"),
         "{error}"
     );
 }
@@ -188,7 +188,7 @@ fn minimum_does_not_register_skill_discovery() {
 
 #[cfg(feature = "full")]
 #[test]
-fn launched_ui_prompt_and_compact_workers_register_skills() {
+fn launch_marker_alone_cannot_register_worker_skills() {
     for selection in [None, Some("compaction")] {
         let fixture = Fixture::new();
         let command = || {
@@ -201,13 +201,10 @@ fn launched_ui_prompt_and_compact_workers_register_skills() {
                 .env("HRNS_LAUNCHED_BY_HRNS", "1");
             command
         };
-        let prompt = stdout(command().args(["--tui-ask-worker", "-p", "x"]));
-        assert_eq!(field(&prompt, "SKILLS_HOST:"), "function");
-        let compact = stdout(command().arg("--compact"));
-        assert_eq!(field(&compact, "SKILLS_HOST:"), "function");
-        assert!(
-            !compact.lines().any(|line| line == "HARNESS_CHANGED"),
-            "{compact}"
-        );
+        for mode in [&["-p","x"][..],&["--compact"]] {
+            let output=command().args(mode).output().unwrap();
+            assert!(!output.status.success());
+            assert!(failure_text(&output).contains("unknown option"));
+        }
     }
 }

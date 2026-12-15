@@ -673,7 +673,7 @@ time.sleep(30)
         fs::write(&fixture, r#"[{"role":"assistant","content":"done"}]"#).unwrap();
         let mut owner = Command::new(env!("CARGO_BIN_EXE_hrns"))
             .args(["--access", "full", "--extensions", "+mcp_servers", "--root"])
-            .arg(root).arg("--fixture").arg(fixture).args(["--tui-ask-worker", "-p", "Wait", "--json"])
+            .arg(root).arg("--fixture").arg(fixture).args(["-p", "Wait", "--json"])
             .env("HOME", &workspace.0).env("HRNS_LAUNCHED_BY_HRNS", "1").process_group(0)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null()).spawn().unwrap();

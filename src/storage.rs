@@ -108,7 +108,6 @@ pub fn read_bounded(path: &Path, limit: usize) -> Result<String> {
 }
 
 impl Storage {
-    #[cfg(feature = "full")]
     pub fn load_snapshot(root: &Path, key: &str) -> Result<Option<Value>> {
         crate::task_roots::check(root)?;
         if !valid_name(key) {

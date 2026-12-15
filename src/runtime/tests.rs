@@ -44,8 +44,6 @@ fn measured_builtin_requests_fit_resolved_plugin_budgets() {
         host.set("task_mode", args.task.is_some()).unwrap();
         #[cfg(feature = "standard")]
         host.set("extensions", args.selected_extensions()).unwrap();
-        host.set("extensions_explicit", args.extensions_explicit()).unwrap();
-        host.set("standard_tools_explicit", args.standard_tools_explicit()).unwrap();
         host.set("root", ".").unwrap();
         host.set("os", std::env::consts::OS).unwrap();
         lua.globals().set("host", host).unwrap();
@@ -203,7 +201,7 @@ fn live_loader_checks_registration_after_verified_plugins() {
     let label = path.display().to_string();
     std::fs::write(&path, r#"-- hrns-plugin: adds
         assert(hrns.tools.broker_http)
-        assert(hrns.plugins_loading and hrns.prompts["~append_system_prompt"] == "Capture.")
+        assert(hrns.prompts["~append_system_prompt"] == "Capture.")
         hrns.tools.browser_run = { verified = true }
         hrns.flow = { definition = {}, load = function() error("flow was overwritten") end }"#).unwrap();
     let code = read_bounded(&path, 256 * 1024).unwrap();
@@ -1710,80 +1708,48 @@ mod research_budget_tests {
 
     #[test]
     fn full_tui_discovers_parent_tools_without_hiding_coding_or_headless_tools() {
-        let lua=Lua::new();
-        lua.load(r#"
-          host={preset='full',coding_agent=true,task_mode=false,queue_job=function() end}
-          hrns={tools={exec={},build_harness={},run_pipeline={}},hooks={}}
-          hrns.array=function(value) return value end
-          hrns.object=function(properties,required)
-            return {type='object',properties=properties,required=required}
-          end
-          hrns.tool=function(spec) hrns.tools[spec.name]=spec end
-          hrns.prompt=hrns.prompt or function() end
-          hrns.prompt=function() end
-          hrns.on=function(name,fn)
-            hrns.hooks[name]=hrns.hooks[name] or {}
-            table.insert(hrns.hooks[name],fn)
-          end
-          hrns.save=function() end
-        "#).exec().unwrap();
-        super::load_test_policy(&lua, "full");
-        crate::runtime::tests::load_command_helpers(&lua);
-        lua.load(include_str!("../../lua/workflow.lua")).exec().unwrap();
-        let result:serde_json::Value=lua.from_value(lua.load(r#"
-          local h=hrns
-          local state={depth=0}
-          local filter=h.hooks.before_request[#h.hooks.before_request]
-          local function request()
-            return {tools=h.array({
-              {['function']={name='exec'}},
-              {['function']={name='build_harness'}},
-              {['function']={name='run_pipeline'}},
-              {['function']={name='tool_discover'}},
-            })}
-          end
-          local function names(value)
-            local found={}
-            for _,schema in ipairs(value.tools) do found[schema['function'].name]=true end
-            return found
-          end
-          filter(request(),state)
-          local first=request(); filter(first,state)
-          local initial=names(first)
-          local enabled=h.tools.tool_discover.run({query='pipeline'},{state=state})
-          local second=request(); filter(second,state)
-          local after=names(second)
-          h.hooks.run_start[#h.hooks.run_start]({},state)
-          local third=request(); filter(third,state)
-          local reset=names(third)
-          return {initial=initial,enabled=enabled.enabled,after=after,reset=reset}
-        "#).eval().unwrap()).unwrap();
-        assert_eq!(result,json!({"initial":{"exec":true,"tool_discover":true},
-            "enabled":["prepare_repaired_pipeline","reconcile_pipeline",
-                "repair_pipeline_step","resume_pipeline","run_pipeline",
-                "run_pipeline_with_repair"],
-            "after":{"exec":true,"run_pipeline":true,"tool_discover":true},
-            "reset":{"exec":true,"tool_discover":true}}));
-        let headless=Lua::new();
-        headless.load(r#"
-          host={preset='full',coding_agent=true,task_mode=false}
-          hrns={tools={},hooks={}}
-          hrns.array=function(value) return value end
-          hrns.object=function(properties,required)
-            return {type='object',properties=properties,required=required}
-          end
-          hrns.tool=function(spec) hrns.tools[spec.name]=spec end
-          hrns.prompt=hrns.prompt or function() end
-          hrns.prompt=function() end
-          hrns.on=function(name,fn)
-            hrns.hooks[name]=hrns.hooks[name] or {}
-            table.insert(hrns.hooks[name],fn)
-          end
-        "#).exec().unwrap();
-        super::load_test_policy(&headless, "full");
-        headless.load(include_str!("../../lua/workflow.lua")).exec().unwrap();
-        let discoverable:bool=headless.load("return hrns.tools.tool_discover~=nil").eval().unwrap();
-        assert!(discoverable, "headless Full parents also discover specialized tools on demand");
+        for tui in [false, true] {
+            let lua = Lua::new();
+            lua.load(r#"
+                host={config={},array=function(value) return value end,
+                      json_encode=function(value) return value.name end}
+            "#).exec().unwrap();
+            if tui {
+                lua.load("host.queue_job=function() end").exec().unwrap();
+            }
+            lua.load(include_str!("../../lua/core.lua")).exec().unwrap();
+            super::load_test_policy(&lua, "full");
+            lua.load(include_str!("../../lua/model.lua")).exec().unwrap();
+            lua.load(include_str!("../../lua/workflow.lua")).exec().unwrap();
+            lua.load(include_str!("../../lua/tool_routing.lua")).exec().unwrap();
+            lua.load(r#"
+                local h=hrns
+                local function register(name,mode)
+                  h.tool{name=name,description=name,parameters=h.object({}),disclosure=mode,run=function() end}
+                end
+                register("exec","eager")
+                h.finalize_discovery()
+                assert(not h.tools.tool_discover)
+                register("build_harness","deferred")
+                register("run_pipeline","deferred")
+                h.finalize_discovery()
+                local state={depth=0}
+                local function names()
+                  local found={}
+                  for _,schema in ipairs(h.schemas(nil,state)) do found[schema['function'].name]=true end
+                  return found
+                end
+                local initial=names()
+                assert(initial.exec and initial.tool_discover and initial.tool_call)
+                assert(not initial.run_pipeline and not initial.build_harness)
+                local result=h.tools.tool_discover.run({query='pipeline'},{state=state})
+                assert(#result.enabled==1 and result.enabled[1]=='run_pipeline')
+                local after=names()
+                assert(after.exec and after.tool_discover and after.run_pipeline and not after.build_harness)
+                state={depth=0}
+                assert(not names().run_pipeline)
+            "#).exec().unwrap();
+        }
     }
 
     #[test]

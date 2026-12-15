@@ -683,12 +683,18 @@ class NativeWebTests(unittest.TestCase):
                 record, = json.loads(saved.read_text())["records"]
                 self.assertNotIn("session_nonce", json.dumps(server.api("/api/approvals?session=main")))
                 env = {"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp, "HRNS_LAUNCHED_BY_HRNS": "1"}
-                command = [str(BIN), "-p", "--json", "--tui-ask-worker", "--tui-mcp-refresh",
+                command = [str(BIN), "-p", "--json", "--tui-mcp-refresh",
                            "--tui-approval-session", record["scope"]["session_nonce"], "--session", "main",
                            "--root", str(server.root), "--access", "full", "--extensions", "+mcp_servers"]
-                # Verify the exact worker invocation succeeds while its parent holds the lease.
+                # Only a parent-launched refresh can use the live grant. Replay the
+                # same isolated invocation before and after the lease owner dies.
+                server.api("/api/mcp/refresh", {"session": "main"})
+                self.assertEqual(server.done()["exit_code"], 0)
+                view = server.api("/api/conversation-view?type=mcp&session=main")
+                self.assertIn("alpha", [s["name"] for s in view["servers"] if s["state"] == "ready_cached"])
                 alive = subprocess.run(command, env=env, capture_output=True, timeout=10)
-                self.assertEqual(alive.returncode, 0, alive.stderr.decode())
+                self.assertNotEqual(alive.returncode, 0)
+                self.assertIn("invalid worker channel", alive.stderr.decode())
                 server.process.kill()
                 server.process.wait(timeout=10)
                 dead = subprocess.run(command, env=env, capture_output=True, timeout=10)
@@ -756,7 +762,7 @@ class NativeWebTests(unittest.TestCase):
                                                 "--extensions", "+flow", *flags))
                 try:
                     about = server.api("/api/about")
-                    self.assertEqual(set(about), {"version", "commit", "edition", "root", "root_display", "unread_instructions", "model", "update",
+                    self.assertEqual(set(about), {"profile", "bundle", "resolved_plugins", "version", "commit", "edition", "root", "root_display", "unread_instructions", "model", "update",
                         "model_explicit", "effort", "writes", "exec", "command_access", "approval",
                         "command_platform", "command_loopback", "limits", "extensions",
                         "plugins", "queue", "proxy_origin", "selected_extensions", "custom_tools",

@@ -2517,6 +2517,7 @@ function conversationView(kind: ConversationView, value: unknown): Html<Message>
     ["接続", String(data?.connection ?? "未設定")], ["モデル", [data?.model, data?.effort].join(":")],
     ["権限", String(data?.access ?? "")], ["確認", String(data?.policy ?? "なし")],
     ["セッション", String(data?.session ?? "")], ["状態", data?.running ? "実行中" : "待機中"],
+    ["バンドル", String(data?.bundle ?? "")], ["プラグイン", Array.isArray(data?.resolved_plugins) ? data.resolved_plugins.join(" · ") : ""],
     ["文脈", typeof data?.context_remaining === "number" ? "残り " + data.context_remaining + "%" : "未計測"],
     ["キュー", data?.queue ? "接続済み" : "未接続"],
     ["リクエスト", usage ? formatNumber.format(usage.requests) : "未計測"],

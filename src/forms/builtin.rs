@@ -441,14 +441,6 @@ pub fn builtin_plugins() -> Vec<Plugin> {
             PolicyPlugin,
             &[(Prompt, &["~append_system_prompt"])],
         ),
-        inventory_entry(
-            "begin_explicit_plugins".into(),
-            Vec::new(),
-            ANY_BUILD,
-            Always,
-            PolicyPlugin,
-            &[],
-        ),
         plugin(
             embedded("recipe:ask_when_needed", include_str!("../../recipes/ask_when_needed.lua")),
             ANY_BUILD,
@@ -577,10 +569,12 @@ fn native_goal() -> Plugin {
 }
 
 pub fn builtin_profiles() -> Vec<Profile> {
-    [("minimum", None), ("standard", Some("minimum")), ("full", Some("standard"))]
+    [("minimum", None), ("standard", Some("minimum")), ("full", Some("standard")),("web",Some("full"))]
         .into_iter()
         .map(|(name, parent)| {
-            let (selectors, conditional_defaults) = if name != "standard" {
+            let (selectors, conditional_defaults) = if name=="web" {
+                (Vec::new(),vec![(PolicyEnabled("web_custom_flow".into()),vec!["flow".into()])])
+            } else if name != "standard" {
                 (Vec::new(), Vec::new())
             } else {
                 (
@@ -595,7 +589,7 @@ pub fn builtin_profiles() -> Vec<Profile> {
             let policies = if name == "minimum" {
                 TurnPolicies::default()
             } else {
-                let scope = if name == "full" { PolicyScope::All } else { PolicyScope::Root };
+                let scope = if matches!(name,"full"|"web") { PolicyScope::All } else { PolicyScope::Root };
                 TurnPolicies {
                     plain_reply_status: PlainReplyStatus::Answered,
                     pace_context: scope,
@@ -609,7 +603,7 @@ pub fn builtin_profiles() -> Vec<Profile> {
                     work_progress: true,
                     workflow_parent_tools: true,
                     tool_routing: true,
-                    full_delegation: name == "full",
+                    full_delegation: matches!(name,"full"|"web"),
                     live_model_tools: name == "standard",
                     patch_tools: true,
                     task_sleep_limit: true,
@@ -628,6 +622,7 @@ pub fn builtin_profiles() -> Vec<Profile> {
                 },
                 // Core contract from docs/engineering-rules.md. Legacy opt-ins
                 // and task bookkeeping are characterised independently.
+                overrides: Default::default(),
                 ceilings: RequestCeiling {
                     max_eager_tools: 5,
                     max_eager_tool_bytes: 3_000,
@@ -659,6 +654,7 @@ fn vm(
 pub fn auxiliary_vms() -> Vec<AuxiliaryVm> {
     use super::OperationKind::*;
     vec![
+        vm("src/runtime/command_catalog.rs", "Read-only command discovery", Some(16), Some(5_000_000), &[]),
         vm(
             "src/plugin_manager.rs",
             "Plugin CLI with store primitives for lockfiles, Git, receipts and confirmations",
@@ -847,13 +843,14 @@ mod tests {
         let profiles = builtin_profiles();
         assert_eq!(
             profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
-            ["minimum", "standard", "full"]
+            ["minimum", "standard", "full","web"]
         );
         for profile in &profiles {
             let available = match profile.name.as_str() {
                 "minimum" => true,
                 "standard" => cfg!(feature = "standard"),
                 "full" => cfg!(feature = "full"),
+                "web"=>cfg!(feature="full"),
                 _ => unreachable!(),
             };
             if !available {
@@ -870,22 +867,23 @@ mod tests {
                 &[][..],
                 &["--read-only"],
                 &["--no-exec"],
-                &["--no-exec", "--core-exec-schema"],
-                &["--ui-skills"],
-                &["--ui-skills", "--read-only"],
-                &["--ui-skills", "--no-exec"],
-                &["--ui-skills", "--no-exec", "--core-exec-schema"],
+                &["--no-exec", "preserve"],
+                &["ui"],
+                &["ui", "--read-only"],
+                &["ui", "--no-exec"],
+                &["ui", "--no-exec", "preserve"],
             ] {
-                // --ui-skills is accepted only from an hrns-launched worker; set the parsed field directly.
+                // ui is accepted only from an hrns-launched worker; set the parsed field directly.
                 let mut args = Args::parse_from(
-                    ["--preset", profile.name.as_str()]
+                    [if profile.name=="web"{"--bundle"}else{"--preset"}, profile.name.as_str()]
                         .into_iter()
-                        .chain(flags.iter().copied().filter(|flag| *flag != "--ui-skills"))
+                        .chain(flags.iter().copied().filter(|flag| !matches!(*flag,"ui"|"preserve")))
                         .map(str::to_owned),
                 )
                 .unwrap()
                 .unwrap();
-                if flags.contains(&"--ui-skills") {
+                args.core_preserve_exec_schema=flags.contains(&"preserve");
+                if flags.contains(&"ui") {
                     args.launched_by_hrns = true;
                     args.ui_skills = true;
                 }
@@ -902,6 +900,7 @@ mod tests {
                             Condition::ReadOnlyOrNoExec => {
                                 args.read_only || (!args.allow_exec && !args.core_preserve_exec_schema)
                             }
+                            Condition::PolicyEnabled(key) if key=="web_custom_flow"=>false,
                             Condition::PolicyEnabled(key) if key == "ui_skills" => {
                                 args.ui_skills && args.skills_ui_wanted()
                             }

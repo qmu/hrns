@@ -131,3 +131,5 @@ specification. `codex-handoff.md` stays here because `AGENTS.md` links to it.
 - Shared-journal prototype retirement: [preserved source/history and current runtime-source audit](../eval/evidence/batch-journal-prototype-retirement-20261116/README.md) (unintegrated Full-test-only codec/projection/creator removed; ordinary event fences and unresolved-state refusal retained; no product performance or source-ranking claim).
 
 - Token-efficiency evaluation reset: [日本語の評価方法見直し](token-efficiency-evaluation-v2-20261116.md) (primary same-OpenAI-model hrns/Pi/OpenCode/Codex roster, separate Claude Code-inclusive product track, acceptance-first common accounting; complete controlled comparison still unexecuted, no paid run launched).
+
+See [Plugin bundles](tier-design.md#plugin-bundles) for selection, JSON inheritance, disclosure and worker handoff.

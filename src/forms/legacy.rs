@@ -67,6 +67,7 @@ pub fn resolution_input(args: &Args, config: &Config, services: &HostServices) -
     if task_mode || verify {
         active_policies.insert("guidance".into());
     }
+    if args.web && args.flow.is_some(){active_policies.insert("web_custom_flow".into());}
     if config.policy.is_some() {
         active_policies.insert("ask_when_needed".into());
     }
@@ -94,7 +95,7 @@ pub fn resolution_input(args: &Args, config: &Config, services: &HostServices) -
         #[cfg(feature = "full")]
         mcp_disclosure_override: config.mcp_disclosure.as_deref()
             .map(|mode| super::builtin::mcp_disclosure_policy(Some(mode))),
-        profile_name: args.preset.clone(),
+        profile_name: args.bundle_name().into(),
         selectors,
         features,
         grant: GrantSummary {
@@ -341,18 +342,18 @@ mod tests {
 
     #[test]
     fn resolver_input_carries_features_services_and_policy() {
-        let args = parse(&[
+        let mut args = parse(&[
             "--preset",
             "minimum",
             "--access",
             "full",
             "--no-exec",
-            "--core-exec-schema",
             "--extensions",
             "verify,patch",
             "--policy",
             "ask_when_needed",
         ]);
+        args.core_preserve_exec_schema=true;
         let config = Config {
             boost: true,
             policy: args.policy.clone(),

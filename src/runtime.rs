@@ -3,6 +3,8 @@ mod mcp_skills_host;
 use crate::error::Result;
 use crate::error::Context;
 mod children;
+#[cfg(feature="full")]
+pub(crate) mod command_catalog;
 #[cfg(feature = "standard")]
 mod worktree_guard;
 #[cfg(feature = "standard")]
@@ -265,8 +267,6 @@ fn register_mode_values(ctx: &HostContext<'_>, tool_image_present: bool) -> Resu
     if args.skills_enabled(config) {
         skills_host::register(ctx.lua, host, args, config)?;
     }
-    host.set("extensions_explicit", args.extensions_explicit()).map_err(external)?;
-    host.set("standard_tools_explicit", args.standard_tools_explicit()).map_err(external)?;
     host.set("core_exec_schema", args.core_preserve_exec_schema).map_err(external)?;
     // Deprecated alongside host.preset. Built-ins use the resolved turn policies.
     host.set("coding_agent", args.preset != "minimum").map_err(external)?;
@@ -317,10 +317,6 @@ fn register_mode_values(ctx: &HostContext<'_>, tool_image_present: bool) -> Resu
         host.set("take_notes", ctx.lua.create_function(move |_, ()| {
             Ok(crate::steer::take(&root, &session).unwrap_or_default())
         }).map_err(external)?).map_err(external)?;
-    } else if !child && args.compact && args.ui_skills && args.skills_enabled(config) {
-        // Keep the prompt worker's module revision during compaction and leave pending notes queued.
-        host.set("take_notes", ctx.lua.create_function(|_, ()| Ok(Vec::<String>::new()))
-            .map_err(external)?).map_err(external)?;
     }
     Ok(())
 }
@@ -1553,6 +1549,8 @@ fn register_event(ctx: &HostContext<'_>) -> Result<()> {
                 if let Some(names) = &names {
                     journaled.remove("system");
                     journaled.remove("tools");
+                    journaled.remove("plugins");
+                    journaled.remove("bundle");
                     journaled.insert("tool_names", names);
                 }
                 s.append(&session, &journaled).map_err(external)?;
@@ -2167,9 +2165,15 @@ fn install_turn_policy(lua: &Lua, policies: forms::TurnPolicies) -> Result<()> {
 fn load_harness(lua: &Lua, args: &Args, config: &Config, flow: Option<&str>,
     plan: &SessionPlan) -> Result<u64> {
     install_turn_policy(lua, plan.policies)?;
+    let modes=lua.create_table()?;
+    for (name,mode) in &plan.tool_modes {
+        modes.set(name.as_str(),if *mode==forms::DisclosureMode::Deferred {"deferred"} else {"eager"})?;
+    }
+    lua.globals().get::<Table>("host")?.set("disclosure",modes)?;
     let mut revision = 0xcbf29ce484222325_u64;
     for step in &plan.execution_steps {
         if let Some(condition) = step.condition
+            && !(condition==LoadCondition::TakeNotesRegistered && args.compact && args.ui_skills)
             && !load_condition_matches(lua, condition)? {
             continue;
         }
@@ -2180,11 +2184,6 @@ fn load_harness(lua: &Lua, args: &Args, config: &Config, flow: Option<&str>,
             LoadAction::UnknownBuiltinExtension => bail!("unknown built-in extension"),
             LoadAction::SkillHistory(module) => lua.load(embedded_source(module)?)
                 .set_name(&module.name).exec().map_err(external)?,
-            LoadAction::BeginExplicitPlugins => {
-                // Core shows tools explicitly selected from this point onward.
-                lua.globals().get::<Table>("hrns").and_then(|hrns| hrns.set("plugins_loading", true))
-                    .map_err(external)?;
-            }
             LoadAction::AppendSystemPrompt => {
                 let text = args.append_system_prompt.as_deref().context("missing append system prompt")?;
                 let hrns: Table = lua.globals().get("hrns").map_err(external)?;
@@ -2649,6 +2648,7 @@ impl Runtime {
         if has_secret_broker {
             services.insert("secret".into());
         }
+        if args.tui_ask_worker || (args.compact && args.ui_skills){services.insert("steer".into());}
         let mut input = forms::legacy::resolution_input(args, &config, &services);
         #[cfg(feature = "standard")]
         for (entry, text) in locked_plugins {
@@ -2681,24 +2681,50 @@ impl Runtime {
                 ModuleRef { name: format!("plugin:{}", path.display()), source },
             ));
         }
-        let plan = resolve_harness(&input, &forms::builtin::runtime_plugins())?;
+        let registry=forms::builtin::runtime_plugins();
+        let plan=if args.bundle.layers.is_empty(){resolve_harness(&input,&registry)?}else{
+            forms::resolver::resolve(&input,&registry,&args.bundle.profiles()?)?.0
+        };
         let revision = load_harness(&lua, args, &config, flow.as_deref(), &plan)?;
         let host: Table = lua.globals().get("host")?;
         host.set("harness_revision", format!("{revision:016x}"))?;
         #[cfg(feature = "full")]
         let mut goal_modules = Vec::new();
-        for step in plan.execution_steps {
-            match step.action {
+        for step in &plan.execution_steps {
+            match &step.action {
                 LoadAction::Live(module) => {
                     let path = args.live_plugin.as_deref().context("missing live plugin path")?;
                     install_live_plugin(&ctx, path, embedded_source(&module)?, revision,
                         candidate_gate.clone(), instructions.clone(), initialization_ceiling.clone())?;
                 }
                 #[cfg(feature = "full")]
-                LoadAction::NativeGoal(module) => goal_modules.push(module),
+                LoadAction::NativeGoal(module) => goal_modules.push(module.clone()),
                 _ => {}
             }
         }
+        #[cfg(feature="standard")]
+        if let Some(finalize)=lua.globals().get::<Table>("hrns")?.get::<Option<mlua::Function>>("finalize_discovery")? {
+            if !plan.plugins.iter().any(|p|p=="tool_routing") {
+                lua.load(include_str!("../lua/tool_routing.lua")).set_name("tool_routing").exec()?;
+            }
+            finalize.call::<()>(())?;
+        }
+        let mut snapshot=forms::bundle_store::snapshot(&plan);
+        let hrns:Table=lua.globals().get("hrns")?;
+        if let Ok(record)=hrns.get::<Vec<String>>("_load_record"){snapshot["ordered_modules"]=json!(record);}
+        let schemas=hrns.get::<mlua::Function>("schemas")?.call::<Table>(())?;
+        let names=schemas.sequence_values::<Table>().map(|s|s?.get::<Table>("function")?.get::<String>("name")).collect::<mlua::Result<Vec<_>>>()?;
+        snapshot["preserve_exec_schema"]=json!(names.iter().any(|name|name=="exec"));
+        snapshot["eager_tools"]=json!(names);
+        if let Some(mcp)=hrns.get::<Option<Table>>("mcp_disclosure")? {
+            snapshot["mcp_disclosure"]=json!({"mode":mcp.get::<Option<String>>("mode")?});
+        }
+        if args.bundle.layers.iter().any(|v|v.get("ceilings").is_some()){
+            let c=plan.budget.ceilings;
+            let limits=json!({"tools":c.max_eager_tools,"bytes":c.max_eager_tool_bytes,"system":c.max_system_prompt_bytes});
+            host.set("bundle_limits",lua.to_value(&limits)?)?;
+        }
+        host.set("session_plan",lua.to_value(&snapshot)?)?;
         drop(ctx);
         let runtime=Self {
             #[cfg(feature = "full")]

@@ -14,7 +14,7 @@ pub(crate) mod views;
 use crate::mcp_security::turn_handoff::DeferredTurn;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, io::Write, path::{Path, PathBuf}, process::Stdio};
+use std::{collections::BTreeMap, io::Write, path::{Path, PathBuf}};
 
 fn resolve(
     args: &mut Args,
@@ -35,14 +35,14 @@ fn resolve(
                 config.model_options["reasoning_effort"] = json!(effort);
                 args.effort = Some(effort);
             }
-        if args.extensions.is_none()
+        if args.extensions.is_none() && !args.bundle.explicit
             && let Some(extensions) = saved.extensions
         {
             let names = extensions.join(",");
             let parsed = Args::parse_from(
                 [
                     "--preset".to_owned(),
-                    "full".to_owned(),
+                    args.preset.clone(),
                     "--extensions".to_owned(),
                     if names.is_empty() {
                         "none".to_owned()
@@ -53,8 +53,9 @@ fn resolve(
                 .into_iter(),
             )?
             .context("UI extension selection missing")?;
+            args.explicit_standard = parsed.explicit_standard;
             args.extensions = parsed.extensions;
-            args.skills_declined = parsed.skills_declined;
+            args.excluded_extensions = parsed.excluded_extensions;
         }
     }
     let mut provider_model: Option<String> = None;
@@ -271,37 +272,7 @@ pub(crate) fn command_mcp_servers(args: &Args) -> Vec<String> {
 pub(crate) fn load_lua_commands(
     args: &Args, config: &Config, mcp_servers: &[String],
 ) -> Result<CommandCatalogue> {
-    let mut command = crate::spawn::agent(args.access, crate::config::Access::Hermetic)?;
-    command
-        .args(["--preset", "full", "--list-commands", "--root"])
-        .arg(&args.root);
-    if let Some(names) = &args.extensions {
-        let names: Vec<_> = names.iter().filter(|name| name.as_str() != "skills").cloned().collect();
-        command.arg("--extensions").arg(if names.is_empty() {
-            "none".to_owned()
-        } else {
-            names.join(",")
-        });
-    }
-    if args.read_only {
-        command.arg("--read-only");
-    } else if !args.allow_exec {
-        command.arg("--no-exec");
-    }
-    for plugin in &args.plugin {
-        command.arg("--plugin").arg(plugin);
-    }
-    if let Some(path) = &args.lua_dir {
-        command.arg("--lua-dir").arg(path);
-    }
-    let output = command
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()?;
-    if !output.status.success() {
-        bail!("command catalog failed");
-    }
-    let list = crate::json_bounds::parse(&output.stdout)?;
+    let list=crate::runtime::command_catalog::inspect(args,config)?;
     let mut commands = list
         .as_array()
         .into_iter()
@@ -379,6 +350,7 @@ pub(crate) fn markdown_commands(root: &std::path::Path) -> Vec<(String, String, 
     found
 }
 pub(crate) struct Conversation {
+    pub(crate) plugin_count:usize,
     pub args: Args,
     pub config: Config,
     pub queue: Option<crate::daemon::WebQueue>,
@@ -438,6 +410,7 @@ impl Conversation {
         let model_explicit = args.model.is_some();
         let (broker_model, allowed_models, connection_models) = resolve(&mut args, &mut config)?;
         Ok(Self {
+            plugin_count:crate::forms::bundle_store::interactive_plan(&args,&config)?.plugins.len(),
             worker_config: args.config.clone(),
             args,
             config,
@@ -455,7 +428,7 @@ impl Conversation {
     #[cfg(test)]
     pub(crate) fn for_test(args: Args) -> Self {
         Self {
-            args, config: Config::default(), queue: None, controller: None, worker_config: None,
+            plugin_count:0,args, config: Config::default(), queue: None, controller: None, worker_config: None,
             broker_model: String::new(), model_explicit: false, allowed_models: Vec::new(),
             connection_models: BTreeMap::new(), command_catalogue: CommandCatalogue::default(), pending_submission: None, approval_session: None,
         }
@@ -640,7 +613,7 @@ impl Conversation {
 
     pub(crate) fn start_mcp_refresh(&mut self) -> Result<(Process, std::sync::mpsc::Receiver<crate::terminal::WorkerMessage>)> {
         self.ensure_approval_session()?;
-        terminal::start_mcp_refresh(&self.args)
+        terminal::start_mcp_refresh(&self.args,&self.config)
     }
 
     pub fn reset_broker(&mut self) {
@@ -826,6 +799,7 @@ impl Conversation {
             self.args.core_preserve_exec_schema = false;
         }
         self.args.allow_exec = enabled;
+        self.plugin_count=crate::forms::bundle_store::interactive_plan(&self.args,&self.config)?.plugins.len();
         effects.push(Effect::Notice(
             if enabled {
                 if self.args.access == crate::config::Access::Full {
@@ -1006,7 +980,7 @@ impl Conversation {
                 let usage = views::usage(&events).map(|(requests,tokens,estimated)| {
                     json!({"requests":requests,"tokens":tokens,"estimated":estimated})
                 });
-                Effect::View(View::Status(json!({"connection":self.connection(),"model":self.config.model,
+                Effect::View(View::Status(json!({"bundle":self.args.bundle_name(),"profile":"core","resolved_plugins":crate::forms::bundle_store::interactive_plan(&self.args,&self.config)?.plugins,"connection":self.connection(),"model":self.config.model,
                     "effort":self.current_effort(),"access":self.args.access.as_str(),"policy":self.config.policy,
                     "session":self.args.session,"usage":usage,"running":running,
                     "context_remaining":views::context_remaining(&events),"queue":self.queue.is_some(),
@@ -1545,4 +1519,36 @@ fn mcp_view_is_zero_spawn_secret_free_and_mode_change_starts_fresh_session_when_
     assert!(matches!(effects.first(), Some(Effect::SessionChanged(name)) if name != "main"));
     assert_eq!(conversation.args.mcp_disclosure.as_deref(), Some("deferred"));
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn explicit_bundle_overrides_saved_ui_extensions() {
+    if std::env::var_os("HRNS_TEST_UI_BUNDLE").is_some() {
+        let mut args = Args::parse_from(["--bundle", "minimum"].map(String::from).into_iter())
+            .unwrap()
+            .unwrap();
+        let mut config = Config::load(&args).unwrap();
+        resolve(&mut args, &mut config).unwrap();
+        assert!(!args.selected_extensions().contains(&"decide"));
+        return;
+    }
+    let home = std::env::temp_dir().join(format!("hrns-ui-bundle-{}", std::process::id()));
+    std::fs::create_dir(&home).unwrap();
+    std::fs::create_dir_all(home.join(".config/hrns")).unwrap();
+    std::fs::write(
+        home.join(".config/hrns/config.json"),
+        r#"{"extensions":["decide"]}"#,
+    )
+    .unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "interactive::explicit_bundle_overrides_saved_ui_extensions",
+        ])
+        .env("HOME", &home)
+        .env("HRNS_TEST_UI_BUNDLE", "1")
+        .status()
+        .unwrap();
+    std::fs::remove_dir_all(home).unwrap();
+    assert!(status.success());
 }

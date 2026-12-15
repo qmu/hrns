@@ -1,6 +1,7 @@
 //! Contracts for resolving the Lua harness independently of the runtime loader.
 
 pub mod builtin;
+pub mod bundle_store;
 pub mod legacy;
 pub mod resolver;
 mod types;
@@ -42,6 +43,7 @@ mod parity {
 
     fn capture_input(argv: &[&str]) -> ResolutionInput {
         let mut args = parse(argv);
+        args.core_preserve_exec_schema=args.resume && !args.allow_exec;
         let mut config = Config {
             policy: args.policy.clone(),
             ..Config::default()

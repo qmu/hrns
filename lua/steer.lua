@@ -8,6 +8,7 @@ local lead = "The person added this note while you were working. "
 
 h.on("before_request", function(request, state)
   if (state.depth or 0) ~= 0 then return end
+  if not host.take_notes then return end
   local notes = host.take_notes()
   if #notes == 0 then return end
   for _, text in ipairs(notes) do

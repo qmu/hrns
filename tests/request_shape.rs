@@ -106,7 +106,7 @@ fn captured_request(preset: &str, flags: &[&str]) -> (Value, Value, Value) {
 }
 
 #[cfg(feature = "standard")]
-fn captured_task(preset: &str, writable: bool) -> Value {
+fn captured_task(preset: &str, writable: bool, partial_ceiling: bool) -> Value {
     use std::os::unix::fs::PermissionsExt;
     let temp = Temp::new();
     let workspace = temp.0.join("empty-workspace");
@@ -128,10 +128,18 @@ fn captured_task(preset: &str, writable: bool) -> Value {
         "reason_code":"reported","summary":"Done.","handoff":"None.","changed_paths":[]}).to_string()}}]});
     fs::write(&fixture, json!([finish]).to_string()).unwrap();
     fs::write(&plugin, CAPTURE_PLUGIN).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_hrns"))
-        .arg("--root")
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hrns"));
+    if partial_ceiling {
+        let path = temp.0.canonicalize().unwrap().join("limited.json");
+        fs::write(&path, json!({"schema_version":1,"name":"limited","extends":preset,
+            "ceilings":{"max_system_prompt_bytes":1600}}).to_string()).unwrap();
+        cmd.arg("--bundle").arg(path);
+    } else {
+        cmd.args(["--preset", preset]);
+    }
+    let output = cmd.arg("--root")
         .arg(&workspace)
-        .args(["--preset", preset, "--task"])
+        .arg("--task")
         .arg(&task)
         .arg("--fixture")
         .arg(&fixture)
@@ -244,9 +252,10 @@ fn task_requests_are_frozen_for_both_authority_shapes() {
             include_str!("fixtures/request_shape/standard-task-readonly.json"),
         )
     };
+    assert_eq!(captured_task(preset, true, true), serde_json::from_str::<Value>(fixtures.0).unwrap());
     for (writable, expected) in [(true, fixtures.0), (false, fixtures.1)] {
         assert_eq!(
-            captured_task(preset, writable),
+            captured_task(preset, writable, false),
             serde_json::from_str::<Value>(expected).unwrap(),
             "{preset} task shape changed (writable={writable})"
         );

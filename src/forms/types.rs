@@ -81,7 +81,6 @@ pub enum LoadAction {
     Builtin(ModuleRef),
     UnknownBuiltinExtension,
     SkillHistory(ModuleRef),
-    BeginExplicitPlugins,
     AppendSystemPrompt,
     AskPolicy(ModuleRef),
     Declared(ModuleRef),
@@ -221,6 +220,13 @@ pub struct TurnPolicies {
     pub task_sleep_limit: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CeilingOverrides {
+    pub tools: Option<usize>,
+    pub bytes: Option<usize>,
+    pub system: Option<usize>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Profile {
     pub name: String,
@@ -228,6 +234,7 @@ pub struct Profile {
     pub selectors: Vec<PluginSelector>,
     pub conditional_defaults: Vec<(Condition, Vec<PluginId>)>,
     pub disclosure: BTreeMap<PluginId, DisclosurePolicy>,
+    pub overrides: CeilingOverrides,
     pub ceilings: RequestCeiling,
     pub policies: TurnPolicies,
 }
@@ -368,6 +375,7 @@ pub struct SessionPlan {
     /// Projection using the registration facts supplied to the resolver.
     pub ordered_modules: Vec<String>,
     pub plugins: Vec<PluginId>,
+    pub tool_modes: BTreeMap<String,DisclosureMode>,
     pub eager_tools: Vec<CanonicalId>,
     pub prompt_ids: Vec<CanonicalId>,
     pub disclosure: BTreeMap<PluginId, DisclosurePolicy>,

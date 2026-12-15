@@ -140,7 +140,8 @@ impl Drop for Handoff {
         // The final unlink is also the consumer's linearization point. If
         // cleanup wins, even a consumer that read the file cannot return it.
         if let Err(error) = self.dir.remove_workspace_entry(&self.nonce, false)
-            && !error.downcast_ref::<std::io::Error>()
+            && !error
+                .downcast_ref::<std::io::Error>()
                 .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
         {
             eprintln!("hrns: could not revoke interactive turn handoff: {error}");
@@ -157,8 +158,9 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("hrns-turn-revoke-{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
         for cancelled in [false, true] {
-            let handoff = Handoff::create(&tmp, "main",
-                DeferredTurn::external(None, "pending".into())).unwrap();
+            let handoff =
+                Handoff::create(&tmp, "main", DeferredTurn::external(None, "pending".into()))
+                    .unwrap();
             let nonce = handoff.nonce.clone();
             if cancelled {
                 let lock = handoff.dir.workspace_lock().unwrap();
@@ -211,5 +213,118 @@ mod tests {
         );
         drop(handoff);
         std::fs::remove_dir_all(tmp).unwrap();
+    }
+}
+
+// The launch pipe is separate from persisted input. Only the live hrns parent
+// supplies selection and UI capabilities. Rebuild the plan against worker grants.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WorkerContext {
+    pub session: String,
+    pub operation: String,
+    pub surface: String,
+    pub nonce: Option<String>,
+    pub approval_session: Option<String>,
+    pub preset: String,
+    pub bundle: String,
+    pub layers: Vec<serde_json::Value>,
+    pub extensions: Vec<String>,
+    pub standard_explicit: bool,
+    pub skills: bool,
+    pub access: String,
+    pub read_only: bool,
+    pub allow_exec: bool,
+    pub followup_ids: Vec<String>,
+}
+impl WorkerContext {
+    pub fn receive(a: &mut crate::config::Args) -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let pid = unsafe { libc::getppid() };
+        #[cfg(target_os = "macos")]
+        let parent = {
+            unsafe extern "C" {
+                fn proc_pidpath(pid: i32, buffer: *mut libc::c_void, size: u32) -> i32;
+            }
+            let mut path = [0u8; 4096];
+            let n = unsafe { proc_pidpath(pid, path.as_mut_ptr().cast(), 4096) };
+            if n <= 0 {
+                bail!("missing worker parent")
+            }
+            std::fs::metadata(std::str::from_utf8(&path[..n as usize])?.trim_end_matches('\0'))?
+        };
+        #[cfg(not(target_os = "macos"))]
+        let parent = std::fs::metadata(format!("/proc/{pid}/exe"))?;
+        let own = std::fs::metadata(std::env::current_exe()?)?;
+        let mut stat = std::mem::MaybeUninit::uninit();
+        if unsafe { libc::fstat(0, stat.as_mut_ptr()) } != 0
+            || unsafe { stat.assume_init() }.st_mode & libc::S_IFMT != libc::S_IFIFO
+            || (parent.dev(), parent.ino()) != (own.dev(), own.ino())
+            || !a.launched_by_hrns
+            || a.task.is_some()
+            || a.rpc
+            || a.list_tools
+            || a.web
+            || a.daemon.is_some()
+            || a.stdin_append
+            || !a.json
+            || a.parent_stdio
+            || a.extensions.is_some()
+        {
+            bail!("invalid worker channel")
+        }
+        let mut pipe = std::io::stdin().lock();
+        let mut len = [0; 4];
+        pipe.read_exact(&mut len)?;
+        let n = u32::from_be_bytes(len) as usize;
+        if n > LIMIT {
+            bail!("oversized worker plan")
+        }
+        let mut buf = vec![0; n];
+        pipe.read_exact(&mut buf)?;
+        let ctx: Self = serde_json::from_slice(&buf)?;
+        let operation = match (
+            a.compact,
+            a.resume,
+            a.tui_mcp_refresh,
+            a.prompt.is_some(),
+            a.turn_handoff.is_some(),
+        ) {
+            (true, false, false, false, false) => "compact",
+            (false, true, false, false, false) => "resume",
+            (false, false, true, false, false) => "refresh",
+            (false, false, false, true, false) | (false, false, false, false, true) => "prompt",
+            _ => bail!("invalid worker operation"),
+        };
+        if ctx.session != a.session
+            || ctx.operation != operation
+            || ctx.nonce != a.turn_handoff
+            || ctx.approval_session != a.tui_approval_session
+            || !matches!(ctx.surface.as_str(), "web" | "tui")
+            || ctx.preset != a.preset
+            || ctx.access != a.access.as_str()
+            || ctx.read_only != a.read_only
+            || ctx.allow_exec != a.allow_exec
+            || ctx.skills != ctx.extensions.iter().any(|id| id == "skills")
+            || (!ctx.followup_ids.is_empty() && operation != "prompt")
+        {
+            bail!("worker plan mismatch")
+        }
+        a.web_worker = ctx.surface == "web";
+        a.tui_ask_worker = !a.compact;
+        a.ui_skills = ctx.skills;
+        a.followup_ids = ctx.followup_ids;
+        a.bundle.name = ctx.bundle;
+        a.bundle.layers = ctx.layers;
+        if ctx
+            .extensions
+            .iter()
+            .any(|id| !crate::config::Args::known_extension(id))
+        {
+            bail!("invalid worker selection")
+        }
+        a.extensions = Some(ctx.extensions);
+        a.explicit_standard = Some(ctx.standard_explicit);
+        Ok(())
     }
 }

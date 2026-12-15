@@ -66,6 +66,9 @@ if {coding} then
   assert(edited.changed_paths[1] == "sample.lua")
 end
 "#)).unwrap();
+        let setup=Command::new(env!("CARGO_BIN_EXE_hrns")).args(["--preset",preset,"--extensions",selection,"--root"]).arg(&root)
+            .arg("--fixture").arg(&fixture).args(["-p","init"]).output().unwrap();
+        assert!(setup.status.success(),"{setup:?}");
         let output = Command::new(env!("CARGO_BIN_EXE_hrns"))
             .args([
                 "--preset",
@@ -73,7 +76,6 @@ end
                 "--extensions",
                 selection,
                 "--no-exec",
-                "--core-exec-schema",
                 "--root",
             ])
             .arg(&root)

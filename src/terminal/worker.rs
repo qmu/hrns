@@ -311,33 +311,23 @@ pub(crate) enum TurnMode {
     McpRefresh,
 }
 
-pub(super) fn start_with_queue_delivery(args:&Args,config:Option<&PathBuf>,prompt:&str,mode:TurnMode,
+pub(super) fn start_with_queue_delivery(args:&Args,parent_config:&Config,config:Option<&PathBuf>,prompt:&str,mode:TurnMode,
     queue_config:Option<&Config>,delivery:Option<&[String]>,deferred:Option<DeferredTurn>) -> Result<(Process,Receiver<WorkerMessage>)> {
-    // The startup command catalog is a short-lived hrns process holding the workspace lock.
-    // A prompt sent right after launch must not race it into a false "another process" failure.
-    super::input::wait_for_command_catalog();
     let mut cmd = crate::spawn::agent(args.access,args.access)?;
-    cmd.env_remove("HRNS_TUI_FOLLOWUP_IDS");
+    cmd.env_remove("HRNS_EXTENSIONS").env_remove("HRNS_BUNDLE").env("HRNS_WORKER_PIPE","1");
     // Every turn is a new process; it keeps the plugins this session started with.
     if let Some((key,value))=crate::plugin_lock::worker_environment() {cmd.env(key,value);}
-    if let Some(ids)=delivery {cmd.env("HRNS_TUI_FOLLOWUP_IDS",serde_json::to_string(ids)?);}
+
 
     let compact = matches!(mode, TurnMode::Compact);
-    cmd.args(["--preset", "full"]);
+    cmd.args(["--preset", args.preset.as_str()]);
     if !compact { cmd.arg("-p"); }
     cmd.args(["--json", "--session"])
         .arg(&args.session)
         .arg("--root")
         .arg(&args.root);
-    if !compact {
-        cmd.arg("--tui-ask-worker");
-        if let Some(nonce) = &args.tui_approval_session {
-            cmd.arg("--tui-approval-session").arg(nonce);
-        }
-    }
-    let ui_skills = args.skills_ui_wanted();
-    if ui_skills {
-        cmd.arg("--ui-skills");
+    if !compact && let Some(nonce) = &args.tui_approval_session {
+        cmd.arg("--tui-approval-session").arg(nonce);
     }
     // Compaction is not queue work: it takes no queue context or control pipe.
     let queue_config = if compact || matches!(mode, TurnMode::McpRefresh) { None } else { queue_config };
@@ -370,7 +360,7 @@ pub(super) fn start_with_queue_delivery(args:&Args,config:Option<&PathBuf>,promp
     } else {
         cmd.arg("--no-exec");
     }
-    if args.core_preserve_exec_schema {cmd.arg("--core-exec-schema");}
+
     for p in &args.plugin {
         cmd.arg("--plugin").arg(p);
     }
@@ -379,17 +369,6 @@ pub(super) fn start_with_queue_delivery(args:&Args,config:Option<&PathBuf>,promp
     }
     if let Some(p) = &args.lua_dir {
         cmd.arg("--lua-dir").arg(p);
-    }
-    if let Some(names) = &args.extensions {
-        let selection = if names.is_empty() {
-            // A signed removal can leave no other modules while still allowing UI skills.
-            if ui_skills { "skills".into() } else { "none".into() }
-        } else if args.skills_declined && !args.extensions_explicit() {
-            "-skills".into()
-        } else {
-            names.join(",")
-        };
-        cmd.arg("--extensions").arg(selection);
     }
     if let Some(p) = &args.candidate_validator {
         cmd.arg("--candidate-validator").arg(p);
@@ -414,8 +393,20 @@ pub(super) fn start_with_queue_delivery(args:&Args,config:Option<&PathBuf>,promp
     // daemon credentials or authority. Clear inherited negotiation for Web.
     cmd.env_remove("HRNS_TUI_QUEUE_CONTROL");
     if queue_config.is_some() { cmd.env("HRNS_TUI_QUEUE_CONTROL", "1"); }
-    // Stdio MCP servers use independent process groups. The worker owns
-    // their supervisor sockets, which the OS closes even on escalation.
+    // Pass only the selectable part of the freshly resolved parent plan.
+    // Host overlays, locked code and MCP approvals are checked again at startup.
+    let plan=crate::forms::bundle_store::interactive_plan(args,parent_config)?;
+    let extensions=plan.plugins.iter().filter(|name|Args::known_extension(name)).cloned().collect();
+    let context=crate::mcp_security::turn_handoff::WorkerContext{
+        session:args.session.clone(),operation:match mode{TurnMode::Prompt=>"prompt",TurnMode::Resume=>"resume",TurnMode::Compact=>"compact",TurnMode::McpRefresh=>"refresh"}.into(),
+        surface:if args.web{"web"}else{"tui"}.into(),nonce:handoff.as_ref().map(|h|h.nonce.clone()),
+        approval_session: if compact { None } else { args.tui_approval_session.clone() },
+        preset:args.preset.clone(),bundle:plan.profile_name,layers:args.bundle.layers.clone(),
+        extensions,standard_explicit:args.standard_tools_explicit(),skills:plan.plugins.iter().any(|name|name=="skills"),
+        access:args.access.as_str().into(),read_only:args.read_only,allow_exec:args.allow_exec,followup_ids:delivery.unwrap_or_default().to_vec()
+    };
+    let bytes=serde_json::to_vec(&context)?;
+    if bytes.len()>128*1024{bail!("worker plan too large")}
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -424,7 +415,11 @@ pub(super) fn start_with_queue_delivery(args:&Args,config:Option<&PathBuf>,promp
         .spawn()?;
     let (tx, rx) = mpsc::sync_channel(128);
     let failure_reason = Arc::new(Mutex::new(None));
-    let ask_input=Arc::new(Mutex::new(child.stdin.take().unwrap()));
+    let mut pipe=child.stdin.take().context("missing worker input")?;
+    if let Err(error)=pipe.write_all(&(bytes.len() as u32).to_be_bytes()).and_then(|_|pipe.write_all(&bytes)){
+        let _=child.kill();let _=child.wait();return Err(error.into())
+    }
+    let ask_input=Arc::new(Mutex::new(pipe));
     let queue_start = queue_config.map(|config| {
         let config = config.clone();
         let args = args.clone();
@@ -540,7 +535,7 @@ pub(crate) fn start_tui_worker(args:&mut Args,config:&Config,broker_model:&str,c
     }
     let queue_config = (args.tui_queue_worker.is_some() && args.queue_autostart
         && !args.read_only && args.allow_exec).then_some(config);
-    Ok(WorkerStart {started,worker:start_with_queue_delivery(args,worker_config.as_ref(),prompt,mode,queue_config,delivery,deferred)?,queue_warning})
+    Ok(WorkerStart {started,worker:start_with_queue_delivery(args,config,worker_config.as_ref(),prompt,mode,queue_config,delivery,deferred)?,queue_warning})
 }
 
 pub(super) fn broker_directory(home: &std::path::Path) -> Result<PathBuf> {

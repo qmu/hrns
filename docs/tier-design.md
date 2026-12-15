@@ -164,3 +164,42 @@ snapshot on resume. A truncated listing or file is marked incomplete so the agen
 must inspect the target directory before editing. Minimum/Standard do not load
 this extra project scan by default.
 Cross-host distributed ownership and generated-cloud runtime repair remain open.
+
+## Plugin bundles
+
+The build determines available code. A bundle selects modules and defaults within that build.
+`--profile core` still selects the request format. Choose either `--preset` or `--bundle NAME|PATH`.
+Full defaults to `web` under `--web`, `full` in the interactive terminal and `standard` for headless
+prompts. An explicit bundle takes precedence over `HRNS_BUNDLE` and the config key `bundle`.
+
+Use `hrns bundle list`, `hrns bundle show NAME --json` or `hrns bundle validate --file PATH`.
+Save this example as `~/.config/hrns/bundles/edge-verify.json` on a Standard or Full build.
+
+```json
+{"schema_version":1,"name":"edge-verify","extends":"minimum",
+ "plugins":["+compaction","+source_gate","+verify"]}
+```
+
+Names use 1–48 lowercase ASCII letters, digits, underscores or hyphens and start with a letter
+or digit. The name must match the filename. Each of up to four custom ancestors including the
+leaf is limited to 16 KiB. Named parents come from the user directory. An explicit file selects
+only the leaf. The loader opens each directory relative to the preceding descriptor, refuses
+symlinks and checks ownership and write permissions. Workspace files are never auto-discovered.
+
+Apply signed additions/removals in order, or replace the selection with bare IDs. Use
+`["none","+compaction"]` to reset before adding. CLI extension choices apply last. The fixed
+kernel remains. Optional `policies` controls turn settings such as `iteration_yield` and
+`plain_reply_status`. Optional `disclosure` maps plugin IDs to `eager` or `deferred`.
+Explicit `ceilings` keys are `max_eager_tools`, `max_eager_tool_bytes` and
+`max_system_prompt_bytes`, capped at 24, 16384 and 12288. Task bookkeeping and automatic
+list/search disclosure retain their allowances unless the bundle sets that particular ceiling.
+Limits apply after request hooks. Bundles cannot disable the child task sleep limit.
+Explicit bundles take precedence over saved UI extension preferences.
+
+Workflow discovery indexes registered deferred tools after registration. Native history and
+stable interfaces keep the same schema set and dispatch through the guarded proxy. MCP skill
+approval remains separate. The session snapshot records the resolved plan for inspection and
+schema compatibility. A disabled exec may retain its old schema but execution remains disabled.
+UI workers receive current selections through the launch pipe and resolve them under current
+restrictions. Session approvals require a matching launch context and a live lease. A stored nonce carries input only. The preserved-exec load-record case now starts
+a real fixture session before `--continue --no-exec`. The other load records are unchanged.

@@ -49,8 +49,8 @@ mod tool_display;
 mod views;
 mod worker;
 
-pub(crate) fn start_mcp_refresh(args: &Args) -> Result<(Process, mpsc::Receiver<WorkerMessage>)> {
-    worker::start_with_queue_delivery(args, args.config.as_ref(), "", worker::TurnMode::McpRefresh, None, None, None)
+pub(crate) fn start_mcp_refresh(args: &Args,config:&Config) -> Result<(Process, mpsc::Receiver<WorkerMessage>)> {
+    worker::start_with_queue_delivery(args, config,args.config.as_ref(), "", worker::TurnMode::McpRefresh, None, None, None)
 }
 pub(crate) static GEMINI_BROKER_KEY:std::sync::OnceLock<std::ffi::OsString>=std::sync::OnceLock::new();
 use input::*;

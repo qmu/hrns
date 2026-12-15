@@ -503,64 +503,43 @@ function h.inspection_feedback(request, state)
   h.emit(state, { type = "inspection_feedback", tool = notice.name, call_id = notice.call_id })
 end
 
--- Keep specialized parent operations available to an ordinary Full parent turn
--- (TUI or headless) without paying for every large schema on each request during
--- source inspection and editing. Child workers retain their complete tool set.
-if h.policy.workflow_parent_tools and not host.task_mode then
-  local parent_tools = {
-    build_harness=true, deploy_harness=true, reconcile_harness=true,
-    resume_harness=true, revise_harness=true, run_pipeline=true,
-    run_pipeline_with_repair=true, repair_pipeline_step=true,
-    prepare_repaired_pipeline=true, reconcile_pipeline=true,
-    resume_pipeline=true,
-  }
-  if host.parent_deployment_status then parent_tools.deployment_status=true end
-  if host.parent_deployment_client then
-    if host.parent_deployment_client_initialize then parent_tools.initialize_deployment_client=true end
-    parent_tools.deployment_client_status=true
+-- Finalize after the last plugin has registered its tools.
+-- The isolated live API has no catalogue and cannot export loader callbacks.
+if not h.disclosure then return end
+function h.finalize_discovery()
+  if host.task_mode or not h.policy.tool_routing then return end
+  local targets={}
+  for name,tool in pairs(h.tools) do
+    if h.disclosure[name]=="deferred" and not tool.finish_bookkeeping
+      and name~="tool_call" and name~="tool_lookup" then targets[#targets+1]=name end
   end
-  if host.parent_deployment_authority then
-    if host.parent_deployment_authority_initialize then parent_tools.initialize_deployment_authority=true end
-    parent_tools.deployment_authority_status=true
-  end
+  if #targets==0 then return end
+  table.sort(targets)
+  if not h.resolve_tool_call then h.register_tool_router{targets=targets} end
   h.tool {
     name="tool_discover",
-    description="Find and enable specialized Full parent tools for harness generation, deployment, pipeline execution and repair. Search by name or topic (harness, pipeline, repair), or use parent to show all. Matching tool schemas appear in the next model response; no approval is needed.",
+    description="Find deferred tools by name or use parent for all. Invoke matches through tool_call.",
     parameters=h.object({query={type="string",maxLength=64}}, {"query"}),
     run=function(a,ctx)
       local query=a.query:lower()
       assert(#query>=2,"query is too short")
-      local names=h.array({})
-      for name in pairs(parent_tools) do
-        if query=="parent" or name:find(query,1,true) then names[#names+1]=name end
+      local names,schemas,available=h.array({}),h.array({}),h.array({})
+      for _,name in ipairs(targets) do
+        local ok,schema=pcall(h.tools.tool_lookup.run,{name=name},ctx)
+        if ok then
+          available[#available+1]=name
+          if query=="parent" or name:find(query,1,true) then
+            names[#names+1]=name
+            schemas[#schemas+1]=schema
+          end
+        end
       end
-      table.sort(names)
-      if #names>0 then
-        local enabled=ctx.state.enabled_parent_tools or {}
-        for _,name in ipairs(names) do enabled[name]=true end
-        ctx.state.enabled_parent_tools=enabled
-        h.save(ctx.state)
+      if not h.config.stable_tool_interface and not h.has_native_history(ctx.state) then
+        local revealed=ctx.state.revealed_tools or {}
+        for _,name in ipairs(names) do revealed[name]=true end
+        ctx.state.revealed_tools=revealed
       end
-      local available
-      if #names==0 then
-        available=h.array({})
-        for name in pairs(parent_tools) do available[#available+1]=name end
-        table.sort(available)
-      end
-      return {enabled=names,available=available}
+      return {enabled=names,available=available,schemas=schemas}
     end,
   }
-  h.on("run_start", function(_,state) state.enabled_parent_tools=nil end)
-  h.on("before_request", function(request,state)
-    if (state.depth or 0)~=0 or type(request.tools)~="table" then return end
-    if state.coding_toolset=="full" or (h.config and h.config.stable_tool_interface) then return end  -- recipes/coding_toolset.lua asked for everything
-    local offered=h.array({})
-    for _,schema in ipairs(request.tools) do
-      local name=schema["function"] and schema["function"].name
-      if not parent_tools[name] or (state.enabled_parent_tools or {})[name] then
-        offered[#offered+1]=schema
-      end
-    end
-    request.tools=offered
-  end)
 end

@@ -196,6 +196,7 @@ fn entry() -> Result<()> {
         unsafe { std::env::remove_var("GEMINI_API_KEY"); }
     }
     follow_parent();
+    if command.as_deref()==Some("bundle"){return forms::bundle_store::cli();}
     if let Some(result) = run_subcommand(command.as_deref()) {
         return result;
     }
@@ -226,7 +227,7 @@ fn entry() -> Result<()> {
         bail!("--queue requires an interactive Full TUI or --web");
     }
     #[cfg(feature = "full")]
-    if interactive_request(&args) && !args.parent_stdio && args.preset == "full" {
+    if interactive_request(&args) && !args.parent_stdio && (args.preset == "full" || !args.bundle.name.is_empty()) {
         if args.selected_extensions().contains(&"orchestrate") && let Some(key)=designer_key {
             let _=terminal::GEMINI_BROKER_KEY.set(key);
         }
@@ -491,7 +492,9 @@ fn interactive_request(args: &Args) -> bool {
 /// `--web` and an interactive terminal default to the Full preset unless `--preset` was given.
 #[cfg(feature = "full")]
 fn choose_full_preset(args: &mut Args) {
+    if !args.bundle.name.is_empty(){return;}
     if args.web && !std::env::args().any(|a| a == "--preset") {
+        args.bundle.name="web".into();
         args.preset = "full".into();
     }
     if interactive_request(args) && !std::env::args().any(|a| a == "--preset") {
@@ -602,7 +605,7 @@ fn prepare_prompt(args: &mut Args, config: &Config, has_task: bool,
         bail!("headless only: use hrns -p 'task', pipe input to hrns -p, or use --help");
     }
     let Some(prompt) = args.prompt.as_ref() else { return Ok(None) };
-    let mut input = if std::env::var_os("HRNS_TUI_FOLLOWUP_IDS").is_some() && args.tui_ask_worker {
+    let mut input = if !args.followup_ids.is_empty() && args.tui_ask_worker {
         turn_input::TurnInput::external(None, vec![prompt.clone()])
     } else {
         turn_input::TurnInput::typed(prompt.clone())
@@ -788,7 +791,7 @@ fn print_json_result(runtime:&runtime::Runtime,args:&Args,config:&Config,status:
         else if config.broker_socket.is_some() || config.broker_stdio{"broker"}
         else {"none"};
     println!("{}",serde_json::json!({"type":"result","status":status,
-        "usage":runtime.usage_snapshot(),"preset":args.preset,"profile":crate::config::PROFILE,"access":args.access.as_str(),
+        "usage":runtime.usage_snapshot(),"bundle":args.bundle_name(),"preset":args.preset,"profile":crate::config::PROFILE,"access":args.access.as_str(),
         "read_only":args.read_only,"allow_exec":args.allow_exec,
         "model":if config.model.is_empty(){None}else{Some(config.model.as_str())},
         "effort":config.model_options["reasoning_effort"].as_str().unwrap_or("default"),

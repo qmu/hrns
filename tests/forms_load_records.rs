@@ -107,6 +107,12 @@ fn captured_load_record(name: &str, argv: &[&str]) -> Vec<String> {
     };
     fs::write(temp.0.join("response.json"), response.to_string()).unwrap();
 
+    if argv.contains(&"--continue"){
+        let setup=Command::new(env!("CARGO_BIN_EXE_hrns")).current_dir(&temp.0)
+            .env_clear().env("HOME",&home).env("PATH","/usr/bin:/bin")
+            .args(&argv[..argv.len()-2]).args(["-p","x"]).output().unwrap();
+        assert!(setup.status.success(),"{setup:?}");
+    }
     let output = Command::new(env!("CARGO_BIN_EXE_hrns"))
         .current_dir(&temp.0)
         .args(argv)

@@ -46,6 +46,10 @@ impl Access {
 pub struct Args {
     pub root: PathBuf,
     pub preset: String,
+    pub(crate) bundle:crate::forms::bundle_store::Bundle,
+    config_input:Option<Value>,
+    pub(crate) followup_ids:Vec<String>,
+    pub(crate) explicit_standard:Option<bool>,
     pub core_preserve_exec_schema: bool,
     pub task_preserve_git_edits: bool,
     pub session: String,
@@ -77,6 +81,7 @@ pub struct Args {
     pub tui_queue_worker: Option<PathBuf>,
     pub tui_queue_policy: Option<String>,
     pub tui_ask_worker: bool,
+    pub(crate) web_worker: bool,
     pub tui_approval_session: Option<String>,
     pub tui_mcp_refresh: bool,
     pub(crate) turn_handoff: Option<String>,
@@ -88,7 +93,7 @@ pub struct Args {
     pub daemon_wakes: usize,
     pub extensions: Option<Vec<String>>,
     #[allow(dead_code)]
-    pub skills_declined: bool,
+    pub excluded_extensions:std::collections::BTreeSet<String>,
     #[cfg(feature = "full")]
     pub extensions_selection: Option<String>,
     pub lua_dir: Option<PathBuf>,
@@ -132,15 +137,20 @@ pub struct Args {
 
 impl Args {
     pub fn parse() -> Result<Option<Self>> {
-        Self::parse_from(with_env_extensions(std::env::args().skip(1).collect(),
+        Self::parse_inner(true,with_env_extensions(std::env::args().skip(1).collect(),
             std::env::var("HRNS_EXTENSIONS").ok()).into_iter())
     }
 
-    pub fn parse_from(mut args: impl Iterator<Item=String>) -> Result<Option<Self>> {
+    pub fn parse_from(args: impl Iterator<Item=String>) -> Result<Option<Self>> {Self::parse_inner(false,args)}
+    pub fn bundle_name(&self)->&str{if self.bundle.name.is_empty(){&self.preset}else{&self.bundle.name}}
+    fn parse_inner(real:bool,mut args: impl Iterator<Item=String>) -> Result<Option<Self>> {
+        let mut preset=false;
+        let mut bundle=None;
         let env_model=std::env::var("HRNS_MODEL").ok();
         let mut a = Self {
             root: PathBuf::from("."),
             preset: DEFAULT_PRESET.into(),
+            bundle:Default::default(),config_input:None,followup_ids:vec![],explicit_standard:None,
             core_preserve_exec_schema: false,
             task_preserve_git_edits: false,
             session: "main".into(),
@@ -169,6 +179,7 @@ impl Args {
             tui_queue_worker: None,
             tui_queue_policy: None,
             tui_ask_worker: false,
+            web_worker:false,
             tui_approval_session: None,
             tui_mcp_refresh: false,
             turn_handoff: None,
@@ -178,7 +189,7 @@ impl Args {
             daemon_policy: None,
             daemon_wakes: 0,
             extensions: None,
-            skills_declined: false,
+            excluded_extensions:Default::default(),
             #[cfg(feature = "full")]
             extensions_selection: None,
             lua_dir: None,
@@ -244,7 +255,6 @@ impl Args {
                 }
                 "--tui-queue-worker" => a.tui_queue_worker = Some(value()?.into()),
                 "--tui-queue-policy" => a.tui_queue_policy = Some(value()?),
-                "--tui-ask-worker" => a.tui_ask_worker = true,
                 "--tui-approval-session" => a.tui_approval_session = Some(value()?),
                 "--tui-mcp-refresh" => a.tui_mcp_refresh = true,
                 #[cfg(feature = "full")]
@@ -256,7 +266,6 @@ impl Args {
                     a.mcp_disclosure = Some(mode);
                 }
                 "--mcp-turn-input" => a.turn_handoff = Some(value()?),
-                "--ui-skills" => a.ui_skills = true,
                 "--no-queue-autostart" => a.queue_autostart = false,
                 "--web-port" => a.web_port = value()?.parse().context("invalid Web port")?,
                 "--web-origin" => a.web_origin = Some(web_origin(&value()?)?),
@@ -278,11 +287,11 @@ impl Args {
                 "--daemon" => a.daemon = Some(value()?.into()),
                 "--daemon-policy" => a.daemon_policy = Some(value()?.into()),
                 "--daemon-wakes" => a.daemon_wakes = value()?.parse().context("invalid wake count")?,
-                "--preset" => a.preset = value()?,
+                "--preset" => {preset=true;a.preset=value()?;}
+                "--bundle"|"--bundle-file"=>{if bundle.replace(value()?).is_some(){bail!("duplicate --bundle")}}
                 "--profile" => if value()? != PROFILE {
                     bail!("the classic profile was removed; core is the only profile");
                 },
-                "--core-exec-schema" => a.core_preserve_exec_schema = true,
                 "--session" => a.session = value()?,
                 "--checkpoint-slots" => {
                     if !cfg!(feature = "full") { bail!("--checkpoint-slots requires Full"); }
@@ -338,7 +347,7 @@ impl Args {
                         bail!("--extensions may be specified only once");
                     }
                     let names = value()?;
-                    a.skills_declined = names == "none";
+                    if names=="none"{a.excluded_extensions.insert("skills".into());}
                     #[cfg(feature = "full")]
                     {
                         a.extensions_selection = Some(names.clone());
@@ -455,47 +464,62 @@ impl Args {
                 }
             }
         }
+        if real && let Some(path)=&a.config {
+            a.config_input=Some(crate::json_bounds::parse(read_bounded(path,16384)?.as_bytes())?);
+        }
+        if real && !a.launched_by_hrns && a.task.is_none() && bundle.is_none() && !preset {
+            bundle=std::env::var("HRNS_BUNDLE").ok().or_else(||a.config_input.as_ref()?.get("bundle")?.as_str().map(str::to_owned));
+        }
+        if let Some(spec)=bundle{
+            if preset {bail!("cannot combine --bundle and --preset")}
+            (a.bundle,a.preset)=crate::forms::bundle_store::Bundle::load(&spec)?;
+        }
         if !["minimum", "standard", "full"].contains(&a.preset.as_str()) {
             bail!("unknown preset");
         }
-        if let Some(names)=a.extensions.clone() {
-            let signed=names.iter().any(|name| name.starts_with('+') || name.starts_with('-'));
-            let names=if signed {
-                if names.iter().any(|name| !name.starts_with('+') && !name.starts_with('-')) {
-                    bail!("use either signed or absolute extension names");
-                }
-                let mut selected: Vec<String> = a.default_extensions().into_iter()
-                    .filter(|name| *name != "skills").map(str::to_owned).collect();
-                for change in names {
-                    let (sign,name)=change.split_at(1);
-                    if name.is_empty() || !Self::known_extension(name) {bail!("unknown built-in extension");}
-                    if name == "skills" {
-                        a.skills_declined = sign == "-";
-                    }
-                    if sign=="+" && !selected.iter().any(|entry|entry==name) {selected.push(name.to_owned());}
-                    if sign=="-" {selected.retain(|entry|entry!=name);}
-                }
-                selected
-            } else {names};
-            for (index,name) in names.iter().enumerate() {
-                if !Self::known_extension(name) || names[..index].contains(name) {
-                    bail!("unknown or duplicate built-in extension");
+        if real && !a.allow_exec && !a.read_only && a.task.is_none() && !a.list_tools
+            && crate::storage::valid_session(&a.session) && a.root.join(".hrns").is_dir(){
+            a.core_preserve_exec_schema=crate::storage::Storage::load_snapshot(&a.root,&a.session)?
+                .is_some_and(|s|s["session_plan"]["schema_version"]==1 && s["session_plan"]["preserve_exec_schema"]==true);
+        }
+        if !a.bundle.layers.is_empty(){
+            a.bundle.profiles()?;
+            let cli=a.extensions.take();
+            let mut selected:Vec<String>=a.default_extensions().into_iter().map(str::to_owned).collect();
+            a.explicit_standard=Some(false);
+            for layer in a.bundle.layers.clone(){
+                if let Some(items)=layer.get("plugins"){
+                    let names=items.as_array().context("expected plugin array")?.iter().map(|s|s.as_str().map(str::to_owned).context("invalid plugin")).collect::<Result<Vec<_>>>()?;
+                    if !names.is_empty(){a.apply_selection(&mut selected,names)?;}
                 }
             }
+            #[cfg(feature="full")]
+            if a.mcp_disclosure.is_none(){
+                a.mcp_disclosure=a.bundle.layers.iter().rev().find_map(|layer|layer["disclosure"]["mcp_servers"].as_str().map(str::to_owned));
+            }
+            if let Some(names)=cli{a.apply_selection(&mut selected,names)?;}
+            a.extensions=Some(selected);
+        }else if let Some(names)=a.extensions.take(){
+            let mut selected=a.default_extensions().into_iter().map(str::to_owned).collect();
+            a.apply_selection(&mut selected,names)?;
+            a.extensions=Some(selected);
+        }
+        if let Some(names)=&a.extensions{
             if names.iter().any(|name| ["resources","decide","flow","fleet","broker","builder","pipeline","external_agents","orchestrate","computer_use","mcp_servers","web_fetch"].contains(&name.as_str())) && !cfg!(feature="full") {
                 bail!("resources, decide, flow, fleet, broker, builder, pipeline, external_agents, orchestrate, computer_use, mcp_servers and web_fetch extensions require the full build feature");
             }
             if !names.is_empty() && !cfg!(feature="standard") {
                 bail!("built-in extensions require the standard build feature; use --plugin for external Lua");
             }
-            a.extensions=Some(names);
         }
         if a.task.is_some() && a.extensions.as_ref()
             .is_some_and(|names| names.iter().any(|name| name == "skills")) {
             bail!("child tasks cannot load the skills extension");
         }
-        if a.core_preserve_exec_schema && (a.allow_exec || a.read_only) {
-            bail!("--core-exec-schema requires core with commands newly disabled");
+        #[cfg(feature="full")]
+        if real && std::env::var_os("HRNS_WORKER_PIPE").is_some(){
+            unsafe{std::env::remove_var("HRNS_WORKER_PIPE");}
+            crate::mcp_security::turn_handoff::WorkerContext::receive(&mut a)?;
         }
         // The marker is captured before parent setup clears inherited environment.
         // An old caller that omits --access can only receive the narrowest level.
@@ -559,10 +583,21 @@ impl Args {
             bail!("invalid Full TUI ask worker context");
         }
         if a.tui_approval_session.as_ref().is_some_and(|nonce| {
-            !a.tui_ask_worker || nonce.len() != 32
+            nonce.len() != 32
                 || !nonce.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         }) || (a.tui_mcp_refresh && a.tui_approval_session.is_none()) {
             bail!("invalid internal approval worker options");
+        }
+        if a.tui_approval_session.is_some() {
+            // A session lease and a live launch channel are independently required.
+            // Recheck the lease at dispatch, since the parent can die during startup.
+            #[cfg(feature = "full")]
+            if real && let Some(key) = a.approval_context() && !key.live(&a.root)? {
+                bail!("approval session ended");
+            }
+            if !a.tui_ask_worker {
+                bail!("invalid worker channel");
+            }
         }
         if a.turn_handoff.is_some() && (!a.tui_ask_worker || a.prompt.is_some() || a.stdin_append
             || a.resume || a.compact || a.list_tools || a.list_commands) {
@@ -672,7 +707,7 @@ impl Args {
 
     #[cfg_attr(not(feature = "full"), allow(dead_code))]
     pub(crate) fn skills_ui_wanted(&self) -> bool {
-        self.preset != "minimum" && !self.skills_declined
+        self.preset != "minimum" && !self.excluded_extensions.contains("skills")
     }
 
     #[cfg(feature = "standard")]
@@ -695,6 +730,7 @@ impl Args {
     }
 
     pub(crate) fn standard_tools_explicit(&self) -> bool {
+        if let Some(value)=self.explicit_standard{return value;}
         // The source/verification split affects module activation, not the
         // legacy Standard tool disclosure decision.
         self.extensions_differ_from_defaults(|name| {
@@ -705,13 +741,36 @@ impl Args {
     fn extensions_differ_from_defaults(&self, include: impl Fn(&str) -> bool) -> bool {
         self.extensions.as_ref().is_some_and(|names| {
             // A skills-only opt-in or opt-out must not expose other modules' tools.
-            !self.skills_declined && !names.iter().any(|name| name == "skills")
+            !self.excluded_extensions.contains("skills") && !names.iter().any(|name| name == "skills")
                 || !names.iter().map(String::as_str).filter(|name| include(name))
                     .eq(self.default_extensions().into_iter().filter(|name| include(name)))
         })
     }
 
-    fn known_extension(name:&str)->bool {
+    fn apply_selection(&mut self,selected:&mut Vec<String>,mut names:Vec<String>)->Result<()>{
+        let reset=names.first().is_some_and(|s|s=="none");
+        if reset{
+            names.remove(0);
+            if names.iter().any(|s|!s.starts_with('+')){bail!("invalid reset selector")}
+            selected.clear(); self.excluded_extensions.insert("skills".into());
+        }
+        let signed=names.iter().any(|s|s.starts_with(['+','-']));
+        if !signed{selected.clear();}
+        if signed && self.explicit_standard.is_none(){self.explicit_standard=Some(false);}
+        for entry in names{
+            let remove=entry.starts_with('-');
+            if signed!=entry.starts_with(['+','-']){bail!("use either signed or absolute extension names")}
+            let name=if signed{&entry[1..]}else{&entry};
+            if !Self::known_extension(name){bail!("unknown built-in extension")}
+            if remove{self.excluded_extensions.insert(name.into());}else{self.excluded_extensions.remove(name);}
+            if name=="standard" && (signed || !self.bundle.layers.is_empty()){self.explicit_standard=Some(!remove);}
+            if remove{selected.retain(|n|n!=name)}
+            else if !selected.iter().any(|n|n==name){selected.push(name.into())}
+            else if !signed{bail!("unknown or duplicate built-in extension")}
+        }
+        Ok(())
+    }
+    pub(crate) fn known_extension(name:&str)->bool {
         ["source_gate","coding_tools","memory","compaction","subagent","standard","workflow","parent_artifacts",
             "project","patch","tool_routing","resources","decide","flow","fleet",
             "broker","builder","pipeline","verify","external_agents","orchestrate","computer_use","mcp_servers","web_fetch","todo","skills"].contains(&name)
@@ -731,6 +790,7 @@ impl Args {
 
 #[derive(Clone, Debug)]
 pub struct Config {
+    pub bundle:Option<String>,
     pub parent_stdio: bool,
     pub executor_socket: Option<PathBuf>,
     pub executor_stdio: bool,
@@ -843,6 +903,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            bundle:None,
             interactive_connection: None,
             connection_kind: None,
             parent_stdio: false,
@@ -1027,7 +1088,7 @@ pub(crate) fn machine_memory_bytes() -> Option<u64> {
 impl Config {
     #[cfg(feature="full")]
     pub(crate) fn use_full_auto_broker_budgets(&mut self,args:&Args)->Result<()> {
-        if args.preset!="standard" || args.config.is_some() || args.config_fd.is_some() {return Ok(());}
+        if !args.bundle.name.is_empty() || args.preset!="standard" || args.config.is_some() || args.config_fd.is_some() {return Ok(());}
         let mut full_args=args.clone();full_args.preset="full".into();
         let full=Self::load(&full_args)?;
         self.max_requests=full.max_requests;
@@ -1039,6 +1100,12 @@ impl Config {
 
     pub fn load(args: &Args) -> Result<Self> {
         let mut c = Self::default();
+        let default_bundle=if args.web || args.web_worker {"web"}
+            else if args.tui_ask_worker || (args.compact && args.ui_skills) {"full"}
+            else {DEFAULT_PRESET};
+        if !args.bundle.name.is_empty() && args.bundle.name!=default_bundle {
+            c.bundle=Some(args.bundle.name.clone());
+        }
         let (mut context_explicit, mut lua_memory_explicit) = (false, false);
         if args.preset == "standard" {
             c.max_commands = 200;
@@ -1089,6 +1156,7 @@ impl Config {
             c.automatic_native_compaction = true;
         }
         let input = match (&args.config, args.config_fd) {
+            _ if args.config_input.is_some()=>args.config_input.clone(),
             (Some(path), _) => Some(crate::json_bounds::parse(read_bounded(path,16*1024)?.as_bytes())?),
             (_, Some(fd)) => Some(input::read(fd)?),
             _ => None,
@@ -1107,6 +1175,7 @@ impl Config {
                     }};
                 }
                 match key.as_str() {
+                    "bundle" if value.is_string()=>{},
                     "artifact_stdio" => {
                         c.artifact_stdio = value
                             .as_bool()
@@ -1342,7 +1411,7 @@ impl Config {
         if c.policy.as_deref().is_some_and(|name|name!="ask_when_needed") {
             bail!("unknown policy; choose ask_when_needed");
         }
-        if args.task.is_some() || args.daemon.is_some() || args.web || args.rpc || args.parent_stdio {
+        if args.task.is_some() || args.daemon.is_some() || args.web || args.web_worker || args.rpc || args.parent_stdio {
             if args.policy.is_some() {bail!("interaction policy requires a local TUI or -p session");}
             c.policy=None;
         }
@@ -1440,6 +1509,7 @@ impl Config {
         }
         #[cfg(feature = "full")]
         if let Some(mode) = &self.mcp_disclosure { value["mcp_disclosure"] = json!(mode); }
+        if let Some(name)=&self.bundle {value["bundle"]=json!(name);}
         if let Some(policy)=&self.policy {value["policy"]=json!(policy);}
         value
     }
@@ -1965,7 +2035,7 @@ mod elastic_tests {
                 ["--preset", "standard", "--read-only", "--extensions", selection]
                     .map(str::to_owned).into_iter(),
             ).unwrap().unwrap();
-            assert_eq!(args.skills_declined, declined, "{selection}");
+            assert_eq!(args.excluded_extensions.contains("skills"), declined, "{selection}");
             assert_eq!(args.extensions_explicit(), explicit, "{selection}");
             args.ui_skills = true;
             assert_eq!(args.skills_ui_wanted(), !declined, "{selection}");
@@ -2462,4 +2532,208 @@ mod team_tests {
             assert!(team_members(&bad).is_err(), "{bad}");
         }
     }
+}
+
+#[cfg(all(test, feature = "full"))]
+#[test]
+fn worker_pipe_binds_parent_and_consumes_once() {
+    use crate::mcp_security::turn_handoff::{DeferredTurn, Handoff};
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    if let Ok(nonce) = std::env::var("HRNS_TEST_HANDOFF") {
+        let args = Args::parse_inner(
+            true,
+            [
+                "--access",
+                "hermetic",
+                "--preset",
+                "full",
+                "-p",
+                "--json",
+                "--no-exec",
+                "--mcp-turn-input",
+                &nonce,
+            ]
+            .map(String::from)
+            .into_iter(),
+        );
+        let result = args.and_then(|a| {
+            let a = a.unwrap();
+            assert!(a.tui_ask_worker);
+            Handoff::consume(&a.root, &a.session, &nonce)
+        });
+        match std::env::var("HRNS_EXPECT_HANDOFF").unwrap().as_str() {
+            "accept" => {
+                result.unwrap();
+            }
+            "replay" => assert!(result.is_err()),
+            reason => assert!(result.err().unwrap().to_string().contains(reason)),
+        }
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("hrns-worker-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let handoff =
+        Handoff::create(&root, "main", DeferredTurn::external(None, "hello".into())).unwrap();
+    let launch = |change: serde_json::Value, expected: &str| {
+        let mut frame = serde_json::json!({
+            "session":"main","operation":"prompt","surface":"web","nonce":handoff.nonce,
+            "preset":"full","bundle":"web","layers":[],"extensions":[],"standard_explicit":false,
+            "skills":false,"access":"hermetic","read_only":false,"allow_exec":false,"followup_ids":[]
+        });
+        frame
+            .as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        let bytes = serde_json::to_vec(&frame).unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "config::worker_pipe_binds_parent_and_consumes_once",
+            ])
+            .current_dir(&root)
+            .env("HOME", &root)
+            .env(crate::spawn::LAUNCHED, "1")
+            .env("HRNS_WORKER_PIPE", "1")
+            .env("HRNS_TEST_HANDOFF", &handoff.nonce)
+            .env("HRNS_EXPECT_HANDOFF", expected)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin
+            .write_all(&(bytes.len() as u32).to_be_bytes())
+            .unwrap();
+        stdin.write_all(&bytes).unwrap();
+        drop(stdin);
+        assert!(child.wait().unwrap().success());
+    };
+    for change in [
+        serde_json::json!({"session":"other"}),
+        serde_json::json!({"operation":"compact"}),
+        serde_json::json!({"allow_exec":true}),
+        serde_json::json!({"access":"full"}),
+        serde_json::json!({"read_only":true}),
+        serde_json::json!({"nonce":"forged"}),
+    ] {
+        launch(change, "worker plan mismatch");
+    }
+    launch(
+        serde_json::json!({"approval_session":"forged"}),
+        "worker plan mismatch",
+    );
+    launch(serde_json::json!({"skills":true}), "worker plan mismatch");
+    launch(serde_json::json!({}), "accept");
+    launch(serde_json::json!({}), "replay");
+    drop(handoff);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(all(test, feature = "full"))]
+#[test]
+fn worker_pipe_checks_lease_after_owner_kill() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+
+    match std::env::var("HRNS_TEST_REFRESH").as_deref() {
+        Ok("owner") => {
+            let lease =
+                crate::approvals::interactive::Session::start(std::path::Path::new("."), "main")
+                    .unwrap();
+            writeln!(std::io::stdout(), "lease={}", lease.nonce("main").unwrap()).unwrap();
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line).unwrap();
+            return;
+        }
+        Ok("worker") => {
+            let nonce = std::env::var("HRNS_TEST_LEASE").unwrap();
+            let result = Args::parse_inner(
+                true,
+                [
+                    "--access",
+                    "hermetic",
+                    "--preset",
+                    "full",
+                    "-p",
+                    "--json",
+                    "--no-exec",
+                    "--tui-mcp-refresh",
+                    "--tui-approval-session",
+                    &nonce,
+                ]
+                .map(String::from)
+                .into_iter(),
+            );
+            match result {
+                Ok(Some(a)) if a.tui_ask_worker && a.tui_mcp_refresh => {
+                    println!("refresh accepted")
+                }
+                Err(error) => println!("refresh refused {error}"),
+                _ => panic!("missing refresh worker"),
+            }
+            return;
+        }
+        _ => {}
+    }
+    let root = std::env::temp_dir().join(format!("hrns-refresh-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let process = |role| {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args([
+            "--exact",
+            "config::worker_pipe_checks_lease_after_owner_kill",
+            "--nocapture",
+        ])
+        .current_dir(&root)
+        .env("HOME", &root)
+        .env("HRNS_TEST_REFRESH", role)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+        cmd
+    };
+    let mut owner = process("owner").spawn().unwrap();
+    let nonce = BufReader::new(owner.stdout.take().unwrap())
+        .lines()
+        .find_map(|line| {
+            line.unwrap()
+                .split_once("lease=")
+                .map(|(_, nonce)| nonce.to_owned())
+        })
+        .unwrap();
+    let refresh = || {
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "session":"main","operation":"refresh","surface":"web","approval_session":nonce,
+            "preset":"full","bundle":"web","layers":[],"extensions":["mcp_servers"],
+            "standard_explicit":false,"skills":false,"access":"hermetic","read_only":false,
+            "allow_exec":false,"followup_ids":[]
+        }))
+        .unwrap();
+        let mut worker = process("worker")
+            .env(crate::spawn::LAUNCHED, "1")
+            .env("HRNS_WORKER_PIPE", "1")
+            .env("HRNS_TEST_LEASE", &nonce)
+            .spawn()
+            .unwrap();
+        let mut input = worker.stdin.take().unwrap();
+        input
+            .write_all(&(bytes.len() as u32).to_be_bytes())
+            .unwrap();
+        input.write_all(&bytes).unwrap();
+        drop(input);
+        let output = worker.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let live = refresh();
+    owner.kill().unwrap();
+    owner.wait().unwrap();
+    let expired = refresh();
+    std::fs::remove_dir_all(root).unwrap();
+    assert!(live.contains("refresh accepted"), "{live}");
+    assert!(
+        expired.contains("refresh refused approval session ended"),
+        "{expired}"
+    );
 }

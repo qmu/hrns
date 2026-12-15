@@ -4,31 +4,11 @@ local h = hrns
 -- A parent task keeps its closing-budget advice so its final handoff stays truthful.
 local policy_settings = { core = true, verify = false, guidance = host.task_mode == true }
 h.policy = host._policy_view and host._policy_view(policy_settings) or policy_settings
-local core_tools = {read=true,write=true,edit=true,exec=true,result_read=true}
-if (host.read_only or (not host.allow_exec and not host.core_exec_schema)) then
-  core_tools.exec = nil
-  core_tools.list, core_tools.search = true, true
-end
-local extension_tools = {
-  standard = {"list","search","find_paths","search_many","inspect_project","skill_load","git_diff","check_candidate"},
-  workflow = {"plan","tool_discover"},
-  subagent = {"delegate","delegate_docker","subagents","fan","subagent"},
-  memory = {"memory_get","memory_put","history_read","history_map","history_search"},
-  patch = {"apply_patch"},
-  external_agents = {"consult","consult_agents"},
-}
--- Built-in tools that core hides unless their module is selected. Tools from
--- other selected modules, plugins and live modules are visible: selecting them is explicit.
-local governed = {finish=true,edit_many=true,read_many=true,source_receipt=true,
-  lua_syntax=true,lua_syntax_many=true,list=true,search=true,exec=true}
-for name in pairs(core_tools) do governed[name] = true end
-for _, names in pairs(extension_tools) do
-  for _, name in ipairs(names) do governed[name] = true end
-end
--- A parent task returns its outcome through finish.
-if host.task_mode then core_tools.finish = true end
-local function visible(name)
-  return core_tools[name] or not governed[name] or (h.tools[name] or {}).explicit
+h.disclosure = host.disclosure or {}
+local function visible(name,state,allowed)
+  if h.disclosure[name] ~= "deferred" then return true end
+  return state and type(state.revealed_tools)=="table" and state.revealed_tools[name]==true
+    and h.route_permits and h.route_permits(name,state,allowed)
 end
 h.prompts = {}
 function h.prompt(spec)
@@ -38,9 +18,7 @@ function h.prompt(spec)
 end
 for _, module in ipairs(host.extensions or {}) do
   if module == "verify" then h.policy.verify, h.policy.guidance = true, true end
-  if module ~= "standard" or host.standard_tools_explicit then
-    for _, name in ipairs(extension_tools[module] or {}) do core_tools[name] = true end
-  end
+
 end
 
 -- Command mechanics shared by the classifiers in other files. Each keeps its own policy.
@@ -157,7 +135,7 @@ function h.tool(spec)
   assert(spec.finish_bookkeeping == nil or type(spec.finish_bookkeeping) == "boolean", "invalid completion bookkeeping flag")
   assert(type(spec.parameters) == "table" and spec.parameters.type == "object", "object schema required")
   h.tools[spec.name] = spec
-  if h.plugins_loading then spec.explicit = true end
+  if spec.disclosure == "deferred" then h.disclosure[spec.name]="deferred" end
 end
 
 -- Prompt commands for the TUI: `/name [arguments]` sends `prompt` as a new
@@ -201,10 +179,10 @@ function h.emit(state, event)
   for _, fn in ipairs(h.hooks[event.type] or {}) do fn(event, state) end
 end
 
-function h.schemas(allowed)
+function h.schemas(allowed,state)
   local names, result = {}, h.array({})
   for name in pairs(h.tools) do
-    if (not allowed or allowed[name]) and visible(name) then table.insert(names, name) end
+    if (not allowed or allowed[name]) and visible(name,state,allowed) then table.insert(names, name) end
   end
   table.sort(names)
   for _, name in ipairs(names) do
@@ -267,6 +245,7 @@ function h.object(properties, required)
 end
 
 function h.save(state)
+  state.session_plan=host.session_plan
   for _, fn in ipairs(h.hooks.before_save or {}) do fn(state) end
   if not host.task_mode then host.save(state.id, state) end
 end
@@ -360,6 +339,13 @@ function h.load_state()
   local state = saved or h.new_state(host.session)
   assert(state.version == 1 and state.id == host.session and type(state.messages) == "table", "unsupported session")
   validate_followup_receipts(state)
+  if state.revealed_tools ~= nil then
+    local current = {}
+    for name in pairs(h.tools) do
+      if h.disclosure[name]=="deferred" and visible(name,state) then current[name]=true end
+    end
+    state.revealed_tools = next(current) and current or nil
+  end
   if host.scratch_recovery then
     h.emit(state,{type='scratch_recovery',recovery=host.scratch_recovery})
   end
@@ -423,7 +409,7 @@ function h.execute(call, state, allowed, request_finish)
     local name = call["function"].name
     local tool = h.tools[name]
     if not tool then error(h.missing_tool and h.missing_tool(name) or "unknown tool: " .. name) end
-    assert(visible(name), "tool unavailable in core profile")
+    assert(visible(name,state,allowed), "tool unavailable in core profile")
     assert(not allowed or allowed[name], "tool unavailable to this agent")
     assert(not state.native_final_bookkeeping_only or (tool.finish_bookkeeping == true
       and state.native_final_tools and state.native_final_tools[name]),
@@ -451,6 +437,8 @@ function h.execute(call, state, allowed, request_finish)
     if invoked_as then
       h.check_tool_route(routed_call,state,allowed)
       tool=assert(h.tools[name],'routing target unavailable');validate(args,tool.parameters,name)
+    elseif h.disclosure[name]=="deferred" then
+      assert(visible(name,state,allowed), "tool unavailable after policy check")
     end
     if host.check_tool then
       host.check_tool({type="function",["function"]={name=name,description=tool.description,parameters=tool.parameters}})
@@ -689,7 +677,7 @@ function h.agent(state, allowed, max_turns, token_limit)
     local request
     for preparation = 1, 2 do
       request = { messages = state.messages }
-      local tools = h.schemas(allowed)
+      local tools = h.schemas(allowed,state)
       if #tools > 0 then request.tools = tools end
       for _, fn in ipairs(h.hooks.before_request or {}) do fn(request, state) end
       if not host.live_boundary or not host.live_boundary(state) then break end
@@ -1072,14 +1060,15 @@ local function start_run(state, resumed)
   -- Following an interrupted append the next run must publish the definition again.
   state.journal_definition_digest = nil
   h.save(state)
-  local tools = h.schemas()
+  local tools = h.schemas(nil,state)
+  local plan = host.session_plan or {}
   local digest
   if host.text_sha256 and not host.task_mode then
-    local definition = h.encode({system=state.system, tools=tools})
+    local definition = h.encode({system=state.system, tools=tools, bundle=plan.bundle, plugins=plan.plugins})
     if #definition <= 524288 then digest = host.text_sha256(definition) end
   end
   local reuse = digest ~= nil and previous == digest
-  h.emit(state, {type="run_start", system=state.system, tools=tools,
+  h.emit(state, {type="run_start", bundle=plan.bundle,profile="core",plugins=plan.plugins, system=state.system, tools=tools,
     harness_revision=host.harness_revision, resumed=resumed, _journal_reuse_definition=reuse})
   state.journal_definition_digest = digest
 end
