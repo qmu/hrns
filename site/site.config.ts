@@ -1,3 +1,4 @@
+import { mcpServer } from "./mcpServer.ts";
 const english = process.env.SITE_LOCALE === "en";
 const label = (ja: string, en: string) => english ? en : ja;
 const page = (link: string, ja: string, en: string) => ({
@@ -27,7 +28,7 @@ export default {
   base: english ? "/en/" : "/",
   srcExclude: english ? [] : ["/en", "/en/**"],
   slugger: "github",
-  mcp: { name: "hrns", endpoint: "https://hrns.qmu.co.jp/mcp" },
+  mcp: mcpServer,
   nav: [],
   sidebar: [
     {
