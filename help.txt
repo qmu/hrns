@@ -8,6 +8,12 @@ With -p and no PROMPT, read UTF-8 input from stdin and return a result without c
 @standard   hrns plugin update NAME | rollback NAME [COMMIT] | remove NAME  Asks a person at a terminal
 @full   hrns mcp --root DIR  Serve tool-only stdio MCP without inference (Full build)
 @full   hrns mcp login|logout NAME [--root DIR] [--no-browser]  Sign in to (or out of) a remote MCP server with OAuth (Full build)
+@full   hrns approvals list|show|approve|revoke  Manage persisted MCP server and skill approvals (Full build)
+@full   hrns approvals show|approve mcp NAME [--root DIR]  Inspect or approve the exact workspace MCP configuration
+@full   hrns approvals inspect|approve skill SERVER NAME_OR_URI  Inspect or pre-approve Skills over MCP
+@full   hrns approvals revoke RECORD_ID  Revoke a persisted approval
+@full   hrns approvals approve mcp NAME --yes SHA256  Approve the displayed digest without a terminal
+@full   hrns approvals show|approve [OPTIONS] -- mcp -NAME  Inspect or approve a hyphen-prefixed server name
   hrns env-serve --root DIR  Serve a workspace's files and commands on stdio as an execution environment
 @full   hrns doctor [--root DIR]  Say what this workspace gives a run: extensions, AGENTS.md, MCP servers, undo (Full build)
 @full   hrns undo [--list] [--root DIR]  Put back the files the newest run changed (write/edit, and commands in a small workspace); repeat for older runs (Full build)
@@ -19,6 +25,8 @@ With -p and no PROMPT, read UTF-8 input from stdin and return a result without c
 
   -p, --print         Run once and print the final response (no TUI or REPL)
   --root DIR          Workspace (default: .)
+  --bundle NAME|PATH  Select a built-in or user JSON plugin bundle (exclusive with --preset)
+  bundle list | show NAME [--json] | validate [NAME|--file PATH]
 @standardonly   --preset NAME       minimum or standard (default: @PRESET@)
 @minimumonly   --preset NAME       minimum (this build has no other preset)
 @full   --preset NAME       minimum, standard or full (Full build; default: @PRESET@;

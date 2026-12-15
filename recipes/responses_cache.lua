@@ -1,7 +1,7 @@
 -- hrns-plugin: adds
 -- Optional supported Responses broker path; no history/content/authority changes.
 local h = hrns
-assert(host.coding_agent and not host.task_mode, 'responses_cache needs a Standard or Full parent')
+assert((h.policy.pace_context == "root" or h.policy.pace_context == "all") and not host.task_mode, 'responses_cache needs a Standard or Full parent')
 h.on('request_ready',function(request,state)
   if (state.depth or 0)~=0 then return end
   local history={}

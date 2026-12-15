@@ -1,0 +1,330 @@
+//! A short-lived handoff from the interactive parent to its turn worker.
+use crate::confined::Confined;
+use crate::error::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::{
+    io::{Read, Write},
+    path::Path,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+const DIRECTORY: &str = "mcp-turn-input";
+const PURPOSE: &str = "interactive-turn";
+const LIMIT: usize = 128 * 1024;
+const LIFETIME: Duration = Duration::from_secs(300);
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct DeferredTurn {
+    pub(crate) original: Option<String>,
+    pub(crate) input: DeferredInput,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) enum DeferredInput {
+    Text {
+        user: String,
+        attachments: Vec<String>,
+    },
+    Prompt(crate::mcp_client::PromptRequest),
+}
+
+impl DeferredTurn {
+    pub(crate) fn external(original: Option<String>, text: String) -> Self {
+        Self {
+            original,
+            input: DeferredInput::Text {
+                user: String::new(),
+                attachments: vec![text],
+            },
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Envelope {
+    session: String,
+    purpose: String,
+    nonce: String,
+    expires_at: u64,
+    turn: DeferredTurn,
+}
+
+pub(crate) struct Handoff {
+    dir: Confined,
+    pub(crate) nonce: String,
+}
+
+impl Handoff {
+    pub(crate) fn create(root: &Path, session: &str, turn: DeferredTurn) -> Result<Self> {
+        if !crate::storage::valid_session(session) {
+            bail!("invalid handoff session");
+        }
+        let dir = Confined::private_state(root)?.private_subdirectory(DIRECTORY, false)?;
+        let mut random = [0u8; 16];
+        getrandom::getrandom(&mut random).context("cannot allocate turn nonce")?;
+        let nonce: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+        let bytes = serde_json::to_vec(&Envelope {
+            session: session.into(),
+            purpose: PURPOSE.into(),
+            nonce: nonce.clone(),
+            expires_at: (SystemTime::now().duration_since(UNIX_EPOCH)? + LIFETIME).as_secs(),
+            turn,
+        })?;
+        if bytes.len() > LIMIT {
+            bail!("interactive turn handoff exceeds size limit");
+        }
+        let lock = lock(&dir)?;
+        let mut file = dir.private_file(&nonce, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)?;
+        let handoff = Self { dir, nonce };
+        let result = file.write_all(&bytes);
+        drop(lock);
+        result?;
+        Ok(handoff)
+    }
+
+    pub(crate) fn consume(root: &Path, session: &str, nonce: &str) -> Result<DeferredTurn> {
+        if !crate::storage::valid_session(session)
+            || nonce.len() != 32
+            || !nonce
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            bail!("invalid turn handoff identity");
+        }
+        let dir = Confined::private_state_existing(root)?.open_private_subdirectory(DIRECTORY)?;
+        let _lock = lock(&dir)?;
+        let file = dir.private_file(nonce, libc::O_RDONLY | libc::O_NONBLOCK)?;
+        let mut bytes = Vec::new();
+        let read = file.take((LIMIT + 1) as u64).read_to_end(&mut bytes);
+        let envelope = read.map_err(Into::into).and_then(|_| {
+            if bytes.len() > LIMIT {
+                bail!("interactive turn handoff exceeds size limit");
+            }
+            let envelope: Envelope = serde_json::from_slice(&bytes)?;
+            Ok(envelope)
+        });
+        // A different session cannot consume a valid handoff. Corrupt records
+        // are removed so that a failed worker startup cannot leave them behind.
+        if envelope
+            .as_ref()
+            .is_ok_and(|value| value.session != session)
+        {
+            bail!("interactive turn handoff belongs to another session");
+        }
+        dir.remove_workspace_entry(nonce, false)?;
+        let envelope = envelope?;
+        if envelope.purpose != PURPOSE || envelope.nonce != nonce {
+            bail!("interactive turn handoff binding changed");
+        }
+        if SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() >= envelope.expires_at {
+            bail!("interactive turn handoff expired");
+        }
+        Ok(envelope.turn)
+    }
+}
+
+fn lock(dir: &Confined) -> Result<std::fs::File> {
+    // Operations under this lock only read/write one bounded local record.
+    // Wait briefly for a concurrent consumer or cleanup to finish.
+    for _ in 0..100 {
+        if let Some(lock) = dir.try_workspace_lock()? {
+            return Ok(lock);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    bail!("interactive turn handoff directory is busy")
+}
+
+impl Drop for Handoff {
+    fn drop(&mut self) {
+        // The final unlink is also the consumer's linearization point. If
+        // cleanup wins, even a consumer that read the file cannot return it.
+        if let Err(error) = self.dir.remove_workspace_entry(&self.nonce, false)
+            && !error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        {
+            eprintln!("hrns: could not revoke interactive turn handoff: {error}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turn_provenance_handoff_is_revoked_while_directory_is_locked() {
+        let tmp = std::env::temp_dir().join(format!("hrns-turn-revoke-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        for cancelled in [false, true] {
+            let handoff =
+                Handoff::create(&tmp, "main", DeferredTurn::external(None, "pending".into()))
+                    .unwrap();
+            let nonce = handoff.nonce.clone();
+            if cancelled {
+                let lock = handoff.dir.workspace_lock().unwrap();
+                drop(handoff);
+                drop(lock);
+                assert!(Handoff::consume(&tmp, "main", &nonce).is_err());
+            } else {
+                assert!(Handoff::consume(&tmp, "main", &nonce).is_ok());
+            }
+        }
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn user_boundary_handoff_is_bound_to_session_and_single_use() {
+        let tmp = std::env::temp_dir().join(format!("hrns-turn-boundary-{}", std::process::id()));
+        std::fs::create_dir(&tmp).unwrap();
+        let handoff = Handoff::create(
+            &tmp,
+            "main",
+            DeferredTurn::external(Some("/command".into()), "data".into()),
+        )
+        .unwrap();
+        assert!(Handoff::consume(&tmp, "other", &handoff.nonce).is_err());
+        let consumed = std::thread::scope(|scope| {
+            let take = || Handoff::consume(&tmp, "main", &handoff.nonce);
+            let first = scope.spawn(take);
+            let second = take();
+            [first.join().unwrap(), second]
+        });
+        let turns: Vec<_> = consumed.into_iter().filter_map(Result::ok).collect();
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].original.as_deref(), Some("/command"));
+        let pending = Handoff::create(
+            &tmp,
+            "main",
+            DeferredTurn::external(None, "cancelled".into()),
+        )
+        .unwrap();
+        let nonce = pending.nonce.clone();
+        drop(pending);
+        assert!(Handoff::consume(&tmp, "main", &nonce).is_err());
+        assert!(
+            Handoff::create(
+                &tmp,
+                "main",
+                DeferredTurn::external(None, "x".repeat(LIMIT))
+            )
+            .is_err()
+        );
+        drop(handoff);
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+}
+
+// The launch pipe is separate from persisted input. Only the live hrns parent
+// supplies selection and UI capabilities. Rebuild the plan against worker grants.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WorkerContext {
+    pub session: String,
+    pub operation: String,
+    pub surface: String,
+    pub nonce: Option<String>,
+    pub approval_session: Option<String>,
+    pub preset: String,
+    pub bundle: String,
+    pub layers: Vec<serde_json::Value>,
+    pub extensions: Vec<String>,
+    pub standard_explicit: bool,
+    pub skills: bool,
+    pub access: String,
+    pub read_only: bool,
+    pub allow_exec: bool,
+    pub followup_ids: Vec<String>,
+}
+impl WorkerContext {
+    pub fn receive(a: &mut crate::config::Args) -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let pid = unsafe { libc::getppid() };
+        #[cfg(target_os = "macos")]
+        let parent = {
+            unsafe extern "C" {
+                fn proc_pidpath(pid: i32, buffer: *mut libc::c_void, size: u32) -> i32;
+            }
+            let mut path = [0u8; 4096];
+            let n = unsafe { proc_pidpath(pid, path.as_mut_ptr().cast(), 4096) };
+            if n <= 0 {
+                bail!("missing worker parent")
+            }
+            std::fs::metadata(std::str::from_utf8(&path[..n as usize])?.trim_end_matches('\0'))?
+        };
+        #[cfg(not(target_os = "macos"))]
+        let parent = std::fs::metadata(format!("/proc/{pid}/exe"))?;
+        let own = std::fs::metadata(std::env::current_exe()?)?;
+        let mut stat = std::mem::MaybeUninit::uninit();
+        if unsafe { libc::fstat(0, stat.as_mut_ptr()) } != 0
+            || unsafe { stat.assume_init() }.st_mode & libc::S_IFMT != libc::S_IFIFO
+            || (parent.dev(), parent.ino()) != (own.dev(), own.ino())
+            || !a.launched_by_hrns
+            || a.task.is_some()
+            || a.rpc
+            || a.list_tools
+            || a.web
+            || a.daemon.is_some()
+            || a.stdin_append
+            || !a.json
+            || a.parent_stdio
+            || a.extensions.is_some()
+        {
+            bail!("invalid worker channel")
+        }
+        let mut pipe = std::io::stdin().lock();
+        let mut len = [0; 4];
+        pipe.read_exact(&mut len)?;
+        let n = u32::from_be_bytes(len) as usize;
+        if n > LIMIT {
+            bail!("oversized worker plan")
+        }
+        let mut buf = vec![0; n];
+        pipe.read_exact(&mut buf)?;
+        let ctx: Self = serde_json::from_slice(&buf)?;
+        let operation = match (
+            a.compact,
+            a.resume,
+            a.tui_mcp_refresh,
+            a.prompt.is_some(),
+            a.turn_handoff.is_some(),
+        ) {
+            (true, false, false, false, false) => "compact",
+            (false, true, false, false, false) => "resume",
+            (false, false, true, false, false) => "refresh",
+            (false, false, false, true, false) | (false, false, false, false, true) => "prompt",
+            _ => bail!("invalid worker operation"),
+        };
+        if ctx.session != a.session
+            || ctx.operation != operation
+            || ctx.nonce != a.turn_handoff
+            || ctx.approval_session != a.tui_approval_session
+            || !matches!(ctx.surface.as_str(), "web" | "tui")
+            || ctx.preset != a.preset
+            || ctx.access != a.access.as_str()
+            || ctx.read_only != a.read_only
+            || ctx.allow_exec != a.allow_exec
+            || ctx.skills != ctx.extensions.iter().any(|id| id == "skills")
+            || (!ctx.followup_ids.is_empty() && operation != "prompt")
+        {
+            bail!("worker plan mismatch")
+        }
+        a.web_worker = ctx.surface == "web";
+        a.tui_ask_worker = !a.compact;
+        a.ui_skills = ctx.skills;
+        a.followup_ids = ctx.followup_ids;
+        a.bundle.name = ctx.bundle;
+        a.bundle.layers = ctx.layers;
+        if ctx
+            .extensions
+            .iter()
+            .any(|id| !crate::config::Args::known_extension(id))
+        {
+            bail!("invalid worker selection")
+        }
+        a.extensions = Some(ctx.extensions);
+        a.explicit_standard = Some(ctx.standard_explicit);
+        Ok(())
+    }
+}

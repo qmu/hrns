@@ -2,32 +2,13 @@
 hrns = { api_version = 1, tools = {}, hooks = {}, config = host.config }
 local h = hrns
 -- A parent task keeps its closing-budget advice so its final handoff stays truthful.
-h.policy = { core = true, verify = false, guidance = host.task_mode == true }
-local core_tools = {read=true,write=true,edit=true,exec=true,result_read=true}
-if (host.read_only or (not host.allow_exec and not host.core_exec_schema)) then
-  core_tools.exec = nil
-  core_tools.list, core_tools.search = true, true
-end
-local extension_tools = {
-  standard = {"list","search","find_paths","search_many","inspect_project","skill_load","git_diff","check_candidate"},
-  workflow = {"plan","tool_discover"},
-  subagent = {"delegate","delegate_docker","subagents","fan","subagent"},
-  memory = {"memory_get","memory_put","history_read","history_map","history_search"},
-  patch = {"apply_patch"},
-  external_agents = {"consult","consult_agents"},
-}
--- Built-in tools that core hides unless their module is selected. Tools from
--- other selected modules, plugins and live modules are visible: selecting them is explicit.
-local governed = {finish=true,edit_many=true,read_many=true,source_receipt=true,
-  lua_syntax=true,lua_syntax_many=true,list=true,search=true,exec=true}
-for name in pairs(core_tools) do governed[name] = true end
-for _, names in pairs(extension_tools) do
-  for _, name in ipairs(names) do governed[name] = true end
-end
--- A parent task returns its outcome through finish.
-if host.task_mode then core_tools.finish = true end
-local function visible(name)
-  return core_tools[name] or not governed[name] or (h.tools[name] or {}).explicit
+local policy_settings = { core = true, verify = false, guidance = host.task_mode == true }
+h.policy = host._policy_view and host._policy_view(policy_settings) or policy_settings
+h.disclosure = host.disclosure or {}
+local function visible(name,state,allowed)
+  if h.disclosure[name] ~= "deferred" then return true end
+  return state and type(state.revealed_tools)=="table" and state.revealed_tools[name]==true
+    and h.route_permits and h.route_permits(name,state,allowed)
 end
 h.prompts = {}
 function h.prompt(spec)
@@ -37,9 +18,7 @@ function h.prompt(spec)
 end
 for _, module in ipairs(host.extensions or {}) do
   if module == "verify" then h.policy.verify, h.policy.guidance = true, true end
-  if module ~= "standard" or host.extensions_explicit then
-    for _, name in ipairs(extension_tools[module] or {}) do core_tools[name] = true end
-  end
+
 end
 
 -- Command mechanics shared by the classifiers in other files. Each keeps its own policy.
@@ -156,7 +135,7 @@ function h.tool(spec)
   assert(spec.finish_bookkeeping == nil or type(spec.finish_bookkeeping) == "boolean", "invalid completion bookkeeping flag")
   assert(type(spec.parameters) == "table" and spec.parameters.type == "object", "object schema required")
   h.tools[spec.name] = spec
-  if h.plugins_loading then spec.explicit = true end
+  if spec.disclosure == "deferred" then h.disclosure[spec.name]="deferred" end
 end
 
 -- Prompt commands for the TUI: `/name [arguments]` sends `prompt` as a new
@@ -200,10 +179,10 @@ function h.emit(state, event)
   for _, fn in ipairs(h.hooks[event.type] or {}) do fn(event, state) end
 end
 
-function h.schemas(allowed)
+function h.schemas(allowed,state)
   local names, result = {}, h.array({})
   for name in pairs(h.tools) do
-    if (not allowed or allowed[name]) and visible(name) then table.insert(names, name) end
+    if (not allowed or allowed[name]) and visible(name,state,allowed) then table.insert(names, name) end
   end
   table.sort(names)
   for _, name in ipairs(names) do
@@ -266,6 +245,7 @@ function h.object(properties, required)
 end
 
 function h.save(state)
+  state.session_plan=host.session_plan
   for _, fn in ipairs(h.hooks.before_save or {}) do fn(state) end
   if not host.task_mode then host.save(state.id, state) end
 end
@@ -302,16 +282,18 @@ function h.new_state(id, system, project)
   return { version = 1, id = id, system = system, project_instructions = project,
     custom_system = custom_system or nil,
     core_prompt_context = context,
+    mcp_disclosure = not host.task_mode and not custom_system and h.mcp_disclosure or nil,
     harness_revision = host.harness_revision,
     messages = h.array({ { role = "system", content = system } }) }
 end
 
-function h.refresh_project_instructions(state)
+function h.refresh_project_instructions(state, refresh_mcp)
   -- Keep the saved workspace snapshot; only refresh a parent's generated prompt.
   if host.task_mode or (state.depth or 0) ~= 0 or state.custom_system
     or state.project_instructions == nil then return end
   local context = workspace_context()
-  if state.harness_revision == host.harness_revision and state.core_prompt_context == context then return end
+  if state.mcp_disclosure and not refresh_mcp and state.core_prompt_context == context then return end
+  if not refresh_mcp and state.harness_revision == host.harness_revision and state.core_prompt_context == context then return end
   local first = state.messages[1]
   if first and first.role == "system" and first.content == state.system
     and state.system:find("You are hrns, a coding agent.", 1, true) == 1 then
@@ -357,6 +339,13 @@ function h.load_state()
   local state = saved or h.new_state(host.session)
   assert(state.version == 1 and state.id == host.session and type(state.messages) == "table", "unsupported session")
   validate_followup_receipts(state)
+  if state.revealed_tools ~= nil then
+    local current = {}
+    for name in pairs(h.tools) do
+      if h.disclosure[name]=="deferred" and visible(name,state) then current[name]=true end
+    end
+    state.revealed_tools = next(current) and current or nil
+  end
   if host.scratch_recovery then
     h.emit(state,{type='scratch_recovery',recovery=host.scratch_recovery})
   end
@@ -391,7 +380,9 @@ function h.load_state()
       table.insert(state.messages, { role = "tool", tool_call_id = id, content = content })
     end
   end
-  h.refresh_project_instructions(state)
+  local refresh_mcp = (state.mcp_disclosure ~= nil) ~= (h.mcp_disclosure ~= nil)
+  state.mcp_disclosure = h.mcp_disclosure
+  h.refresh_project_instructions(state, refresh_mcp)
   if state.harness_revision and state.harness_revision ~= host.harness_revision then
     local notice = "Harness scripts changed from " .. state.harness_revision .. " to " .. host.harness_revision
       .. ". Consult the current tool schemas and instructions; previous tool behavior may have changed."
@@ -411,11 +402,14 @@ function h.call_function(call)
 end
 
 function h.execute(call, state, allowed, request_finish)
+  local ctx
   local ok, result = pcall(function()
     host.check()
+    local call_id = call.id
     local name = call["function"].name
-    local tool = assert(h.tools[name], "unknown tool: " .. name)
-    assert(visible(name), "tool unavailable in core profile")
+    local tool = h.tools[name]
+    if not tool then error(h.missing_tool and h.missing_tool(name) or "unknown tool: " .. name) end
+    assert(visible(name,state,allowed), "tool unavailable in core profile")
     assert(not allowed or allowed[name], "tool unavailable to this agent")
     assert(not state.native_final_bookkeeping_only or (tool.finish_bookkeeping == true
       and state.native_final_tools and state.native_final_tools[name]),
@@ -443,13 +437,16 @@ function h.execute(call, state, allowed, request_finish)
     if invoked_as then
       h.check_tool_route(routed_call,state,allowed)
       tool=assert(h.tools[name],'routing target unavailable');validate(args,tool.parameters,name)
+    elseif h.disclosure[name]=="deferred" then
+      assert(visible(name,state,allowed), "tool unavailable after policy check")
     end
     if host.check_tool then
       host.check_tool({type="function",["function"]={name=name,description=tool.description,parameters=tool.parameters}})
     end
     local finish=request_finish;if invoked_as then finish=nil end
-    return tool.run(args, { state = state, depth = state.depth or 0,
-      allowed = allowed, finish = finish, invoked_as=invoked_as })
+    ctx = { state = state, depth = state.depth or 0,
+      allowed = allowed, finish = finish, invoked_as=invoked_as, call_id=call_id }
+    return tool.run(args, ctx)
   end)
   host.check()
   if not ok then
@@ -463,11 +460,32 @@ function h.execute(call, state, allowed, request_finish)
     result = { error = message }
   end
   local text = type(result) == "string" and result or h.encode(result)
+  local mcp = ok and ctx.mcp_result
+  if mcp then
+    local limit = cfg.tool_output_bytes - #mcp.prefix - #mcp.suffix
+    local trailer, reference = mcp.trailer, ""
+    if #text + #trailer > limit then
+      local key = "artifact-" .. state.id .. "-" .. state.tool_sequence
+      reference = "\n[result_read id=" .. key .. "]"
+      if #text <= limit then
+        -- A host-generated trailer may exceed the available room on its own.
+        trailer, reference = "", ""
+      else
+        local stored = pcall(host.save, key, {
+          content = text, total_bytes = #text, mcp = { prefix = mcp.prefix, suffix = mcp.suffix },
+        })
+        if not stored then reference = "\n[output truncated; artifact unavailable]" end
+        if #trailer + #reference + 4 > limit then trailer = "" end
+        text = h.utf8_prefix(text, limit - #trailer - #reference)
+      end
+    end
+    return mcp.prefix .. text .. mcp.suffix .. trailer .. reference, false, ctx.mcp_app_id
+  end
   if #text > cfg.tool_output_bytes then
     local key = "artifact-" .. state.id .. "-" .. state.tool_sequence
     local stored, failure = pcall(host.save, key, { content = h.truncate(text, 1024 * 1024), total_bytes = #text })
     if stored then
-      if host.coding_agent and call["function"].name == "exec" then
+      if h.policy.exec_middle_clip and call["function"].name == "exec" then
         local marker = "\n[middle omitted; final exec output follows]\n"
         local reference = "\n[result_read id=" .. key .. "; offset="
         local boundary = "; stop before offset="
@@ -487,7 +505,7 @@ function h.execute(call, state, allowed, request_finish)
         .. h.truncate(tostring(failure), 120) .. "]"
     end
   end
-  return h.truncate(text, cfg.tool_output_bytes), not ok
+  return h.truncate(text, cfg.tool_output_bytes), not ok, ok and ctx.mcp_app_id or nil
 end
 
 -- Final metadata and selected lifecycle policy share the session checkpoint.
@@ -529,15 +547,15 @@ local function try_finish(state, text, source)
     assert(type(feedback) == "string", "before_finish must return a string or nil")
     state.finish_deferrals = (state.finish_deferrals or 0) + 1
     assert(state.finish_deferrals <= 2, "completion gate still unresolved after two continuations; session saved")
-    table.insert(state.messages, { role = "user", content = feedback })
+    table.insert(state.messages, h.external_user(feedback))
     h.save(state)
     h.emit(state, { type = "finish_deferred", reason = feedback })
     return false
   end
   state.initial_worktree = nil
   state.completed = true
-  local status = finish_status or ((host.coding_agent and not host.task_mode
-    and not finish_explicit) and "answered" or "completed")
+  local status = finish_status or ((not host.task_mode and not finish_explicit)
+    and h.policy.plain_reply_status or "completed")
   save_finish(state, text, status, source or "message")
   if finish_status then
     local pending = {}
@@ -606,7 +624,7 @@ local function yield_iteration(state, reason)
 end
 
 local function yield_reason(hook, budget, state, call)
-  if not host.coding_agent or host.task_mode or (state.depth or 0) ~= 0 then return end
+  if not h.policy.iteration_yield or host.task_mode or (state.depth or 0) ~= 0 then return end
   local reason
   for _, fn in ipairs(h.hooks[hook] or {}) do reason = fn(budget, state, call) or reason end
   if reason then
@@ -659,7 +677,7 @@ function h.agent(state, allowed, max_turns, token_limit)
     local request
     for preparation = 1, 2 do
       request = { messages = state.messages }
-      local tools = h.schemas(allowed)
+      local tools = h.schemas(allowed,state)
       if #tools > 0 then request.tools = tools end
       for _, fn in ipairs(h.hooks.before_request or {}) do fn(request, state) end
       if not host.live_boundary or not host.live_boundary(state) then break end
@@ -668,7 +686,7 @@ function h.agent(state, allowed, max_turns, token_limit)
     local ok, response = pcall(h.model, state, request, true, allowed)
     if not ok then
       if type(response) == "table" and response.kind == "iteration_yield" then
-        assert(host.coding_agent and not host.task_mode and (state.depth or 0) == 0,
+        assert(h.policy.iteration_yield and not host.task_mode and (state.depth or 0) == 0,
           "iteration yield is root coding-agent only")
         assert(type(response.reason) == "string" and #response.reason > 0 and #response.reason <= 4096,
           "iteration yield needs a bounded reason")
@@ -739,9 +757,9 @@ function h.agent(state, allowed, max_turns, token_limit)
       -- stored) and ask for smaller steps; a repeat stops truthfully as before.
       state.cut_replies = (state.cut_replies or 0) + 1
       assert(state.cut_replies <= 2, "model output token limit reached; response saved")
-      table.insert(state.messages, { role = "user", content = "Your last reply hit the output token limit and was "
+      table.insert(state.messages, h.external_user("Your last reply hit the output token limit and was "
         .. "discarded: none of its tool calls ran and no file changed. Resend the same work in smaller steps: "
-        .. "at most one file per reply, and split a long file into a write followed by appends or edits." })
+        .. "at most one file per reply, and split a long file into a write followed by appends or edits."))
       h.save(state)
       h.emit(state, { type = "cut_reply_discarded", usage = response.usage, telemetry = response.telemetry, telemetry_total = response.telemetry_total, requests = response.requests,
         tokens = response.tokens, estimated_usage = response.estimated_usage,
@@ -757,10 +775,10 @@ function h.agent(state, allowed, max_turns, token_limit)
       -- and can resend the work in smaller steps; a repeat stops truthfully as before.
       state.oversized_replies = (state.oversized_replies or 0) + 1
       assert(state.oversized_replies <= 2, "assistant message exceeds context envelope; response saved")
-      table.insert(state.messages, { role = "user", content = "Your last reply (" .. reply_bytes
+      table.insert(state.messages, h.external_user("Your last reply (" .. reply_bytes
         .. " bytes) exceeded this worker's reply envelope of " .. envelope .. " bytes and was discarded: "
         .. "none of its tool calls ran and no file changed. Resend the same work in smaller steps, "
-        .. "at most one write per reply, each reply well under the envelope." })
+        .. "at most one write per reply, each reply well under the envelope."))
       h.save(state)
       h.emit(state, { type = "oversized_reply_discarded", bytes = reply_bytes, envelope = envelope,
         usage = response.usage, telemetry = response.telemetry, telemetry_total = response.telemetry_total, requests = response.requests, tokens = response.tokens,
@@ -783,8 +801,8 @@ function h.agent(state, allowed, max_turns, token_limit)
         -- One continuation for an empty reply; a repeat still stops truthfully.
         state.empty_replies = (state.empty_replies or 0) + 1
         assert(state.empty_replies <= 1, "model returned no final report; response saved")
-        table.insert(state.messages, { role = "user", content = "Your last reply was empty. Continue the task "
-          .. "with tool calls, or return the final report now." })
+        table.insert(state.messages, h.external_user("Your last reply was empty. Continue the task "
+          .. "with tool calls, or return the final report now."))
         h.save(state)
         h.emit(state, { type = "empty_reply_continued" })
       else
@@ -905,9 +923,10 @@ function h.agent(state, allowed, max_turns, token_limit)
               preview = #args.path > 160 and (h.utf8_prefix(args.path, 156) .. "…") or args.path
             end
           end
+          local mcp_display = h.mcp_preview and type(args) == "table" and h.mcp_preview(call["function"].name, args) or nil
           h.emit(state, { type = "tool_start", name = call["function"].name, call_id = call.id,
-            display = preview, invoked_as=invoked_as })
-          local result, is_error
+            display = mcp_display or preview, invoked_as=invoked_as })
+          local result, is_error, mcp_app_id
           local signature = call["function"].name .. ":" .. call["function"].arguments
           if not deferred_reason and h.hooks.before_tool_call then
             deferred_reason = yield_reason("before_tool_call", host.budget_status and host.budget_status(), state, call)
@@ -945,7 +964,7 @@ function h.agent(state, allowed, max_turns, token_limit)
             result = "error: tool call limit of " .. cfg.max_tool_calls .. " per response reached; this call was not executed. Re-issue it in a later response."
             is_error = true
           else
-            result, is_error = h.execute(original_call, state, allowed, function(text)
+            result, is_error, mcp_app_id = h.execute(original_call, state, allowed, function(text)
             assert(index == #message.tool_calls and not batch_failed, "completion requires the last call of a successful batch")
             for previous = 1, index - 1 do
               local tool = h.tools[message.tool_calls[previous]["function"].name]
@@ -976,8 +995,8 @@ function h.agent(state, allowed, max_turns, token_limit)
           table.insert(state.messages, { role = "tool", tool_call_id = call.id, content = result })
           h.save(state)
           h.emit(state, { type = "tool_end", name = call["function"].name, call_id = call.id,
-            arguments = call["function"].arguments, result = result, is_error = is_error,
-            deferred = deferred_reason and true or nil, invoked_as=invoked_as })
+            arguments = call["function"].arguments, result = result, is_error = is_error, display = mcp_display,
+            deferred = deferred_reason and true or nil, invoked_as=invoked_as, mcp_app_id=mcp_app_id })
         end
       end
       if host.live_batch_begin then
@@ -1017,7 +1036,7 @@ function h.agent(state, allowed, max_turns, token_limit)
     end
     ::continue::
   end
-  if host.coding_agent and not host.task_mode and (state.depth or 0) == 0
+  if h.policy.iteration_yield and not host.task_mode and (state.depth or 0) == 0
     and h.hooks.turn_limit and #h.hooks.turn_limit > 0 then
     local budget = host.budget_status and host.budget_status()
     if budget and (budget.broker_halted == true or budget.broker_requests_remaining == 0 or budget.broker_token_threshold_remaining == 0) then
@@ -1041,19 +1060,33 @@ local function start_run(state, resumed)
   -- Following an interrupted append the next run must publish the definition again.
   state.journal_definition_digest = nil
   h.save(state)
-  local tools = h.schemas()
+  local tools = h.schemas(nil,state)
+  local plan = host.session_plan or {}
   local digest
   if host.text_sha256 and not host.task_mode then
-    local definition = h.encode({system=state.system, tools=tools})
+    local definition = h.encode({system=state.system, tools=tools, bundle=plan.bundle, plugins=plan.plugins})
     if #definition <= 524288 then digest = host.text_sha256(definition) end
   end
   local reuse = digest ~= nil and previous == digest
-  h.emit(state, {type="run_start", system=state.system, tools=tools,
+  h.emit(state, {type="run_start", bundle=plan.bundle,profile="core",plugins=plan.plugins, system=state.system, tools=tools,
     harness_revision=host.harness_revision, resumed=resumed, _journal_reuse_definition=reuse})
   state.journal_definition_digest = digest
 end
 
-function h.run(prompt)
+function h.user_text(message)
+  local span = message._hrns_user_text_span
+  return host.user_text(message.content, span and span[1], span and span[2])
+end
+
+function h.is_user_request(message)
+  return host.is_user_request(message.role, message._hrns_original_input)
+end
+
+function h.external_user(text)
+  return { role = "user", content = text, _hrns_user_text_span = {0, 0} }
+end
+
+function h.run(prompt, original, user_bytes)
   assert(type(prompt) == "string" and #prompt > 0 and #prompt <= cfg.context_bytes / 2, "prompt size outside limit")
   h.subagent_count = 0
   local state = h.load_state()
@@ -1091,7 +1124,12 @@ function h.run(prompt)
   -- A child receives one bounded parent task. Keep its exact data independently
   -- of feedback and lossy conversation summaries; Lua strings share storage.
   if host.task_mode then state.task_prompt = prompt end
-  table.insert(state.messages, { role = "user", content = prompt })
+  if host.queue_followup_ids or host.task_mode then original, user_bytes = nil, 0 end
+  -- A plain request already stores the original in content. Keep the proof
+  -- without charging the same bytes twice to the context budget.
+  local message = { role = "user", content = prompt,
+    _hrns_user_text_span = {0, user_bytes or 0}, _hrns_original_input = original == prompt or original }
+  table.insert(state.messages, message)
   -- An extension may attach a bounded orientation note to a fresh task.
   if host.task_mode and #state.messages == 2 and h.orientation then
     local ok, note = pcall(h.orientation)
@@ -1100,7 +1138,7 @@ function h.run(prompt)
     end
   end
   start_run(state, false)
-  h.emit(state, { type = "user", text = prompt, queue_followup_ids = host.queue_followup_ids })
+  h.emit(state, { type = "user", text = prompt, original_input = original, queue_followup_ids = host.queue_followup_ids })
   return h.agent(state, nil, cfg.max_turns)
 end
 
@@ -1116,7 +1154,7 @@ function h.resume()
   h.subagent_count = 0
   local tail = state.messages[#state.messages]
   if state.completed or tail.role == "assistant" or tail.role == "system" then
-    table.insert(state.messages, { role = "user", content = "Continue the existing task. Inspect current state before repeating any side effects." })
+    table.insert(state.messages, h.external_user("Continue the existing task. Inspect current state before repeating any side effects."))
   end
   state.completed = false
   start_run(state, true)

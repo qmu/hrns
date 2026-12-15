@@ -3,10 +3,12 @@ import json
 import time
 import re
 import tempfile
+import sys
 import unittest
 from pathlib import Path
 
 import test_native_terminal as harness
+from test_native_web import approve_workspace_mcp, user_mcp_config
 
 
 def session_log(root):
@@ -15,6 +17,149 @@ def session_log(root):
 
 
 class NativeTuiComposerTests(unittest.TestCase):
+    def test_read_only_approval_revoke_preserves_the_record(self):
+        for read_only in (True, False):
+            with self.subTest(read_only=read_only), tempfile.TemporaryDirectory(prefix="hrns-approval-", dir="/tmp") as tmp:
+                base = Path(tmp).resolve()
+                root = base / "workspace"
+                root.mkdir()
+                (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"alpha": {
+                    "command": "hrns", "args": ["mcp", "--root", "."], "tools": ["list"]}}}))
+                approve_workspace_mcp(base, root, "alpha", binary=harness.BIN)
+                records = base / ".local/share/hrns/approvals/records.json"
+                before = records.read_bytes()
+                record, = json.loads(before)["records"]
+                flags = ("--read-only",) if read_only else ()
+                terminal = harness.Terminal(root, None, flags, home=base, access="full")
+                try:
+                    terminal.wait("| C:")
+                    terminal.send(f"/approvals revoke {record['record_id']}\r")
+                    terminal.wait("読み取り専用のため承認を取り消せません" if read_only else "有効な承認はありません")
+                    if read_only:
+                        self.assertEqual(records.read_bytes(), before)
+                    else:
+                        revoked, = json.loads(records.read_text())["records"]
+                        self.assertIsNotNone(revoked["revoked_unix"])
+                finally:
+                    terminal.close()
+
+    def test_workspace_mcp_approval_decisions(self):
+        for case, key in (("session", "1"), ("persistent", "2"), ("deny", "3"), ("changed", "2")):
+            with self.subTest(case=case), tempfile.TemporaryDirectory(prefix="hrns-approval-", dir="/tmp") as tmp:
+                base = Path(tmp)
+                root = base / "workspace"
+                root.mkdir()
+                fixture = base / "fixture.json"
+                fixture.write_text(json.dumps([{"role": "assistant", "content": "Ready."}]))
+                config = root / ".mcp.json"
+                def write_config(tool):
+                    config.write_text(json.dumps({"mcpServers": {"workspace": {
+                        "command": "hrns", "args": ["mcp", "--root", "."], "tools": [tool]}}}))
+                write_config("list")
+                terminal = harness.Terminal(root, fixture, home=base, access="full", extensions="+mcp_servers")
+                try:
+                    terminal.wait("| C:")
+                    terminal.send("/mcp refresh\r")
+                    terminal.wait("Workspace MCP server workspace")
+                    terminal.wait("保存して許可")
+                    self.assertRegex(terminal.screen(), r"SHA-256 [a-f0-9]{64}")
+                    time.sleep(.55)
+                    if case == "changed":
+                        write_config("read")
+                    start = len(terminal.data)
+                    terminal.send(key)
+                    terminal.wait("このセッションで読み込んだ道具", start)
+                    self.assertIn("取得済" if case in ("session", "persistent") else "未取得", terminal.screen())
+                    records = base / ".local/share/hrns/approvals/records.json"
+                    rows = json.loads(records.read_text())["records"] if records.exists() else []
+                    self.assertEqual([row["scope"]["kind"] for row in rows],
+                                     [case] if case in ("session", "persistent") else [])
+                    if rows:
+                        start = len(terminal.data)
+                        terminal.send("\x1b")
+                        terminal.wait("| C:", start)
+                        terminal.send("/approvals\r")
+                        terminal.wait(rows[0]["record_id"], start)
+                        start = len(terminal.data)
+                        terminal.send("\x1b")
+                        terminal.wait("| C:", start)
+                        terminal.send(f"/approvals revoke {rows[0]['record_id']}\r")
+                        terminal.wait("有効な承認はありません", start)
+                    start = len(terminal.data)
+                    terminal.send("\x1b")
+                    terminal.wait("| C:", start)
+                    terminal.send("/quit\r")
+                    self.assertEqual(terminal.finish(), 0)
+                finally:
+                    terminal.close()
+
+    def test_mcp_opens_detail_without_starting_a_turn(self):
+        with tempfile.TemporaryDirectory(prefix="hrns-tui-mcp-", dir="/tmp") as tmp:
+            root = Path(tmp) / "workspace"
+            root.mkdir()
+            fixture = Path(tmp) / "fixture.json"
+            fixture.write_text(json.dumps([{"role": "assistant", "content": "Fixture reply."}]))
+            script = Path(__file__).with_name("fixtures") / "mcp_economy_server.py"
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {"fixture-server": {
+                "command": sys.executable, "args": [str(script), tmp, "fixture-server", "1"]}}}))
+            terminal = harness.Terminal(root, fixture, access="full", extensions="+mcp_servers")
+            try:
+                terminal.wait("| C:")
+                terminal.send("/mcp\r")
+                terminal.wait("fixture-server")
+                self.assertFalse((Path(tmp) / "started").exists())
+                if session_log(root).exists():
+                    events = [json.loads(line) for line in session_log(root).read_text().splitlines()]
+                    self.assertFalse(any(event.get("type") == "user" for event in events))
+                start = len(terminal.data)
+                terminal.send("\x1b")
+                terminal.wait("| C:", start)
+                start = len(terminal.data)
+                terminal.send("/mcp mode deferred\r")
+                terminal.wait("設定 deferred", start)
+                start = len(terminal.data)
+                terminal.send("\x1b")
+                terminal.wait("| C:", start)
+                terminal.send("Continue normally\r")
+                terminal.wait("Fixture reply.")
+                terminal.wait("終了 0")
+                state = json.loads((root / ".hrns" / "main.json").read_text())
+                self.assertEqual(state["mcp_disclosure"]["mode"], "deferred")
+                terminal.send("/quit\r")
+                self.assertEqual(terminal.finish(), 0)
+            finally:
+                terminal.close()
+
+    def test_mcp_review_cached_tool_name_uses_an_opaque_label(self):
+        with tempfile.TemporaryDirectory(prefix="hrns-tui-mcp-label-", dir="/tmp") as tmp:
+            root = Path(tmp) / "workspace"
+            root.mkdir()
+            fixture = Path(tmp) / "fixture.json"
+            fixture.write_text(json.dumps([{"role": "assistant", "content": "Ready."}]))
+            script = Path(__file__).with_name("fixtures") / "mcp_economy_server.py"
+            (Path(tmp) / "alpha-malformed").write_text(json.dumps({"tools": [{
+                "name": "https://example.test/private?token=fixture-name-canary",
+                "inputSchema": {"type": "object"},
+            }]}))
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {"alpha": {
+                "command": sys.executable, "args": [str(script), tmp, "alpha", "1"]}}}))
+            terminal = harness.Terminal(root, fixture, access="full", extensions="+mcp_servers")
+            try:
+                terminal.wait("| C:")
+                terminal.send("/mcp refresh\r")
+                terminal.wait("取得済")
+                start = len(terminal.data)
+                terminal.send("\x1b")
+                terminal.wait("| C:", start)
+                start = len(terminal.data)
+                terminal.send("/mcp tools alpha\r")
+                terminal.wait("キャッシュされた道具", start)
+                terminal.wait("alpha/", start)
+                self.assertNotIn(b"example.test", terminal.data[start:])
+                self.assertNotIn(b"fixture-name-canary", terminal.data[start:])
+            finally:
+                terminal.close()
+
     def test_idle_ctrl_c_preserves_exact_draft_then_empty_ctrl_c_exits(self):
         with tempfile.TemporaryDirectory(prefix="hrns-tui-idle-ctrl-c-", dir="/tmp") as tmp:
             root = Path(tmp) / "workspace"

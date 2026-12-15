@@ -23,7 +23,7 @@ local function stable_budget(state, request, allowed, tooling, conversation)
     assert(preparation < 2, "live policy kept changing during model preparation")
     request.messages = conversation and state.messages or original_messages
     if tooling then
-      local tools = h.schemas(allowed)
+      local tools = h.schemas(allowed,state)
       request.tools = #tools > 0 and tools or nil
     end
     for _, fn in ipairs(h.hooks.before_request or {}) do fn(request, state) end
@@ -46,7 +46,8 @@ local function context_limit(state, conversation)
   -- working context small enough that about eight more full requests still fit
   -- (about 3 bytes per token), so large reads compact instead of ending the task.
   -- A Standard child keeps its parent-chosen context; the parent owns its budget.
-  if not host.coding_agent or not h.compact or (host.task_mode and host.preset ~= "full") then
+  if not h.compact or not h.policy.pace_context or h.policy.pace_context == "none"
+    or (host.task_mode and h.policy.pace_context ~= "all") then
     return limit
   end
   -- The first user request has no previous work to summarize. Apply the
@@ -72,7 +73,10 @@ local function prepare(state, request, allow_compaction, allowed, conversation)
   stable_budget(state, request, allowed, tooling, conversation)
   if conversation and not h.policy.guidance then
     request.messages=state.messages
-    if tooling then request.tools=h.schemas(allowed) end
+    if tooling then request.tools=h.schemas(allowed,state) end
+  end
+  if conversation and h.project_mcp_skill_history then
+    request.messages = h.project_mcp_skill_history(request.messages, state)
   end
   local bytes = #h.encode(request.messages)
   local limit = context_limit(state, conversation)
@@ -89,7 +93,10 @@ local function prepare(state, request, allow_compaction, allowed, conversation)
   stable_budget(state, request, allowed, tooling, conversation)
   if conversation and not h.policy.guidance then
     request.messages=state.messages
-    if tooling then request.tools=h.schemas(allowed) end
+    if tooling then request.tools=h.schemas(allowed,state) end
+  end
+  if conversation and h.project_mcp_skill_history then
+    request.messages = h.project_mcp_skill_history(request.messages, state)
   end
   bytes = #h.encode(request.messages)
   limit = context_limit(state, conversation)
@@ -109,10 +116,25 @@ local function sleep_split(delay)  -- host.sleep is bounded to 20 s per call
     delay = delay - step
   end
 end
+local function check_bundle_budget(request)
+  local limits=host.bundle_limits
+  if limits then
+    local tools=request.tools or h.array({})
+    local system=0
+    for _,message in ipairs(request.messages or {}) do
+      if message.role=="system" or message.role=="developer" then
+        local content=message.content
+        system=system+(type(content)=="string" and #content or #h.encode(content))
+      end
+    end
+    assert(#tools<=limits.tools and #h.encode(tools)<=limits.bytes and system<=limits.system,
+      "bundle request budget exceeded")
+  end
+end
 local function request_ready(state, request, conversation)
   local hooks=h.hooks.request_ready
   if not hooks or #hooks==0 then return end
-  local stable_messages = conversation and state.messages or request.messages
+  local stable_messages = request.messages
   local stable_tools=request.tools
   for _,fn in ipairs(hooks) do fn(request,state) end
   if not h.policy.guidance then
@@ -184,7 +206,7 @@ function h.model(state, request, recover_context, allowed, summary_request)
     if pace_ms > 0 then sleep_split(pace_ms) end
     -- Preparation/compaction and explicit retries can consume the last quantum
     -- request. Yield only before dispatch, never reinterpret a failed dispatch.
-    if host.coding_agent and not host.task_mode and (state.depth or 0) == 0
+    if h.policy.iteration_yield and not host.task_mode and (state.depth or 0) == 0
       and h.iteration_yield_reason and h.hooks.before_inference and #h.hooks.before_inference > 0 then
       local budget = host.budget_status and host.budget_status()
       if budget and (budget.broker_halted == true or budget.broker_requests_remaining == 0 or budget.broker_token_threshold_remaining == 0) then
@@ -201,6 +223,7 @@ function h.model(state, request, recover_context, allowed, summary_request)
         error(native_prefix_guidance,0)
       end
     end
+    check_bundle_budget(request)
     local response = host.complete(request)
     if not response.error then
       if conversation and not host.task_mode and (state.depth or 0) == 0 then
@@ -239,7 +262,7 @@ function h.model(state, request, recover_context, allowed, summary_request)
       return response
     elseif failure.kind == "output_limit" and not output_continued then
       output_continued = true
-      table.insert(state.messages, {role="user", content="The previous model response reached its output limit before completion and was discarded. Continue the same task in smaller steps; do not claim that discarded work ran."})
+      table.insert(state.messages, h.external_user("The previous model response reached its output limit before completion and was discarded. Continue the same task in smaller steps; do not claim that discarded work ran."))
       h.save(state)
       request.messages = state.messages
       for _, fn in ipairs(h.hooks.before_request or {}) do fn(request, state) end

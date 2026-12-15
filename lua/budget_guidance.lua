@@ -43,7 +43,7 @@ function h.with_budget(request, state)
     closing = "Small budget: request every independent read in one response and every known edit in one response; "
       .. "do not re-list paths already shown. "
   end
-  if host.coding_agent and not host.task_mode and (state.depth or 0) == 0
+  if h.policy.coding_budget_guidance and not host.task_mode and (state.depth or 0) == 0
     and type(budget.wall_time_remaining_ms) == "number"
     and budget.wall_time_remaining_ms <= 30000 then
     closing = closing .. "Parent-reported wall time is at most 30 seconds as of this note; the hard deadline still applies. "
@@ -51,7 +51,7 @@ function h.with_budget(request, state)
       .. "Start a check only if its result can still be observed; do not claim unperformed verification. "
   end
   if host.live_boundary then closing = closing .. "Live harness revision: " .. host.harness_revision .. ". " end
-  if host.coding_agent and budget.token_threshold_remaining < h.config.max_total_tokens
+  if h.policy.coding_budget_guidance and budget.token_threshold_remaining < h.config.max_total_tokens
     and budget.token_threshold_remaining <= math.floor(h.config.context_bytes / 4) then
     closing = closing .. "Token threshold is near: this response may be the last. "
       .. "Prefer a truthful final or partial report from observed evidence now; "
@@ -60,7 +60,7 @@ function h.with_budget(request, state)
   if state.native_final_bookkeeping_only then
     closing = closing .. "Only completion bookkeeping calls may execute in this final response. "
       .. "Workspace tool declarations remain for conversation continuity; new workspace calls will be refused. "
-  elseif host.coding_agent and not host.task_mode and (state.depth or 0) == 0 and withheld then
+  elseif h.policy.coding_budget_guidance and not host.task_mode and (state.depth or 0) == 0 and withheld then
     if #definitions == 0 then
       closing = closing .. "No tools are offered in this response. Give a truthful final/partial text report "
         .. "from observed evidence; do not emit tool calls or claim unperformed checks. "
@@ -82,7 +82,7 @@ function h.with_budget(request, state)
   elseif budget.requests_remaining == 1 then
     closing = closing .. "This is the last response; no later response is available to interpret new tool results. "
       .. "Report only observed results and give actionable handoff for unfinished or unverified work. "
-    if host.coding_agent and not host.task_mode then
+    if h.policy.coding_budget_guidance and not host.task_mode then
       closing = closing .. "If a work plan is unfinished, use plan.finish with finish_status=partial, blocked, or failed and name the remaining tasks; do not claim completion. "
     end
     if host.task_mode then
@@ -96,7 +96,7 @@ function h.with_budget(request, state)
   -- A note dropped before the next request stops that request's cache entry being
   -- reused, so a sent note stays in history and a new one is sent only when it says
   -- something new. Full stays silent until it carries guidance to act on.
-  if host.coding_agent and closing == "" and budget.requests_remaining > 16 then return end
+  if h.policy.coding_budget_guidance and closing == "" and budget.requests_remaining > 16 then return end
   local signature = table.concat({ request_band(budget.requests_remaining),
     token_band(budget.token_threshold_remaining), planning, closing }, "|")
   local shared = request.messages[1] == state.messages[1]

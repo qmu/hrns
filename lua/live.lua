@@ -1,5 +1,5 @@
 -- Private controller. Candidate environments never receive this table or loader.
-local host, root, copy, compile, limited, stamp = ...
+local host, root, copy, compile, limited, stamp, policy_copy = ...
 local active, previous, failure
 local depth, epoch = 0, 0
 local base_revision = host.harness_revision
@@ -36,7 +36,7 @@ end
 local function stage(id, source, old)
   return limited(function()
     local slot={id=id,enabled=false,denied=false,initializing=true,tools={},hooks={},exports={}}
-    local api={api_version=1,config=copy(host.config,65536),tools={},hooks={},live_state={}}
+    local api={api_version=1,config=copy(host.config,65536),policy=policy_copy(),tools={},hooks={},live_state={}}
     slot.api=api
     local function forward(fn, is_pure)
       return function(...)
@@ -70,7 +70,7 @@ local function stage(id, source, old)
     local seed={};for name,value in pairs(api) do if type(value)=='function' then seed[name]=value end end
     local local_host={}
     for name,value in pairs(host) do
-      if name~='live_boundary' and name~='live_batch_begin' and name~='live_batch_end' then
+      if name~='live_boundary' and name~='live_batch_begin' and name~='live_batch_end' and name~='_policy_view' then
         if type(value)=='function' then local_host[name]=forward(value,name=='json_encode' or name=='json_decode' or name=='array' or name=='check')
         elseif type(value)=='table' then local_host[name]=copy(value,65536)
         else local_host[name]=value end
@@ -264,7 +264,7 @@ function controller.boundary(state, action)
   return true
 end
 
-if host.preset=='standard' then
+if root.policy.live_model_tools then
   root.tool{name='activate_candidate',description='Queue an independently validated candidate for the next completed tool-batch boundary. Initialization/migration failure keeps the current version. Observe the version notice before finishing.',
     parameters=root.object({id={type='string',maxLength=64}},{'id'}),run=function(a)return root.activate_candidate(a.id)end}
   root.tool{name='rollback_candidate',description='Queue restoration of the previous live module, without undoing observed file/command effects.',

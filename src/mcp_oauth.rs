@@ -4,14 +4,17 @@
 //! with an authorization code and PKCE through the browser and a callback on 127.0.0.1. The tokens
 //! stay in `~/.hrns/mcp-oauth/` (0600), are added to that server's requests by hrns, refreshed when
 //! they expire, and never reach the model or the tools.
+use crate::confined::Confined;
 use crate::error::{Context, Result};
 use serde_json::{Value, json};
-use std::io::{Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).max_redirects(0)
+    ureq::Agent::config_builder().timeout_global(Some(HTTP_TIMEOUT)).max_redirects(0)
         .http_status_as_error(false).build().new_agent()
 }
 
@@ -28,25 +31,25 @@ fn encode(value: &str) -> String {
 }
 
 fn get_json(url: &str) -> Result<Option<Value>> {
-    if !allowed(url) { bail!("{url} is not https"); }
-    let mut response = agent().get(url).header("Accept", "application/json").call().map_err(|e| err!("{url}: {e}"))?;
+    if !allowed(url) { bail!("MCP OAuth endpoint requires HTTPS or loopback HTTP"); }
+    let mut response = agent().get(url).header("Accept", "application/json").call().map_err(|_| err!("cannot fetch MCP OAuth metadata"))?;
     if response.status().as_u16() == 404 { return Ok(None); }
-    if !response.status().is_success() { bail!("{url} answered HTTP {}", response.status().as_u16()); }
+    if !response.status().is_success() { bail!("MCP OAuth metadata endpoint answered HTTP {}", response.status().as_u16()); }
     let mut body = String::new();
     response.body_mut().as_reader().take(1024 * 1024).read_to_string(&mut body)?;
-    Ok(Some(serde_json::from_str(&body).context(&format!("{url} did not answer JSON"))?))
+    Ok(Some(serde_json::from_str(&body).context("MCP OAuth metadata endpoint did not answer JSON")?))
 }
 
 fn post(url: &str, kind: &str, body: String) -> Result<Value> {
-    if !allowed(url) { bail!("{url} is not https"); }
+    if !allowed(url) { bail!("MCP OAuth endpoint requires HTTPS or loopback HTTP"); }
     let mut response = agent().post(url).header("Content-Type", kind).header("Accept", "application/json")
-        .send(body).map_err(|e| err!("{url}: {e}"))?;
+        .send(body).map_err(|_| err!("cannot submit MCP OAuth request"))?;
     let status = response.status().as_u16();
     let mut text = String::new();
     response.body_mut().as_reader().take(1024 * 1024).read_to_string(&mut text)?;
     let value: Value = serde_json::from_str(&text).unwrap_or(json!({}));
     if !(200..300).contains(&status) {
-        bail!("{url} answered HTTP {status}{}", value["error"].as_str().map(|e| format!(": {e}")).unwrap_or_default());
+        bail!("MCP OAuth endpoint answered HTTP {status}");
     }
     Ok(value)
 }
@@ -62,7 +65,7 @@ fn resource_metadata_url(server: &str) -> Result<String> {
     let probe = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},
         "clientInfo":{"name":"hrns","version":env!("CARGO_PKG_VERSION")}}});
     let response = agent().post(server).header("Content-Type", "application/json")
-        .header("Accept", "application/json, text/event-stream").send(probe.to_string()).map_err(|e| err!("{server}: {e}"))?;
+        .header("Accept", "application/json, text/event-stream").send(probe.to_string()).map_err(|_| err!("cannot contact MCP server for OAuth discovery"))?;
     let challenge = response.headers().get("www-authenticate").and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
     if let Some(start) = challenge.find("resource_metadata=\"") {
         let rest = &challenge[start + 19..];
@@ -80,70 +83,388 @@ fn authorization_server_metadata(issuer: &str) -> Result<Value> {
                 format!("{issuer}/.well-known/openid-configuration")] {
         if let Some(found) = get_json(&url)? { return Ok(found); }
     }
-    bail!("{issuer} publishes no authorization server metadata")
+    bail!("MCP OAuth issuer publishes no authorization server metadata")
 }
 
-fn token_dir() -> Result<PathBuf> {
-    let home = std::env::var_os("HOME").context("HOME is not set")?;
-    let dir = PathBuf::from(home).join(".hrns/mcp-oauth");
-    std::fs::create_dir_all(&dir)?;
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
-    Ok(dir)
+const STORE: &str = "mcp-oauth";
+const RECORD_LIMIT: u64 = 2 * 1024 * 1024;
+
+fn token_dir(create: bool) -> Result<Option<Confined>> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let home = PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?);
+    let state = home.join(".hrns");
+    if create {
+        match std::fs::DirBuilder::new().mode(0o700).create(&state) {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            result => result?,
+        }
+    }
+    let meta = match state.symlink_metadata() {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    // Older sign-ins could create .hrns with the user's default umask.
+    if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o022 != 0 {
+        bail!("unsafe MCP OAuth state directory");
+    }
+    let state = Confined::open(&state)?;
+    if create {
+        return Ok(Some(state.private_subdirectory(STORE, false)?));
+    }
+    match state.open_private_subdirectory(STORE) {
+        Ok(dir) => Ok(Some(dir)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
-fn token_file(server_url: &str) -> Result<PathBuf> {
-    use sha2::{Digest, Sha256};
-    let digest: String = Sha256::digest(server_url.as_bytes()).iter().take(16).map(|b| format!("{b:02x}")).collect();
-    Ok(token_dir()?.join(format!("{digest}.json")))
+pub(crate) fn normalized_url(url: &str) -> Result<String> {
+    let uri: ureq::http::Uri = url.parse().context("invalid MCP URL")?;
+    let scheme = uri.scheme_str().context("MCP URL needs a scheme")?.to_ascii_lowercase();
+    let authority = uri.authority().context("MCP URL needs a host")?;
+    if authority.as_str().contains('@') || url.contains('#') {
+        bail!("MCP URL cannot include user info or a fragment");
+    }
+    let host = authority.host().to_ascii_lowercase();
+    let port = if authority.host().len() == authority.as_str().len() {
+        None
+    } else {
+        Some(authority.port_u16().context("invalid MCP URL port")?)
+    };
+    let port = port.filter(|port| !matches!((scheme.as_str(), port), ("https", 443) | ("http", 80)));
+    let port = port.map(|port| format!(":{port}")).unwrap_or_default();
+    let path = if uri.path().is_empty() { "/" } else { uri.path() };
+    let query = uri.query().map(|query| format!("?{query}")).unwrap_or_default();
+    let normalized = format!("{scheme}://{host}{port}{path}{query}");
+    if !allowed(&normalized) { bail!("url must be https:// (or http:// on this machine)"); }
+    Ok(normalized)
 }
 
-fn save(server_url: &str, record: &Value) -> Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let path = token_file(server_url)?;
-    let temporary = path.with_extension("tmp");
-    let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&temporary)?;
-    file.write_all(serde_json::to_string(record)?.as_bytes())?;
-    file.sync_all()?;
-    std::fs::rename(&temporary, &path)?;
-    Ok(())
+pub(crate) struct Entry {
+    key: String,
+    server: String,
+    normalized: String,
+    legacy_files: Vec<String>,
 }
 
-fn load(server_url: &str) -> Option<Value> {
-    serde_json::from_str(&std::fs::read_to_string(token_file(server_url).ok()?).ok()?).ok()
+impl Entry {
+    pub(crate) fn new(root: &std::path::Path, name: &str, source: &str, server: &str) -> Result<Self> {
+        use std::os::unix::ffi::OsStrExt;
+        let normalized = normalized_url(server)?;
+        let workspace = source == "workspace";
+        let location = if workspace { Some(root.canonicalize()?) } else { None };
+        let identity = json!(["hrns.mcp-oauth.v2", source,
+            location.as_ref().map(|path| path.as_os_str().as_bytes()), name, normalized]);
+        let digest = crate::mcp_security::dispatcher::digest;
+        let key = digest(&serde_json::to_vec(&identity)?);
+        let mut legacy_files = vec![format!("{}.json", &digest(server.as_bytes())[..32])];
+        if normalized != server {
+            legacy_files.push(format!("{}.json", &digest(normalized.as_bytes())[..32]));
+        }
+        Ok(Self { key, server: server.into(), normalized, legacy_files })
+    }
+
+    fn file(&self) -> String { format!("{}.json", self.key) }
+    fn migration(&self) -> String { format!("{}.migration", self.key) }
+    fn signed_out(&self) -> String { format!("{}.signed-out", self.key) }
+    fn revision_file(&self) -> String { format!("{}.revision", self.key) }
+
+    // The store lock protects revision changes and credential publication.
+    fn advance_revision(&self, dir: &Confined) -> Result<String> {
+        let revision = random(16)?;
+        dir.write_private(&self.revision_file(), &serde_json::to_vec(&revision)?)?;
+        Ok(revision)
+    }
+
+    fn verify_revision(&self, dir: &Confined, revision: &str) -> Result<()> {
+        if load(dir, &self.revision_file())?.as_ref().and_then(Value::as_str) != Some(revision) {
+            bail!("the MCP sign-in changed while this login was in progress");
+        }
+        Ok(())
+    }
+
+    fn lock_refresh(&self, dir: &Confined) -> Result<std::fs::File> {
+        let file = crate::mcp_security::dispatcher::open_lock(dir, &format!("{}.refresh-lock", self.key))
+            .context("cannot open MCP refresh lock")?;
+        let deadline = Instant::now() + HTTP_TIMEOUT;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+                Err(std::fs::TryLockError::WouldBlock) if Instant::now() >= deadline => {
+                    bail!("timed out waiting for the MCP sign-in refresh");
+                }
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            }
+        }
+    }
+
+    fn legacy_file<'a>(&'a self, dir: &Confined) -> Result<Option<&'a str>> {
+        for file in &self.legacy_files {
+            if dir.private_leaf_exists(file)? {
+                return Ok(Some(file));
+            }
+        }
+        Ok(None)
+    }
+
+    fn load(&self, dir: &Confined) -> Result<Option<Value>> {
+        let record = load(dir, &self.file())?;
+        if record.as_ref().is_some_and(|record| record["version"] != 2
+            || record["entry_key"] != self.key || generation(record).is_none()
+            || record["server"] != self.normalized || record["access_token"].as_str().is_none())
+        {
+            bail!("invalid MCP sign-in record; run hrns mcp login again");
+        }
+        Ok(record)
+    }
+
+    fn stamp(&self, record: &mut Value) -> Result<()> {
+        let mut bytes = [0; 16];
+        getrandom::getrandom(&mut bytes).context("no randomness for the sign-in")?;
+        let id: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        record["version"] = json!(2);
+        record["entry_key"] = json!(self.key);
+        record["generation_id"] = json!(id);
+        record["server"] = json!(self.normalized);
+        record["logged_in_unix"] = json!(now());
+        Ok(())
+    }
+
+    fn save(&self, dir: &Confined, record: &Value) -> Result<()> {
+        dir.write_private(&self.file(), &serde_json::to_vec(record)?)
+    }
+
+    // The caller holds the store lock. Claim the old file before publishing the
+    // new record so another entry cannot adopt it after an interrupted write.
+    fn adopt(&self, dir: &Confined, allow_unassigned: bool) -> Result<Option<Value>> {
+        let migration = self.migration();
+        let mut record = if let Some(record) = load(dir, &migration)? {
+            record
+        } else {
+            if !allow_unassigned { return Ok(None); }
+            let Some(file) = self.legacy_file(dir)? else { return Ok(None); };
+            let Some(record) = load(dir, file)? else { return Ok(None); };
+            let matches = record["server"].as_str().and_then(|url| normalized_url(url).ok())
+                .is_some_and(|url| url == self.normalized);
+            if !matches || record["version"] == 2 || record["access_token"].as_str().is_none() {
+                bail!("invalid legacy MCP sign-in; choose a new sign-in");
+            }
+            dir.rename_private_leaf(file, &migration)?;
+            record
+        };
+        self.stamp(&mut record)?;
+        self.advance_revision(dir)?;
+        self.save(dir, &record)?;
+        remove(dir, &migration)?;
+        remove(dir, &self.signed_out())?;
+        Ok(Some(record))
+    }
 }
 
-/// The access token for a server, refreshed first when it has expired; None when not signed in.
-pub(crate) fn access_token(server_url: &str) -> Result<Option<String>> {
-    let Some(mut record) = load(server_url) else { return Ok(None) };
+fn load(dir: &Confined, file: &str) -> Result<Option<Value>> {
+    let file = match dir.private_file(file, libc::O_RDONLY) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let mut bytes = Vec::new();
+    file.take(RECORD_LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > RECORD_LIMIT { bail!("MCP sign-in record is too large"); }
+    Ok(Some(serde_json::from_slice(&bytes).context("invalid MCP sign-in JSON")?))
+}
+
+fn remove(dir: &Confined, file: &str) -> Result<bool> {
+    match dir.remove_workspace_entry(file, false) {
+        Ok(()) => { dir.sync_directory()?; Ok(true) }
+        Err(error) if error.downcast_ref::<io::Error>()
+            .is_some_and(|error| error.kind() == ErrorKind::NotFound) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn generation(record: &Value) -> Option<&str> {
+    record["generation_id"].as_str().filter(|id| id.len() == 32
+        && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+}
+
+fn safe_label(label: &str, sources: &[&Value]) -> Option<String> {
+    let mut cleaned = crate::mcp_security::sanitize::plain_line(label, label.len());
+    let contains_secret = sources.iter().flat_map(|source| {
+        ["access_token", "refresh_token", "client_secret", "id_token"].into_iter()
+            .filter_map(|key| source[key].as_str())
+    }).any(|secret| !secret.is_empty() && (label.contains(secret) || cleaned.contains(secret)));
+    if contains_secret { return None; }
+    cleaned.truncate(cleaned.floor_char_boundary(80));
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
+fn login_label(record: &Value) -> String {
+    record["account_label"].as_str().and_then(|label| safe_label(label, &[record]))
+        .unwrap_or_else(|| format!("logged in ({})", &generation(record).unwrap_or("????????")[..8]))
+}
+
+pub(crate) fn login_state(entry: &Entry) -> Result<String> {
+    let Some(dir) = token_dir(false)? else { return Ok("logged out".into()) };
+    Ok(entry.load(&dir)?.as_ref().map_or_else(|| "logged out".into(), login_label))
+}
+
+pub(crate) struct Credential {
+    pub(crate) token: String,
+    pub(crate) digest: String,
+    pub(crate) generation_id: String,
+    pub(crate) refresh_due: bool,
+}
+
+fn credential(record: &Value) -> Result<Option<Credential>> {
+    Ok(record["access_token"].as_str().map(|token| -> Result<_> {
+        Ok(Credential {
+            token: token.to_owned(),
+            generation_id: generation(record).context("missing MCP sign-in generation")?.into(),
+            digest: crate::mcp_security::dispatcher::digest(&serde_json::to_vec(record)?),
+            refresh_due: record["expires_at"].as_u64().is_some_and(|expires| expires <= now() + 60),
+        })
+    }).transpose()?)
+}
+
+/// Capture the token and binding together. Only the initial capture may refresh.
+pub(crate) fn credential_snapshot(entry: &Entry, refresh: bool, sole_entry: bool) -> Result<Option<Credential>> {
+    let Some(dir) = token_dir(false)? else { return Ok(None) };
+    credential_in(&dir, entry, refresh, sole_entry, |endpoint, body| {
+        post(endpoint, "application/x-www-form-urlencoded", body)
+    })
+}
+
+fn credential_in(dir: &Confined, entry: &Entry, refresh: bool, sole_entry: bool,
+    request_refresh: impl FnOnce(&str, String) -> Result<Value>) -> Result<Option<Credential>> {
+    let mut record = entry.load(dir)?;
+    if record.is_none() && refresh {
+        let _lock = crate::mcp_security::dispatcher::lock(dir)?;
+        record = entry.load(dir)?;
+        if record.is_none() && !dir.private_leaf_exists(&entry.signed_out())? {
+            // The binding counted declarations across sources before choosing
+            // the entry, including declarations shadowed by a repository.
+            record = entry.adopt(dir, sole_entry)?;
+        }
+    }
+    let Some(record) = record else { return Ok(None) };
+    snapshot(record, refresh, |record| {
+        // Keep the refresh token single-use across processes, without holding
+        // the lock needed by logout, login and migration during the HTTP request.
+        let _refresh_lock = entry.lock_refresh(dir)?;
+        let previous = entry.load(dir)?.context("the MCP sign-in changed before refresh")?;
+        if previous != *record && previous["expires_at"].as_u64().is_none_or(|expires| expires > now()) {
+            *record = previous;
+            return Ok(());
+        }
+        *record = previous.clone();
+        let (Some(refresh), Some(endpoint), Some(client)) = (record["refresh_token"].as_str(),
+            record["token_endpoint"].as_str(), record["client_id"].as_str())
+            else { bail!("the MCP sign-in has expired; run hrns mcp login again") };
+        let mut pairs = vec![("grant_type", "refresh_token"), ("refresh_token", refresh),
+            ("client_id", client), ("resource", entry.server.as_str())];
+        if let Some(secret) = record["client_secret"].as_str() { pairs.push(("client_secret", secret)); }
+        let fresh = request_refresh(endpoint, form(&pairs))
+            .map_err(|_| err!("refreshing the MCP sign-in failed; run hrns mcp login again"))?;
+        apply_tokens(record, &fresh)?;
+        let _lock = crate::mcp_security::dispatcher::lock(dir)?;
+        if entry.load(dir)?.as_ref() != Some(&previous) {
+            bail!("the MCP sign-in changed during refresh");
+        }
+        entry.save(dir, record)
+    })
+}
+
+fn snapshot(mut record: Value, refresh: bool, renew: impl FnOnce(&mut Value) -> Result<()>)
+    -> Result<Option<Credential>> {
     let expires = record["expires_at"].as_u64().unwrap_or(u64::MAX);
-    if expires > now() + 60 { return Ok(record["access_token"].as_str().map(str::to_owned)); }
-    let (Some(refresh), Some(endpoint), Some(client)) = (record["refresh_token"].as_str(), record["token_endpoint"].as_str(), record["client_id"].as_str())
-        else { bail!("the sign-in for {server_url} has expired; run hrns mcp login again") };
-    let mut pairs = vec![("grant_type", "refresh_token"), ("refresh_token", refresh), ("client_id", client), ("resource", server_url)];
-    let secret = record["client_secret"].as_str().map(str::to_owned);
-    if let Some(secret) = &secret { pairs.push(("client_secret", secret)); }
-    let fresh = post(endpoint, "application/x-www-form-urlencoded", form(&pairs))
-        .map_err(|e| err!("refreshing the sign-in for {server_url} failed ({e}); run hrns mcp login again"))?;
-    apply_tokens(&mut record, &fresh)?;
-    save(server_url, &record)?;
-    Ok(record["access_token"].as_str().map(str::to_owned))
+    if refresh && expires <= now() + 60 {
+        renew(&mut record)?;
+    } else if expires <= now() {
+        bail!("the MCP sign-in expired before sending");
+    }
+    credential(&record)
+}
+
+#[cfg(test)]
+#[test]
+fn mcp_security_oauth_uses_the_refreshed_snapshot_for_both_token_and_digest() {
+    let expired = json!({"access_token":"old","refresh_token":"old-refresh","expires_at":1,
+        "generation_id":"0123456789abcdef0123456789abcdef"});
+    assert!(snapshot(expired.clone(), false, |_| panic!("send-time check must not refresh")).is_err());
+
+    let mut saved = Value::Null;
+    let captured = snapshot(expired, true, |record| {
+        apply_tokens(record, &json!({"access_token":"fresh","refresh_token":"fresh-refresh","expires_in":3600}))?;
+        saved = record.clone();
+        Ok(())
+    }).unwrap().unwrap();
+    assert_eq!(captured.token, "fresh");
+    let live = snapshot(saved.clone(), false, |_| panic!("a valid credential does not refresh")).unwrap().unwrap();
+    assert_eq!(captured.digest, live.digest);
+    assert_eq!(captured.generation_id, "0123456789abcdef0123456789abcdef");
+    saved["access_token"] = json!("changed");
+    let changed = snapshot(saved, false, |_| unreachable!()).unwrap().unwrap();
+    assert_ne!(captured.digest, changed.digest);
+}
+
+#[cfg(test)]
+#[test]
+fn mcp_oauth_refresh_label_excludes_old_and_new_secrets() {
+    let previous = json!({"access_token":"fixture-old-access","refresh_token":"fixture-old-refresh",
+        "generation_id":"0123456789abcdef0123456789abcdef","account_label":"Previous workspace"});
+    for (label, expected) in [
+        ("New workspace", "New workspace"),
+        ("Workspace fixture-old-access", "logged in (01234567)"),
+        ("Workspace fixture-old-refresh", "logged in (01234567)"),
+        ("Workspace fixture-identity", "logged in (01234567)"),
+        ("Workspace fixture-\u{200e}identity", "logged in (01234567)"),
+    ] {
+        let mut record = previous.clone();
+        apply_tokens(&mut record, &json!({"access_token":"fixture-new-access",
+            "refresh_token":"fixture-new-refresh","id_token":"fixture-identity","userinfo":{"name":label}})).unwrap();
+        assert_eq!(login_label(&record), expected);
+        if expected.starts_with("logged in") {
+            assert!(record["account_label"].is_null());
+        }
+    }
 }
 
 fn apply_tokens(record: &mut Value, tokens: &Value) -> Result<()> {
-    record["access_token"] = json!(tokens["access_token"].as_str().context("the token answer has no access_token")?);
+    let access = tokens["access_token"].as_str().context("the token answer has no access_token")?;
+    let label = [&tokens["userinfo"], &tokens["user_info"], tokens].into_iter().find_map(|profile| {
+        ["workspace_name", "team_name", "account_name", "workspace", "team", "account", "name", "preferred_username", "email"]
+            .into_iter().find_map(|key| profile[key].as_str().or_else(|| profile[key]["name"].as_str()))
+    }).or_else(|| record["account_label"].as_str())
+        .and_then(|label| safe_label(label, &[record, tokens]));
+    if let Some(label) = label {
+        record["account_label"] = json!(label);
+    } else if let Some(fields) = record.as_object_mut() {
+        fields.remove("account_label");
+    }
+    record["access_token"] = json!(access);
     if let Some(refresh) = tokens["refresh_token"].as_str() { record["refresh_token"] = json!(refresh); }
-    record["expires_at"] = match tokens["expires_in"].as_u64() { Some(seconds) => json!(now() + seconds), None => Value::Null };
+    record["expires_at"] = match tokens["expires_in"].as_u64() { Some(seconds) => json!(now().saturating_add(seconds)), None => Value::Null };
+    if let Some(scope) = tokens["scope"].as_str() { record["scope"] = json!(scope); }
     Ok(())
 }
 
 /// Forgets the sign-in for a server.
-pub(crate) fn logout(server_url: &str) -> Result<bool> {
-    match std::fs::remove_file(token_file(server_url)?) {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error.into()),
-    }
+pub(crate) fn logout(entry: &Entry) -> Result<bool> {
+    let Some(dir) = token_dir(false)? else { return Ok(false) };
+    logout_in(&dir, entry)
+}
+
+fn logout_in(dir: &Confined, entry: &Entry) -> Result<bool> {
+    let _lock = crate::mcp_security::dispatcher::lock(dir)?;
+    entry.advance_revision(dir)?;
+    // Keep a logout from falling back to an older URL-keyed sign-in.
+    dir.write_private(&entry.signed_out(), b"")?;
+    let removed = remove(dir, &entry.file())?;
+    Ok(remove(dir, &entry.migration())? || removed)
 }
 
 fn random(bytes: usize) -> Result<String> {
@@ -153,20 +474,59 @@ fn random(bytes: usize) -> Result<String> {
     Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(buffer))
 }
 
+fn begin_login(dir: &Confined, entry: &Entry) -> Result<String> {
+    let _lock = crate::mcp_security::dispatcher::lock(dir)?;
+    entry.advance_revision(dir)
+}
+
+fn finish_login(dir: &Confined, entry: &Entry, revision: &str, record: &Value) -> Result<()> {
+    let _lock = crate::mcp_security::dispatcher::lock(dir)?;
+    entry.verify_revision(dir, revision)?;
+    entry.save(dir, record)?;
+    remove(dir, &entry.migration())?;
+    remove(dir, &entry.signed_out())?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
+
 /// Signs in to one declared HTTP server. `open_browser` false only prints the address (tests, SSH).
-pub(crate) fn login(name: &str, spec: &Value, open_browser: bool) -> Result<()> {
+pub(crate) fn login(name: &str, entry: &Entry, spec: &Value, open_browser: bool,
+    verify: impl Fn() -> Result<()>) -> Result<()> {
+    let dir = token_dir(true)?.context("MCP OAuth token directory is unavailable")?;
+    let revision = begin_login(&dir, entry)?;
+    if entry.load(&dir)?.is_none() && (entry.legacy_file(&dir)?.is_some()
+        || dir.private_leaf_exists(&entry.migration())?)
+    {
+        println!("Use the previous URL-wide sign-in for {name}? [y/N]");
+        std::io::stdout().flush()?;
+        let mut answer = String::new();
+        io::stdin().read_line(&mut answer)?;
+        if matches!(answer.trim(), "y" | "Y" | "yes" | "YES") {
+            verify()?;
+            let _lock = crate::mcp_security::dispatcher::lock(&dir)?;
+            entry.verify_revision(&dir, &revision)?;
+            if entry.load(&dir)?.is_none() && let Some(record) = entry.adopt(&dir, true)? {
+                println!("Signed in to {name} ({})", login_label(&record));
+                return Ok(());
+            }
+            bail!("the legacy MCP sign-in changed before confirmation; run the login again");
+        }
+    }
     use base64::Engine;
     use sha2::{Digest, Sha256};
-    let server = spec["url"].as_str().filter(|u| allowed(u)).context("the server needs an https:// url")?;
+    verify()?;
+    let server = entry.server.as_str();
     let metadata_url = resource_metadata_url(server)?;
-    let resource = get_json(&metadata_url)?.context(&format!("{server} publishes no OAuth metadata ({metadata_url})"))?;
+    let resource = get_json(&metadata_url)?.context("MCP server publishes no OAuth resource metadata")?;
     let issuer = resource["authorization_servers"].as_array().and_then(|a| a.first()).and_then(Value::as_str)
-        .context(&format!("{metadata_url} names no authorization server"))?;
+        .context("MCP OAuth resource metadata names no authorization server")?;
     let authorization = authorization_server_metadata(issuer)?;
     let authorize = authorization["authorization_endpoint"].as_str().filter(|u| allowed(u)).context("no authorization_endpoint")?;
     let token_endpoint = authorization["token_endpoint"].as_str().filter(|u| allowed(u)).context("no token_endpoint")?;
     if authorization["code_challenge_methods_supported"].as_array().is_some_and(|m| !m.iter().any(|v| v == "S256")) {
-        bail!("{issuer} does not support PKCE S256");
+        bail!("MCP OAuth issuer does not support PKCE S256");
     }
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let redirect = format!("http://127.0.0.1:{}/callback", listener.local_addr()?.port());
@@ -201,11 +561,15 @@ pub(crate) fn login(name: &str, spec: &Value, open_browser: bool) -> Result<()> 
     let mut pairs = vec![("grant_type", "authorization_code"), ("code", code.as_str()), ("redirect_uri", redirect.as_str()),
         ("client_id", client_id.as_str()), ("code_verifier", verifier.as_str()), ("resource", server)];
     if let Some(secret) = &client_secret { pairs.push(("client_secret", secret)); }
+    verify()?;
     let tokens = post(token_endpoint, "application/x-www-form-urlencoded", form(&pairs))?;
-    let mut record = json!({"server":server,"token_endpoint":token_endpoint,"client_id":client_id,"client_secret":client_secret});
+    let mut record = json!({"issuer":issuer,"token_endpoint":token_endpoint,"client_id":client_id,
+        "client_secret":client_secret,"scope":scope});
+    entry.stamp(&mut record)?;
     apply_tokens(&mut record, &tokens)?;
-    save(server, &record)?;
-    println!("Signed in to {name}. hrns keeps the token in ~/.hrns/mcp-oauth/ and adds it to this server's requests.");
+    verify()?;
+    finish_login(&dir, entry, &revision, &record)?;
+    println!("Signed in to {name} ({})", login_label(&record));
     Ok(())
 }
 

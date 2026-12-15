@@ -59,19 +59,36 @@ pub(crate) fn request_tui_ask(command: &str, reason: &str, allow_session: bool) 
 
 /// `kind` "mcp" marks a request from an MCP server rather than a command the model wants to run.
 pub(crate) fn request_tui_ask_as(command: &str, reason: &str, allow_session: bool, kind: Option<&str>) -> Result<String> {
+    request_worker_answer(json!({"command":command,"reason":reason,"allow_session":allow_session,"kind":kind}))
+}
+
+pub(crate) fn request_worker_answer(mut question: Value) -> Result<String> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static CHANNEL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _channel = CHANNEL.lock().unwrap();
+    if crate::CANCELLED.load(std::sync::atomic::Ordering::Relaxed) { return Ok("deny".into()); }
     let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    question["type"] = json!("tui_ask");
+    question["number"] = json!(number);
+    let lifetime = crate::approvals::interactive::ASK_LIFETIME;
+    let deadline = std::time::Instant::now() + lifetime;
+    if question["subject_kind"] == "mcp_skill" {
+        let expires = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)? + lifetime;
+        question["expires_unix_ms"] = json!(u64::try_from(expires.as_millis())?);
+    }
     use std::io::Write;
     let mut output = std::io::stdout().lock();
-    output.write_all(serde_json::to_string(&json!({"type":"tui_ask","number":number,
-        "command":command,"reason":reason,"allow_session":allow_session,"kind":kind}))?.as_bytes())?;
+    output.write_all(serde_json::to_string(&question)?.as_bytes())?;
     output.write_all(b"\n")?;
     output.flush()?;
     drop(output);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
     let mut bytes = Vec::with_capacity(128);
-    while std::time::Instant::now() < deadline && bytes.len() < 512 {
-        if crate::CANCELLED.load(std::sync::atomic::Ordering::Relaxed) { return Ok("deny".into()); }
+    let reply = loop {
+        if std::time::Instant::now() >= deadline || bytes.len() >= 512
+            || crate::CANCELLED.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return Ok("deny".into());
+        }
         let mut poll = libc::pollfd {fd:0,events:libc::POLLIN,revents:0};
         let ready = unsafe {libc::poll(&mut poll,1,100)};
         if ready < 0 {
@@ -81,14 +98,25 @@ pub(crate) fn request_tui_ask_as(command: &str, reason: &str, allow_session: boo
         if ready == 0 {continue;}
         let mut byte=[0u8;1];
         if unsafe {libc::read(0,byte.as_mut_ptr().cast(),1)} != 1 {return Ok("deny".into());}
-        if byte[0]==b'\n' {break;}
-        bytes.push(byte[0]);
+        if byte[0] == b'\n' {
+            let candidate = crate::json_bounds::parse(&bytes).unwrap_or(Value::Null);
+            if candidate["number"] == number { break candidate; }
+            // A reply to a timed-out question can arrive before the current one.
+            bytes.clear();
+        } else {
+            bytes.push(byte[0]);
+        }
+    };
+    if question["kind"] == "approval" {
+        if reply["binding_sha256"] != question["expected_sha256"] { return Ok("deny".into()); }
+        return Ok(match reply["choice"].as_str() {
+            Some(choice @ ("session" | "persistent")) => choice,
+            _ => "deny",
+        }.into());
     }
-    let reply=crate::json_bounds::parse(&bytes).unwrap_or(Value::Null);
-    if reply["number"] != number {return Ok("deny".into());}
     Ok(match reply["choice"].as_str() {
         Some("once") => "once",
-        Some("session") if allow_session => "session",
+        Some("session") if question["allow_session"] == true => "session",
         _ => "deny",
     }.into())
 }
@@ -247,9 +275,8 @@ pub(super) fn register_startup_values(context:&FullHost<'_>,tool_image:Option<St
     )
     .map_err(external)?;
     host.set("exec_image",tool_image.clone()).map_err(external)?;
-    if !child && let Ok(encoded)=std::env::var("HRNS_TUI_FOLLOWUP_IDS") {
-        if encoded.len()>1024 {bail!("followup metadata exceeds bound");}
-        let ids:Vec<String>=serde_json::from_str(&encoded)?;
+    if !child && !context.args.followup_ids.is_empty(){
+        let ids=&context.args.followup_ids;
         if ids.is_empty() || ids.len()>16 || ids.iter().collect::<std::collections::BTreeSet<_>>().len()!=ids.len() || ids.iter().any(|id|
             !crate::storage::valid_name(id) || id.len()>40) {bail!("invalid followup metadata");}
         host.set("queue_followup_ids",lua.to_value(&ids).map_err(external)?).map_err(external)?;
@@ -736,11 +763,12 @@ impl Runtime {
         let (queue,job,fence)=claim;
         if job["session"].as_str()!=Some(args.session.as_str()) {bail!("queued runtime session differs from claim");}
         Self::build(args,config,cancelled,false,None,RuntimeStartup{workspace_lock:Some(workspace_lock),
-            claim:Some((queue.to_path_buf(),job.clone(),fence)),command_cache:Some(command_cache)})
+            claim:Some((queue.to_path_buf(),job.clone(),fence)),command_cache:Some(command_cache),..RuntimeStartup::default()})
     }
 
-    pub fn tool_server(args: &Args, config: Config, cancelled: &'static AtomicBool, image:Option<String>) -> Result<Self> {
-        Self::build(args,config,cancelled,true,image,RuntimeStartup::default())
+    pub fn tool_server(args: &Args, config: Config, cancelled: &'static AtomicBool, image:Option<String>,
+        pinned_mcp_root: Option<crate::confined::Confined>) -> Result<Self> {
+        Self::build(args,config,cancelled,true,image,RuntimeStartup { pinned_mcp_root, ..RuntimeStartup::default() })
     }
 
     #[cfg(test)]
@@ -862,7 +890,7 @@ impl Runtime {
     pub fn tool_request(&self, request: &Value) -> Result<Value> {
         self.lua.load(include_str!("../../lua/mcp_tools.lua"))
             .set_name("mcp_tools").set_mode(mlua::chunk::ChunkMode::Text).exec()?;
-        let text=self.run(&serde_json::to_string(request)?)?;
+        let text=self.run_external(&serde_json::to_string(request)?)?;
         crate::controller::json::parse(text.as_bytes())
     }
 

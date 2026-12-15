@@ -45,3 +45,24 @@ hrns --root . --session review --read-only -p "関係するテストも挙げて
 | `hrns --daemon DIR --root WORKSPACE`、`hrns queue DIR status` | 常駐親を起動し、ジョブを照会します。[キューと常駐親](/ops/queue-daemon) |
 | `hrns fan`、`hrns fleet-plan FILE` | 多数のジョブを振り分けるか、子の資源配分を JSON から計画します。[hrns fan](/ops/fan)・[工程と配備](/ops/pipelines) |
 | `hrns mcp --root DIR`、`hrns env-serve --root DIR` | 前者は MCP クライアント向け、後者は hrns の実行環境向けにファイル・コマンド操作を提供します。[MCP サーバー](/ops/mcp) |
+
+## バンドルを選ぶ
+
+`hrns bundle list` で一覧を、`hrns bundle show standard --json` で選択内容を確認できます。
+`--bundle` は `--preset` と併用できません。`--profile core` はリクエスト形式を指定します。
+Full の Web 起動時は既定で `web` が選ばれます。使用中の名前は端末のステータス行と Web の「状況」に表示されます。
+
+Standard 以上で次の内容を `~/.config/hrns/bundles/edge-verify.json` に保存します。
+
+```json
+{"schema_version":1,"name":"edge-verify","extends":"minimum","plugins":["+compaction","+source_gate","+verify"]}
+```
+
+```sh
+hrns bundle validate edge-verify
+hrns --bundle edge-verify -p "変更を確認して"
+```
+
+信頼する JSON ファイルをパスで直接指定することもできます。ワークスペースからの自動読み込みはありません。
+`HRNS_BUNDLE` や設定の `bundle` でも選択できます。MCP スキルの承認は別途必要です。
+バンドルを明示すると、UI に保存した拡張の選択より優先されます。指定を省いた上限にはタスクや選択したツールの追加枠が適用されます。子タスクの sleep 制限は解除できません。

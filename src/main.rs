@@ -47,6 +47,7 @@ mod coordinator;
 #[cfg(feature = "full")]
 mod coordinator_rpc;
 mod config;
+mod forms;
 mod spawn;
 mod effort;
 mod confined;
@@ -80,12 +81,17 @@ mod runtime;
 #[cfg(feature = "full")]
 mod undo;
 mod rewind;
+mod turn_input;
 #[cfg(feature = "full")]
 mod doctor;
 #[cfg(feature = "full")]
 mod update_check;
 #[cfg(feature = "full")]
+mod approvals;
+#[cfg(feature = "full")]
 mod mcp_client;
+#[cfg(feature = "full")]
+mod mcp_security;
 #[cfg(feature = "full")]
 mod mcp_oauth;
 #[cfg(all(feature = "full", feature = "http"))]
@@ -141,10 +147,20 @@ extern "C" fn on_signal(_: libc::c_int) {
 }
 
 fn main() {
-    if let Err(e) = entry() {
+    #[cfg(all(feature = "full", not(test)))]
+    let result = if mcp_client::process::is_invocation() {
+        mcp_client::process::supervise()
+    } else { entry() };
+    #[cfg(any(not(feature = "full"), test))]
+    let result = entry();
+    if let Err(e) = result {
         if std::env::args().any(|a| a == "--json") && !JSON_RESULT_EMITTED.load(Ordering::Relaxed) {
             println!("{}", serde_json::json!({"error":e.to_string()}));
-            println!("{}",serde_json::json!({"type":"result","status":"failed",
+            #[cfg(feature = "full")]
+            let status = if approvals::is_unavailable(e.as_ref()) { "unavailable" } else { "failed" };
+            #[cfg(not(feature = "full"))]
+            let status = "failed";
+            println!("{}",serde_json::json!({"type":"result","status":status,
                 "usage":null,"preset":null,"profile":null,"access":null,"read_only":null,"allow_exec":null,
                 "model":null,"effort":null,"connection_kind":null,"context_limit_bytes":null}));
         }
@@ -180,6 +196,7 @@ fn entry() -> Result<()> {
         unsafe { std::env::remove_var("GEMINI_API_KEY"); }
     }
     follow_parent();
+    if command.as_deref()==Some("bundle"){return forms::bundle_store::cli();}
     if let Some(result) = run_subcommand(command.as_deref()) {
         return result;
     }
@@ -196,8 +213,8 @@ fn entry() -> Result<()> {
     }
     #[cfg(feature = "full")]
     choose_full_preset(&mut args);
-    if !storage::valid_name(&args.session) || args.session.len() > 48 || args.session == "memory" {
-        bail!("session must be 1–48 letters, digits, hyphens or underscores, excluding 'memory'");
+    if !storage::valid_session(&args.session) {
+        bail!("session must be 1–48 letters, digits, hyphens or underscores and cannot use a reserved name");
     }
     let mut config = Config::load(&args)?;
     check_startup(&args, &config)?;
@@ -210,15 +227,30 @@ fn entry() -> Result<()> {
         bail!("--queue requires an interactive Full TUI or --web");
     }
     #[cfg(feature = "full")]
-    if interactive_request(&args) && !args.parent_stdio && args.preset == "full" {
+    if interactive_request(&args) && !args.parent_stdio && (args.preset == "full" || !args.bundle.name.is_empty()) {
         if args.selected_extensions().contains(&"orchestrate") && let Some(key)=designer_key {
             let _=terminal::GEMINI_BROKER_KEY.set(key);
         }
         return terminal::run(args, config);
     }
     let task = load_task(&mut args, &mut config)?;
-    prepare_prompt(&mut args, &config, task.is_some())?;
     install_signal_handlers()?;
+    #[cfg(feature = "full")]
+    let mcp = std::sync::Arc::new(mcp_client::McpConnectionManager::default());
+    #[cfg(feature = "full")]
+    if let Some(key) = args.approval_context() && !key.live(&args.root)? {
+        bail!("approval session ended");
+    }
+    #[cfg(feature = "full")]
+    if args.tui_mcp_refresh {
+        let result = interactive::views::McpRefresh::discover(&args, &mcp)?;
+        println!("{}", serde_json::json!({"type":"tui_mcp_refreshed","result":result}));
+        return Ok(());
+    }
+    let input = prepare_prompt(&mut args, &config, task.is_some(),
+        #[cfg(feature = "full")]
+        &mcp,
+    )?;
     // Full builds own their default inference route in headless mode too.
     // Task/stdio children retain the transport and authority selected by their parent.
     #[cfg(feature = "full")]
@@ -226,7 +258,10 @@ fn entry() -> Result<()> {
     #[cfg(feature = "http")]
     let otel_guard = otel::init(config.otel_endpoint.as_deref(), &args.session, &args.preset);
     let result_config=config.clone();
+    #[cfg(not(feature = "full"))]
     let runtime = runtime::Runtime::new(&args, config, &CANCELLED)?;
+    #[cfg(feature = "full")]
+    let runtime = runtime::Runtime::with_mcp(&args, config, &CANCELLED, mcp)?;
     if let Some(task) = &task {
         let result = runtime.run_task(task);
         println!("{}", serde_json::to_string(&result)?);
@@ -237,7 +272,7 @@ fn entry() -> Result<()> {
         }
         return Ok(());
     }
-    run_headless(&runtime, &args, &result_config)
+    run_headless(&runtime, &args, &result_config, input.as_ref())
 }
 
 /// Runs a named subcommand. `None` means the arguments describe an ordinary run.
@@ -263,6 +298,10 @@ fn run_subcommand(command: Option<&str>) -> Option<Result<()>> {
         "deployment-binding" => deployment_binding_command(),
         "deployment-status" => deployment_status_command(),
         "mcp" => mcp_command(),
+        #[cfg(feature = "full")]
+        "approvals" => approvals::cli::run(std::env::args().skip(2)),
+        #[cfg(not(feature = "full"))]
+        "approvals" => Err(err!("approvals requires the full build feature")),
         "plugin" => plugin_command(),
         "remote-identity" => {
             if std::env::args().len()!=2 { return Some(Err(crate::err!("usage: hrns remote-identity"))); }
@@ -453,7 +492,9 @@ fn interactive_request(args: &Args) -> bool {
 /// `--web` and an interactive terminal default to the Full preset unless `--preset` was given.
 #[cfg(feature = "full")]
 fn choose_full_preset(args: &mut Args) {
+    if !args.bundle.name.is_empty(){return;}
     if args.web && !std::env::args().any(|a| a == "--preset") {
+        args.bundle.name="web".into();
         args.preset = "full".into();
     }
     if interactive_request(args) && !std::env::args().any(|a| a == "--preset") {
@@ -500,12 +541,19 @@ fn load_task(args: &mut Args, config: &mut Config) -> Result<Option<task::Task>>
 }
 
 /// Settles the headless prompt from arguments, stdin and MCP mentions, or refuses a run without one.
-fn prepare_prompt(args: &mut Args, config: &Config, has_task: bool) -> Result<()> {
+fn prepare_prompt(args: &mut Args, config: &Config, has_task: bool,
+    #[cfg(feature = "full")] mcp: &mcp_client::McpConnectionManager,
+) -> Result<Option<turn_input::TurnInput>> {
+    #[cfg(feature = "full")]
+    if args.rpc && (args.prompt.is_some() || args.stdin_append || args.print) {
+        bail!("--rpc takes prompts from turn requests");
+    }
     if config.artifact_stdio && !has_task {
         bail!("artifact_stdio requires --task");
     }
     if (config.broker_stdio || config.executor_stdio || config.parent_stdio)
         && args.prompt.is_none()
+        && args.turn_handoff.is_none()
         && !args.resume
         && !args.list_tools
         && !args.compact
@@ -513,12 +561,31 @@ fn prepare_prompt(args: &mut Args, config: &Config, has_task: bool) -> Result<()
     {
         bail!("stdio transports require an explicit prompt argument, --task or --continue");
     }
+    #[cfg(feature = "full")]
+    if let Some(nonce) = &args.turn_handoff {
+        use mcp_security::turn_handoff::{DeferredInput, Handoff};
+        let deferred = Handoff::consume(&args.root, &args.session, nonce)?;
+        let mut input = match deferred.input {
+            DeferredInput::Text { user, attachments } => turn_input::TurnInput {
+                user, original: deferred.original, attachments,
+            },
+            DeferredInput::Prompt(request) => {
+                use mcp_security::dispatcher::{Caller, Scope};
+                let scope = Scope::session(args, Caller::Prompt)?;
+                turn_input::TurnInput::external(deferred.original, vec![request.execute(mcp, &scope)?])
+            }
+        };
+        args.mcp_mentions = expand_turn_mentions(mcp, args, &mut input)?;
+        return Ok(Some(input));
+    }
+    let mut stdin_attachment = None;
     if args.stdin_append {
         if args.prompt.is_none() { bail!("--stdin adds standard input to a prompt argument; give one"); }
         let mut input = String::new();
         io::stdin().take(config.context_bytes as u64 / 2 + 1).read_to_string(&mut input)?;
         if input.len() > config.context_bytes / 2 { bail!("stdin input exceeds context limit"); }
-        if let Some(prompt) = args.prompt.as_mut() { prompt.push_str("\n\n<stdin>\n"); prompt.push_str(&input); prompt.push_str("\n</stdin>"); }
+        let input = input.replace("</stdin>", "&lt;/stdin&gt;");
+        stdin_attachment = Some(format!("<stdin>\n{input}\n</stdin>"));
     }
     if args.print && args.prompt.is_none() && !args.list_tools && !args.resume && !has_task {
         let mut input = String::new();
@@ -533,17 +600,38 @@ fn prepare_prompt(args: &mut Args, config: &Config, has_task: bool) -> Result<()
         }
         args.prompt = Some(input);
     }
-    // `@SERVER:URI` names an MCP resource, read now and added to the request (with the MCP extension).
-    #[cfg(feature = "full")]
-    if args.access == config::Access::Full && args.selected_extensions().contains(&"mcp_servers")
-        && let Some(prompt) = args.prompt.as_mut() && prompt.contains('@') {
-        *prompt = mcp_client::add_resource_mentions(&args.root.canonicalize()?, prompt)?;
-    }
     if args.prompt.is_none() && !args.compact && !args.list_tools && !args.resume && !has_task && !args.rpc
     {
         bail!("headless only: use hrns -p 'task', pipe input to hrns -p, or use --help");
     }
-    Ok(())
+    let Some(prompt) = args.prompt.as_ref() else { return Ok(None) };
+    let mut input = if !args.followup_ids.is_empty() && args.tui_ask_worker {
+        turn_input::TurnInput::external(None, vec![prompt.clone()])
+    } else {
+        turn_input::TurnInput::typed(prompt.clone())
+    };
+    input.attachments.extend(stdin_attachment);
+    #[cfg(feature = "full")]
+    if !has_task { args.mcp_mentions = expand_turn_mentions(mcp, args, &mut input)?; }
+    Ok(Some(input))
+}
+
+#[cfg(feature = "full")]
+fn expand_turn_mentions(mcp: &mcp_client::McpConnectionManager, args: &Args, input: &mut turn_input::TurnInput)
+    -> Result<Vec<mcp_security::dispatcher::Mention>>
+{
+    use mcp_security::dispatcher::{Caller, Scope};
+    if args.access != config::Access::Full || !args.selected_extensions().contains(&"mcp_servers") {
+        return Ok(Vec::new());
+    }
+    mcp_client::check_prompt_approval(&args.root, &input.user)?;
+    if !input.user.contains('@') { return Ok(Vec::new()); }
+    let scope = Scope::session(args, Caller::Mention)?;
+    let (attachment, mentions) = mcp_client::add_resource_mentions(mcp, &scope, &input.user)?;
+    if let Some(attachment) = attachment.strip_prefix("\n\n") {
+        input.attachments.push(attachment.to_owned());
+    }
+    Ok(mentions)
 }
 
 /// The handler performs only an atomic store; cleanup happens in normal execution.
@@ -589,7 +677,8 @@ fn start_automatic_broker(args: &mut Args, config: &mut Config, has_task: bool) 
 }
 
 /// The headless actions after the runtime exists: listings, compaction, a prompt or `--continue`.
-fn run_headless(runtime: &runtime::Runtime, args: &Args, result_config: &Config) -> Result<()> {
+fn run_headless(runtime: &runtime::Runtime, args: &Args, result_config: &Config,
+    input: Option<&turn_input::TurnInput>) -> Result<()> {
     #[cfg(feature="full")]
     if args.deployment_snapshot.is_some() {
         println!("{}",serde_json::to_string(&runtime.deployment_snapshot()?)?);
@@ -597,7 +686,7 @@ fn run_headless(runtime: &runtime::Runtime, args: &Args, result_config: &Config)
     }
     #[cfg(feature = "full")]
     if args.rpc {
-        return rpc_loop(runtime);
+        return rpc_loop(runtime, args);
     }
     if args.list_commands {
         println!("{}", serde_json::to_string(&runtime.commands()?)?);
@@ -616,8 +705,8 @@ fn run_headless(runtime: &runtime::Runtime, args: &Args, result_config: &Config)
             return Ok(());
         }
     }
-    if let Some(prompt) = &args.prompt {
-        let result = match runtime.run(prompt) {
+    if let Some(input) = input {
+        let result = match runtime.run_input(input) {
             Ok(result) => result,
             Err(error) => {
                 if args.json {
@@ -702,7 +791,7 @@ fn print_json_result(runtime:&runtime::Runtime,args:&Args,config:&Config,status:
         else if config.broker_socket.is_some() || config.broker_stdio{"broker"}
         else {"none"};
     println!("{}",serde_json::json!({"type":"result","status":status,
-        "usage":runtime.usage_snapshot(),"preset":args.preset,"profile":crate::config::PROFILE,"access":args.access.as_str(),
+        "usage":runtime.usage_snapshot(),"bundle":args.bundle_name(),"preset":args.preset,"profile":crate::config::PROFILE,"access":args.access.as_str(),
         "read_only":args.read_only,"allow_exec":args.allow_exec,
         "model":if config.model.is_empty(){None}else{Some(config.model.as_str())},
         "effort":config.model_options["reasoning_effort"].as_str().unwrap_or("default"),
@@ -715,7 +804,7 @@ fn print_json_result(runtime:&runtime::Runtime,args:&Args,config:&Config,status:
 /// events `--json` prints, then answers `{"id":…,"result":{"response":…}}` or `{"id":…,"error":…}`.
 /// Turns run one at a time; the session is the ordinary saved session.
 #[cfg(feature = "full")]
-fn rpc_loop(runtime: &runtime::Runtime) -> Result<()> {
+fn rpc_loop(runtime: &runtime::Runtime, args: &Args) -> Result<()> {
     use std::io::{BufRead, Write};
     let reply = |value: serde_json::Value| -> Result<()> {
         let mut out = io::stdout().lock();
@@ -740,9 +829,12 @@ fn rpc_loop(runtime: &runtime::Runtime) -> Result<()> {
                     continue;
                 };
                 CANCELLED.store(false, Ordering::Relaxed);
-                match runtime.run(prompt) {
+                match runtime.run_rpc_turn(args, prompt) {
                     Ok(response) => reply(serde_json::json!({"id":id,"result":{"response":response,
                         "budget_stopped":runtime.broker_budget_stopped()}}))?,
+                    #[cfg(feature = "full")]
+                    Err(error) if approvals::is_unavailable(error.as_ref()) =>
+                        reply(serde_json::json!({"id":id,"status":"unavailable","error":error.to_string()}))?,
                     Err(error) => reply(serde_json::json!({"id":id,"error":error.to_string()}))?,
                 }
             }
@@ -769,13 +861,16 @@ fn mcp_login(args: Vec<String>) -> error::Result<()> {
         }
     }
     let name = name.context("usage: hrns mcp login|logout NAME [--root DIR] [--no-browser]")?;
-    let declared = mcp_client::declared_servers(&root.canonicalize()?)?;
-    let spec = declared.get(&name).context(&format!("no MCP server named {name} in .mcp.json, ~/.hrns/mcp.json or ~/.codex/config.toml"))?;
-    if spec["type"] != "http" { bail!("{name} is not an HTTP server; only remote servers sign in"); }
+    let root = root.canonicalize()?;
     if args[0] == "logout" {
-        let url = spec["url"].as_str().context("the server has no url")?;
-        println!("{}", if mcp_oauth::logout(url)? { format!("Signed out of {name}.") } else { format!("{name} had no sign-in.") });
+        let entry = mcp_client::oauth_logout_target(&root, &name)?;
+        println!("{}", if mcp_oauth::logout(&entry)? { format!("Signed out of {name}.") } else { format!("{name} had no sign-in.") });
         return Ok(());
     }
-    mcp_oauth::login(&name, spec, browser)
+    let (entry, spec) = mcp_client::oauth_target(&root, &name)?;
+    mcp_oauth::login(&name, &entry, &spec, browser, || {
+        let (_, current) = mcp_client::oauth_target(&root, &name)?;
+        if current != spec { bail!("MCP server configuration changed during sign-in"); }
+        Ok(())
+    })
 }

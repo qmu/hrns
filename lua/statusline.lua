@@ -25,6 +25,7 @@ return function(s)
     end
     model = room > 0 and (prefix .. account .. separator .. model) or (prefix .. model)
   end
+  if s.bundle and s.bundle ~= "full" then model = model .. " [bundle:" .. s.bundle .. "]" end
   local context, weekly = meter(s.context_remaining), meter(s.weekly_remaining)
   local context_label, weekly_label = " | C:", " W:"
   local fixed = display_width(model .. " | " .. context_label .. context.text .. weekly_label .. weekly.text)

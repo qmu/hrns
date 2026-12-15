@@ -3,7 +3,9 @@
 use crate::error::{Context, Result};
 use std::{ffi::CStr, path::{Component, Path, PathBuf}};
 
-const MANAGED_ROOTS: &[&str] = &[".local/share/hrns-control", ".local/share/hrns-ui", ".local/share/hrns/plugins", ".hrns", ".config/hrns"];
+pub(crate) const APPROVAL_ROOT: &str = ".local/share/hrns/approvals";
+
+const MANAGED_ROOTS: &[&str] = &[".local/share/hrns-control", ".local/share/hrns-ui", ".local/share/hrns/plugins", APPROVAL_ROOT, ".hrns", ".config/hrns"];
 
 pub(crate) fn effective_user_home() -> Result<Option<PathBuf>> {
     // This home remains protected even when a worker clears or overrides HOME.
@@ -96,6 +98,17 @@ pub(crate) fn managed_paths() -> Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn check_approval_mount(root: &Path) -> Result<()> {
+    for home in homes()? {
+        let store = home.join(APPROVAL_ROOT);
+        if store.starts_with(root) || resolve_managed(&store)?.starts_with(root) {
+            bail!("task command workspace contains protected approval state");
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,4 +167,13 @@ mod tests {
         assert!(check_with_home(&work, &home).is_err());
         assert!(!tree.0.join("missing-target").exists());
     }
+    #[test]
+    fn task_roots_approval_store_is_protected_inside_home() {
+        let tree = Tree::new();
+        let store = tree.0.join(".local/share/hrns/approvals");
+        std::fs::create_dir_all(&store).unwrap();
+        assert!(check_with_home(&store, &tree.0).is_err());
+        assert!(check_with_home(&tree.0, &tree.0).is_ok());
+    }
+
 }

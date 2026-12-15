@@ -1,5 +1,7 @@
 """Offline native Web acceptance. Python is the test driver, never the product server."""
 import copy
+from contextlib import closing
+import hashlib
 import http.client
 import http.server
 import json
@@ -90,9 +92,28 @@ FLOW = {"version": 1, "start": "work", "states": {"work": {
 }}, "transitions": []}
 
 
+def user_mcp_config(home):
+    path = Path(home) / ".hrns" / "mcp.json"
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    return path
+
+
+def approve_workspace_mcp(home, root, name, *, binary=BIN):
+    env = {"HOME": str(Path(home).resolve()), "PATH": "/usr/bin:/bin"}
+    target = ["mcp", name, "--root", str(root)]
+    shown = subprocess.run([str(binary), "approvals", "show", *target, "--json"],
+                           env=env, capture_output=True, text=True, check=True, timeout=20)
+    digest = json.loads(shown.stdout)["binding_sha256"]
+    approved = subprocess.run([str(binary), "approvals", "approve", *target, "--yes", digest],
+                              env=env, capture_output=True, text=True, timeout=20)
+    if approved.returncode != 0:
+        raise AssertionError(f"approval failed: {approved.stderr.strip()}")
+
+
 class Server:
-    def __init__(self, directory, messages=None, extra=(), binary=None, home=None, path=""):
+    def __init__(self, directory, messages=None, extra=(), binary=None, home=None, path="", locale=None):
         self.directory = Path(directory)
+        self.home = Path(home or directory)
         self.root = self.directory / "workspace"
         self.root.mkdir(exist_ok=True)
         args = [str(binary or BIN), "--web", "--root", str(self.root)]
@@ -104,9 +125,11 @@ class Server:
         read_fd, write_fd = os.pipe()
         try:
             try:
+                env = {"HOME": str(home or self.directory), "PATH": path, "TMPDIR": str(self.directory)}
+                if locale is not None:
+                    env["LANG"] = locale
                 self.process = subprocess.Popen([*args, *extra, "--web-link-fd", str(write_fd)],
-                    stdout=subprocess.PIPE, stderr=self.errors, pass_fds=(write_fd,),
-                    env={"HOME": str(home or self.directory), "PATH": path, "TMPDIR": str(self.directory)})
+                    stdout=subprocess.PIPE, stderr=self.errors, pass_fds=(write_fd,), env=env)
             finally:
                 os.close(write_fd)
             if not select.select([read_fd], [], [], 10)[0]:
@@ -187,6 +210,19 @@ class Server:
             raise AssertionError((code, value))
         return value
 
+    def wait_for_ask(self):
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            ask = self.api("/api/sessions")["status"].get("ask")
+            if ask:
+                return ask
+            time.sleep(.03)
+        raise AssertionError("workspace approval was not presented")
+
+    def answer_approval(self, ask, choice):
+        return self.api("/api/ask", {"number": ask["number"], "choice": choice,
+                                    "binding_sha256": ask["binding_sha256"]})
+
     def done(self):
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline:
@@ -225,7 +261,448 @@ def stop_test_queue_parent(pid):
     raise AssertionError("test queue parent did not stop")
 
 
+class McpOAuthConcurrencyTests(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="hrns-mcp-concurrency-")))
+        self.tokens = self.home / ".hrns" / "mcp-oauth"
+        self.gate = self.home / "refresh"
+        self.gate.mkdir()
+        self.env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "TMPDIR": str(self.home)}
+        remote = self.start([sys.executable, str(Path(__file__).parent / "fixtures" / "mcp_oauth_server.py")],
+                            self.env | {"HRNS_FIXTURE_REFRESH_DIR": str(self.gate)})
+        self.url = f"http://127.0.0.1:{int(self.read_line(remote))}/mcp"
+
+    def start(self, args, env):
+        process = subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(self.stop, process)
+        return process
+
+    @staticmethod
+    def stop(process):
+        if process.poll() is None:
+            process.kill()
+        process.communicate(timeout=5)
+
+    def read_line(self, process):
+        # Binary pipes without buffering across lines keep select reliable.
+        line = bytearray()
+        deadline = time.monotonic() + 15
+        while not line.endswith(b"\n"):
+            ready, _, _ = select.select([process.stdout], [], [], max(0, deadline - time.monotonic()))
+            self.assertTrue(ready, "timed out waiting for OAuth prompt")
+            byte = os.read(process.stdout.fileno(), 1)
+            self.assertTrue(byte, "OAuth process closed its output")
+            line.extend(byte)
+        return line.decode().strip()
+
+    def workspace(self, name):
+        root = self.home / name
+        root.mkdir()
+        (root / ".mcp.json").write_text(json.dumps({"mcpServers": {
+            "remote": {"type": "http", "url": self.url}}}))
+        approve_workspace_mcp(self.home, root, "remote")
+        return root
+
+    def begin_login(self, root, account, name="remote"):
+        from urllib.parse import parse_qsl, urlencode
+        process = self.start([str(BIN), "mcp", "login", name, "--root", str(root), "--no-browser"], self.env)
+        self.assertIn(f"Sign in to MCP server {name}", self.read_line(process))
+        address = urlsplit(self.read_line(process))
+        query = parse_qsl(address.query) + [("fixture_account", account)]
+        return process, address._replace(query=urlencode(query)).geturl()
+
+    @staticmethod
+    def finish_login(login):
+        import urllib.request
+        process, address = login
+        with urllib.request.urlopen(address, timeout=10):
+            pass
+        output, errors = process.communicate(timeout=15)
+        return process.returncode, (output + errors).decode()
+
+    def logout(self, root):
+        result = subprocess.run([str(BIN), "mcp", "logout", "remote", "--root", str(root)],
+                                env=self.env, capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+
+    def test_oauth_logout_supersedes_pending_login(self):
+        root = self.workspace("work")
+        pending = self.begin_login(root, "work")
+        self.logout(root)
+        status, message = self.finish_login(pending)
+        self.assertNotEqual(status, 0, message)
+        self.assertEqual(list(self.tokens.glob("*.json")), [])
+
+    def test_oauth_new_login_supersedes_earlier_login(self):
+        root = self.workspace("work")
+        earlier = self.begin_login(root, "work")
+        later = self.begin_login(root, "oss")
+        status, message = self.finish_login(later)
+        self.assertEqual(status, 0, message)
+        status, message = self.finish_login(earlier)
+        self.assertNotEqual(status, 0, message)
+        (saved,) = self.tokens.glob("*.json")
+        self.assertEqual(json.loads(saved.read_text())["account_label"], "Oss")
+
+    def test_oauth_refresh_serializes_per_entry(self):
+        # Two independent CLI roots can select the same user-level sign-in.
+        work, second_work, oss = (self.home / name for name in ("work", "second-work", "oss"))
+        for root, disabled in ((work, "oss"), (second_work, "oss"), (oss, "work")):
+            root.mkdir()
+            (root / ".mcp.json").write_text(json.dumps({"mcpServers": {disabled: {"disabled": True}}}))
+        self.tokens.parent.mkdir(mode=0o700)
+        (self.tokens.parent / "mcp.json").write_text(json.dumps({"mcpServers": {
+            name: {"type": "http", "url": self.url} for name in ("work", "oss")}}))
+        for root in (work, oss):
+            status, message = self.finish_login(self.begin_login(root, root.name, name=root.name))
+            self.assertEqual(status, 0, message)
+        for path in self.tokens.glob("*.json"):
+            record = json.loads(path.read_text())
+            record["expires_at"] = 1
+            path.write_text(json.dumps(record))
+
+        def call(root, account, session):
+            fixture = root / "fixture.json"
+            fixture.write_text(json.dumps([
+                {"role": "assistant", "content": None, "tool_calls": [{"id": "who", "type": "function",
+                    "function": {"name": f"mcp__{account}__whoami", "arguments": "{}"}}]},
+                {"role": "assistant", "content": "Done."}]))
+            return self.start([str(BIN), "-p", "Who am I?", "--root", str(root), "--fixture", str(fixture),
+                               "--access", "full", "--extensions", "+mcp_servers", "--session", session,
+                               "--json"], self.env)
+
+        def check_call(process, account):
+            output, errors = process.communicate(timeout=10)
+            self.assertEqual(process.returncode, 0, errors.decode())
+            self.assertIn(f"workspace {account}", output.decode(), errors.decode())
+
+        first = call(work, "work", "first")
+        work_log = self.gate / "work"
+        deadline = time.monotonic() + 10
+        while not work_log.exists():
+            self.assertLess(time.monotonic(), deadline, "first refresh did not reach the server")
+            time.sleep(0.01)
+        second = call(second_work, "work", "second")
+        try:
+            check_call(call(oss, "oss", "independent"), "oss")
+            deadline = time.monotonic() + 1
+            while time.monotonic() < deadline and len(work_log.read_text().splitlines()) < 2:
+                time.sleep(0.01)
+            self.assertEqual(work_log.read_text().splitlines(), ["refresh"])
+        finally:
+            (self.gate / "release").touch()
+        check_call(first, "work")
+        check_call(second, "work")
+        self.assertEqual(work_log.read_text().splitlines(), ["refresh"])
+        self.assertEqual((self.gate / "oss").read_text().splitlines(), ["refresh"])
+
+
 class NativeWebTests(unittest.TestCase):
+    def test_approval_management_requires_the_target_session_and_live_lease(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            flags = ("--access", "full", "--extensions", "+mcp_servers")
+            with closing(Server(tmp, [], flags)) as owner:
+                (owner.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"alpha": {
+                    "command": "hrns", "args": ["mcp", "--root", "."], "tools": ["list"]}}}))
+                owner.api("/api/mcp/refresh", {"session": "main"})
+                owner.answer_approval(owner.wait_for_ask(), "session")
+                owner.done()
+                record, = owner.api("/api/approvals?session=main")["records"]
+                revoke = {"session": "main", "record_id": record["record_id"]}
+                self.assertNotEqual(owner.request("/api/approvals")[0], 200)
+                self.assertNotEqual(owner.request("/api/approvals/revoke", {"record_id": record["record_id"]})[0], 200)
+                self.assertEqual(owner.api("/api/approvals?session=other")["records"], [])
+                self.assertNotEqual(owner.request("/api/approvals/revoke", dict(revoke, session="other"))[0], 200)
+                with closing(Server(tmp, [], flags)) as other:
+                    other.api("/api/mcp/refresh", {"session": "main"})
+                    other.answer_approval(other.wait_for_ask(), "deny")
+                    other.done()
+                    self.assertEqual(other.api("/api/approvals?session=main")["records"], [])
+                    self.assertNotEqual(other.request("/api/approvals/revoke", revoke)[0], 200)
+                self.assertEqual(owner.api("/api/approvals?session=main")["records"], [record])
+                owner.api("/api/approvals/revoke", revoke)
+                self.assertEqual(owner.api("/api/approvals?session=main")["records"], [])
+
+    def test_read_only_approval_management_preserves_persistent_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with closing(Server(tmp, [], ("--read-only",))) as reader:
+                (reader.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"alpha": {
+                    "command": "hrns", "args": ["mcp", "--root", "."], "tools": ["list"]}}}))
+                approve_workspace_mcp(tmp, reader.root, "alpha")
+                path = "/api/approvals?session=main"
+                record, = reader.api(path)["records"]
+                records = Path(tmp) / ".local/share/hrns/approvals/records.json"
+                before = records.read_bytes()
+                revoke = {"session": "main", "record_id": record["record_id"]}
+                status, response, _ = reader.request("/api/approvals/revoke", revoke)
+                self.assertNotEqual(status, 200)
+                self.assertIn("読み取り専用", response["error"])
+                self.assertEqual(records.read_bytes(), before)
+                self.assertEqual(reader.api(path)["records"], [record])
+            with closing(Server(tmp, [])) as writer:
+                self.assertEqual(writer.api("/api/approvals?session=other")["records"], [record])
+                writer.api("/api/approvals/revoke", revoke)
+                self.assertEqual(writer.api(path)["records"], [])
+
+    def test_mcp_refresh_view_rechecks_external_revoke_and_configuration_changes(self):
+        for change in ("revoke", "config"):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as tmp:
+                with closing(Server(tmp, [], ("--access", "full", "--extensions", "+mcp_servers"))) as server:
+                    config = server.root / ".mcp.json"
+
+                    def write_config(tool):
+                        config.write_text(json.dumps({"mcpServers": {"alpha": {
+                            "command": "hrns", "args": ["mcp", "--root", "."], "tools": [tool]}}}))
+
+                    write_config("list")
+                    server.api("/api/mcp/refresh", {"session": "main"})
+                    ask = server.wait_for_ask()
+                    server.answer_approval(ask, "persistent")
+                    server.done()
+                    path = "/api/conversation-view?type=mcp&session=main"
+                    before, = server.api(path)["servers"]
+                    self.assertEqual(before["state"], "ready_cached")
+                    self.assertGreater(before["model_tools"], 0)
+                    self.assertIn(ask["binding_sha256"], json.dumps(before["approval"]))
+                    if change == "revoke":
+                        record, = server.api("/api/approvals?session=main")["records"]
+                        subprocess.run([str(BIN), "approvals", "revoke", record["record_id"],
+                                        "--root", str(server.root)],
+                                       env={"HOME": tmp, "PATH": "/usr/bin:/bin"},
+                                       capture_output=True, check=True, timeout=20)
+                    else:
+                        write_config("read")
+                    after, = server.api(path)["servers"]
+                    self.assertNotEqual(after["approval"], before["approval"])
+                    if change == "config":
+                        self.assertNotIn(ask["binding_sha256"], json.dumps(after["approval"]))
+                    self.assertEqual(after["state"], "undiscovered")
+                    self.assertIsNone(after["model_tools"])
+
+    def test_workspace_mcp_approval_decisions(self):
+        for choice in ("session", "persistent", "deny", "changed"):
+            with self.subTest(choice=choice), tempfile.TemporaryDirectory() as tmp:
+                server = Server(tmp, [{"role": "assistant", "content": "Ready."}],
+                                ("--access", "full", "--extensions", "+mcp_servers"))
+                try:
+                    config = server.root / ".mcp.json"
+                    def write_config(tool):
+                        config.write_text(json.dumps({"mcpServers": {"workspace": {
+                            "command": "hrns", "args": ["mcp", "--root", "."], "tools": [tool]}}}))
+                    write_config("list")
+                    server.api("/api/mcp/refresh", {"session": "main"})
+                    ask = server.wait_for_ask()
+                    self.assertRegex(ask["binding_sha256"], r"^[a-f0-9]{64}$")
+                    self.assertEqual(ask["subject_kind"], "workspace_mcp_server")
+                    answer = {"number": ask["number"], "binding_sha256": ask["binding_sha256"],
+                              "choice": "persistent" if choice == "changed" else choice}
+                    self.assertNotEqual(server.request("/api/ask", answer, token="")[0], 200)
+                    self.assertNotEqual(server.request("/api/ask", answer,
+                                                      headers={"Origin": "https://example.invalid"})[0], 200)
+                    self.assertNotEqual(server.request("/api/ask", dict(answer, binding_sha256="0"*64))[0], 200)
+                    if choice == "changed":
+                        write_config("read")
+                        self.assertNotEqual(server.request("/api/ask", answer)[0], 200)
+                    else:
+                        server.api("/api/ask", answer)
+                    server.done()
+                    rows = server.api("/api/approvals?session=main")["records"]
+                    self.assertEqual([row["scope"]["kind"] for row in rows],
+                                     [choice] if choice in ("session", "persistent") else [])
+                    if rows:
+                        server.api("/api/approvals/revoke", {"session": "main", "record_id": rows[0]["record_id"]})
+                        self.assertEqual(server.api("/api/approvals?session=main")["records"], [])
+                finally:
+                    server.close()
+
+    def test_mcp_skill_cli_inspect_approve_and_revoke(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "workspace"
+            root.mkdir()
+            fixture = ROOT / "eval/fixtures/mcp_skills_server.py"
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {"fixture": {
+                "command": sys.executable, "args": [str(fixture), "--scratch", tmp],
+            }}}))
+            env = dict(os.environ, HOME=tmp, TMPDIR=tmp)
+
+            def approvals(action, *args, child=False):
+                child_env = dict(env, HRNS_IN_COMMAND="1") if child else env
+                return subprocess.run([str(BIN), "approvals", action, *args,
+                                       "--root", str(root), "--json"],
+                                      env=child_env, capture_output=True, text=True, timeout=20)
+
+            target = ("skill", "fixture", "skill://hidden/audit/SKILL.md")
+            inspect = approvals("inspect", *target)
+            self.assertEqual(inspect.returncode, 0, inspect.stderr)
+            digest = json.loads(inspect.stdout)["binding_sha256"]
+            self.assertNotEqual(approvals("approve", *target, "--yes", "0"*64).returncode, 0)
+            self.assertNotEqual(approvals("approve", *target, "--yes", digest, child=True).returncode, 0)
+            approved = approvals("approve", *target, "--yes", digest)
+            self.assertEqual(approved.returncode, 0, approved.stderr)
+            record, = json.loads(approvals("list").stdout)
+            self.assertEqual(record["binding_sha256"], digest)
+            self.assertEqual(approvals("revoke", record["record_id"]).returncode, 0)
+            self.assertEqual(json.loads(approvals("list").stdout), [])
+            self.assertNotIn('"resources/read"', (Path(tmp) / "requests.jsonl").read_text())
+
+    def test_mcp_skill_approval_displays_manifest_and_controls_activation(self):
+        for choice in ("session", "persistent", "deny", "changed"):
+            with self.subTest(choice=choice), tempfile.TemporaryDirectory() as tmp:
+                fixture = ROOT / "eval/fixtures/mcp_skills_server.py"
+                user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {"fixture": {
+                    "command": sys.executable,
+                    "args": [str(fixture), "--scratch", tmp, "--scale-skills", "1"],
+                }}}))
+                with closing(Server(tmp, [{"role": "assistant", "content": "Observed."}],
+                                    ("--access", "full", "--extensions", "+mcp_servers,+skills"))) as server:
+                    server.api("/api/input", {"session": "main", "text": "/skill fixture:skill-0 Observe this skill."})
+                    ask = server.wait_for_ask()
+                    self.assertEqual(ask["subject_kind"], "mcp_skill")
+                    self.assertRegex(ask["binding_sha256"], r"^[a-f0-9]{64}$")
+                    fields = dict(ask["summary"]["fields"])
+                    self.assertEqual(fields["サーバー"], "fixture")
+                    self.assertRegex(fields["SKILL.md"], r"^\d+ bytes · SHA-256 [a-f0-9]{64}$")
+                    log = Path(tmp) / "requests.jsonl"
+                    self.assertNotIn('"resources/read"', log.read_text())
+                    if choice == "changed":
+                        (Path(tmp) / "mutate-version").touch()
+                        response = {"number": ask["number"], "binding_sha256": ask["binding_sha256"],
+                                    "choice": "persistent"}
+                        self.assertNotEqual(server.request("/api/ask", response)[0], 200)
+                    else:
+                        server.answer_approval(ask, choice)
+                    server.done()
+                    grants = server.api("/api/approvals?session=main")["records"]
+                    allowed = choice in ("session", "persistent")
+                    self.assertEqual([row["scope"]["kind"] for row in grants], [choice] if allowed else [])
+                    self.assertEqual('"resources/read"' in log.read_text(), allowed)
+
+    def test_mcp_skill_can_be_inspected_and_preapproved_in_web(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = ROOT / "eval/fixtures/mcp_skills_server.py"
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {"fixture": {
+                "command": sys.executable,
+                "args": [str(fixture), "--scratch", tmp],
+            }}}))
+            with closing(Server(tmp, [], ("--access", "full", "--extensions", "+mcp_servers,+skills"))) as server:
+                def command(text):
+                    effect, = server.api("/api/input", {"session": "main", "text": text})["effects"]
+                    return effect
+
+                data = command("/skills browse fixture skill://hidden/audit")["view"]["data"]
+                self.assertIn(["skill://hidden/audit/SKILL.md", False], data["directory"]["entries"])
+                name = "fixture:skill://hidden/audit/SKILL.md"
+                details = command("/skills inspect " + name)["view"]["data"]["inspection"]
+                command("/skills approve " + name)
+                ask = server.wait_for_ask()
+                self.assertEqual(details["binding_sha256"], ask["binding_sha256"])
+                server.answer_approval(ask, "session")
+                record, = server.api("/api/approvals?session=main")["records"]
+                self.assertEqual(record["binding_sha256"], ask["binding_sha256"])
+                command("/skills revoke " + record["record_id"])
+                self.assertEqual(server.api("/api/approvals?session=main")["records"], [])
+                self.assertNotIn('"resources/read"', (Path(tmp) / "requests.jsonl").read_text())
+
+    def test_mcp_skill_answer_is_stale_after_switching_web_sessions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = ROOT / "eval/fixtures/mcp_skills_server.py"
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {"fixture": {
+                "command": sys.executable,
+                "args": [str(fixture), "--scratch", tmp, "--scale-skills", "1"],
+            }}}))
+            with closing(Server(tmp, [], ("--access", "full", "--extensions", "+mcp_servers,+skills"))) as server:
+                for activate in (True, False):
+                    with self.subTest(activate=activate):
+                        command = "/skill" if activate else "/skills approve"
+                        server.api("/api/input", {"session": "main", "text": command + " fixture:skill-0"})
+                        ask = server.wait_for_ask()
+                        for session in ("other", "main"):
+                            server.api("/api/session/select", {"session": session})
+                        self.assertNotEqual(server.request("/api/ask", {
+                            "number": ask["number"], "binding_sha256": ask["binding_sha256"],
+                            "choice": "persistent",
+                        })[0], 200)
+                        for session in ("main", "other"):
+                            self.assertEqual(server.api(f"/api/approvals?session={session}")["records"], [])
+                        self.assertNotIn('"resources/read"', (Path(tmp) / "requests.jsonl").read_text())
+                        state = server.root / ".hrns" / "main.json"
+                        if state.exists():
+                            snapshot = json.loads(state.read_text())
+                            self.assertEqual(snapshot["skills"]["pins"], [])
+                            self.assertNotIn("Fixture body.", json.dumps(snapshot["messages"]))
+
+    def test_concurrent_workspace_approvals_and_session_switch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server = Server(tmp, [{"role": "assistant", "content": "Ready."}],
+                            ("--access", "full", "--extensions", "+mcp_servers"))
+            try:
+                spec = {"command": "hrns", "args": ["mcp", "--root", "."], "tools": ["list"]}
+                (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"alpha": spec, "beta": spec}}))
+                server.api("/api/mcp/refresh", {"session": "main"})
+                first = server.wait_for_ask()
+                server.answer_approval(first, "session")
+                second = server.wait_for_ask()
+                self.assertNotEqual(first["canonical_id"], second["canonical_id"])
+                self.assertNotEqual(first["binding_sha256"], second["binding_sha256"])
+                self.assertNotEqual(first["number"], second["number"])
+                server.answer_approval(second, "deny")
+                server.done()
+                self.assertEqual([row["canonical_id"] for row in server.api("/api/approvals?session=main")["records"]],
+                                 [first["canonical_id"]])
+                result = server.api("/api/conversation-view?type=mcp&session=main")
+                self.assertEqual([row["name"] for row in result["servers"] if row["state"] == "ready_cached"],
+                                 [first["canonical_id"].rsplit(":", 1)[1]])
+                # Switching while a new binding is pending retires the old worker and its lease.
+                edited = dict(spec, tools=["read"])
+                (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"alpha": edited}}))
+                server.api("/api/mcp/refresh", {"session": "main"})
+                old = server.wait_for_ask()
+                server.api("/api/session/select", {"session": "other"})
+                self.assertEqual(server.api("/api/approvals?session=main")["records"], [])
+                self.assertNotEqual(server.request("/api/ask", {"number": old["number"], "choice": "persistent",
+                                                                  "binding_sha256": old["binding_sha256"]})[0], 200)
+                server.api("/api/mcp/refresh", {"session": "other"})
+                new = server.wait_for_ask()
+                self.assertEqual(new["binding_sha256"], old["binding_sha256"])
+                self.assertNotEqual(new["number"], old["number"])
+                server.answer_approval(new, "deny")
+                server.done()
+            finally:
+                server.close()
+
+    def test_worker_rejects_session_grant_after_web_parent_is_killed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server = Server(tmp, [], ("--access", "full", "--extensions", "+mcp_servers"))
+            try:
+                (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"alpha": {
+                    "command": "hrns", "args": ["mcp", "--root", "."], "tools": ["list"]}}}))
+                server.api("/api/mcp/refresh", {"session": "main"})
+                server.answer_approval(server.wait_for_ask(), "session")
+                server.done()
+                saved = Path(tmp) / ".local/share/hrns/approvals/records.json"
+                record, = json.loads(saved.read_text())["records"]
+                self.assertNotIn("session_nonce", json.dumps(server.api("/api/approvals?session=main")))
+                env = {"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp, "HRNS_LAUNCHED_BY_HRNS": "1"}
+                command = [str(BIN), "-p", "--json", "--tui-mcp-refresh",
+                           "--tui-approval-session", record["scope"]["session_nonce"], "--session", "main",
+                           "--root", str(server.root), "--access", "full", "--extensions", "+mcp_servers"]
+                # Only a parent-launched refresh can use the live grant. Replay the
+                # same isolated invocation before and after the lease owner dies.
+                server.api("/api/mcp/refresh", {"session": "main"})
+                self.assertEqual(server.done()["exit_code"], 0)
+                view = server.api("/api/conversation-view?type=mcp&session=main")
+                self.assertIn("alpha", [s["name"] for s in view["servers"] if s["state"] == "ready_cached"])
+                alive = subprocess.run(command, env=env, capture_output=True, timeout=10)
+                self.assertNotEqual(alive.returncode, 0)
+                self.assertIn("invalid worker channel", alive.stderr.decode())
+                server.process.kill()
+                server.process.wait(timeout=10)
+                dead = subprocess.run(command, env=env, capture_output=True, timeout=10)
+                self.assertNotEqual(dead.returncode, 0)
+                self.assertIn("approval session ended", dead.stderr.decode())
+            finally:
+                server.close()
+
     def test_main_page_uses_a_fresh_csp_nonce(self):
         with tempfile.TemporaryDirectory() as directory:
             server = Server(directory)
@@ -285,7 +762,7 @@ class NativeWebTests(unittest.TestCase):
                                                 "--extensions", "+flow", *flags))
                 try:
                     about = server.api("/api/about")
-                    self.assertEqual(set(about), {"version", "commit", "edition", "root", "root_display", "unread_instructions", "model", "update",
+                    self.assertEqual(set(about), {"profile", "bundle", "resolved_plugins", "version", "commit", "edition", "root", "root_display", "unread_instructions", "model", "update",
                         "model_explicit", "effort", "writes", "exec", "command_access", "approval",
                         "command_platform", "command_loopback", "limits", "extensions",
                         "plugins", "queue", "proxy_origin", "selected_extensions", "custom_tools",
@@ -530,13 +1007,13 @@ class NativeWebTests(unittest.TestCase):
                 doctor = json.dumps(server.api("/api/input", {"session": "main", "text": "/doctor"}), ensure_ascii=False)
                 self.assertIn("undo: ", doctor)
                 self.assertIn("MCP: ", doctor)
-                mcp = server.api("/api/input", {"session": "main", "text": "/mcp"})
-                self.assertIn("MCP サーバーの設定がありません", json.dumps(mcp, ensure_ascii=False))
-                (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"cc": {"command": "claude", "tools": ["Read"]}}}))
-                mcp = json.dumps(server.api("/api/input", {"session": "main", "text": "/mcp"}), ensure_ascii=False)
-                self.assertIn("cc: stdio claude（道具: Read）", mcp)
-                self.assertIn("このセッションでは使いません", mcp)
-                (server.root / ".mcp.json").unlink()
+                mcp = server.api("/api/conversation-view?type=mcp&session=main")
+                self.assertFalse(mcp["enabled"])
+                user_mcp_config(server.home).write_text(json.dumps({"mcpServers": {"cc": {"command": "claude", "tools": ["Read"]}}}))
+                mcp = server.api("/api/conversation-view?type=mcp&session=main")
+                self.assertTrue(any(row["name"] == "cc" and row["transport"] == "stdio claude"
+                                    for row in mcp["servers"]))
+                user_mcp_config(server.home).unlink()
                 listed = json.dumps(server.api("/api/input", {"session": "main", "text": "/undo list"}), ensure_ascii=False)
                 self.assertIn("1: made.txt (created)", listed)
                 self.assertTrue((server.root / "made.txt").exists(), "listing changes nothing")
@@ -550,22 +1027,24 @@ class NativeWebTests(unittest.TestCase):
         import stat
         import urllib.request
         with tempfile.TemporaryDirectory(prefix="hrns-mcp-oauth-") as tmp:
-            remote = subprocess.Popen([sys.executable, str(Path(__file__).parent / "fixtures" / "mcp_oauth_server.py")],
+            received = Path(tmp) / "calls.log"
+            remote = subprocess.Popen([sys.executable, str(Path(__file__).parent / "fixtures" / "mcp_oauth_server.py"), str(received)],
                                       stdout=subprocess.PIPE, text=True)
             try:
                 port = int(remote.stdout.readline())
                 root = Path(tmp) / "workspace"
                 root.mkdir()
                 (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"remote": {"type": "http", "url": f"http://127.0.0.1:{port}/mcp"}}}))
+                approve_workspace_mcp(tmp, root, "remote")
                 env = {"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp}
                 fixture = Path(tmp) / "fixture.json"
                 fixture.write_text(json.dumps([
                     {"role": "assistant", "content": None, "tool_calls": [{"id": "w", "type": "function",
                         "function": {"name": "mcp__remote__whoami", "arguments": "{}"}}]},
                     {"role": "assistant", "content": "Done."}]))
-                def run():
+                def run(session="main"):
                     return subprocess.run([str(BIN), "-p", "Who am I?", "--root", str(root), "--fixture", str(fixture),
-                                           "--access", "full", "--extensions", "+mcp_servers", "--json"], env=env, capture_output=True, timeout=120)
+                                           "--access", "full", "--extensions", "+mcp_servers", "--session", session, "--json"], env=env, capture_output=True, timeout=120)
                 # Before signing in the server is named as needing it.
                 before = run()
                 self.assertIn("hrns mcp login remote", before.stderr.decode())
@@ -576,23 +1055,175 @@ class NativeWebTests(unittest.TestCase):
                 self.assertIn("/authorize?", address)
                 with urllib.request.urlopen(address, timeout=20) as page:  # the browser: consents, then the callback
                     self.assertIn("Signed in", page.read().decode())
-                self.assertEqual(login.wait(timeout=30), 0, login.stderr.read())
+                stdout_tail, stderr = login.communicate(timeout=30)
+                self.assertEqual(login.returncode, 0, stderr)
+                for output in (address, stdout_tail, stderr):
+                    self.assertNotIn("good-token", output)
+                    self.assertNotIn("fresh-token", output)
                 kept = list((Path(tmp) / ".hrns" / "mcp-oauth").glob("*.json"))
                 self.assertEqual(len(kept), 1)
                 self.assertEqual(stat.S_IMODE(kept[0].stat().st_mode), 0o600)
-                after = run()
+                after = run("signed-in")
                 self.assertEqual(after.returncode, 0, after.stderr.decode())
                 self.assertIn("token good-token", after.stdout.decode())
                 self.assertNotIn("good-token", after.stderr.decode())
                 # An expired token is refreshed.
                 record = json.loads(kept[0].read_text()); record["expires_at"] = 1; kept[0].write_text(json.dumps(record))
-                refreshed = run()
+                self.assertEqual(received.read_text().splitlines(), ["tools/call"])
+                old = run("signed-in")
+                self.assertEqual(old.returncode, 0, old.stderr.decode())
+                self.assertEqual(received.read_text().splitlines(), ["tools/call"])
+                refreshed = run("refreshed")
                 self.assertIn("token fresh-token", refreshed.stdout.decode())
+                self.assertEqual(received.read_text().splitlines(), ["tools/call"] * 2)
                 out = subprocess.run([str(BIN), "mcp", "logout", "remote", "--root", str(root)], env=env, capture_output=True, timeout=30)
                 self.assertIn("Signed out of remote", out.stdout.decode())
                 self.assertEqual(list((Path(tmp) / ".hrns" / "mcp-oauth").glob("*.json")), [])
+
+                secret = "fixture-oauth-query-secret"
+                (root / ".mcp.json").write_text(json.dumps({"mcpServers": {
+                    "remote": {"type": "http", "url": f"http://127.0.0.1:{port}/mcp?key={secret}"}
+                }}))
+                approve_workspace_mcp(tmp, root, "remote")
+                refused = subprocess.run(
+                    [str(BIN), "mcp", "login", "remote", "--root", str(root), "--no-browser"],
+                    env=env, capture_output=True, text=True, timeout=10)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn("query", refused.stderr)
+                for output in (refused.stdout, refused.stderr):
+                    self.assertNotIn(secret, output)
+                    self.assertNotIn("/authorize?", output)
             finally:
                 remote.kill(); remote.wait()
+
+    def test_mcp_oauth_entries_legacy_and_workspace_scope(self):
+        import hashlib
+        import urllib.request
+        from urllib.parse import parse_qsl, urlencode
+
+        for case in ("paired", "legacy-single", "legacy-shared", "legacy-shadow", "workspace-shadow"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory(prefix="hrns-mcp-entries-") as tmp:
+                home = Path(tmp)
+                root = home / "workspace"
+                root.mkdir()
+                state = home / ".hrns"
+                tokens = state / "mcp-oauth"
+                state.mkdir(mode=0o700)
+                tokens.mkdir(mode=0o700)
+                user = state / "mcp.json"
+                remote = subprocess.Popen([sys.executable, str(Path(__file__).parent / "fixtures" / "mcp_oauth_server.py")],
+                                          stdout=subprocess.PIPE, text=True)
+                try:
+                    url = f"http://127.0.0.1:{int(remote.stdout.readline())}/mcp"
+                    spec = {"type": "http", "url": url}
+                    def config(path, *names):
+                        path.write_text(json.dumps({"mcpServers": dict.fromkeys(names, spec)}))
+                    env = {"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp}
+                    def login(name, account=None):
+                        with subprocess.Popen([str(BIN), "mcp", "login", name, "--root", str(root), "--no-browser"],
+                                              env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+                            try:
+                                first = proc.stdout.readline()
+                                self.assertIn(name, first)
+                                if "[y/N]" in first:
+                                    self.assertIsNone(account)
+                                    proc.stdin.write("y\n")
+                                    proc.stdin.flush()
+                                else:
+                                    self.assertIn("Sign in to MCP server", first)
+                                    address = urlsplit(proc.stdout.readline().strip())
+                                    query = parse_qsl(address.query)
+                                    if account:
+                                        query.append(("fixture_account", account))
+                                    with urllib.request.urlopen(address._replace(query=urlencode(query)).geturl(), timeout=20):
+                                        pass
+                                output, errors = proc.communicate(timeout=30)
+                                self.assertEqual(proc.returncode, 0, errors)
+                                return first + output
+                            finally:
+                                if proc.poll() is None:
+                                    proc.kill()
+                    sequence = 0
+                    def call(name):
+                        nonlocal sequence
+                        sequence += 1
+                        fixture = home / "fixture.json"
+                        fixture.write_text(json.dumps([
+                            {"role": "assistant", "content": None, "tool_calls": [{"id": "who", "type": "function",
+                                "function": {"name": f"mcp__{name}__whoami", "arguments": "{}"}}]},
+                            {"role": "assistant", "content": "Done."}]))
+                        session = f"entry-{sequence}"
+                        answer = subprocess.run([str(BIN), "-p", "Who am I?", "--root", str(root),
+                            "--fixture", str(fixture), "--access", "full", "--extensions", "+mcp_servers",
+                            "--session", session, "--json"], env=env, capture_output=True, text=True, timeout=30)
+                        audit = root / ".hrns" / "mcp-sessions" / session / "audit.jsonl"
+                        rows = [json.loads(line) for line in audit.read_text().splitlines()] if audit.exists() else []
+                        origins = {row["connection_digest"] for row in rows if row["server_id"] == name
+                                   and row["op"] == "tool_call" and row["outcome"] == "sending"}
+                        return answer.stdout, origins
+
+                    names = ("work", "oss") if case in ("paired", "legacy-shared") else ("work",)
+                    config(user, *names)
+                    if case == "legacy-shadow":
+                        config(root / ".mcp.json", "work")
+                        approve_workspace_mcp(home, root, "work")
+                    legacy = tokens / (hashlib.sha256(url.encode()).hexdigest()[:32] + ".json")
+                    if case.startswith("legacy"):
+                        legacy.write_text(json.dumps({"server": url, "access_token": "good-token"}))
+                        legacy.chmod(0o600)
+                        if case == "legacy-shadow":
+                            self.assertNotIn("token good-token", call("work")[0])
+                            self.assertTrue(legacy.exists())
+                            (root / ".mcp.json").unlink()
+                        if case == "legacy-shared":
+                            self.assertNotIn("token good-token", call("work")[0])
+                            self.assertNotIn("token good-token", call("oss")[0])
+                            self.assertTrue(legacy.exists())
+                            # An explicit login may adopt the unassigned token for this entry.
+                            login("work")
+                            self.assertNotIn("token good-token", call("oss")[0])
+                        self.assertIn("token good-token", call("work")[0])
+                        self.assertFalse(legacy.exists())
+                        continue
+
+                    self.assertIn("Work", login("work", "work"))
+                    work, work_origin = call("work")
+                    self.assertIn("workspace work", work)
+                    self.assertEqual(len(work_origin), 1)
+                    if case == "workspace-shadow":
+                        config(root / ".mcp.json", "work")
+                        approve_workspace_mcp(home, root, "work")
+                        self.assertNotIn("workspace work", call("work")[0])
+                        (root / ".mcp.json").unlink()
+                        self.assertEqual(call("work")[1], work_origin)
+                        continue
+
+                    self.assertIn("Oss", login("oss", "oss"))
+                    oss, oss_origin = call("oss")
+                    self.assertIn("workspace oss", oss)
+                    self.assertEqual(len(oss_origin), 1)
+                    self.assertNotEqual(work_origin, oss_origin)
+                    self.assertEqual(call("work")[1], work_origin)
+                    login("work", "work")  # The provider reissued the same token.
+                    self.assertNotEqual(call("work")[1], work_origin)
+                    self.assertEqual(call("oss")[1], oss_origin)
+                    web = Server(tmp, messages=[], extra=["--access", "full", "--extensions", "+mcp_servers"])
+                    try:
+                        result = web.api("/api/input", {"session": "main", "text": "/mcp"})
+                        rows = result["effects"][-1]["view"]["data"]["servers"]
+                        self.assertEqual({row["name"]: row["login"] for row in rows}, {"work": "Work", "oss": "Oss"})
+                        self.assertNotIn("fixture-bearer-", json.dumps(result))
+                    finally:
+                        web.close()
+                    out = subprocess.run([str(BIN), "mcp", "logout", "work", "--root", str(root)],
+                                         env=env, capture_output=True, text=True, timeout=30, check=True)
+                    self.assertIn("Signed out of work", out.stdout)
+                    self.assertNotIn("workspace work", call("work")[0])
+                    self.assertEqual(call("oss")[1], oss_origin)
+                finally:
+                    remote.kill()
+                    remote.wait()
+                    remote.stdout.close()
 
     def test_hrns_serves_its_tools_over_http_behind_its_own_oauth(self):
         import http.client, re, urllib.request
@@ -620,7 +1251,7 @@ class NativeWebTests(unittest.TestCase):
                 status, _, _ = raw("POST", "/register", json.dumps({"redirect_uris": ["https://evil.example/cb"]}))
                 self.assertEqual(status, 400)
                 root = Path(tmp) / "workspace"; root.mkdir()
-                (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"own": {"type": "http", "url": url}}}))
+                user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {"own": {"type": "http", "url": url}}}))
                 def login():
                     process = subprocess.Popen([str(BIN), "mcp", "login", "own", "--root", str(root), "--no-browser"],
                                                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -661,9 +1292,9 @@ class NativeWebTests(unittest.TestCase):
                     {"role": "assistant", "content": None, "tool_calls": [{"id": "r", "type": "function",
                         "function": {"name": "mcp__own__read", "arguments": json.dumps({"path": "secret.txt"})}}]},
                     {"role": "assistant", "content": "Done."}]))
-                def run():
+                def run(session="main"):
                     return subprocess.run([str(BIN), "-p", "Read it", "--root", str(root), "--fixture", str(fixture),
-                                           "--access", "full", "--extensions", "+mcp_servers", "--json"], env=env, capture_output=True, timeout=120)
+                                           "--access", "full", "--extensions", "+mcp_servers", "--session", session, "--json"], env=env, capture_output=True, timeout=120)
                 # Silent connections (a browser's preconnects) do not hold up the server.
                 import socket, time
                 idle = [socket.create_connection(("127.0.0.1", port)) for _ in range(3)]
@@ -677,7 +1308,7 @@ class NativeWebTests(unittest.TestCase):
                 kept = list((Path(tmp) / ".hrns" / "mcp-oauth").glob("*.json"))[0]
                 before = json.loads(kept.read_text())
                 kept.write_text(json.dumps({**before, "expires_at": 1}))
-                second = run()
+                second = run("refreshed")
                 self.assertIn("the word is grape", second.stdout.decode(), second.stderr.decode())
                 self.assertNotEqual(json.loads(kept.read_text())["refresh_token"], before["refresh_token"])
                 # The old refresh token is spent.
@@ -715,7 +1346,7 @@ for line in sys.stdin:
         text = "roots=%s sampling=%s elicitation=%s" % (roots["result"]["roots"][0]["uri"], sampled["error"]["code"], asked["result"]["action"])
         send({"jsonrpc": "2.0", "id": m["id"], "result": {"content": [{"type": "text", "text": text}]}})
 """)
-            (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"asking": {"command": sys.executable, "args": [str(script)]}}}))
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {"asking": {"command": sys.executable, "args": [str(script)]}}}))
             fixture = Path(tmp) / "fixture.json"
             fixture.write_text(json.dumps([
                 {"role": "assistant", "content": None, "tool_calls": [{"id": "a", "type": "function",
@@ -731,7 +1362,7 @@ for line in sys.stdin:
             self.assertIn("elicitation=decline", out)
             self.assertIn("MCP progress 3/4 almost", run.stderr.decode())
             # The changed tool list drops the kept one, so the next run lists the tools again.
-            self.assertEqual(json.loads((root / ".hrns" / "mcp-tools.json").read_text()), {})
+            self.assertEqual(json.loads((root / ".hrns" / "mcp-cache" / "tools-v3.json").read_text()), {})
 
     def test_mcp_call_that_runs_out_of_time_is_cancelled_at_the_server(self):
         with tempfile.TemporaryDirectory(prefix="hrns-mcp-cancel-") as tmp:
@@ -749,7 +1380,7 @@ for line in sys.stdin:
         else {{"tools": [{{"name": "wait", "inputSchema": {{"type": "object"}}}}]}}
     print(json.dumps({{"jsonrpc": "2.0", "id": m["id"], "result": r}}), flush=True)
 """)
-            (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"slow": {"command": sys.executable, "args": [str(script)], "timeout_secs": 1}}}))
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {"slow": {"command": sys.executable, "args": [str(script)], "timeout_secs": 1}}}))
             fixture = Path(tmp) / "fixture.json"
             fixture.write_text(json.dumps([
                 {"role": "assistant", "content": None, "tool_calls": [{"id": "s", "type": "function",
@@ -769,12 +1400,12 @@ for line in sys.stdin:
             server = Server(tmp, [{"role": "assistant", "content": "Read it."}],
                             extra=["--access", "full", "--extensions", "+mcp_servers"], path="/usr/bin:/bin")
             try:
-                (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"counter": {"command": sys.executable, "args": [str(script)]}}}))
+                user_mcp_config(server.home).write_text(json.dumps({"mcpServers": {"counter": {"command": sys.executable, "args": [str(script)]}}}))
                 server.api("/api/input", {"session": "main", "text": "Summarize @counter:note://readme please."})
                 self.assertEqual(server.done()["exit_code"], 0)
                 state = json.loads((server.root / ".hrns" / "main.json").read_text())
                 users = [m["content"] for m in state["messages"] if m["role"] == "user" and isinstance(m.get("content"), str)]
-                self.assertIn('<mcp-resource server="counter" uri="note://readme">\nThe counter starts at zero.', users[-1])
+                self.assertIn('<mcp-resource server="counter" uri="note://readme" untrusted="true">\nThe counter starts at zero.', users[-1])
             finally:
                 server.close()
 
@@ -783,7 +1414,7 @@ for line in sys.stdin:
             root = Path(tmp) / "workspace"
             root.mkdir()
             script = Path(__file__).parent / "fixtures" / "mcp_apps_server.py"
-            (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"counter": {"command": sys.executable, "args": [str(script)]}}}))
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {"counter": {"command": sys.executable, "args": [str(script)]}}}))
             fixture = Path(tmp) / "fixture.json"
             fixture.write_text(json.dumps([
                 {"role": "assistant", "content": None, "tool_calls": [
@@ -807,20 +1438,20 @@ for line in sys.stdin:
             root.mkdir(); served.mkdir()
             (served / "note.txt").write_text("served lazily\n")
             started = Path(tmp) / "started.log"
-            (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"self": {"command": "/bin/sh",
-                "args": ["-c", f"echo start >> {started}; exec {BIN} mcp --root {served}"]}}}))
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {"self": {"command": "/bin/sh",
+                "args": ["-c", f"echo start >> {started}; exec {BIN} mcp --root {served}"], "tools": ["read"]}}}))
             env = {"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp}
-            def run(fixture_rows):
+            def run(fixture_rows, session="main"):
                 fixture = Path(tmp) / "fixture.json"
                 fixture.write_text(json.dumps(fixture_rows))
                 return subprocess.run([str(BIN), "-p", "Go.", "--root", str(root), "--fixture", str(fixture),
-                                       "--access", "full", "--extensions", "+mcp_servers", "--json"],
+                                       "--access", "full", "--extensions", "+mcp_servers", "--json", "--session", session],
                                       env=env, capture_output=True, timeout=120)
             plain = [{"role": "assistant", "content": "No tools."}]
             first = run(plain)
             self.assertEqual(first.returncode, 0, first.stderr.decode())
             self.assertEqual(started.read_text().count("start"), 1)
-            self.assertTrue((root / ".hrns" / "mcp-tools.json").exists())
+            self.assertTrue((root / ".hrns" / "mcp-cache" / "tools-v3.json").exists())
             # The kept list is used: a turn that calls no MCP tool starts no server.
             second = run(plain)
             self.assertEqual(second.returncode, 0, second.stderr.decode())
@@ -833,23 +1464,24 @@ for line in sys.stdin:
             self.assertIn("served lazily", third.stdout.decode())
             self.assertEqual(started.read_text().count("start"), 2)
             # A tool the server no longer has fails and drops the kept list, so the next run lists again.
-            cache = root / ".hrns" / "mcp-tools.json"
+            cache = root / ".hrns" / "mcp-cache" / "tools-v3.json"
             kept = json.loads(cache.read_text())
-            kept["tools"].append({"server": "self", "tool": "ghost", "name": "mcp__self__ghost", "description": "", "schema": {"type": "object"}})
+            kept["tools"].append({**kept["tools"][0], "tool": "ghost", "name": "mcp__self__ghost",
+                                  "description": "", "schema": {"type": "object"}})
             cache.write_text(json.dumps(kept))
             ghost = run([{"role": "assistant", "content": None, "tool_calls": [{"id": "g1", "type": "function",
                             "function": {"name": "mcp__self__ghost", "arguments": "{}"}}]},
-                         {"role": "assistant", "content": "Tried."}])
+                         {"role": "assistant", "content": "Tried."}], "cache-probe")
             self.assertEqual(ghost.returncode, 0, ghost.stderr.decode())
             self.assertEqual(json.loads(cache.read_text()), {})
-            run(plain)
+            run(plain, "cache-refresh")
             self.assertNotIn("ghost", cache.read_text())
             self.assertIn("mcp__self__read", cache.read_text())
             # A changed declaration is started again to list its tools.
-            (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"self": {"command": "/bin/sh",
-                "args": ["-c", f"echo start >> {started}; exec {BIN} mcp --root {served}"], "timeout_secs": 60}}}))
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {"self": {"command": "/bin/sh",
+                "args": ["-c", f"echo start >> {started}; exec {BIN} mcp --root {served}"], "tools": ["read"], "timeout_secs": 60}}}))
             before = started.read_text().count("start")
-            fourth = run(plain)
+            fourth = run(plain, "changed-config")
             self.assertEqual(fourth.returncode, 0, fourth.stderr.decode())
             self.assertEqual(started.read_text().count("start"), before + 1)
 
@@ -859,8 +1491,8 @@ for line in sys.stdin:
             served = Path(tmp) / "served"
             root.mkdir(); served.mkdir()
             (served / "note.txt").write_text("served by the MCP server\n")
-            (root / ".mcp.json").write_text(json.dumps({"mcpServers": {
-                "self": {"command": str(BIN), "args": ["mcp", "--root", str(served)]},
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {
+                "self": {"command": str(BIN), "args": ["mcp", "--root", str(served)], "tools": ["read"]},
                 "broken": {"command": str(Path(tmp) / "missing-program")}}}))
             fixture = Path(tmp) / "fixture.json"
             fixture.write_text(json.dumps([
@@ -886,8 +1518,12 @@ for line in sys.stdin:
             slow = {}
             for name in ("one", "two"):  # each hrns mcp holds its own workspace lock
                 (Path(tmp) / name).mkdir()
-                slow[name] = {"command": "/bin/sh", "args": ["-c", f"sleep 2; exec {BIN} mcp --root {Path(tmp) / name}"]}
-            (root / ".mcp.json").write_text(json.dumps({"mcpServers": slow}))
+                slow[name] = {
+                    "command": "/bin/sh",
+                    "args": ["-c", f"sleep 2; exec {BIN} mcp --root {Path(tmp) / name}"],
+                    "tools": ["read", "list" if name == "one" else "write"],
+                }
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": slow}))
             started = time.monotonic()
             listed = subprocess.run([str(BIN), "--list-tools", "--root", str(root), "--access", "full", "--extensions", "+mcp_servers"],
                                     env={"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp}, capture_output=True, timeout=60)
@@ -898,7 +1534,7 @@ for line in sys.stdin:
             self.assertLess(elapsed, 3.5, "two servers that each take 2 s to start are started together")
             # A "tools" list keeps only the named tools of that server.
             slow["one"]["tools"] = ["read"]
-            (root / ".mcp.json").write_text(json.dumps({"mcpServers": slow}))
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": slow}))
             narrowed = subprocess.run([str(BIN), "--list-tools", "--root", str(root), "--access", "full", "--extensions", "+mcp_servers"],
                                       env={"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp}, capture_output=True, timeout=60)
             names = [t["function"]["name"] for t in json.loads(narrowed.stdout)]
@@ -911,7 +1547,7 @@ for line in sys.stdin:
             served = Path(tmp) / "served"
             root.mkdir(); served.mkdir()
             seen = Path(tmp) / "env.txt"
-            (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"s": {"command": "/bin/sh",
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {"s": {"command": "/bin/sh",
                 "args": ["-c", f"env > {seen}; exec {BIN} mcp --root {served}"], "env": {"SERVER_TOKEN": "given"}}}}))
             env = {"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp, "OPENAI_API_KEY": "parent-only", "PLAIN_SETTING": "kept"}
             listed = subprocess.run([str(BIN), "--list-tools", "--root", str(root), "--access", "full", "--extensions", "+mcp_servers"],
@@ -920,30 +1556,217 @@ for line in sys.stdin:
             text = seen.read_text()
             self.assertNotIn("parent-only", text)
             self.assertIn("SERVER_TOKEN=given", text)
-            self.assertIn("PLAIN_SETTING=kept", text)
+            # Only a fixed list (PATH, HOME, locale, temp dirs...) is inherited; anything else goes in "env".
+            self.assertNotIn("PLAIN_SETTING", text)
+            self.assertIn("PATH=/usr/bin:/bin", text)
             # A server that fails to start has its own last words in hrns's report.
-            (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"bad": {"command": "/bin/sh",
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {"bad": {"command": "/bin/sh",
                 "args": ["-c", "echo 'missing config file /etc/x.conf' >&2; exit 3"]}}}))
             failed = subprocess.run([str(BIN), "--list-tools", "--root", str(root), "--access", "full", "--extensions", "+mcp_servers"],
                                     env=env, capture_output=True, timeout=60)
             self.assertIn("MCP server not used: bad", failed.stderr.decode())
             self.assertIn("missing config file /etc/x.conf", failed.stderr.decode())
 
-    def test_mcp_command_says_which_servers_start(self):
-        with tempfile.TemporaryDirectory(prefix="hrns-mcp-probe-") as tmp:
-            served = Path(tmp) / "served"
-            served.mkdir()
-            server = Server(tmp, [], extra=["--access", "full", "--extensions", "+mcp_servers"], path="/usr/bin:/bin")
+    def test_mcp_conversation_view_refresh_and_mode_switch(self):
+        with tempfile.TemporaryDirectory(prefix="hrns-mcp-view-") as tmp:
+            fixture = Path(__file__).parent / "fixtures" / "mcp_economy_server.py"
+            server = Server(tmp, [{"role": "assistant", "content": "Observed."}],
+                            extra=["--access", "full", "--extensions", "+mcp_servers"], path="/usr/bin:/bin")
             try:
-                (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": {
-                    "self": {"command": str(BIN), "args": ["mcp", "--root", str(served)]},
-                    "bad": {"command": "/bin/sh", "args": ["-c", "echo nope >&2; exit 1"]}}}))
-                answer = json.dumps(server.api("/api/input", {"session": "main", "text": "/mcp"}), ensure_ascii=False)
-                self.assertRegex(answer, r"self: 起動できました（道具 \d+ 個）")
-                self.assertIn("使えません: bad", answer)
-                self.assertIn("このセッションでは使います", answer)
+                user_mcp_config(server.home).write_text(json.dumps({"mcpServers": {
+                    "good": {"command": sys.executable, "args": [str(fixture), tmp, "good", "1"]},
+                    "bad": {"command": "/bin/sh", "args": ["-c", "echo secret-error >&2; exit 1"]},
+                    "remote": {"type": "http", "url": "https://example.test/secret-path?token=secret-query",
+                               "disabled": True},
+                }}))
+                path = "/api/conversation-view?type=mcp&session=main"
+                self.assertNotEqual(server.request(path, token="")[0], 200)
+                before = server.api(path)
+                self.assertEqual(next(row for row in before["servers"] if row["name"] == "good")["state"], "undiscovered")
+                self.assertFalse((Path(tmp) / "started").exists())
+                refreshed = server.api("/api/mcp/refresh", {"session": "main"})["view"]
+                rows = {row["name"]: row for row in refreshed["servers"]}
+                self.assertEqual(rows["good"]["model_tools"], 1)
+                self.assertEqual(rows["bad"]["state"], "error")
+                self.assertNotIn("secret-", json.dumps(refreshed))
+                self.assertEqual(server.api(path)["servers"], refreshed["servers"])
+                server.api("/api/input", {"session": "main", "text": "start"})
+                server.done()
+                self.assertEqual(server.api(path)["mode"], "eager")
+                action = server.api("/api/mcp/mode", {"session": "main", "mode": "deferred"})
+                name = action["session"]
+                self.assertNotEqual(name, "main")
+                server.api("/api/input", {"session": name, "text": "start fresh"})
+                server.done()
+                view = server.api("/api/conversation-view?type=mcp&session=" + name)
+                self.assertEqual(view["mode"], "deferred")
+                self.assertGreater(view["bytes"]["sent_tool_bytes"], 0)
+                self.assertEqual(server.api(path)["mode"], "eager")
             finally:
                 server.close()
+
+    def test_mcp_review_private_tool_label_and_sanitized_search(self):
+        with tempfile.TemporaryDirectory(prefix="hrns-mcp-label-") as tmp:
+            fixture = Path(__file__).parent / "fixtures" / "mcp_economy_server.py"
+            raw = "https://example.test/private?token=fixture-name-canary"
+            target = hashlib.sha256(json.dumps(["hrns.mcp.target.v1", "alpha", raw],
+                                               separators=(",", ":")).encode()).hexdigest()
+            (Path(tmp) / "alpha-malformed").write_text(json.dumps({"tools": [
+                {"name": raw, "inputSchema": {"type": "object"}}
+            ]}))
+            server = Server(tmp, [call("mcp_search", {"query": "*", "server": "alpha"}),
+                                  call("mcp_call", {"target": target, "arguments": {}}),
+                                  call("mcp_search", {"query": "日\u202e本語", "server": "a\u2067lpha"}),
+                                  call("mcp_call", {"target": "未\u202e解決"}),
+                                  {"role": "assistant", "content": "Observed."}],
+                            extra=["--access", "full", "--extensions", "+mcp_servers",
+                                   "--mcp-disclosure", "deferred"], path="/usr/bin:/bin")
+            try:
+                user_mcp_config(server.home).write_text(json.dumps({"mcpServers": {"alpha": {
+                    "command": sys.executable, "args": [str(fixture), tmp, "alpha", "1"]
+                }}}))
+                server.api("/api/input", {"session": "main", "text": "Start."})
+                server.done()
+                view = server.api("/api/conversation-view?type=mcp&session=main")
+                events = server.api("/api/events?session=main")["events"]
+                labels = [(e["name"], e.get("display")) for e in events if e["type"] == "tool_start"]
+                with self.subTest("tool name"):
+                    self.assertNotIn("fixture-name-canary", json.dumps(view))
+                    self.assertEqual(view["tools"][0]["name"], target)
+                    self.assertIn(("mcp_call", "alpha/" + target), labels)
+                    self.assertEqual((Path(tmp) / "called").read_text(), "alpha\n")
+                with self.subTest("search and unresolved call labels"):
+                    self.assertIn(("mcp_search", "alpha: 日本語"), labels)
+                    self.assertIn(("mcp_call", "未解決"), labels)
+            finally:
+                server.close()
+
+    def test_mcp_review_missing_origins_differ_from_unreadable_origins(self):
+        with tempfile.TemporaryDirectory(prefix="hrns-mcp-origins-view-") as tmp:
+            server = Server(tmp, [], extra=["--access", "full", "--extensions", "+mcp_servers"])
+            try:
+                user_mcp_config(server.home).write_text(json.dumps({"mcpServers": {
+                    "alpha": {"command": "/bin/false"}
+                }}))
+                path = "/api/conversation-view?type=mcp&session=main"
+                empty = server.api(path)
+                self.assertEqual(empty["servers"][0]["loaded_in_session"], 0)
+                self.assertIs(empty["servers"][0]["active_origin"], False)
+                directory = server.root / ".hrns" / "mcp-sessions" / "main"
+                for private in (directory.parent.parent, directory.parent, directory):
+                    private.mkdir(mode=0o700, exist_ok=True)
+                record = directory / "origins.json"
+                record.touch(mode=0o600)
+                for data in ("{broken-canary", " " * (1024 * 1024 + 1)):
+                    with self.subTest(size=len(data)):
+                        record.write_text(data)
+                        broken = server.api(path)
+                        self.assertIsNone(broken["servers"][0]["loaded_in_session"])
+                        self.assertIsNone(broken["servers"][0]["active_origin"])
+                        self.assertIn("origin_state_unavailable", broken["errors"])
+                        self.assertNotIn("broken-canary", json.dumps(broken))
+            finally:
+                server.close()
+
+    def test_mcp_review_mixed_sources_show_the_discovered_servers(self):
+        with tempfile.TemporaryDirectory(prefix="hrns-mcp-view-selection-") as tmp:
+            fixture = Path(__file__).parent / "fixtures" / "mcp_economy_server.py"
+            server = Server(tmp, [], extra=["--access", "full", "--extensions", "+mcp_servers"])
+            try:
+                user = Path(tmp) / ".hrns"
+                user.mkdir(exist_ok=True)
+                (user / "mcp.json").write_text(json.dumps({"mcpServers": {"zzz": {
+                    "command": sys.executable, "args": [str(fixture), tmp, "zzz", "1"]
+                }}}))
+                workspace = {
+                    f"workspace{i:02}": {"command": "/usr/bin/true", "disabled": True}
+                    for i in range(64)
+                }
+                workspace["workspace00"] = {
+                    "command": "hrns", "args": ["mcp", "--root", ".", "--read-only"],
+                    "tools": ["read"],
+                }
+                (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": workspace}))
+
+                for approved in (False, True):
+                    with self.subTest(approved=approved):
+                        if approved:
+                            approve_workspace_mcp(server.home, server.root, "workspace00")
+                        session = "main" if not approved else "preapproved"
+                        server.api("/api/mcp/refresh", {"session": session})
+                        if not approved:
+                            server.answer_approval(server.wait_for_ask(), "deny")
+                        server.done()
+                        view = server.api(f"/api/conversation-view?type=mcp&session={session}")
+                        rows = {row["name"]: row for row in view["servers"]}
+                        self.assertEqual(set(rows), {"zzz", *(f"workspace{i:02}" for i in range(8))})
+                        self.assertEqual(rows["zzz"]["state"], "ready_cached")
+                        self.assertEqual(rows["zzz"]["model_tools"], 1)
+                        selected = rows["workspace00"]
+                        self.assertEqual(selected["state"], "ready_cached" if approved else "undiscovered")
+                        self.assertEqual(selected["model_tools"], 1 if approved else None)
+                        self.assertEqual(rows["workspace01"]["state"], "disabled")
+                self.assertEqual((Path(tmp) / "started").read_text().splitlines(), ["zzz", "zzz"])
+            finally:
+                server.close()
+
+    def test_mcp_review_first_bytes_wait_for_a_successful_http_response(self):
+        class Provider(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.server.request_body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                body = json.dumps({"choices": [{"message": {"role": "assistant", "content": "Observed."},
+                                                "finish_reason": "stop"}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        with tempfile.TemporaryDirectory(prefix="hrns-mcp-http-bytes-") as tmp:
+            fixture = Path(__file__).parent / "fixtures" / "mcp_economy_server.py"
+            provider = http.server.HTTPServer(("127.0.0.1", 0), Provider, bind_and_activate=False)
+            try:
+                provider.server_bind()  # reserve the address but refuse connections until listen()
+                url = f"http://127.0.0.1:{provider.server_port}/v1"
+                config = Path(tmp) / "config.json"
+                config.write_text(json.dumps({"model": "fixture", "base_url": url, "max_retries": 0,
+                                              "http_timeout_secs": 2}))
+                flags = ["--access", "full", "--extensions", "+mcp_servers", "--config", str(config)]
+                server = Server(tmp, [], extra=flags)
+                try:
+                    user_mcp_config(server.home).write_text(json.dumps({"mcpServers": {"alpha": {
+                        "command": sys.executable, "args": [str(fixture), tmp, "alpha", "1"]
+                    }}}))
+                    def turn():
+                        return subprocess.run([str(BIN), "--root", str(server.root), "--session", "main",
+                                               *flags, "-p", "Start."],
+                                              env={"HOME": tmp, "PATH": "/usr/bin:/bin"},
+                                              capture_output=True, timeout=25)
+
+                    path = "/api/conversation-view?type=mcp&session=main"
+                    refused = turn()
+                    self.assertNotEqual(refused.returncode, 0)
+                    self.assertIsNone(server.api(path)["bytes"])
+
+                    provider.server_activate()
+                    provider.timeout = 10
+                    worker = threading.Thread(target=provider.handle_request)
+                    worker.start()
+                    try:
+                        succeeded = turn()
+                        self.assertEqual(succeeded.returncode, 0, succeeded.stderr.decode())
+                    finally:
+                        worker.join()
+                    self.assertTrue(any(tool["function"]["name"] == "mcp__alpha__tool_01"
+                                        for tool in provider.request_body["tools"]))
+                    self.assertGreater(server.api(path)["bytes"]["sent_tool_bytes"], 0)
+                finally:
+                    server.close()
+            finally:
+                provider.server_close()
 
     def test_user_level_mcp_servers_and_workspace_override(self):
         with tempfile.TemporaryDirectory(prefix="hrns-mcp-user-") as tmp:
@@ -961,7 +1784,11 @@ for line in sys.stdin:
             self.assertIn("mcp__shared__read", names)
             # The workspace's entry of the same name wins: here it keeps "list" instead of "read".
             (root / ".mcp.json").write_text(json.dumps({"mcpServers": {
-                "shared": {"command": str(BIN), "args": ["mcp", "--root", str(Path(tmp) / "b")], "tools": ["list"]}}}))
+                "shared": {"command": "hrns", "args": ["mcp", "--root", "."], "tools": ["list"]}}}))
+            unapproved = subprocess.run(args, env=env, capture_output=True, timeout=60)
+            self.assertNotIn("mcp__shared__", unapproved.stdout.decode())
+            self.assertIn("hrns approvals approve mcp shared", unapproved.stderr.decode())
+            approve_workspace_mcp(tmp, root, "shared")
             names = [t["function"]["name"] for t in json.loads(subprocess.run(args, env=env, capture_output=True, timeout=60).stdout)]
             self.assertIn("mcp__shared__list", names)
             self.assertNotIn("mcp__shared__read", names)
@@ -977,9 +1804,11 @@ for line in sys.stdin:
             served = Path(tmp) / "served"
             root.mkdir(); served.mkdir()
             (root / "AGENTS.md").write_text("rules")
-            (root / ".mcp.json").write_text(json.dumps({"mcpServers": {
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {
                 "self": {"command": str(BIN), "args": ["mcp", "--root", str(served)]},
                 "bad": {"command": "/bin/sh", "args": ["-c", "exit 1"]}}}))
+            (root / ".mcp.json").write_text(json.dumps({"mcpServers": {
+                "workspace": {"type": "http", "url": "http://127.0.0.1:1/mcp"}}}))
             env = {"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp, "OPENAI_API_KEY": "never-printed"}
             out = subprocess.run([str(BIN), "doctor", "--root", str(root)], env=env, capture_output=True, timeout=60)
             text = out.stdout.decode()
@@ -988,6 +1817,7 @@ for line in sys.stdin:
             self.assertRegex(text, r"self: starts, \d+ tool\(s\)")
             self.assertRegex(text, r"started in \d+\.\d s \((tool list kept|no kept tool list yet)")
             self.assertIn("not usable: bad", text)
+            self.assertIn("workspace MCP server workspace: unapproved", text)
             self.assertIn("undo: nothing recorded", text)
             self.assertNotIn("never-printed", text + out.stderr.decode())
 
@@ -1020,6 +1850,40 @@ for line in sys.stdin:
             missing = subprocess.run([str(BIN), "-p", "--stdin", "--root", str(root), "--fixture", str(fixture)],
                                      input=b"x", env=env, capture_output=True, timeout=60)
             self.assertNotEqual(missing.returncode, 0)
+
+    def test_stdin_provenance_does_not_expand_references(self):
+        with tempfile.TemporaryDirectory(prefix="hrns-stdin-provenance-") as tmp:
+            root = Path(tmp) / "workspace"
+            (root / "src").mkdir(parents=True)
+            (root / "src/example.rs").write_text("const PREVIEW_FIXTURE: usize = 1;\n")
+            mcp = Path(__file__).with_name("fixtures") / "mcp_turn_server.py"
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {
+                "alpha": {"command": sys.executable, "args": [str(mcp)], "tools": []}
+            }}))
+            prompt = "Inspect @alpha:note://example @private.png src/example.rs"
+            fixture = Path(tmp) / "fixture.json"
+            fixture.write_text(json.dumps([call("inspect_project", {}),
+                                           {"role": "assistant", "content": "ok"}]))
+            env = {"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp}
+            for typed in [False, True]:
+                session = "typed" if typed else "external"
+                args = [str(BIN), "--preset", "full", "--access", "full", "--extensions",
+                        "standard,mcp_servers", "--root", str(root), "--fixture", str(fixture),
+                        "--session", session, "-p"]
+                args += [prompt] if typed else ["Inspect the attachment.", "--stdin"]
+                result = subprocess.run(args, input=b"" if typed else prompt.encode(), env=env,
+                                        capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+                events = [json.loads(line) for line in
+                          (root / ".hrns" / f"{session}.jsonl").read_text().splitlines()]
+                tool_result = next(event["result"] for event in events if event["type"] == "tool_end")
+                self.assertEqual("PREVIEW_FIXTURE" in tool_result, typed, tool_result)
+                user = next(event for event in events if event["type"] == "user")
+                self.assertEqual(user["original_input"], prompt if typed else "Inspect the attachment.")
+                audit = root / ".hrns" / "mcp-sessions" / session / "audit.jsonl"
+                rows = [json.loads(line) for line in audit.read_text().splitlines()] if audit.exists() else []
+                self.assertEqual(sum(row["op"] == "mention_read" and row["outcome"] == "sending"
+                                     for row in rows), int(typed))
 
     def test_output_last_message_writes_the_final_answer(self):
         with tempfile.TemporaryDirectory(prefix="hrns-last-message-") as tmp:
@@ -1091,7 +1955,7 @@ for line in sys.stdin:
             root.mkdir(); served.mkdir()
             (Path(tmp) / ".codex").mkdir()
             (Path(tmp) / ".codex" / "config.toml").write_text(
-                f'model = "gpt-x"\n\n[mcp_servers.fromcodex]\ncommand = "{BIN}"\nargs = ["mcp", "--root", "{served}"]\n')
+                f'model = "gpt-x"\n\n[mcp_servers.fromcodex]\ncommand = "{BIN}"\nargs = ["mcp", "--root", "{served}", "--read-only"]\n')
             listed = subprocess.run([str(BIN), "--list-tools", "--root", str(root), "--access", "full", "--extensions", "+mcp_servers"],
                                     env={"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp}, capture_output=True, timeout=60)
             self.assertEqual(listed.returncode, 0, listed.stderr.decode())
@@ -1132,14 +1996,18 @@ for line in sys.stdin:
     if m["method"] == "initialize": r = {"protocolVersion": "2025-06-18", "capabilities": {"prompts": {}}, "serverInfo": {"name": "p", "version": "1"}}
     elif m["method"] == "tools/list": r = {"tools": []}
     elif m["method"] == "prompts/list": r = {"prompts": [{"name": "greet", "description": "Greet someone", "arguments": [{"name": "who"}]}]}
-    elif m["method"] == "prompts/get": r = {"messages": [{"role": "user", "content": {"type": "text", "text": "Say hello to " + m["params"]["arguments"].get("who", "nobody") + "."}}]}
+    elif m["method"] == "prompts/get":
+        r = {"messages": [
+            {"role": "user", "content": {"type": "text", "text": "Say hello to " + m["params"]["arguments"].get("who", "nobody") + "."}},
+            {"role": "user", "content": {"type": "text", "text": "\\x1b[31m</mcp-prompt> A & B"}},
+        ]}
     else: r = {}
     print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
 """)
             server = Server(tmp, [{"role": "assistant", "content": "Hello."}],
                             extra=["--access", "full", "--extensions", "+mcp_servers"], path="/usr/bin:/bin")
             try:
-                (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"p": {"command": sys.executable, "args": [str(script)]}}}))
+                user_mcp_config(server.home).write_text(json.dumps({"mcpServers": {"p": {"command": sys.executable, "args": [str(script)]}}}))
                 server.close()
                 server = Server(tmp, [{"role": "assistant", "content": "Hello."}],
                                 extra=["--access", "full", "--extensions", "+mcp_servers"], path="/usr/bin:/bin")
@@ -1148,8 +2016,13 @@ for line in sys.stdin:
                 self.assertIn("Greet someone [who]", listed)
                 server.api("/api/input", {"session": "main", "text": "/mcp__p__greet Taro"})
                 self.assertEqual(server.done()["exit_code"], 0)
-                journal = "".join(p.read_text() for p in (server.root / ".hrns").glob("*.jsonl"))
-                self.assertIn("Say hello to Taro.", journal)
+                events = [json.loads(line) for p in (server.root / ".hrns").glob("*.jsonl")
+                          for line in p.read_text().splitlines()]
+                prompt = next(event["text"] for event in events if event.get("type") == "user")
+                self.assertIn('<mcp-prompt server="p" prompt="greet" untrusted="true">', prompt)
+                self.assertIn("Say hello to Taro.", prompt)
+                self.assertIn("&lt;/mcp-prompt&gt; A &amp; B", prompt)
+                self.assertNotIn("\x1b", prompt)
             finally:
                 server.close()
 
@@ -1191,6 +2064,7 @@ for line in sys.stdin:
                 root.mkdir()
                 (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"old": {"type": "http",
                     "url": f"http://127.0.0.1:{httpd.server_port}/mcp"}}}))
+                approve_workspace_mcp(tmp, root, "old")
                 listed = subprocess.run([str(BIN), "--list-tools", "--root", str(root), "--access", "full", "--extensions", "+mcp_servers"],
                                         env={"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp}, capture_output=True, timeout=60)
                 self.assertEqual(listed.returncode, 0, listed.stderr.decode())
@@ -1244,6 +2118,7 @@ for line in sys.stdin:
                 root.mkdir()
                 (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"remote": {"type": "http",
                     "url": f"http://127.0.0.1:{httpd.server_port}/mcp", "headers": {"Authorization": "Bearer test-token"}}}}))
+                approve_workspace_mcp(tmp, root, "remote")
                 fixture = Path(tmp) / "fixture.json"
                 fixture.write_text(json.dumps([
                     {"role": "assistant", "content": None, "tool_calls": [{"id": "c1", "type": "function",
@@ -1254,8 +2129,8 @@ for line in sys.stdin:
                                      env={"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp}, capture_output=True, timeout=120)
                 self.assertEqual(run.returncode, 0, run.stderr.decode())
                 self.assertIn("echo: hello", run.stdout.decode())
-                self.assertEqual([m for m, _, _ in seen], ["initialize", "notifications/initialized", "tools/list", "tools/call"])
-                self.assertEqual([s for _, s, _ in seen][1:], ["session-1"] * 3, "the session id is sent back after initialize")
+                self.assertEqual([m for m, _, _ in seen], ["initialize", "notifications/initialized", "tools/list", "tools/list", "tools/call"])
+                self.assertEqual([s for _, s, _ in seen][1:], ["session-1"] * 4, "the session id is sent back after initialize")
                 self.assertTrue(all(a == "Bearer test-token" for _, _, a in seen))
                 # On a route whose tool results cannot carry images, a returned image is named, not dropped silently.
                 fixture.write_text(json.dumps([
@@ -1274,16 +2149,97 @@ for line in sys.stdin:
                     {"role": "assistant", "content": None, "tool_calls": [{"id": "c1", "type": "function",
                         "function": {"name": "mcp__remote__echo", "arguments": json.dumps({"text": "slow"})}}]},
                     {"role": "assistant", "content": "Done."}]))
+                before = len([message for message, _, _ in seen if message == "tools/call"])
+                old = subprocess.run([str(BIN), "-p", "Echo.", "--root", str(root), "--fixture", str(fixture),
+                                      "--access", "full", "--extensions", "+mcp_servers", "--json"],
+                                     env={"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp}, capture_output=True, timeout=120)
+                self.assertEqual(old.returncode, 0, old.stderr.decode())
+                self.assertEqual(len([message for message, _, _ in seen if message == "tools/call"]), before)
+                approve_workspace_mcp(tmp, root, "remote")
                 started = time.monotonic()
-                slow = subprocess.run([str(BIN), "-p", "Echo.", "--root", str(root), "--fixture", str(fixture),
+                slow = subprocess.run([str(BIN), "-p", "Echo.", "--session", "slow", "--root", str(root), "--fixture", str(fixture),
                                        "--access", "full", "--extensions", "+mcp_servers", "--json"],
                                       env={"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp}, capture_output=True, timeout=120)
                 self.assertLess(time.monotonic() - started, 2.9)
                 self.assertNotIn("echo: slow", slow.stdout.decode())
-                self.assertIn("remote:", slow.stdout.decode())
+                self.assertIn("[MCP:remote; untrusted]", slow.stdout.decode())
+                self.assertRegex(slow.stdout.decode().lower(), r"timeout|timed out")
         finally:
             httpd.shutdown()
             httpd.server_close()
+
+    def test_mcp_app_view_ticket_and_connection_are_checked_on_the_http_route(self):
+        with tempfile.TemporaryDirectory(prefix="hrns-mcp-view-") as tmp:
+            script = Path(__file__).parent / "fixtures" / "mcp_apps_server.py"
+            entry = {"command": sys.executable, "args": [str(script)]}
+            messages = [{"role": "assistant", "content": None, "tool_calls": [
+                {"id": "show", "type": "function", "function": {"name": "mcp__counter__show", "arguments": "{}"}}]},
+                {"role": "assistant", "content": "Shown."}]
+            server = Server(tmp, messages, ("--access", "full", "--extensions", "+mcp_servers"), path="/usr/bin:/bin")
+            try:
+                config = user_mcp_config(server.home)
+                config.write_text(json.dumps({"mcpServers": {"counter": entry}}))
+                server.api("/api/run", {"session": "main", "prompt": "Show the counter."})
+                self.assertEqual(server.done()["exit_code"], 0)
+                events = [json.loads(line) for line in (server.root / ".hrns/main.jsonl").read_text().splitlines()]
+                app_id = next(event["mcp_app_id"] for event in events if "mcp_app_id" in event)
+                query = f"id={app_id}&session=main"
+                metadata = f"/api/mcp-app?{query}"
+                path = f"/mcp-app?{query}"
+                ticket = server.api(metadata)["view_ticket"]
+                valid = f"{path}&v={ticket}"
+                code, html, _ = server.request(valid, token="")
+                self.assertEqual(code, 200)
+                self.assertIn(b"<title>counter</title>", html)
+                self.assertEqual(server.request(path, token="")[0], 403)
+                self.assertEqual(server.request(valid.replace("session=main", "session=other"), token="")[0], 403)
+
+                entry["args"].append("--updated-binding")
+                config.write_text(json.dumps({"mcpServers": {"counter": entry}}))
+                self.assertEqual(server.request(valid, token="")[0], 403)
+                entry["args"].pop()
+                config.write_text(json.dumps({"mcpServers": {"counter": entry}}))
+                self.assertEqual(server.request(valid, token="")[0], 200)
+
+                server.api("/api/auth/logout", {})
+                self.assertEqual(server.request(valid, token="")[0], 403)
+            finally:
+                server.close()
+
+    def test_mcp_app_rejects_an_inherited_environment_change(self):
+        with tempfile.TemporaryDirectory(prefix="hrns-mcp-app-env-") as tmp:
+            root = Path(tmp) / "workspace"
+            root.mkdir()
+            script = Path(__file__).parent / "fixtures" / "mcp_apps_server.py"
+            entry = {"command": sys.executable, "args": [str(script)]}
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {"counter": entry}}))
+            fixture = Path(tmp) / "fixture.json"
+            fixture.write_text(json.dumps([{"role": "assistant", "content": None, "tool_calls": [
+                {"id": "show", "type": "function", "function": {"name": "mcp__counter__show", "arguments": "{}"}}]},
+                {"role": "assistant", "content": "Shown."}]))
+            flags = ("--access", "full", "--extensions", "+mcp_servers")
+            for session, locale in [("original", "C"), ("current", "en_US.UTF-8")]:
+                proc = subprocess.run([str(BIN), *flags, "--root", str(root), "--session", session,
+                                       "--fixture", str(fixture), "-p", "Show the counter."],
+                                      env={"HOME": tmp, "PATH": "/usr/bin:/bin", "TMPDIR": tmp, "LANG": locale},
+                                      capture_output=True, timeout=60)
+                self.assertEqual(proc.returncode, 0, proc.stderr.decode())
+            server = Server(tmp, extra=flags, path="/usr/bin:/bin", locale="en_US.UTF-8")
+            try:
+                for session in ("original", "current"):
+                    events = [json.loads(line) for line in (root / f".hrns/{session}.jsonl").read_text().splitlines()]
+                    app_id = next(event["mcp_app_id"] for event in events if "mcp_app_id" in event)
+                    query = f"id={app_id}&session={session}"
+                    code, metadata, _ = server.request(f"/api/mcp-app?{query}")
+                    if session == "original":
+                        self.assertNotEqual(code, 200)
+                        self.assertIn("binding changed", metadata["error"])
+                    else:
+                        self.assertEqual(code, 200, metadata)
+                        path = f"/mcp-app?{query}&v={metadata['view_ticket']}"
+                        self.assertEqual(server.request(path, token="")[0], 200)
+            finally:
+                server.close()
 
     def test_hrns_notify_is_told_when_the_run_ends(self):
         with tempfile.TemporaryDirectory(prefix="hrns-notify-") as tmp:

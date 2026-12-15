@@ -48,6 +48,10 @@ mod statusline;
 mod tool_display;
 mod views;
 mod worker;
+
+pub(crate) fn start_mcp_refresh(args: &Args,config:&Config) -> Result<(Process, mpsc::Receiver<WorkerMessage>)> {
+    worker::start_with_queue_delivery(args, config,args.config.as_ref(), "", worker::TurnMode::McpRefresh, None, None, None)
+}
 pub(crate) static GEMINI_BROKER_KEY:std::sync::OnceLock<std::ffi::OsString>=std::sync::OnceLock::new();
 use input::*;
 pub(crate) use queue::*;
@@ -61,3 +65,8 @@ pub(crate) use worker::*;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) fn test_skill_view_lines(data: &serde_json::Value) -> Vec<String> {
+    views::DetailView::skills(data, 0).lines
+}

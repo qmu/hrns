@@ -32,6 +32,10 @@ def capture():
             # Core names the workspace and OS in its first instruction.
             text = (root / "request-shape.json").read_text().replace(str(root.resolve()), "<workspace>")
             shape = json.loads(text.replace("OS: %s;" % ("macos" if os.uname().sysname == "Darwin" else "linux"), "OS: <os>;"))
+            # The hook sees the saved message before the provider removes provenance.
+            for message in shape["messages"]:
+                message.pop("_hrns_user_text_span", None)
+                message.pop("_hrns_original_input", None)
             terminal.send("/quit\r")
             assert terminal.finish() == 0
             return shape

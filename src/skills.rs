@@ -1,3 +1,5 @@
+#[cfg(feature = "full")]
+pub(crate) mod mcp;
 mod frontmatter;
 
 use crate::{

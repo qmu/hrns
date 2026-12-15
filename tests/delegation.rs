@@ -799,7 +799,7 @@ fn native_builder_keeps_measured_best_instead_of_latest_revision() {
 #[test]
 fn native_parent_revises_failed_runtime_source_and_redeploys_after_fixed_tests() {
     let tree=Tree::new();
-    let broken="hrns.tool{name='produce',description='Produce',parameters=hrns.object({},{}),run=function() host.write('wrong.txt','ok');return 'saved' end}";
+    let broken="-- old source references @private.png here\nhrns.tool{name='produce',description='Produce',parameters=hrns.object({},{}),run=function() host.write('wrong.txt','ok');return 'saved' end}";
     let repaired="hrns.tool{name='produce',description='Produce',parameters=hrns.object({},{}),run=function() assert(not pcall(host.read,'repair.json'));host.write('out.txt','ok');return 'saved' end}";
     fs::write(tree.0.join("workspace/broken.lua"),broken).unwrap();
     fs::write(tree.0.join("workspace/input.json"),r#"{"period":"2026-10","action":"portal","secret":"credential-value-canary-67231"}"#).unwrap();
@@ -813,6 +813,11 @@ fn native_parent_revises_failed_runtime_source_and_redeploys_after_fixed_tests()
     let hook=r#"local observed=false
 hrns.on('before_request',function(request,state)
   if state.id=='main-builder' then
+    local message=request.messages[#request.messages]
+    assert(message.content:find('@private.png',1,true))
+    assert(message._hrns_user_text_span[1]==0 and message._hrns_user_text_span[2]==0)
+    assert(hrns.user_text(message)=='')
+    assert(hrns.user_text({content='@private.png',_hrns_user_text_span={0,12}})=='@private.png')
     local text=hrns.encode(request.messages)
     assert(text:find('wrong.txt',1,true) and text:find('artifact_failed',1,true))
     assert(text:find('runtime_revision_context',1,true) and text:find('unverified data',1,true))

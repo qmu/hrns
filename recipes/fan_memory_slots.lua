@@ -3,7 +3,7 @@
 -- Load before any recipe that seals tool definitions. Optional parent bootstrap:
 -- hrns.fan_memory_slots={budget_mib=192,parent_mib=64,child_mib=64}
 local h=hrns
-assert(host.coding_agent and h.tools.fan,'fan_memory_slots requires a Full coding parent')
+assert(h.policy.full_delegation and h.tools.fan,'fan_memory_slots requires a Full coding parent')
 local policy=h.fan_memory_slots or {budget_mib=192,parent_mib=64,child_mib=64}
 local function integer(name,minimum)
  local value=policy[name]

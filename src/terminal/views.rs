@@ -181,6 +181,78 @@ impl DetailView {
         Self { title, status, lines, scroll: 0, file: None, file_query: None, job_id: None, pipeline_report: None, resume_report: None, return_detail: None }
     }
 
+    pub(super) fn approvals(data: &Value) -> Self {
+        let mut view = Self::new("承認".into(), "Esc で閉じる · /approvals revoke RECORD_ID で取り消し".into(), "");
+        for row in data["records"].as_array().into_iter().flatten() {
+            view.lines.push(safe(row["summary"]["title"].as_str().unwrap_or_default()));
+            view.lines.push(format!("  {} · {} · {}", row["record_id"].as_str().unwrap_or_default(),
+                row["scope"]["kind"].as_str().unwrap_or_default(), row["binding_sha256"].as_str().unwrap_or_default()));
+        }
+        if view.lines.is_empty() { view.lines.push("有効な承認はありません".into()); }
+        view
+    }
+
+    pub(super) fn mcp(data: &Value) -> Self {
+        let string = |value: &Value| value.as_str().unwrap_or("未取得").to_owned();
+        let number = |value: &Value| value.as_u64().map_or("不明".into(), |n| n.to_string());
+        let bytes = &data["bytes"];
+        let mut lines = vec![format!("モード {} · 設定 {} · 自動のしきい値 {} 件 / {} B",
+            string(&data["mode"]), string(&data["policy"]), data["threshold"]["tools"], data["threshold"]["bytes"]),
+            format!("初回の節約 {} B（{} %） · 全件即時 {} B · 送信 {} B（定義 {} B、案内 {} B）",
+                number(&bytes["saved_bytes"]), number(&bytes["saved_percent"]), number(&bytes["raw_eager_tool_bytes"]),
+                number(&bytes["sent_total_bytes"]), number(&bytes["sent_tool_bytes"]), number(&bytes["sent_prompt_bytes"]))];
+        if data["enabled"] != true {
+            lines.push("有効化するには --access full --extensions +mcp_servers".into());
+        }
+        for error in data["errors"].as_array().into_iter().flatten() {
+            let message = match error.as_str() {
+                Some("origin_state_unavailable") => "認可記録を読めません".into(),
+                _ => string(error),
+            };
+            lines.push(format!("MCP · {message}"));
+        }
+        let server_lines = data["servers"].as_array().into_iter().flatten().flat_map(|row| {
+            let header = format!(
+            "{} · {} · {} · {}{} · モデル {} / App 専用 {} · 読込 {} · リソース {} / プロンプト {}{}{}",
+            string(&row["name"]), string(&row["source"]), string(&row["transport"]),
+            match row["state"].as_str() { Some("ready_cached") => "取得済", Some("error") => "エラー",
+                Some("disabled") => "無効", _ => "未取得" },
+            row["login"].as_str().map(|state| format!(" · OAuth {state}")).unwrap_or_default(),
+            number(&row["model_tools"]), number(&row["app_only_tools"]), number(&row["loaded_in_session"]),
+            row["resources"].as_bool().map_or("不明", |yes| if yes {"あり"} else {"なし"}),
+            row["prompts"].as_bool().map_or("不明", |yes| if yes {"あり"} else {"なし"}),
+            match row["active_origin"].as_bool() {
+                Some(true) => " · 公開済", Some(false) => "", None => " · 公開状態不明",
+            },
+            row["error"].as_str().map(|error| format!(" · {error}"))
+                .unwrap_or_else(|| if row["limited"] == true { " · 上限到達".into() } else { String::new() })
+            );
+            std::iter::once(header).chain(row["approval"].as_str().map(|value| format!("  {value}")))
+        });
+        let mut loaded = vec!["このセッションで読み込んだ道具".into()];
+        loaded.extend(data["tools"].as_array().into_iter().flatten().map(|row| {
+            let label = match row["called"].as_bool() {
+                Some(true) => "呼出済", Some(false) if data["mode"] == "deferred" => "検索読込",
+                Some(false) => "公開済", None => "呼出不明",
+            };
+            format!("[{label}] {} · {} B", row["name"].as_str().map_or_else(|| string(&row["id"]),
+                |name| format!("{}/{}", string(&row["server"]), name)), number(&row["schema_bytes"]))
+        }));
+        if data["focused"] == true {
+            lines.extend(loaded);
+            lines.push("キャッシュされた道具".into());
+            lines.extend(data["cached_tools"].as_array().into_iter().flatten().map(|row| format!("{}/{} · {} B",
+                string(&row["server"]), string(&row["name"]), number(&row["schema_bytes"]))));
+            lines.extend(server_lines);
+        } else {
+            lines.extend(server_lines);
+            lines.extend(loaded);
+        }
+        let mut view = Self::new("MCP".into(), "↑↓ スクロール · Esc 閉じる".into(), "");
+        view.lines = lines.into_iter().map(|line| safe(&line)).collect();
+        view
+    }
+
     pub(super) fn skills(data: &Value, total: usize) -> Self {
         use crate::interactive::views::SKILLS_PER_PAGE;
 
@@ -190,6 +262,24 @@ impl DetailView {
         }
         let page = data["page"].as_u64().unwrap_or(1) as usize;
         let pages = data["pages"].as_u64().unwrap_or(1) as usize;
+        if let Some(facts) = data["inspection"]["summary"]["fields"].as_array() {
+            let mut lines = vec![format!("SHA-256 {}", data["inspection"]["binding_sha256"].as_str().unwrap_or("?"))];
+            for field in facts {
+                lines.push(format!("{}  {}", field[0].as_str().unwrap_or(""), field[1].as_str().unwrap_or("")));
+            }
+            let mut view = Self::new("MCP スキル".into(), "↑↓ スクロール · Esc 閉じる".into(), "");
+            view.lines = lines;
+            return view;
+        }
+        if let Some(entries) = data["directory"]["entries"].as_array() {
+            let lines: Vec<_> = entries.iter().map(|row| format!("{} {}",
+                if row[1] == true { "dir" } else { "file" }, safe(row[0].as_str().unwrap_or("")))).collect();
+            return Self::new(format!("MCP: {} · {}",
+                safe(data["directory"]["server"].as_str().unwrap_or("")),
+                safe(data["directory"]["uri"].as_str().unwrap_or(""))),
+                "↑↓ スクロール · Esc 閉じる".into(), &lines.join("\n"));
+        }
+        let total = data["total"].as_u64().map_or(total, |count| count as usize);
         let skills = data["skills"].as_array().map_or(&[][..], Vec::as_slice);
         let diagnostics = data["diagnostics"].as_array().map_or(&[][..], Vec::as_slice);
         let mut lines: Vec<String> = Vec::new();
@@ -201,7 +291,20 @@ impl DetailView {
             if skill["model_invocable"] == false { row.push_str(" [手動のみ]"); }
             if skill["active"] == true { row.push_str(" [有効]"); }
             if skill["in_session"] == false { row.push_str(" [新しいセッションで利用可]"); }
-            row.push_str(if skill["scope"] == "project" { " · プロジェクト" } else { " · ユーザー" });
+            row.push_str(match skill["scope"].as_str() {
+                Some("project") => " · プロジェクト",
+                Some("mcp") => "",
+                _ => " · ユーザー",
+            });
+            if skill["scope"] == "mcp" {
+                let server = skill["server"].as_str().unwrap_or("?");
+                let status = match skill["approval_status"].as_str() {
+                    Some("approved_session") => "承認済み・セッション",
+                    Some("approved_persistent") => "承認済み・保存",
+                    _ => "承認が必要",
+                };
+                row.push_str(&format!(" · MCP:{} [{status}]", safe(server)));
+            }
             if let Some(description) = skill["description"].as_str() {
                 row.push_str(" · ");
                 row.push_str(&safe(description).replace('\n', " "));

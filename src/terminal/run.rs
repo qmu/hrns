@@ -18,18 +18,18 @@ pub(super) struct AskView {
     pub(super) text:String,
     pub(super) hash:String,
     pub(super) allow_session:bool,
+    pub(super) approval: Option<crate::approvals::interactive::Pending>,
     pub(super) shown_at:Instant,
     pub(super) scroll:usize,
 }
 
 impl AskView {
-    fn from_worker(value:&Value)->Result<Self> {
-        let question = crate::interactive::Question::parse(value)?;
-        let crate::interactive::Question { number, text, hash, allow_session } = question;
+    fn from_worker(question: crate::interactive::Question)->Result<Self> {
+        let crate::interactive::Question { number, text, hash, allow_session, approval } = question;
         let (w,h)=terminal::size()?;
         let rows=text.lines().map(|line|wrap(line,usize::from(w).saturating_sub(4).max(1)).len()).sum::<usize>();
         let allow_session=allow_session && rows<=usize::from(h.saturating_sub(5));
-        Ok(Self{number,text,hash,allow_session,shown_at:Instant::now(),scroll:0})
+        Ok(Self{number,text,hash,allow_session,approval,shown_at:Instant::now(),scroll:0})
     }
 }
 
@@ -51,6 +51,14 @@ pub(super) fn copy_text(text: &str) -> Result<()> {
 /// What one handled event asks the loop to do next.
 #[derive(PartialEq)]
 enum Flow { Next, Quit }
+
+#[derive(Default)]
+enum McpRefresh {
+    #[default]
+    Idle,
+    Waiting,
+    Ready(DetailView),
+}
 
 /// Everything the event loop shares. Fields are listed in the order the former
 /// locals were dropped on an early error return, so that order is unchanged.
@@ -93,6 +101,7 @@ struct Tui {
     scroll: usize,
     worker: Option<(Process, Receiver<WorkerMessage>)>,
     ask: Option<AskView>,
+    mcp_refresh: McpRefresh,
     status: String,
     preview: String,
     input: Input,
@@ -104,6 +113,7 @@ struct Tui {
     send_now: bool,
     /// The next request is notes already shown as sent: do not echo them again.
     quiet_echo: bool,
+    dropped_text: Option<(String, Vec<String>)>,
     notes_waiting: usize,
     log: VecDeque<LogLine>,
     screen: Option<Screen>,
@@ -235,11 +245,12 @@ impl Tui {
         let initial_submit = args.prompt.is_some();
         let input = Input::new(args.prompt.take().unwrap_or_default());
         let status = restored_session_status(args);
-        // Loaded off the main thread: the catalog takes ~0.4 s and must not delay the first frame.
+        // External plugins and skill discovery can take time. Keep the first frame responsive.
         let catalog_args = args.clone();
         let catalog_config = config.clone();
+        let mcp_servers = crate::interactive::command_mcp_servers(&catalog_args);
         super::input::LUA_COMMANDS_LOADING.store(true, std::sync::atomic::Ordering::Relaxed);
-        std::thread::spawn(move || match load_lua_commands(&catalog_args, &catalog_config) {
+        std::thread::spawn(move || match load_lua_commands(&catalog_args, &catalog_config, &mcp_servers) {
             Ok(commands) => { let _ = LUA_COMMANDS.set(std::sync::Mutex::new(Some(commands))); }
             Err(error) => { let _ = LUA_COMMAND_ERROR.set(error.to_string()); }
         });
@@ -269,8 +280,8 @@ impl Tui {
             jobs_view: None, model_view: None, effort_view: None, session_view: None,
             usage_view: None, connection_view:None,connection_choices:Vec::new(),connection_resume:false,
             pending_connection:None,
-            history_limit: 0, scroll: 0, worker: None, ask:None,
-            status, preview:String::new(), turn_stats:String::new(), turn_started:Instant::now(), activity:None, input, initial_submit, send_now:false, quiet_echo:false, notes_waiting:0, log, screen, recall, conversation,
+            history_limit: 0, scroll: 0, worker: None, ask:None, mcp_refresh: McpRefresh::Idle,
+            status, preview:String::new(), turn_stats:String::new(), turn_started:Instant::now(), activity:None, input, initial_submit, send_now:false, quiet_echo:false, dropped_text:None, notes_waiting:0, log, screen, recall, conversation,
         }
     }
 
@@ -332,6 +343,11 @@ impl Tui {
 
 
     fn poll_worker(&mut self) -> Result<()> {
+        if self.ask.as_mut().and_then(|view| view.approval.as_mut())
+            .is_some_and(|pending| pending.invalidated(&self.conversation.args.root))
+        {
+            self.answer_ask("deny")?;
+        }
         let mut overflow_denial=false;
         if let Some((process, rx)) = &mut self.worker {
             let drained = loop {
@@ -365,11 +381,38 @@ impl Tui {
                             let _=event::read()?;
                             drained+=1;
                         }
-                        self.ask=Some(AskView::from_worker(&value)?);
+                        match crate::interactive::Question::parse(&self.conversation.args.root, &value, self.conversation.args.approval_context()) {
+                            Ok(question) if crate::interactive::approval_question_allowed(
+                                &question, self.conversation.approval_session.as_ref()) =>
+                            {
+                                self.ask = Some(AskView::from_worker(question)?);
+                            }
+                            Ok(_) => {
+                                crate::interactive::deny_worker_approval(process, &value)?;
+                                continue;
+                            }
+                            Err(error) if value["kind"] == "approval" => {
+                                crate::interactive::deny_worker_approval(process, &value)?;
+                                push(&mut self.log, format!("MCP 承認を取り消しました: {error}"));
+                                continue;
+                            }
+                            Err(error) => return Err(error),
+                        }
                         self.status="承認の回答待ち".into();
                         self.dirty=true;
                         overflow_denial=drained==1024;
                     }
+                    Ok(WorkerMessage::McpRefreshed(result)) if matches!(self.mcp_refresh, McpRefresh::Waiting)
+                        && result.session == self.conversation.args.session =>
+                    {
+                        let args = &self.conversation.args;
+                        if let Ok(view) = crate::interactive::views::mcp(
+                            args, &self.conversation.config, false, None, result.inventory(args),
+                        ) {
+                            self.mcp_refresh = McpRefresh::Ready(DetailView::mcp(&view));
+                        }
+                    }
+                    Ok(WorkerMessage::McpRefreshed(_)) => {},
                     Err(mpsc::TryRecvError::Empty) => break false,
                     Err(mpsc::TryRecvError::Disconnected) => break true,
                 }
@@ -377,6 +420,20 @@ impl Tui {
             // Child exit can precede the reader threads' final messages.
             // Keep receiving until both pipes have reached EOF.
             if let Some(code) = process.poll()?.filter(|_| drained) {
+                let refresh = std::mem::take(&mut self.mcp_refresh);
+                if !matches!(refresh, McpRefresh::Idle) {
+                    if let McpRefresh::Ready(view) = refresh && code.success() {
+                        self.detail_view = Some(view);
+                        push(&mut self.log, "MCP カタログを再取得しました");
+                    } else {
+                        push(&mut self.log, "MCP カタログを再取得できませんでした");
+                    }
+                    self.worker = None;
+                    self.ask = None;
+                    self.status = restored_session_status(&self.conversation.args);
+                    self.dirty = true;
+                    return Ok(());
+                }
                 let usage_stopped=process.failure_reason()==Some("provider_usage_limit");
                 let auth_stopped=process.failure_reason()==Some("provider_auth");
                 let interrupted = process.stopping.is_some();
@@ -584,8 +641,6 @@ impl Tui {
                         }
                         let hops=saved_auto_hops(&self.conversation.args.root,&self.conversation.args.session)?;
                         if hops>=8 {bail!("automatic continuation limit reached");}
-                        // The startup command catalog holds the workspace lock for a moment.
-                        super::input::wait_for_command_catalog();
                         crate::storage::Storage::open(&self.conversation.args.root)?.append(&self.conversation.args.session,
                             &json!({"type":"tui_queue_followup_resume","ids":ids}))?;
                         self.conversation.start("", true, None)
@@ -754,6 +809,8 @@ impl Tui {
             let choice=match key.code {
                 KeyCode::Esc => Some("deny"),
                 KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL)=>Some("deny"),
+                KeyCode::Char('1') if view.approval.is_some() => Some("session"),
+                KeyCode::Char('2') if view.approval.is_some() => Some("persistent"),
                 KeyCode::Char('1')=>Some("once"),
                 KeyCode::Char('2') if view.allow_session=>Some("session"),
                 KeyCode::Char('3')=>Some("deny"),
@@ -771,10 +828,11 @@ impl Tui {
     fn answer_ask(&mut self,choice:&str)->Result<()> {
         let Some(view)=self.ask.take() else {return Ok(());};
         let process = self.worker.as_mut().map(|(process, _)| process);
-        if let Some(error) = crate::interactive::answer_ask(&self.conversation.args, process, view.number, &view.hash, choice)? {
+        if let Some(error) = crate::interactive::answer_ask(&self.conversation.args, process, view.number, &view.hash, choice,
+            view.approval.as_ref().map(|pending| (pending, self.conversation.approval_session.as_ref(), "tui")))? {
             push(&mut self.log,format!("承認記録を保存できず拒否しました: {error}"));
         }
-        self.status="実行中".into();
+        self.status = if self.worker.is_some() { "実行中" } else { "待機中" }.into();
         self.dirty=true;
         Ok(())
     }
@@ -1009,7 +1067,20 @@ impl Tui {
             Event::Paste(text) if dropped_paths(&text).is_some() => {
                 for path in dropped_paths(&text).unwrap_or_default() {
                     match attach_dropped_path(&self.conversation.args.root, &path) {
-                        Ok(insert) => {self.input.paste(&insert);},
+                        Ok(crate::prompt_images::DroppedFile::Reference(insert)) => { self.input.paste(&insert); },
+                        Ok(crate::prompt_images::DroppedFile::Text(attachment)) => {
+                            let session = &self.conversation.args.session;
+                            if self.dropped_text.as_ref().is_some_and(|(name, _)| name != session) {
+                                self.dropped_text = None;
+                            }
+                            let (_, files) = self.dropped_text.get_or_insert_with(|| (session.clone(), Vec::new()));
+                            if files.len() >= 4 || files.iter().map(String::len).sum::<usize>() + attachment.len() > 16384 {
+                                push(&mut self.log, "添付できませんでした。テキスト添付は合計 16 KiB、4 件までです。");
+                            } else {
+                                files.push(attachment);
+                                push(&mut self.log, format!("テキストを {} 件添付しました。Esc で取り消せます。", files.len()));
+                            }
+                        },
                         Err(error) => push(&mut self.log, format!("添付できませんでした: {error}")),
                     }
                 }
@@ -1031,6 +1102,10 @@ impl Tui {
             },
             Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
                 KeyCode::Esc => {
+                    if self.worker.is_none() && self.dropped_text.take().is_some() {
+                        push(&mut self.log, "テキスト添付を取り消しました。");
+                        return Ok(Flow::Next);
+                    }
                     // Esc twice on an empty composer while idle puts the previous request back to edit
                     // and resend, as in Codex; /undo puts files back.
                     static LAST_ESC: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
@@ -1186,7 +1261,12 @@ impl Tui {
             return Ok(Flow::Next);
         }
         let name = text.split_whitespace().next().unwrap_or_default();
-        if matches!(name, "/skills" | "/skill") || self.conversation.skill_shorthand(name) {
+        if name == "/mcp" {
+            let text = self.input.take();
+            self.recall.reset_navigation();
+            return self.mcp_command(&text, true);
+        }
+        if matches!(name, "/skills" | "/skill") {
             let text = self.input.take();
             return self.skill_command(&text, true);
         }
@@ -1295,8 +1375,25 @@ impl Tui {
         self.recall.reset_navigation();
         let command = text.trim();
         self.scroll = 0;
+        if let Some((session, files)) = &self.dropped_text
+            && session == &self.conversation.args.session && !files.is_empty()
+            && !command.starts_with(['/', '!'])
+        {
+            use crate::mcp_security::turn_handoff::{DeferredInput, DeferredTurn};
+            let turn = DeferredTurn {
+                original: Some(text.clone()),
+                input: DeferredInput::Text { user: text.clone(), attachments: files.clone() },
+            };
+            let started = self.conversation.start_deferred(turn);
+            if started.is_ok() { self.dropped_text = None; }
+            self.accept_prompt(started, &text);
+            return Ok(Flow::Next);
+        }
         if command.is_empty() {
             return Ok(Flow::Next);
+        }
+        if command.split_whitespace().next() == Some("/mcp") {
+            return self.mcp_command(command, false);
         }
         if (command == "/init" || command == "/review")
             && !self.conversation.args.selected_extensions().contains(&"project") {
@@ -1352,6 +1449,21 @@ impl Tui {
             self.adopt_command_catalogue();
         }
         if matches!(name, "/skills" | "/skill") || self.conversation.skill_shorthand(name) {
+            return self.skill_command(&text, false);
+        }
+        match self.conversation.deferred_mcp_prompt(&text) {
+            Ok(Some(turn)) => {
+                let started = self.conversation.start_deferred(turn);
+                self.accept_prompt(started, &text);
+                return Ok(Flow::Next);
+            }
+            Err(error) => {
+                push(&mut self.log, error.to_string());
+                return Ok(Flow::Next);
+            }
+            Ok(None) => {}
+        }
+        if self.conversation.skill_shorthand(name) {
             return self.skill_command(&text, false);
         }
         let known = IDLE_COMMANDS.iter().any(|name| command == *name || command.strip_prefix(name).is_some_and(|rest| rest.starts_with(' ')));
@@ -1474,6 +1586,19 @@ impl Tui {
                 &mut self.watched_jobs,true) {self.input=Input::new(text.to_owned());}
             return Ok(Flow::Next);
         }
+        if command == "/approvals" || command.starts_with("/approvals ") {
+            match self.conversation.submit(command, self.worker.is_some()) {
+                Ok(effects) => for effect in effects {
+                    match effect {
+                        Effect::View(View::Approvals(data)) => self.detail_view = Some(DetailView::approvals(&data)),
+                        Effect::Notice(text) => push(&mut self.log, text),
+                        _ => {}
+                    }
+                },
+                Err(error) => push(&mut self.log, error.to_string()),
+            }
+            return Ok(Flow::Next);
+        }
         if command == "/rewind" {
             // The conversation on screen is read again, without the request just taken off; that
             // request goes back into the composer, as in Claude Code.
@@ -1537,6 +1662,36 @@ impl Tui {
         Ok(Flow::Next)
     }
 
+    fn mcp_command(&mut self, text: &str, running: bool) -> Result<Flow> {
+        match self.conversation.submit(text, running) {
+            Ok(effects) => for effect in effects {
+                match effect {
+                    Effect::View(View::Mcp(data)) => self.detail_view = Some(DetailView::mcp(&data)),
+                    Effect::RefreshMcp => match self.conversation.start_mcp_refresh() {
+                        Ok(worker) => {
+                            self.worker = Some(worker);
+                            self.mcp_refresh = McpRefresh::Waiting;
+                            self.status = "MCP カタログを再取得中".into();
+                        }
+                        Err(error) => push(&mut self.log, error.to_string()),
+                    },
+                    Effect::SessionChanged(_) => {
+                        reset_context_meter();
+                        self.log.clear();
+                        self.turn_stats.clear();
+                        self.recall = PromptRecall::default();
+                        self.scroll = 0;
+                        self.status = restored_session_status(&self.conversation.args);
+                    }
+                    Effect::Notice(text) => push(&mut self.log, text),
+                    _ => {}
+                }
+            },
+            Err(error) => push(&mut self.log, format!("{error}")),
+        }
+        Ok(Flow::Next)
+    }
+
     fn skill_command(&mut self, text: &str, running: bool) -> Result<Flow> {
         for effect in self.conversation.submit(text, running)? {
             match effect {
@@ -1547,7 +1702,12 @@ impl Tui {
                 Effect::View(View::Skills(data)) => {
                     self.detail_view = Some(DetailView::skills(&data, self.conversation.skills().len()));
                 }
-                Effect::TurnStarted { prompt, .. } => self.start_prompt_text(&prompt, text),
+                Effect::SkillApproval(question) => {
+                    self.ask = Some(AskView::from_worker(question)?);
+                    self.status = "承認の回答待ち".into();
+                    self.dirty = true;
+                }
+                Effect::TurnStarted { prompt, .. } => self.start_skill_prompt(&prompt, text),
                 _ => {}
             }
         }
@@ -1566,6 +1726,8 @@ impl Tui {
         if let Some(error) = LUA_COMMAND_ERROR.get() {
             push(&mut self.log, format!("  Lua コマンドを読み込めませんでした: {error}"));
         }
+        push(&mut self.log, "  /approvals [revoke RECORD_ID]");
+        push(&mut self.log, "  /mcp [status | tools [SERVER] | refresh | mode [adaptive|eager|deferred]]");
         push(&mut self.log, "  /skills [ページ] スキル一覧 · /skill 名前 [依頼] スキルを有効にする");
         for (name, description, _) in self.conversation.lua_commands() {
             push(&mut self.log, format!("  {name} {description}"));
@@ -1582,9 +1744,6 @@ impl Tui {
     }
 
     fn harness_command(&mut self, command: &str, text: &str) -> Result<()> {
-        // The startup command catalog holds the workspace lock for a moment; do not
-        // report it to the operator as another process using the workspace.
-        super::input::wait_for_command_catalog();
         let Some(queue)=&self.conversation.queue else {
             push(&mut self.log,"ジョブキューは未接続です。--queue DIR で起動してください。");
             self.input=Input::new(text.to_owned());return Ok(());
@@ -1611,9 +1770,6 @@ impl Tui {
     }
 
     fn pipeline_command(&mut self, command: &str, text: &str) -> Result<()> {
-        // The startup command catalog holds the workspace lock for a moment; do not
-        // report it to the operator as another process using the workspace.
-        super::input::wait_for_command_catalog();
         let rest = command.strip_prefix("/pipeline ").unwrap_or("").trim();
         if let Some(report)=rest.strip_prefix("--report ") {
             let report=report.trim();
@@ -1688,14 +1844,37 @@ impl Tui {
     }
 
     fn start_prompt(&mut self, command: &str, text: &str) {
-        let prompt = crate::interactive::lua_prompt(self.conversation.lua_commands(), command)
+        if command == "/compact" {
+            let started = self.conversation.start_compaction();
+            self.accept_prompt(started, text);
+            return;
+        }
+        let started = match crate::interactive::lua_prompt(self.conversation.lua_commands(), command)
             .or_else(|| crate::interactive::approval_prompt(command))
-            .unwrap_or_else(|| text.to_owned());
-        self.start_prompt_text(&prompt, text);
+        {
+            Some(prompt) => self.conversation.start_deferred(
+                crate::mcp_security::turn_handoff::DeferredTurn::external(Some(text.to_owned()), prompt)),
+            None => self.conversation.start(text, false, None),
+        };
+        self.accept_prompt(started, text);
     }
 
-    fn start_prompt_text(&mut self, prompt: &str, text: &str) {
-        match self.conversation.start(prompt, false, None) {
+    fn start_skill_prompt(&mut self, prompt: &str, text: &str) {
+        use crate::mcp_security::turn_handoff::{DeferredInput, DeferredTurn};
+        let started = if prompt == text {
+            self.conversation.start(prompt, false, None)
+        } else {
+            let turn = DeferredTurn {
+                original: Some(text.to_owned()),
+                input: DeferredInput::Text { user: prompt.to_owned(), attachments: Vec::new() },
+            };
+            self.conversation.start_deferred(turn)
+        };
+        self.accept_prompt(started, text);
+    }
+
+    fn accept_prompt(&mut self, started: Result<WorkerStart>, text: &str) {
+        match started {
             Ok(WorkerStart{worker:p,queue_warning,started}) => {
                 if let Some(warning)=queue_warning {push(&mut self.log,warning);}
                 self.turn_started=started;
@@ -1705,7 +1884,7 @@ impl Tui {
                 self.auto_ready.retain(|(session,_,_)|session!=&self.conversation.args.session);
                 self.current_queued_jobs.clear();
                 self.status = "実行中".into();
-                if !std::mem::take(&mut self.quiet_echo) { push(&mut self.log, format!("あなた: {text}")); }
+                if !std::mem::take(&mut self.quiet_echo) && !text.trim().is_empty() { push(&mut self.log, format!("あなた: {text}")); }
                 self.recall.remember(text);
             }
             Err(e) => {
@@ -1780,12 +1959,12 @@ pub(crate) fn dropped_paths(text: &str) -> Option<Vec<std::path::PathBuf>> {
 
 /// A dropped file inside the workspace is named as `@path`; one outside it is attached by content
 /// (an image kept privately, a text file as a block).
-pub(crate) fn attach_dropped_path(root: &std::path::Path, path: &std::path::Path) -> crate::error::Result<String> {
+pub(crate) fn attach_dropped_path(root: &std::path::Path, path: &std::path::Path) -> crate::error::Result<crate::prompt_images::DroppedFile> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     if let (Ok(file), Ok(root)) = (path.canonicalize(), root.canonicalize()) {
         if let Ok(relative) = file.strip_prefix(&root) {
             let relative = relative.to_string_lossy();
-            return Ok(if relative.contains(' ') { format!("@\"{relative}\" ") } else { format!("@{relative} ") });
+            return Ok(crate::prompt_images::DroppedFile::Reference(crate::prompt_images::path_reference(&relative)));
         }
     }
     let size = std::fs::metadata(path)?.len();

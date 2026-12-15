@@ -148,9 +148,9 @@ name), in the same shape Claude Code reads:
 stay out of the file; the command, its arguments and the URL are used as written. An unset name without a
 default leaves that server out. Plain `http://` is accepted only when the host is exactly `localhost` or a
 loopback address. `"disabled": true` (or Codex's `enabled = false`) keeps an entry without starting it. An optional `"timeout_secs"` (1 to 3600, default 300) bounds one tool call. An optional `"tools": ["name", ...]` in a server's entry keeps only those tools, so a server with many
-long-described tools does not enlarge every request. Each server tool is offered to the model as `mcp__SERVER__TOOL` with the server's own description and
-schema. A stdio server does not inherit environment variables whose names contain KEY, TOKEN, SECRET, PASSWORD,
-CREDENTIAL or AUTH; give one explicitly in the entry's `env` when the server needs it. A server is an
+long-described tools does not enlarge every request. Each retained server tool is offered as `mcp__SERVER__TOOL`, with a source label in its description. hrns escapes server text before displaying it or sending it to the model. MCP tool results keep their source label in the first preview and on every saved `result_read` page. hrns omits tools with unsafe schema keys or values, or schemas beyond 16 levels, 1,024 nodes or 16 KiB. A stdio server inherits only PATH, HOME, USER, LOGNAME, SHELL, LANG, LC_ALL, LC_CTYPE, TMPDIR, TEMP, TMP
+and the XDG config, data and cache directories; give anything else, including credentials, explicitly in the
+entry's `env`. The command is resolved with that `PATH`, and the values take part in the connection digest. A server is an
 ordinary program run with the user's authority, which is why both the extension
 and `--access full` are required; a child run never starts them. A server that cannot start or list its
 tools is reported on standard error (`hrns: MCP server not used: NAME: reason`) and left out. Stdio servers
@@ -181,7 +181,7 @@ that resource first and adds its text after the request in `<mcp-resource>` (up 
 
 hrns advertises the `io.modelcontextprotocol/ui` extension. A tool whose `_meta.ui.resourceUri` names a
 `ui://` resource of type `text/html;profile=mcp-app` has a view: after the call, hrns reads the resource and
-keeps the view (HTML, the tool's input and result) in `.hrns/mcp-app-<id>.json`, and the model is told the hrns Web shows it. The Web shows the view in the conversation:
+keeps the view (HTML, the tool's input and result) in `.hrns/mcp-app-<id>.json`, and the model is told the hrns Web shows it. The Web mounts the view from the app ID stored on the tool event:
 
 - In an iframe at `/mcp-app?id=…`, served by hrns with the view's own CSP (only the https origins its
   `_meta.ui.csp` declares) and `sandbox allow-scripts allow-forms`, so it has an opaque origin. The address

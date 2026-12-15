@@ -3,7 +3,7 @@ use crate::{
     config::{Args, Config},
     error::{Context, Result},
     skills::{self, Discovery, Roots, Skill},
-    terminal::{self, Process, WorkerStart},
+    terminal::{self, Process, TurnMode, WorkerStart},
 };
 pub(crate) mod connections;
 pub(crate) mod live;
@@ -11,9 +11,10 @@ pub(crate) mod models;
 pub(crate) mod queue;
 pub(crate) mod shell;
 pub(crate) mod views;
+use crate::mcp_security::turn_handoff::DeferredTurn;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, io::Write, path::PathBuf, process::Stdio};
+use std::{collections::BTreeMap, io::Write, path::{Path, PathBuf}};
 
 fn resolve(
     args: &mut Args,
@@ -34,14 +35,14 @@ fn resolve(
                 config.model_options["reasoning_effort"] = json!(effort);
                 args.effort = Some(effort);
             }
-        if args.extensions.is_none()
+        if args.extensions.is_none() && !args.bundle.explicit
             && let Some(extensions) = saved.extensions
         {
             let names = extensions.join(",");
             let parsed = Args::parse_from(
                 [
                     "--preset".to_owned(),
-                    "full".to_owned(),
+                    args.preset.clone(),
                     "--extensions".to_owned(),
                     if names.is_empty() {
                         "none".to_owned()
@@ -52,8 +53,9 @@ fn resolve(
                 .into_iter(),
             )?
             .context("UI extension selection missing")?;
+            args.explicit_standard = parsed.explicit_standard;
             args.extensions = parsed.extensions;
-            args.skills_declined = parsed.skills_declined;
+            args.excluded_extensions = parsed.excluded_extensions;
         }
     }
     let mut provider_model: Option<String> = None;
@@ -195,6 +197,7 @@ pub(crate) const IDLE_COMMANDS: &[&str] = &[
     "/undo",
     "/rewind",
     "/mcp",
+    "/approvals",
     "/doctor",
     "/memory",
     "/skills",
@@ -205,6 +208,7 @@ pub(crate) const IDLE_COMMANDS: &[&str] = &[
     "/cost",
 ];
 pub(crate) const RUNNING_COMMANDS: &[&str] = &[
+    "/mcp",
     "/help",
     "/status",
     "/plan",
@@ -257,38 +261,18 @@ fn discover_skills(args: &Args, config: &Config) -> Result<Option<Discovery>> {
     Ok(Some(skills::discover(&roots, &crate::CANCELLED)))
 }
 
-pub(crate) fn load_lua_commands(args: &Args, config: &Config) -> Result<CommandCatalogue> {
-    let mut command = crate::spawn::agent(args.access, crate::config::Access::Hermetic)?;
-    command
-        .args(["--preset", "full", "--list-commands", "--root"])
-        .arg(&args.root);
-    if let Some(names) = &args.extensions {
-        let names: Vec<_> = names.iter().filter(|name| name.as_str() != "skills").cloned().collect();
-        command.arg("--extensions").arg(if names.is_empty() {
-            "none".to_owned()
-        } else {
-            names.join(",")
-        });
+pub(crate) fn command_mcp_servers(args: &Args) -> Vec<String> {
+    if args.access == crate::config::Access::Full && args.selected_extensions().contains(&"mcp_servers") {
+        crate::mcp_client::enabled_server_names(&args.root).unwrap_or_default()
+    } else {
+        Vec::new()
     }
-    if args.read_only {
-        command.arg("--read-only");
-    } else if !args.allow_exec {
-        command.arg("--no-exec");
-    }
-    for plugin in &args.plugin {
-        command.arg("--plugin").arg(plugin);
-    }
-    if let Some(path) = &args.lua_dir {
-        command.arg("--lua-dir").arg(path);
-    }
-    let output = command
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()?;
-    if !output.status.success() {
-        bail!("command catalog failed");
-    }
-    let list = crate::json_bounds::parse(&output.stdout)?;
+}
+
+pub(crate) fn load_lua_commands(
+    args: &Args, config: &Config, mcp_servers: &[String],
+) -> Result<CommandCatalogue> {
+    let list=crate::runtime::command_catalog::inspect(args,config)?;
     let mut commands = list
         .as_array()
         .into_iter()
@@ -308,11 +292,9 @@ pub(crate) fn load_lua_commands(args: &Args, config: &Config) -> Result<CommandC
         })
         .collect::<Vec<_>>();
     // MCP servers' prompts, when this conversation uses the servers.
-    if args.access == crate::config::Access::Full && args.selected_extensions().contains(&"mcp_servers") {
-        for command in crate::mcp_client::prompt_commands(&args.root) {
-            if !commands.iter().any(|c| c.0 == command.0) {
-                commands.push(command);
-            }
+    for command in crate::mcp_client::prompt_commands(&args.root, mcp_servers) {
+        if !commands.iter().any(|c| c.0 == command.0) {
+            commands.push(command);
         }
     }
     // Claude Code's markdown commands work here too; a built-in or Lua command keeps its name.
@@ -368,6 +350,7 @@ pub(crate) fn markdown_commands(root: &std::path::Path) -> Vec<(String, String, 
     found
 }
 pub(crate) struct Conversation {
+    pub(crate) plugin_count:usize,
     pub args: Args,
     pub config: Config,
     pub queue: Option<crate::daemon::WebQueue>,
@@ -379,6 +362,7 @@ pub(crate) struct Conversation {
     pub model_explicit: bool,
     command_catalogue: CommandCatalogue,
     pub pending_submission: Option<String>,
+    pub approval_session: Option<crate::approvals::interactive::Session>,
 }
 
 pub(crate) enum Effect {
@@ -386,6 +370,10 @@ pub(crate) enum Effect {
     View(View),
     SessionChanged(String),
     TurnStarted { prompt: String, resume: bool },
+    Compact,
+    RefreshMcp,
+    SkillApproval(Question),
+    PreparedPrompt(DeferredTurn),
     Stopping,
     Deferred,
     /// A note for the running worker; the count of notes now waiting.
@@ -411,6 +399,8 @@ pub(crate) enum View {
     Login(Option<String>),
     Leave,
     Memory(views::MemoryPage),
+    Mcp(Value),
+    Approvals(Value),
     Skills(Value),
     PipelineReport(Value),
 }
@@ -420,6 +410,7 @@ impl Conversation {
         let model_explicit = args.model.is_some();
         let (broker_model, allowed_models, connection_models) = resolve(&mut args, &mut config)?;
         Ok(Self {
+            plugin_count:crate::forms::bundle_store::interactive_plan(&args,&config)?.plugins.len(),
             worker_config: args.config.clone(),
             args,
             config,
@@ -430,16 +421,16 @@ impl Conversation {
             connection_models,
             model_explicit,
             command_catalogue: CommandCatalogue::default(),
-            pending_submission: None,
+            pending_submission: None, approval_session: None,
         })
     }
 
     #[cfg(test)]
     pub(crate) fn for_test(args: Args) -> Self {
         Self {
-            args, config: Config::default(), queue: None, controller: None, worker_config: None,
+            plugin_count:0,args, config: Config::default(), queue: None, controller: None, worker_config: None,
             broker_model: String::new(), model_explicit: false, allowed_models: Vec::new(),
-            connection_models: BTreeMap::new(), command_catalogue: CommandCatalogue::default(), pending_submission: None,
+            connection_models: BTreeMap::new(), command_catalogue: CommandCatalogue::default(), pending_submission: None, approval_session: None,
         }
     }
 
@@ -474,9 +465,19 @@ impl Conversation {
     }
 
     pub fn skill_shorthand(&self, name: &str) -> bool {
+        if let Some(name) = name.strip_prefix('/') && self.mcp_skill_name(name) {
+            return true;
+        }
         self.command_catalogue.base_command_count.is_some_and(|count| {
             self.lua_commands()[count..].iter().any(|item| item.0 == name)
         })
+    }
+
+    fn mcp_skill_name(&self, name: &str) -> bool {
+        views::mcp_enabled(&self.args) && self.command_catalogue.skills.is_some()
+            && name.split_once(':').is_some_and(|(server, selector)| {
+                crate::mcp_client::valid_name(server) && !selector.is_empty() && selector.len() <= 512
+            })
     }
 
     fn refresh_skills(&mut self) -> Result<()> {
@@ -499,6 +500,49 @@ impl Conversation {
         )?))
     }
 
+    fn manage_skills(&mut self, words: &[&str]) -> Result<Effect> {
+        use crate::mcp_security::dispatcher::{Caller, Scope};
+        if self.command_catalogue.skills.is_none() {
+            self.refresh_skills()?;
+        }
+        if !views::mcp_enabled(&self.args) || self.command_catalogue.skills.is_none() {
+            bail!("Skills over MCP はこのセッションで無効です");
+        }
+        self.ensure_approval_session()?;
+        let mut view = json!({"enabled":true,"session":self.args.session,"page":1,"pages":1,
+            "roots":[],"skills":[],"diagnostics":[]});
+        match words {
+            [action @ ("inspect" | "approve"), handle] => {
+                let (server, lookup) = handle.split_once(':').context("SERVER:NAME または SERVER:URI を指定してください")?;
+                let pending = crate::approvals::interactive::Pending::for_skill(
+                    &self.args.root, self.args.approval_context(), server, lookup,
+                )?;
+                if *action == "approve" {
+                    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 32);
+                    let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    return Ok(Effect::SkillApproval(Question {
+                        number, text: pending.text(), hash: pending.digest().to_owned(),
+                        allow_session: true, approval: Some(pending),
+                    }));
+                }
+                view["inspection"] = pending.display();
+            }
+            ["browse", server] | ["browse", server, _] => {
+                let uri = words.get(2).copied().unwrap_or("skill://");
+                let scope = Scope::session(&self.args, Caller::Catalogue)?;
+                let manager = crate::mcp_client::McpConnectionManager::default();
+                let entries = manager.resource(&scope, server, |connection| connection.skill_directory(&scope, uri))?;
+                view["directory"] = json!({"server":server,"uri":uri,"entries":entries});
+            }
+            ["revoke", id] => {
+                crate::approvals::interactive::revoke(&self.args, &self.args.session, id)?;
+                return self.skills_view(1).map(Effect::View);
+            }
+            _ => bail!("使用法 /skills [inspect SERVER:NAME | approve SERVER:NAME | browse SERVER [URI] | revoke RECORD_ID]"),
+        }
+        Ok(Effect::View(View::Skills(view)))
+    }
+
     /// `shorthand` keeps the typed `/NAME request` as the prompt so the journal shows what the user typed;
     /// `lua/skills.lua` accepts that form only in UI workers.
     fn skill_turn(&mut self, argument: &str, shorthand: bool) -> Result<Effect> {
@@ -509,6 +553,11 @@ impl Conversation {
             return Ok(Effect::Notice(views::SKILLS_DISABLED.into()));
         };
         let (name, request) = argument.split_once(char::is_whitespace).unwrap_or((argument, ""));
+        if self.mcp_skill_name(name) {
+            let command = if shorthand { format!("/{name}") } else { format!("/skill {name}") };
+            let prompt = format!("{command} {}", request.trim()).trim_end().to_owned();
+            return Ok(Effect::TurnStarted { prompt, resume: false });
+        }
         let Some(skill) = discovery.get(name) else {
             let name = crate::terminal_frame::clip(&crate::terminal_frame::safe(name), 128);
             return Ok(Effect::Notice(format!("スキル「{name}」が見つかりません。/skills で一覧を確認できます。")));
@@ -534,10 +583,37 @@ impl Conversation {
 
     pub fn select_session(&mut self, name: &str) {
         if self.args.session != name {
+            self.invalidate_approval_session();
             self.reset_broker();
             self.args.session = name.into();
             self.refresh_skills_on_session_change();
         }
+    }
+
+    pub(crate) fn invalidate_approval_session(&mut self) {
+        self.args.tui_approval_session = None;
+        self.approval_session = None;
+    }
+
+    fn ensure_approval_session(&mut self) -> Result<()> {
+        if self.args.approval_context().is_some_and(|key| !key.live(&self.args.root).unwrap_or(false)) {
+            self.invalidate_approval_session();
+        }
+        if views::mcp_enabled(&self.args) && self.approval_session.is_none()
+            && (crate::mcp_client::has_workspace_servers(&self.args.root).unwrap_or(false)
+                || self.args.skills_ui_wanted()
+                    && crate::mcp_client::enabled_server_names(&self.args.root).is_ok_and(|servers| !servers.is_empty()))
+        {
+            let session = crate::approvals::interactive::Session::start(&self.args.root, &self.args.session)?;
+            self.args.tui_approval_session = session.nonce(&self.args.session).map(str::to_owned);
+            self.approval_session = Some(session);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn start_mcp_refresh(&mut self) -> Result<(Process, std::sync::mpsc::Receiver<crate::terminal::WorkerMessage>)> {
+        self.ensure_approval_session()?;
+        terminal::start_mcp_refresh(&self.args,&self.config)
     }
 
     pub fn reset_broker(&mut self) {
@@ -551,13 +627,28 @@ impl Conversation {
         resume: bool,
         delivery: Option<&[String]>,
     ) -> Result<WorkerStart> {
+        self.start_worker(prompt, if resume { TurnMode::Resume } else { TurnMode::Prompt }, delivery, None)
+    }
+
+    pub(crate) fn start_compaction(&mut self) -> Result<WorkerStart> {
+        self.start_worker("", TurnMode::Compact, None, None)
+    }
+
+    pub(crate) fn start_deferred(&mut self, turn: crate::mcp_security::turn_handoff::DeferredTurn) -> Result<WorkerStart> {
+        self.start_worker("", TurnMode::Prompt, None, Some(turn))
+    }
+
+    fn start_worker(&mut self, prompt: &str, mode: TurnMode, delivery: Option<&[String]>,
+        deferred: Option<crate::mcp_security::turn_handoff::DeferredTurn>) -> Result<WorkerStart>
+    {
+        self.ensure_approval_session()?;
         terminal::start_tui_worker(
             &mut self.args,
             &self.config,
             &self.broker_model,
             &mut self.controller,
             &mut self.worker_config,
-            (prompt, resume, delivery),
+            (prompt, mode, delivery, deferred),
         )
     }
 
@@ -576,7 +667,8 @@ impl Conversation {
                     "/compact" => "セッションを圧縮",
                     "/undo" => "直近の実行のファイル変更を1回分戻す（/undo list で一覧）",
                     "/rewind" => "最後の依頼とその後をセッションから取り除く（ファイルは /undo）",
-                    "/mcp" => "MCP サーバーの設定",
+                    "/mcp" => "MCP サーバーとセッションの開示状況",
+                    "/approvals" => "このワークスペースの承認を確認・取り消し",
                     "/doctor" => "この作業場所の設定を確かめる",
                     "/approve" => "承認コードを送る",
                     "/deny" => "拒否コードを送る",
@@ -615,6 +707,8 @@ impl Conversation {
                     "/harness" => "[--id NAME] PATH", "/model" => "[N | NAME[:effort]]",
                     "/effort" => "[VALUE]", "/exec" => "on | off", "/memory" => "[NODE_ID|-] [OFFSET] [GENERATION]",
                     "/skill" => "名前 [依頼]", "/skills" => "[ページ]",
+                    "/approvals" => "[revoke RECORD_ID]",
+                    "/mcp" => "[status | tools [SERVER] | refresh | mode [adaptive|eager|deferred]]",
                     "/export" => "[パス]", "/accounts" => "[ID]", _ => "",
                 };
                 json!({"name":name,"description":description,"hint":hint,"takes_argument":!hint.is_empty(),
@@ -636,12 +730,63 @@ impl Conversation {
         Value::Array(builtins.chain(lua).chain(skills).collect())
     }
 
+    pub(crate) fn mcp_command(&mut self, argument: &str, running: bool) -> Result<Vec<Effect>> {
+        let mut effects = Vec::new();
+        let mut refreshed = None;
+        let mut focus = None;
+        match argument.split_whitespace().collect::<Vec<_>>().as_slice() {
+            [] | ["status"] | ["mode"] => {}
+            ["tools"] => focus = Some(None),
+            ["tools", server] if crate::mcp_client::valid_name(server) => focus = Some(Some(*server)),
+            ["refresh" | "mode", ..] if running => {
+                bail!("実行中は MCP を再取得したりモードを変更したりできません");
+            }
+            ["refresh"] if views::mcp_enabled(&self.args)
+                && crate::mcp_client::has_workspace_servers(&self.args.root)? =>
+            {
+                return Ok(vec![Effect::RefreshMcp]);
+            }
+            ["refresh"] if views::mcp_enabled(&self.args) => {
+                refreshed = Some(crate::mcp_client::McpConnectionManager::default()
+                    .refresh_catalogue(&self.args.root).map_err(|_| err!("MCP カタログを再取得できませんでした"))?);
+            }
+            ["mode", mode @ ("adaptive" | "eager" | "deferred")] if views::mcp_enabled(&self.args) => {
+                let previous = self.args.mcp_disclosure.as_deref().or(self.config.mcp_disclosure.as_deref())
+                    .unwrap_or("adaptive");
+                let state = views::mcp_session(&self.args)?.unwrap_or_default();
+                let disclosure = &state["mcp_disclosure"];
+                let active = state["messages"].as_array().is_some_and(|messages| !messages.is_empty());
+                let frozen_differs = disclosure["policy"].as_str().map_or_else(
+                    || matches!(*mode, "eager" | "deferred")
+                        && disclosure["mode"].as_str().is_some_and(|actual| actual != *mode),
+                    |policy| policy != *mode,
+                );
+                if *mode != previous || frozen_differs {
+                    if active {
+                        let name = terminal::fresh_session_name()?;
+                        self.select_session(&name);
+                        effects.push(Effect::SessionChanged(name));
+                        effects.push(Effect::Notice("MCP のモードを変更し、新しいセッションを始めました。".into()));
+                    }
+                    self.args.mcp_disclosure = Some((*mode).into());
+                }
+            }
+            ["refresh" | "mode", ..] if !views::mcp_enabled(&self.args) => {
+                bail!("MCP の操作には --access full と --extensions +mcp_servers が必要です");
+            }
+            _ => bail!("使用法 /mcp [status | tools [SERVER] | refresh | mode [adaptive|eager|deferred]]"),
+        }
+        effects.push(Effect::View(View::Mcp(views::mcp(&self.args, &self.config, running, focus, refreshed)?)));
+        Ok(effects)
+    }
+
     pub(crate) fn set_exec(&mut self, enabled: bool) -> Result<Vec<Effect>> {
         let mut effects = Vec::new();
         if enabled && !self.args.allow_exec {
             let name = terminal::fresh_session_name()?;
             drop(self.controller.take());
             self.worker_config = None;
+            self.invalidate_approval_session();
             self.args.session = name.clone();
             self.refresh_skills_on_session_change();
             effects.push(Effect::SessionChanged(name));
@@ -654,6 +799,7 @@ impl Conversation {
             self.args.core_preserve_exec_schema = false;
         }
         self.args.allow_exec = enabled;
+        self.plugin_count=crate::forms::bundle_store::interactive_plan(&self.args,&self.config)?.plugins.len();
         effects.push(Effect::Notice(
             if enabled {
                 if self.args.access == crate::config::Access::Full {
@@ -770,6 +916,24 @@ impl Conversation {
         ])
     }
 
+    pub(crate) fn deferred_mcp_prompt(&self, text: &str) -> Result<Option<crate::mcp_security::turn_handoff::DeferredTurn>> {
+        use crate::mcp_security::turn_handoff::{DeferredInput, DeferredTurn};
+        let command = text.trim();
+        let (name, argument) = command.split_once(char::is_whitespace).unwrap_or((command, ""));
+        let workspace = if views::mcp_enabled(&self.args) {
+            crate::mcp_client::PromptRequest::from_workspace(&self.args.root, name, argument.trim_start())?
+        } else {
+            None
+        };
+        let request = workspace.or_else(|| self.lua_commands().iter().find_map(|(catalogue_name, _, marker)| {
+            let request = crate::mcp_client::PromptRequest::from_marker(marker, argument.trim_start())?;
+            (name == catalogue_name || request.is_alias(name)).then_some(request)
+        }));
+        Ok(request.map(|request| DeferredTurn {
+            original: Some(text.to_owned()), input: DeferredInput::Prompt(request),
+        }))
+    }
+
     pub fn submit(&mut self, text: &str, running: bool) -> Result<Vec<Effect>> {
         let command = text.trim();
         if command.is_empty() {
@@ -779,7 +943,26 @@ impl Conversation {
         let argument = argument.trim();
         let effect = match name {
             "/help" => Effect::View(View::Help),
+            "/mcp" => return self.mcp_command(argument, running),
+            "/approvals" if !running => {
+                match argument.split_whitespace().collect::<Vec<_>>().as_slice() {
+                    [] => {}
+                    ["revoke", id] => crate::approvals::interactive::revoke(&self.args, &self.args.session, id)?,
+                    _ => bail!("使用法 /approvals [revoke RECORD_ID]"),
+                }
+                Effect::View(View::Approvals(crate::approvals::interactive::list(
+                    &self.args, &self.args.session)?))
+            }
+            "/approvals" => Effect::Notice("実行中は使用できません".into()),
             "/skill" if running => Effect::Notice("実行中はスキルを有効にできません。".into()),
+            "/skills" if matches!(argument.split_whitespace().next(), Some("inspect" | "approve" | "browse" | "revoke")) => {
+                if running {
+                    Effect::Notice("実行中はスキルの承認や探索を操作できません。".into())
+                } else {
+                    self.manage_skills(&argument.split_whitespace().collect::<Vec<_>>())
+                        .unwrap_or_else(|error| Effect::Notice(format!("MCP スキルを確認できませんでした: {error}")))
+                }
+            }
             "/skills" | "/skill" if name == "/skills" || argument.is_empty() => {
                 let page = if argument.is_empty() { Ok(1) } else { argument.parse::<usize>() };
                 match page {
@@ -792,17 +975,12 @@ impl Conversation {
             }
             "/skill" => self.skill_turn(argument, false)
                 .unwrap_or_else(|error| Effect::Notice(format!("スキルを確認できませんでした: {error}"))),
-            _ if !running && self.skill_shorthand(name) => {
-                let argument = format!("{} {argument}", &name[1..]);
-                self.skill_turn(argument.trim_end(), true)
-                    .unwrap_or_else(|error| Effect::Notice(format!("スキルを確認できませんでした: {error}")))
-            }
             "/status" | "/usage" | "/cost" => {
                 let events = views::journal_tail(&self.args.root, &self.args.session)?.unwrap_or_default();
                 let usage = views::usage(&events).map(|(requests,tokens,estimated)| {
                     json!({"requests":requests,"tokens":tokens,"estimated":estimated})
                 });
-                Effect::View(View::Status(json!({"connection":self.connection(),"model":self.config.model,
+                Effect::View(View::Status(json!({"bundle":self.args.bundle_name(),"profile":"core","resolved_plugins":crate::forms::bundle_store::interactive_plan(&self.args,&self.config)?.plugins,"connection":self.connection(),"model":self.config.model,
                     "effort":self.current_effort(),"access":self.args.access.as_str(),"policy":self.config.policy,
                     "session":self.args.session,"usage":usage,"running":running,
                     "context_remaining":views::context_remaining(&events),"queue":self.queue.is_some(),
@@ -899,7 +1077,6 @@ impl Conversation {
                     prompt.chars().take(80).collect::<String>())),
                 Err(error) => Effect::Notice(format!("巻き戻せませんでした: {error}")),
             },
-            "/mcp" => Effect::Notice(mcp_notice(&self.args)),
             "/doctor" => Effect::Notice(crate::doctor::report(&self.args.root).join("\n")),
             "/new" | "/clear" => Effect::SessionChanged(terminal::fresh_session_name()?),
             "/session" if valid_session(argument) => Effect::SessionChanged(argument.to_owned()),
@@ -909,20 +1086,22 @@ impl Conversation {
                 Effect::Notice("/init と /review は --extensions +project を指定して新しいセッションを始めると使えます。".into()),
             "/sessions" | "/resume" => Effect::View(View::Sessions),
             "/continue" => Effect::TurnStarted { prompt: String::new(), resume: true },
-            "/compact" => Effect::TurnStarted { prompt: "/compact".into(), resume: false },
+            "/compact" => Effect::Compact,
             "/approve" | "/deny" if argument.is_empty() => Effect::Notice(format!("{name} コード")),
-            "/approve" | "/deny" => Effect::TurnStarted {
-                prompt: approval_prompt(command).unwrap_or_default(), resume: false,
-            },
-            _ if self.lua_commands().iter().any(|(n, _, p)| n == name && p.starts_with(crate::mcp_client::MCP_PROMPT)) => {
-                let marker = self.lua_commands().iter().find(|(n, _, _)| n == name).map(|c| c.2.clone()).unwrap_or_default();
-                match crate::mcp_client::expand_prompt_command(&self.args.root, &marker, argument) {
-                    Ok(prompt) => Effect::TurnStarted { prompt, resume: false },
-                    Err(error) => Effect::Notice(format!("MCP のプロンプトを取得できませんでした: {error}")),
-                }
+            "/approve" | "/deny" => Effect::PreparedPrompt(DeferredTurn::external(
+                Some(text.to_owned()), approval_prompt(command).unwrap_or_default())),
+
+            _ if let Some(turn) = self.deferred_mcp_prompt(text)? => {
+                if running { Effect::Notice("実行中は MCP プロンプトを取得できません。".into()) }
+                else { Effect::PreparedPrompt(turn) }
+            }
+            _ if !running && self.skill_shorthand(name) => {
+                let argument = format!("{} {argument}", &name[1..]);
+                self.skill_turn(argument.trim_end(), true)
+                    .unwrap_or_else(|error| Effect::Notice(format!("スキルを確認できませんでした: {error}")))
             }
             _ => match lua_prompt(self.lua_commands(), command) {
-                Some(prompt) => Effect::TurnStarted { prompt, resume: false },
+                Some(prompt) => Effect::PreparedPrompt(DeferredTurn::external(Some(text.to_owned()), prompt)),
                 None if name.starts_with('/') => Effect::Notice(unknown(command)),
                 None => Effect::TurnStarted { prompt: text.to_owned(), resume: false },
             },
@@ -976,44 +1155,6 @@ fn unread_agents_md_is_noted_only_when_the_project_extension_is_off() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// `/mcp`: the servers `.mcp.json` declares and whether this conversation uses them.
-fn mcp_notice(args: &crate::config::Args) -> String {
-    let path = args.root.join(".mcp.json");
-    let declared: Vec<String> = crate::mcp_client::declared_servers(&args.root).ok()
-        .map(|servers| servers.iter().map(|(name, spec)| {
-            let kind = if spec["type"] == "http" { format!("http {}", spec["url"].as_str().unwrap_or("?")) }
-                else { format!("stdio {}", spec["command"].as_str().unwrap_or("?")) };
-            let only = spec["tools"].as_array().map(|names| format!("（道具: {}）",
-                names.iter().filter_map(|n| n.as_str()).collect::<Vec<_>>().join(", "))).unwrap_or_default();
-            let off = if spec["disabled"] == true || spec["enabled"] == false { "（止めています）" } else { "" };
-            format!("  {name}: {kind}{only}{off}")
-        }).collect())
-        .unwrap_or_default();
-    let selected = args.selected_extensions().contains(&"mcp_servers");
-    let full = args.access == crate::config::Access::Full;
-    let mut text = if declared.is_empty() {
-        format!("{}・~/.hrns/mcp.json・~/.codex/config.toml のどれにも MCP サーバーの設定がありません。", path.display())
-    } else {
-        format!("MCP サーバー（{}・~/.hrns/mcp.json・~/.codex/config.toml）:\n{}", path.display(), declared.join("\n"))
-    };
-    if selected && full && !declared.is_empty() {
-        // Start them once now, so the answer says which servers work and which do not.
-        match crate::mcp_client::start(&args.root) {
-            Ok((servers, tools, problems)) => {
-                for server in &servers {
-                    let count = tools.iter().filter(|t| t.name.starts_with(&format!("mcp__{}__", server.name))).count();
-                    text.push_str(&format!("\n  {}: 起動できました（道具 {count} 個）", server.name));
-                }
-                for problem in problems { text.push_str(&format!("\n  使えません: {problem}")); }
-            }
-            Err(error) => text.push_str(&format!("\n  .mcp.json を読めません: {error}")),
-        }
-    }
-    text.push_str(if selected && full { "\nこのセッションでは使います（道具名は mcp__サーバー名__道具名）。" }
-        else { "\nこのセッションでは使いません。使うには --access full と --extensions +mcp_servers（または HRNS_EXTENSIONS=+mcp_servers）で起動してください。" });
-    text
-}
-
 /// `/undo`: put back what the last run changed through write/edit, as one notice.
 fn undo_notice(root: &std::path::Path) -> String {
     match crate::undo::restore(root) {
@@ -1038,11 +1179,7 @@ fn web_builtin(name: &str) -> bool {
     IDLE_COMMANDS.contains(&name) || matches!(name, "/continue" | "/diff")
 }
 
-pub(crate) fn valid_session(name: &str) -> bool {
-    crate::storage::valid_name(name)
-        && name.len() <= 48
-        && !matches!(name, "memory" | "metrics" | "witness")
-}
+pub(crate) use crate::storage::valid_session;
 
 pub(crate) fn unknown(command: &str) -> String {
     use crate::terminal_frame::{clip, safe};
@@ -1091,22 +1228,30 @@ pub(crate) fn approval_prompt(command: &str) -> Option<String> {
         })
 }
 
+pub(crate) const ASK_COMMAND_BYTES: usize = 8192;
+
 pub(crate) struct Question {
     pub number: u64,
     pub text: String,
     pub hash: String,
     pub allow_session: bool,
+    pub approval: Option<crate::approvals::interactive::Pending>,
 }
 
 impl Question {
-    pub fn parse(value: &Value) -> Result<Self> {
+    pub fn parse(root: &Path, value: &Value, context: Option<crate::approvals::interactive::ContextKey>) -> Result<Self> {
         let number = value["number"]
             .as_u64()
             .filter(|n| *n > 0)
             .context("invalid ask number")?;
+        if value["kind"] == "approval" {
+            let approval = crate::approvals::interactive::Pending::verify(root, value, context)?;
+            return Ok(Self { number, text: approval.text(), hash: approval.digest().to_owned(),
+                allow_session: true, approval: Some(approval) });
+        }
         let command = value["command"]
             .as_str()
-            .filter(|s| !s.is_empty() && s.len() <= 8192)
+            .filter(|s| !s.is_empty() && s.len() <= ASK_COMMAND_BYTES)
             .context("invalid ask command")?;
         let reason = value["reason"]
             .as_str()
@@ -1136,8 +1281,13 @@ impl Question {
             text,
             hash,
             allow_session: value["allow_session"] == true,
+            approval: None,
         })
     }
+}
+
+pub(crate) fn approval_question_allowed(question: &Question, session: Option<&crate::approvals::interactive::Session>) -> bool {
+    question.approval.as_ref().is_none_or(|approval| session.is_some_and(|session| session.can_prompt(approval.digest())))
 }
 
 pub(crate) fn answer_ask(
@@ -1146,6 +1296,7 @@ pub(crate) fn answer_ask(
     number: u64,
     hash: &str,
     choice: &str,
+    approval: Option<(&crate::approvals::interactive::Pending, Option<&crate::approvals::interactive::Session>, &str)>,
 ) -> Result<Option<Box<dyn std::error::Error + Send + Sync>>> {
     let event = json!({"type":"tui_ask_answer","number":number,
         "display_sha256":hash,"choice":choice,"session":args.session});
@@ -1159,23 +1310,52 @@ pub(crate) fn answer_ask(
         encoded.push(b'\n');
         file.write_all(&encoded)?;
         file.sync_all()?;
+        if let Some((pending, session, caller)) = approval {
+            pending.decide(&args.root, &args.session, session.context("approval session ended")?, choice, caller)?;
+        }
         Ok(())
     })();
     let reply = if recorded.is_ok() { choice } else { "deny" };
-    if let Some(input) = process.and_then(|process| process.ask_input.as_ref()) {
+    let mut message = json!({"number":number,"choice":reply});
+    if let Some((pending, _, _)) = approval { message["binding_sha256"] = json!(pending.digest()); }
+    send_ask_reply(process.and_then(|process| process.ask_input.as_ref()), &message)?;
+    Ok(recorded.err())
+}
+
+pub(crate) fn deny_worker_approval(process: &Process, request: &Value) -> Result<()> {
+    send_ask_reply(process.ask_input.as_ref(), &json!({"number":request["number"],
+        "choice":"deny", "binding_sha256":request["expected_sha256"]}))
+}
+
+fn send_ask_reply(input: Option<&std::sync::Arc<std::sync::Mutex<std::process::ChildStdin>>>, message: &Value) -> Result<()> {
+    if let Some(input) = input {
         let mut input = input
             .lock()
             .map_err(|_| crate::err!("TUI worker input poisoned"))?;
-        serde_json::to_writer(&mut *input, &json!({"number":number,"choice":reply}))?;
+        serde_json::to_writer(&mut *input, message)?;
         input.write_all(b"\n")?;
         input.flush()?;
     }
-    Ok(recorded.err())
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turn_provenance_only_the_direct_compact_command_selects_compaction() {
+        let root = crate::supervisor::scoped::Directory::new().unwrap();
+        let args = Args::parse_from(["--preset", "full", "--root", root.0.to_str().unwrap()]
+            .map(str::to_owned).into_iter()).unwrap().unwrap();
+        let mut conversation = Conversation::for_test(args);
+        conversation.command_catalogue.commands.push(("/example".into(), String::new(), "/compact".into()));
+        assert!(matches!(conversation.submit("/example", false).unwrap().as_slice(),
+            [Effect::PreparedPrompt(turn)] if turn.original.as_deref() == Some("/example")
+                && matches!(&turn.input, crate::mcp_security::turn_handoff::DeferredInput::Text
+                    { user, attachments } if user.is_empty() && attachments == &["/compact"])));
+        assert!(matches!(conversation.submit("/compact", false).unwrap().as_slice(), [Effect::Compact]));
+    }
 
     /// Text sent while a turn runs is a note: the work is not stopped, nothing waits as a
     /// replacement request, and what the worker never took comes back as one next request.
@@ -1256,7 +1436,9 @@ mod tests {
         }
         assert!(conversation.skill_shorthand("/skill-t4"));
         assert!(matches!(&conversation.submit("/overlap-t4 input", false).unwrap()[..],
-            [Effect::TurnStarted { prompt, resume: false }] if prompt == "Markdown command input"));
+            [Effect::PreparedPrompt(turn)] if turn.original.as_deref() == Some("/overlap-t4 input")
+                && matches!(&turn.input, crate::mcp_security::turn_handoff::DeferredInput::Text
+                    { user, attachments } if user.is_empty() && attachments == &["Markdown command input"])));
         let catalogue = conversation.catalogue(false);
         assert!(catalogue.as_array().unwrap().iter().any(|row| {
             row["name"] == "/skill overlap-t4" && row["skill_argument"] == true
@@ -1309,4 +1491,64 @@ mod tests {
         assert!(rows.iter().any(|row| row["in_session"] == false && row["active"] == false));
     }
 
+}
+
+#[cfg(test)]
+#[test]
+fn mcp_view_is_zero_spawn_secret_free_and_mode_change_starts_fresh_session_when_active() {
+    let root = std::env::temp_dir().join(crate::execution_journal::owner().unwrap());
+    std::fs::create_dir(&root).unwrap();
+    let mut args = Args::parse_from(["--root", root.to_str().unwrap(), "--access", "full",
+        "--extensions", "+mcp_servers", "--session", "main"].into_iter().map(str::to_owned))
+        .unwrap().unwrap();
+    args.session = "main".into();
+    std::fs::write(root.join(".mcp.json"), json!({"mcpServers":{
+        "probe":{"type":"http","url":"https://example.test/SECRET?token=SECRET"},
+        "cold":{"command":"/bin/sh","args":["-c", "touch must-not-start"]}
+    }}).to_string()).unwrap();
+    let mut conversation = Conversation::for_test(args);
+    let effects = conversation.submit("/mcp", true).unwrap();
+    let [Effect::View(View::Mcp(view))] = effects.as_slice() else { panic!("missing MCP view") };
+    assert!(!view.to_string().contains("SECRET"));
+    assert!(!root.join("must-not-start").exists());
+    assert!(view["servers"].as_array().unwrap().iter().any(|row|
+        row["name"] == "cold" && row["state"] == "undiscovered" && row["model_tools"].is_null()));
+    let state = crate::confined::Confined::private_state(&root).unwrap();
+    state.write_private("main.json", br#"{"messages":[{"role":"user","content":"example"}]}"#).unwrap();
+    let effects = conversation.submit("/mcp mode deferred", false).unwrap();
+    assert!(matches!(effects.first(), Some(Effect::SessionChanged(name)) if name != "main"));
+    assert_eq!(conversation.args.mcp_disclosure.as_deref(), Some("deferred"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn explicit_bundle_overrides_saved_ui_extensions() {
+    if std::env::var_os("HRNS_TEST_UI_BUNDLE").is_some() {
+        let mut args = Args::parse_from(["--bundle", "minimum"].map(String::from).into_iter())
+            .unwrap()
+            .unwrap();
+        let mut config = Config::load(&args).unwrap();
+        resolve(&mut args, &mut config).unwrap();
+        assert!(!args.selected_extensions().contains(&"decide"));
+        return;
+    }
+    let home = std::env::temp_dir().join(format!("hrns-ui-bundle-{}", std::process::id()));
+    std::fs::create_dir(&home).unwrap();
+    std::fs::create_dir_all(home.join(".config/hrns")).unwrap();
+    std::fs::write(
+        home.join(".config/hrns/config.json"),
+        r#"{"extensions":["decide"]}"#,
+    )
+    .unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "interactive::explicit_bundle_overrides_saved_ui_extensions",
+        ])
+        .env("HOME", &home)
+        .env("HRNS_TEST_UI_BUNDLE", "1")
+        .status()
+        .unwrap();
+    std::fs::remove_dir_all(home).unwrap();
+    assert!(status.success());
 }

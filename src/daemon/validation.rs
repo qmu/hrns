@@ -94,6 +94,11 @@ pub(crate) fn validate_queue_record(state: &Value) -> Result<()> {
     for job in state["jobs"].as_array().unwrap() {
         let key = job["id"].as_str().context("queue job id missing")?;
         goal::validate_record(job)?;
+        if job.get("prompt_origin").is_some_and(|origin|
+            !matches!(origin.as_str(), Some("user" | "agent" | "policy")))
+        {
+            bail!("invalid queued prompt origin");
+        }
         goal_receipt::validate(job)?;
         if job.get("owner_generation").is_some_and(|value|value.as_u64().is_none_or(|value|value==0)) {
             bail!("invalid queued owner generation");

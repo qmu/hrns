@@ -2,7 +2,7 @@
 -- Optional Standard/Full session goal policy. No timers, inference, or authority
 -- grants: a parent still owns admission, wake-up, deadlines and acceptance.
 local h = hrns
-assert(host.coding_agent and not host.task_mode, "goal policy requires a normal Standard/Full session")
+assert(h.policy.iteration_yield and not host.task_mode, "goal policy requires a normal Standard/Full session")
 local pending = {}
 -- An explicit bounded wait must reach the parent instead of the generic partial nudge.
 h.goal_waiting = function(state)

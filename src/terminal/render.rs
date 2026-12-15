@@ -28,7 +28,8 @@ pub(super) fn draw(
         }
         if h>1 {
             paint(&mut out,0,h-2,&"─".repeat(width),width,Color::DarkGrey)?;
-            let choices=if view.allow_session {"1 今回だけ  ·  2 このセッションの間  ·  3 拒否  ·  Esc 拒否"}
+            let choices=if view.approval.is_some() { "1 このセッションで許可  ·  2 保存して許可  ·  3 拒否" }
+                else if view.allow_session {"1 今回だけ  ·  2 このセッションの間  ·  3 拒否  ·  Esc 拒否"}
                 else {"1 今回だけ  ·  3 拒否  ·  Esc 拒否"};
             paint(&mut out,2,h-1,&format!("{choices}  ·  ↑/↓ スクロール {start}/{}",lines.len().saturating_sub(rows)),
                 width.saturating_sub(4),Color::Yellow)?;
@@ -281,7 +282,7 @@ pub(super) fn draw(
     let line_width = if show_notice { width.saturating_sub(notice_width+4) } else { width };
     let mut fields=json!({"symbol":status_symbol,"running":status=="実行中","status":status,
         "root":root,"branch":statusline::branch(&args.root),"session":args.session,"model":model,"effort":effort,"account":account,"provider":if provider=="Claude Code" {"Anthropic"} else {provider},
-        "account_label":if provider=="Claude Code" {format!("{account_label}（Claude Code 経由）")} else {account_label.to_owned()},"access":args.access.as_str(),"profile":crate::config::PROFILE,"policy":config.policy,"context_remaining":context,
+        "account_label":if provider=="Claude Code" {format!("{account_label}（Claude Code 経由）")} else {account_label.to_owned()},"access":args.access.as_str(),"bundle":args.bundle_name(),"plugin_count":conversation.plugin_count,"profile":crate::config::PROFILE,"policy":config.policy,"context_remaining":context,
         "weekly_remaining":weekly,"width":line_width});
     let (mut line, script_failed)=statusline::status_line(&fields);
     if script_failed && !show_notice && width>60 {

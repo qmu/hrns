@@ -46,6 +46,8 @@ pub(crate) fn provider_from_url(url: &str) -> String {
 
 pub struct Provider {
     #[cfg(feature = "full")]
+    pub(crate) mcp_exposure: Option<crate::mcp_client::ModelExposure>,
+    #[cfg(feature = "full")]
     fan: FanAccounting,
     #[cfg(feature = "full")]
     model_calls_enabled: bool,
@@ -91,6 +93,8 @@ impl Provider {
             })
             .transpose()?;
         Ok(Self {
+            #[cfg(feature = "full")]
+            mcp_exposure: None,
             #[cfg(feature = "full")]
             fan: FanAccounting::default(),
             #[cfg(feature = "full")]
@@ -418,6 +422,9 @@ impl Provider {
             self.token_budget_refused = true;
             bail!("model token budget exhausted");
         }
+        #[cfg(all(feature = "full", feature = "http"))]
+        let images = self.fixture.is_none().then(|| crate::prompt_images::user_image_paths(&body));
+        crate::turn_input::strip_metadata(&mut body);
         let messages = body
             .get("messages")
             .and_then(Value::as_array)
@@ -430,11 +437,11 @@ impl Provider {
         if request_size > self.config.context_bytes + 64 * 1024 {
             bail!("model request exceeds context and schema envelope");
         }
-        // `@image.png` in a user message attaches that file now; the conversation keeps only the text.
+        // Image bytes have their own envelope; measure text before adding them.
         #[cfg(all(feature = "full", feature = "http"))]
-        if self.fixture.is_none() {
+        if let Some(images) = images {
             let brokered = self.config.parent_stdio || self.config.broker_stdio || self.config.broker_socket.is_some();
-            crate::prompt_images::attach(&mut body, &self.workspace_root, !brokered);
+            crate::prompt_images::attach(&mut body, &self.workspace_root, !brokered, images);
         }
         self.requests += 1;
         self.last_model.clone_from(&config.model);
@@ -443,7 +450,11 @@ impl Provider {
             if self.requested_models.len() == 128 { self.requested_models.pop_front(); }
             self.requested_models.push_back(config.model.clone());
         }
+        #[cfg(feature = "full")]
+        let mcp_exposure = self.mcp_exposure.as_ref();
         let result = if self.config.parent_stdio {
+            #[cfg(feature = "full")]
+            if let Some(exposure) = mcp_exposure { exposure.record(&body)?; }
             let response =
                 crate::stdio_broker::parent_complete(&body, self.config.http_timeout_secs)?;
             if let Some(error) = response.get("error") {
@@ -454,7 +465,11 @@ impl Provider {
             }
             response
         } else if let Some(fixture) = &mut self.fixture {
-            let item = fixture.pop_front().context("offline fixture exhausted")?;
+            let item = fixture.front().context("offline fixture exhausted")?;
+            #[cfg(feature = "full")]
+            if let Some(exposure) = mcp_exposure { exposure.record(&body)?; }
+            let item = item.clone();
+            fixture.pop_front();
             if let Some(error) = item.get("error").filter(|value| !value.is_null()) {
                 return Ok(json!({"error": error, "requests":self.requests}));
             }
@@ -465,6 +480,8 @@ impl Provider {
             }
         } else if self.config.broker_stdio || self.config.broker_socket.is_some() {
             let request = crate::responses::request(&body, &config)?;
+            #[cfg(feature = "full")]
+            if let Some(exposure) = mcp_exposure { exposure.record(&body)?; }
             let response = if self.config.broker_stdio {
                 crate::stdio_broker::complete(&request, self.config.http_timeout_secs)?
             } else {
@@ -494,6 +511,8 @@ impl Provider {
                     &config,
                     &self.workspace_root,
                     body,
+                    #[cfg(feature = "full")]
+                    mcp_exposure,
                 )?
             }
             #[cfg(not(feature = "http"))]
@@ -533,6 +552,8 @@ impl Provider {
                 }
             }
         }
+        #[cfg(feature = "full")]
+        if let Some(exposure) = mcp_exposure { exposure.confirm()?; }
         let estimated = request_size + serde_json::to_vec(message)?.len();
         let (used,estimated_usage,input)=completion_usage(&result["usage"],estimated,
             result["_hrns_estimated_usage"]==true);
@@ -707,6 +728,8 @@ mod tests {
             response["usage"] = value;
         }
         Provider {
+            #[cfg(feature = "full")]
+            mcp_exposure: None,
             #[cfg(feature = "full")]
             fan: FanAccounting::default(),
             #[cfg(feature = "full")]

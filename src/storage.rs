@@ -24,7 +24,8 @@ pub(crate) const METRICS_LIMIT: u64 = 4 * 1024 * 1024;
 pub struct Storage {
     dir: Option<crate::confined::Confined>,
     _lock: Option<File>,
-    _workspace_lock: File,
+    _workspace_lock: Option<File>,
+    shared_workspace_lock: std::cell::Cell<bool>,
     memory: RefCell<BTreeMap<String, Vec<u8>>>,
     transient_session: Option<String>,
     // One pinned inode, not an unbounded per-session cache.
@@ -82,6 +83,12 @@ pub fn valid_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
 }
 
+pub(crate) fn valid_session(name: &str) -> bool {
+    valid_name(name) && name.len() <= 48
+        && !matches!(name, "memory" | "metrics" | "witness" | "mcp-tools"
+            | "mcp-cache" | "mcp-sessions" | "mcp-origins" | "mcp-turn-input")
+}
+
 pub fn read_bounded(path: &Path, limit: usize) -> Result<String> {
     use std::os::unix::fs::OpenOptionsExt;
     // Opening a FIFO must not block before the regular-file check.
@@ -101,7 +108,6 @@ pub fn read_bounded(path: &Path, limit: usize) -> Result<String> {
 }
 
 impl Storage {
-    #[cfg(feature = "full")]
     pub fn load_snapshot(root: &Path, key: &str) -> Result<Option<Value>> {
         crate::task_roots::check(root)?;
         if !valid_name(key) {
@@ -132,14 +138,20 @@ impl Storage {
     }
 
     pub fn workspace_lock_copy(&self) -> Result<File> {
-        Ok(self._workspace_lock.try_clone()?)
+        let copy = self._workspace_lock.as_ref().context("workspace lock unavailable to tool-only runtime")?.try_clone()?;
+        self.shared_workspace_lock.set(true);
+        Ok(copy)
     }
     pub fn open(root: &Path) -> Result<Self> {
         let workspace_lock = crate::confined::Confined::open(root)?.workspace_lock()?;
-        Self::open_with_workspace_lock(root, workspace_lock)
+        Self::open_durable(root, workspace_lock, false)
     }
 
     pub fn open_with_workspace_lock(root: &Path, workspace_lock: File) -> Result<Self> {
+        Self::open_durable(root, workspace_lock, true)
+    }
+
+    fn open_durable(root: &Path, workspace_lock: File, shared: bool) -> Result<Self> {
         crate::task_roots::check(root)?;
         let dir = crate::confined::Confined::private_state(root)?;
         let lock = dir.private_file("lock", libc::O_RDWR | libc::O_CREAT)?;
@@ -149,7 +161,8 @@ impl Storage {
         Ok(Self {
             dir: Some(dir),
             _lock: Some(lock),
-            _workspace_lock: workspace_lock,
+            _workspace_lock: Some(workspace_lock),
+            shared_workspace_lock: std::cell::Cell::new(shared),
             memory: RefCell::default(),
             transient_session: None,
             last_event_file: RefCell::default(),
@@ -171,7 +184,8 @@ impl Storage {
         Ok(Self {
             dir: None,
             _lock: None,
-            _workspace_lock: workspace_lock,
+            _workspace_lock: Some(workspace_lock),
+            shared_workspace_lock: std::cell::Cell::new(inherited_lock.is_some()),
             memory: RefCell::default(),
             transient_session: Some(session.to_owned()),
             last_event_file: RefCell::default(),
@@ -180,6 +194,21 @@ impl Storage {
             #[cfg(feature = "full")]
             last_checkpoint: RefCell::default(),
         })
+    }
+
+    #[cfg(feature = "full")]
+    pub(crate) fn workspace_mcp(session: &str) -> Self {
+        Self {
+            dir: None,
+            _lock: None,
+            _workspace_lock: None,
+            shared_workspace_lock: std::cell::Cell::new(false),
+            memory: RefCell::default(),
+            transient_session: Some(session.to_owned()),
+            last_event_file: RefCell::default(),
+            checkpoint_session: None,
+            last_checkpoint: RefCell::default(),
+        }
     }
 
     fn name(&self, key: &str, suffix: &str) -> Result<String> {
@@ -424,6 +453,15 @@ impl Storage {
     }
 }
 
+impl Drop for Storage {
+    fn drop(&mut self) {
+        // CLOEXEC alone leaves our locks held by an unrelated child between fork and exec.
+        // A lock explicitly shared with a worker stays attached to the shared description.
+        if let Some(lock) = &self._lock { let _ = lock.unlock(); }
+        if !self.shared_workspace_lock.get() && let Some(lock) = &self._workspace_lock { let _ = lock.unlock(); }
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -454,7 +492,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn close_on_exec_locks_remain_in_a_paused_fork_but_not_in_the_executed_child() {
+    fn unshared_storage_locks_release_while_an_unrelated_fork_is_paused() {
         use std::{io::{Read,Write},os::{fd::AsRawFd,unix::{net::UnixStream,process::CommandExt}},process::{Child,Command,Stdio}};
         struct ChildGuard(Child);
         impl Drop for ChildGuard {fn drop(&mut self) {let _=self.0.kill();let _=self.0.wait();}}
@@ -462,7 +500,7 @@ pub(crate) mod tests {
         if std::env::var("HRNS_TEST_LOCK_EXEC_ISOLATED").as_deref()!=Ok("1") {
             let home=Tree::new();
             let mut isolated=ChildGuard(Command::new(std::env::current_exe().unwrap())
-                .args(["--exact","storage::tests::close_on_exec_locks_remain_in_a_paused_fork_but_not_in_the_executed_child","--nocapture"])
+                .args(["--exact","storage::tests::unshared_storage_locks_release_while_an_unrelated_fork_is_paused","--nocapture"])
                 .env_clear().env("HRNS_TEST_LOCK_EXEC_ISOLATED","1")
                 .env("HOME",&home.0).env("TMPDIR",std::env::temp_dir())
                 .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
@@ -476,14 +514,21 @@ pub(crate) mod tests {
             isolated.0.stdout.take().unwrap().take(8192).read_to_string(&mut stdout).unwrap();
             isolated.0.stderr.take().unwrap().take(8192).read_to_string(&mut stderr).unwrap();
             assert!(status.success(),"{stderr} {stdout}");
-            assert!(stdout.contains("paused_fork_after_parent_drop=would_block") && stdout.contains("after_exec_while_child_alive=reopened"));
+            assert!(stdout.contains("paused_fork_after_parent_drop=reopened") && stdout.contains("after_exec_while_child_alive=reopened"));
             print!("{stdout}");return;
         }
         let tree=Tree::new();let store=Storage::open(&tree.0).unwrap();
-        for fd in [store._workspace_lock.as_raw_fd(),store._lock.as_ref().unwrap().as_raw_fd()] {
+        for fd in [store._workspace_lock.as_ref().unwrap().as_raw_fd(),store._lock.as_ref().unwrap().as_raw_fd()] {
             let flags=unsafe {libc::fcntl(fd,libc::F_GETFD)};
             assert!(flags>=0);assert_ne!(flags & libc::FD_CLOEXEC,0);
         }
+        let shared_tree = Tree::new();
+        let shared = Storage::open(&shared_tree.0).unwrap();
+        let copy = shared.workspace_lock_copy().unwrap();
+        drop(shared);
+        assert!(Storage::open(&shared_tree.0).is_err());
+        drop(copy);
+        drop(reopen(&shared_tree.0));
         let (mut parent,child_sync)=UnixStream::pair().unwrap();
         parent.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
         let launcher=std::thread::spawn(move || {
@@ -503,9 +548,8 @@ pub(crate) mod tests {
         });
         let mut ready=[0];parent.read_exact(&mut ready).unwrap();assert_eq!(ready,[b'r']);
         drop(store);
-        let error=Storage::open(&tree.0).err().expect("paused fork retains the lock description");
-        assert!(error.to_string().starts_with("another hrns process is using this workspace"));
-        println!("paused_fork_after_parent_drop=would_block");
+        drop(Storage::open(&tree.0).expect("an unrelated pre-exec child must not retain an unexported workspace lock"));
+        println!("paused_fork_after_parent_drop=reopened");
         parent.write_all(b"e").unwrap();
         let mut child=ChildGuard(launcher.join().unwrap().unwrap());
         println!("controlled_child_pid={}",child.0.id());

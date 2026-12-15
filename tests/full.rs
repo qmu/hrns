@@ -419,11 +419,9 @@ end)
     fs::remove_dir_all(root).unwrap();
 }
 
-/// A note the person added in the TUI or Web while the worker ran joins the next request as user
-/// text, is recorded for the transcript, and leaves the spool empty. Without the TUI worker flag the
-/// spool is not read.
+/// A headless process cannot consume pending notes by claiming to be a UI worker.
 #[test]
-fn tui_worker_takes_waiting_notes_at_the_next_request() {
+fn forged_worker_flags_cannot_take_waiting_notes() {
     use sha2::{Digest, Sha256};
     use std::os::unix::fs::PermissionsExt;
     for worker in [true, false] {
@@ -449,18 +447,19 @@ end)
             .arg("--plugin").arg(root.join("probe.lua"));
         if worker { command.arg("--tui-ask-worker").env("HRNS_LAUNCHED_BY_HRNS", "1"); }
         let output = command.arg("go").output().unwrap();
+        if worker {
+            assert!(!output.status.success());
+            assert!(!fs::read_to_string(&spool).unwrap().is_empty());
+            fs::remove_dir_all(root).unwrap();
+            continue;
+        }
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let events: Vec<Value> = String::from_utf8_lossy(&output.stdout).lines()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
             .filter_map(|v| v.get("event").cloned()).collect();
         let last = events.iter().find(|e| e["type"] == "probe_last").expect("probe ran");
         let noted = events.iter().any(|e| e["type"] == "user_note" && e["text"] == "use tabs, not spaces");
-        if worker {
-            assert_eq!(last["role"], "user");
-            assert!(last["content"].as_str().unwrap().ends_with("use tabs, not spaces"), "{last}");
-            assert!(noted);
-            assert_eq!(fs::read_to_string(&spool).unwrap(), "");
-        } else {
+        {
             assert!(!last["content"].as_str().unwrap_or("").contains("use tabs"));
             assert!(!noted);
             assert!(!fs::read_to_string(&spool).unwrap().is_empty());

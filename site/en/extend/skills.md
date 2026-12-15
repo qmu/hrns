@@ -48,6 +48,7 @@ Start `SKILL.md` with frontmatter enclosed by `---` lines, followed by the instr
 
 - Write top-level `key: value` at the start of a line. The parser accepts plain values, single and double quotes, `|` and `>` blocks (including `-` or `+` suffixes), indented continuation lines for plain values, and `#` comments. Double quotes support `\\`, `\"`, `\n`, `\t` and `\uXXXX` escapes.
 - `metadata` accepts one level of `key: value` entries. `allowed-tools` accepts a space-separated value or a list of `- item` entries. `license` and `compatibility` are displayed when present.
+- A single-line top-level plain value containing `: ` or ending in `:` is read as text with a `yaml_colon_fallback` warning. Trailing `#` comments are stripped as usual.
 - `disable-model-invocation` accepts `true` and `false`. Values such as `yes` and `on` produce a warning and are treated as `false`. Unknown keys are ignored.
 - Duplicate keys, anchors, aliases, tags, flow collections and deeper nesting cause the parser to skip the skill and report a diagnostic.
 
@@ -67,3 +68,23 @@ The model sees project skills labelled `source="repository"`. Review the skill i
 ## Deferred work
 
 Future work includes a skills section in `hrns doctor`, adding the new roots to legacy `skill_load`, access from `subagent`, `delegate` and `fan`, enforcement of `allowed-tools`, `skills-ref`-level validation, a per-repository trust setting and opt-in support for symlinked user roots.
+
+## Skills over MCP
+
+Full supports Skills over MCP. Start with `hrns --access full --extensions +skills,+mcp_servers`, then activate a skill with `/skill SERVER:NAME request` or `/SERVER:NAME request`. For an unlisted skill, use `/skill SERVER:skill://PATH/SKILL.md`. Use `/skills` to see each server, approval status, and name collisions. The model uses `mcp_search` for larger catalogues and `activate_skill` to load a skill.
+
+The TUI and Web display every file's path, size, and SHA-256 when approval is required. Choose `1` for the current session, `2` to persist the approval, or `3` to decline. Approval binds to the server and the full file manifest. Changed content and nested skills require separate approval. A skill's `allowed-tools` cannot expand tool permissions.
+
+Use `/skills inspect SERVER:NAME` to review the manifest and `/skills approve SERVER:NAME` to approve before activation. If the server supports directory browsing, use `/skills browse SERVER [URI]` to find unlisted skills.
+
+Headless runs use current, persisted approvals and return immediately when a skill is unavailable.
+
+```sh
+hrns approvals inspect skill SERVER NAME
+hrns approvals approve skill SERVER NAME --yes SHA256
+hrns --access full --extensions +skills,+mcp_servers -p '/skill SERVER:NAME request'
+hrns approvals list
+hrns approvals revoke RECORD_ID
+```
+
+Use the approval digest displayed by `inspect` in place of `SHA256`. Revoking approval or changing the skill blocks further resource reads. On resume, the next model request omits the invalidated skill content and keeps the request you typed.

@@ -11,7 +11,14 @@ use std::{
 struct Temp(PathBuf);
 
 /// Core names the workspace and OS in its first instruction; keep fixtures portable.
-fn portable(value: Value, workspace: &std::path::Path) -> Value {
+fn portable(mut value: Value, workspace: &std::path::Path) -> Value {
+    // The hook observes Lua state before the provider removes host-only provenance.
+    for message in value["messages"].as_array_mut().into_iter().flatten() {
+        if let Some(fields) = message.as_object_mut() {
+            fields.remove("_hrns_user_text_span");
+            fields.remove("_hrns_original_input");
+        }
+    }
     let root = workspace.canonicalize().unwrap().to_string_lossy().into_owned();
     let text = serde_json::to_string(&value).unwrap()
         .replace(&root, "<workspace>")
@@ -37,7 +44,7 @@ impl Drop for Temp {
     }
 }
 
-fn captured_request(preset: &str) -> (Value, Value, Value) {
+fn captured_request(preset: &str, flags: &[&str]) -> (Value, Value, Value) {
     let temp = Temp::new();
     let fixture = temp.0.join("fixture.json");
     let plugin = temp.0.join("capture.lua");
@@ -49,6 +56,7 @@ fn captured_request(preset: &str) -> (Value, Value, Value) {
         .arg(temp.0.join("empty-workspace"))
         .args(["--preset", preset, "--fixture"])
         .arg(&fixture)
+        .args(flags)
         .arg("--plugin")
         .arg(&plugin)
         .args(["-p", "x"])
@@ -98,7 +106,7 @@ fn captured_request(preset: &str) -> (Value, Value, Value) {
 }
 
 #[cfg(feature = "standard")]
-fn captured_task(preset: &str, writable: bool) -> Value {
+fn captured_task(preset: &str, writable: bool, partial_ceiling: bool) -> Value {
     use std::os::unix::fs::PermissionsExt;
     let temp = Temp::new();
     let workspace = temp.0.join("empty-workspace");
@@ -120,10 +128,18 @@ fn captured_task(preset: &str, writable: bool) -> Value {
         "reason_code":"reported","summary":"Done.","handoff":"None.","changed_paths":[]}).to_string()}}]});
     fs::write(&fixture, json!([finish]).to_string()).unwrap();
     fs::write(&plugin, CAPTURE_PLUGIN).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_hrns"))
-        .arg("--root")
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hrns"));
+    if partial_ceiling {
+        let path = temp.0.canonicalize().unwrap().join("limited.json");
+        fs::write(&path, json!({"schema_version":1,"name":"limited","extends":preset,
+            "ceilings":{"max_system_prompt_bytes":1600}}).to_string()).unwrap();
+        cmd.arg("--bundle").arg(path);
+    } else {
+        cmd.args(["--preset", preset]);
+    }
+    let output = cmd.arg("--root")
         .arg(&workspace)
-        .args(["--preset", preset, "--task"])
+        .arg("--task")
         .arg(&task)
         .arg("--fixture")
         .arg(&fixture)
@@ -174,7 +190,7 @@ fn first_requests_and_tool_catalogs_are_frozen() {
         include_str!("fixtures/request_shape/full-config.json"),
     )];
     for (preset, request_fixture, tools_fixture, config_fixture) in presets {
-        let (request, listed, config) = captured_request(preset);
+        let (request, listed, config) = captured_request(preset, &[]);
         // Invariant 1: the core request budget, for every tier.
         let tools = request["tools"].as_array().unwrap();
         assert!(tools.len() <= 5, "{preset}: {} tools", tools.len());
@@ -203,6 +219,22 @@ fn first_requests_and_tool_catalogs_are_frozen() {
 
 #[cfg(feature = "standard")]
 #[test]
+fn legacy_skills_selection_keeps_the_same_bounded_standard_request() {
+    for (flag, tool_count) in [("--read-only", 4), ("--no-exec", 6)] {
+        let (implicit, _, _) = captured_request("standard", &[flag]);
+        let (legacy, _, _) = captured_request(
+            "standard",
+            &[flag, "--extensions", "compaction,standard,skills"],
+        );
+        assert_eq!(legacy, implicit, "{flag}");
+        let tools = legacy["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), tool_count, "{flag}");
+        assert!(serde_json::to_vec(tools).unwrap().len() <= 3_000, "{flag}");
+    }
+}
+
+#[cfg(feature = "standard")]
+#[test]
 fn task_requests_are_frozen_for_both_authority_shapes() {
     let preset = if cfg!(feature = "full") {
         "full"
@@ -220,9 +252,10 @@ fn task_requests_are_frozen_for_both_authority_shapes() {
             include_str!("fixtures/request_shape/standard-task-readonly.json"),
         )
     };
+    assert_eq!(captured_task(preset, true, true), serde_json::from_str::<Value>(fixtures.0).unwrap());
     for (writable, expected) in [(true, fixtures.0), (false, fixtures.1)] {
         assert_eq!(
-            captured_task(preset, writable),
+            captured_task(preset, writable, false),
             serde_json::from_str::<Value>(expected).unwrap(),
             "{preset} task shape changed (writable={writable})"
         );

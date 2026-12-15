@@ -74,8 +74,21 @@ fn local_file_arguments(root: &Path, tool: &str, arguments: &mut Value) -> Resul
     Ok(())
 }
 
+fn workspace_root(root: &Path) -> Result<Option<crate::confined::Confined>> {
+    let Some(expected) = std::env::var_os("HRNS_WORKSPACE_MCP_ROOT") else { return Ok(None); };
+    use std::os::unix::fs::MetadataExt;
+    let cwd = std::fs::metadata(".")?;
+    let declared = root.metadata()?;
+    if expected != format!("{}:{}", declared.dev(), declared.ino()).as_str()
+        || (declared.dev(), declared.ino()) != (cwd.dev(), cwd.ino()) {
+        bail!("workspace MCP launch directory changed");
+    }
+    Ok(Some(crate::confined::Confined::open(Path::new("."))?))
+}
+
 fn invoke(args: &Args, config: &Config, request: Value, image:Option<&str>) -> Result<Value> {
-    Runtime::tool_server(args, config.clone(), &crate::CANCELLED,image.map(str::to_owned))?.tool_request(&request)
+    let pinned = workspace_root(&args.root)?;
+    Runtime::tool_server(args, config.clone(), &crate::CANCELLED,image.map(str::to_owned), pinned)?.tool_request(&request)
 }
 struct Server<'a> {
     args: &'a Args,
@@ -215,6 +228,7 @@ pub fn run(values: Vec<String>) -> Result<()> {
     args.model = None;
     args.base_url = None;
     args.root = args.root.canonicalize()?;
+    workspace_root(&args.root)?;
     if std::env::current_exe()?.canonicalize()?.starts_with(&args.root) {
         bail!("trusted MCP binary must be outside workspace");
     }

@@ -7,6 +7,8 @@ use crate::{error::Result, execution_journal::owner};
 const ENTRY_LIFETIME: Duration = Duration::from_secs(300);
 pub(super) const SESSION_LIFETIME: Duration = Duration::from_secs(43_200);
 const MAX_SESSIONS: usize = 16;
+const APP_VIEW_LIFETIME: Duration = Duration::from_secs(300);
+const MAX_APP_VIEWS: usize = 64;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Audience {
@@ -34,10 +36,20 @@ pub(super) enum Exchange {
     Capacity,
 }
 
+struct AppView {
+    audience: Audience,
+    session: Fingerprint,
+    fingerprint: Fingerprint,
+    app: String,
+    conversation: String,
+    expires: Instant,
+}
+
 #[derive(Default)]
 pub(super) struct WebAuth {
     entries: Vec<Entry>,
     sessions: Vec<Session>,
+    app_views: Vec<AppView>,
 }
 
 fn fingerprint(key: &str) -> Option<Fingerprint> {
@@ -135,6 +147,28 @@ impl WebAuth {
             .then_some(fingerprint)
     }
 
+    pub(super) fn issue_app_view(&mut self, audience: Audience, session: Fingerprint, app: String,
+        conversation: String, now: Instant) -> Result<String> {
+        self.app_views.retain(|view| now < view.expires);
+        if self.app_views.len() >= MAX_APP_VIEWS { self.app_views.remove(0); }
+        let ticket = owner()?;
+        self.app_views.push(AppView {
+            audience, session, app, conversation, fingerprint: Sha256::digest(ticket.as_bytes()).into(),
+            expires: now + APP_VIEW_LIFETIME,
+        });
+        Ok(ticket)
+    }
+
+    pub(super) fn authorize_app_view(&self, audience: Audience, app: &str, conversation: &str,
+        ticket: &str, now: Instant) -> bool {
+        let Some(key) = fingerprint(ticket) else { return false };
+        self.app_views.iter().any(|view| view.audience == audience
+            && view.fingerprint == key && view.app == app && view.conversation == conversation
+            && now < view.expires && self.sessions.iter().any(|session| {
+                session.audience == audience && session.fingerprint == view.session && now < session.expires
+            }))
+    }
+
     pub(super) fn revoke(&mut self, audience: Audience, fingerprint: Fingerprint) {
         self.sessions
             .retain(|session| session.audience != audience || session.fingerprint != fingerprint);
@@ -150,6 +184,27 @@ mod tests {
             Exchange::Issued(bearer) => bearer,
             _ => panic!("expected a session"),
         }
+    }
+
+    #[test]
+    fn mcp_security_view_ticket_is_session_scoped_expiring_and_revocable() {
+        let now = Instant::now();
+        let mut auth = WebAuth::default();
+        let link = auth.issue_link(Audience::Local, now).unwrap();
+        let bearer = issued(auth.exchange(Audience::Local, &link, now).unwrap());
+        let session = auth.authorize(Audience::Local, &bearer, now).unwrap();
+        let ticket = auth.issue_app_view(Audience::Local, session, "app".into(), "main".into(), now).unwrap();
+        assert!(!auth.authorize_app_view(Audience::External, "app", "main", &ticket, now));
+        assert!(!auth.authorize_app_view(Audience::Local, "other", "main", &ticket, now));
+        assert!(!auth.authorize_app_view(Audience::Local, "app", "other", &ticket, now));
+        assert!(auth.authorize_app_view(Audience::Local, "app", "main", &ticket, now));
+        // Transcript redraws can reload the same sandboxed iframe.
+        assert!(auth.authorize_app_view(Audience::Local, "app", "main", &ticket, now));
+        let expired = auth.issue_app_view(Audience::Local, session, "app".into(), "main".into(), now).unwrap();
+        assert!(!auth.authorize_app_view(Audience::Local, "app", "main", &expired, now + APP_VIEW_LIFETIME));
+        let revoked = auth.issue_app_view(Audience::Local, session, "app".into(), "main".into(), now).unwrap();
+        auth.revoke(Audience::Local, session);
+        assert!(!auth.authorize_app_view(Audience::Local, "app", "main", &revoked, now));
     }
 
     #[test]

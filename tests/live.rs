@@ -639,7 +639,11 @@ fn failing_policy_hooks_roll_back_before_request_or_after_denied_batch() {
 
 #[test]
 fn minimum_hot_swaps_the_actual_standard_workflow_after_independent_behavior_checks() {
-    let good = include_str!("../lua/workflow.lua");
+    let good = r#"
+assert(host.policy.plain_reply_status == 'completed')
+assert(hrns.policy.core and hrns.policy.guidance and not hrns.policy.workflow_parent_tools)
+assert(not pcall(function() host.policy.plain_reply_status = 'answered' end))
+"#.to_owned() + include_str!("../lua/workflow.lua");
     let exemption = "  if host.task_mode and (state.depth or 0) == 0 and type(outcome) == \"table\"\n    and (outcome.status == \"partial\" or outcome.status == \"blocked\"\n      or outcome.status == \"failed\" or outcome.status == \"cancelled\") then return end\n";
     assert!(good.contains(exemption));
     let broken = good.replace(exemption, "");
@@ -686,7 +690,7 @@ end
         "fixture.json",
         json!([
             pending.clone(),
-            call("write", json!({"path":"candidate.lua","content":good})),
+            call("write", json!({"path":"candidate.lua","content":&good})),
             call("activate_workflow", json!({})),
             call("inspect_workflow", json!({})),
             call("plan", json!({"finish":serde_json::from_str::<Value>(

@@ -1,7 +1,10 @@
-use crate::error::Result;
 #[cfg(feature = "full")]
+mod mcp_skills_host;
+use crate::error::Result;
 use crate::error::Context;
 mod children;
+#[cfg(feature="full")]
+pub(crate) mod command_catalog;
 #[cfg(feature = "standard")]
 mod worktree_guard;
 #[cfg(feature = "standard")]
@@ -13,11 +16,15 @@ mod team;
 #[cfg(feature = "full")]
 mod full;
 #[cfg(feature = "full")]
+pub(crate) use full::request_worker_answer;
+#[cfg(feature = "full")]
 use full::*;
 #[cfg(feature = "full")]
 pub(crate) use full::check_dispatch_claim;
 use crate::{
     config::{Args, Config},
+    forms::{self, HostServices, LoadAction, LoadCondition, ModuleRef, ModuleSource, Origin,
+        ResolutionError, SessionPlan},
     provider::Provider,
     storage::{Storage, read_bounded},
     workspace::Workspace,
@@ -51,7 +58,11 @@ fn stream_text(pending:&mut Vec<u8>,bytes:&[u8]) -> String {
 pub struct Runtime {
     lua: Lua,
     #[cfg(feature = "full")]
+    mcp: std::sync::Arc<crate::mcp_client::McpConnectionManager>,
+    #[cfg(feature = "full")]
     goal_storage: Rc<Storage>,
+    #[cfg(feature = "full")]
+    goal_modules: Vec<ModuleRef>,
     #[cfg(feature = "full")]
     goal_session: String,
     #[cfg(feature = "full")]
@@ -77,6 +88,9 @@ pub struct Runtime {
 
 #[derive(Default)]
 struct RuntimeStartup {
+    pinned_mcp_root: Option<crate::confined::Confined>,
+    #[cfg(feature = "full")]
+    mcp: std::sync::Arc<crate::mcp_client::McpConnectionManager>,
     workspace_lock:Option<std::fs::File>,
     #[cfg(feature="full")]
     claim:Option<DispatchClaim>,
@@ -241,6 +255,7 @@ fn register_config_values(ctx: &HostContext<'_>) -> Result<()> {
 
 fn register_mode_values(ctx: &HostContext<'_>, tool_image_present: bool) -> Result<()> {
     let HostContext { host, args, config, child, .. } = *ctx;
+    // Deprecated compatibility fields for external Lua plugins.
     host.set("preset", args.preset.clone()).map_err(external)?;
     host.set("profile", crate::config::PROFILE).map_err(external)?;
     host.set("workspace_root", args.root.canonicalize()?.to_string_lossy().to_string()).map_err(external)?;
@@ -252,16 +267,22 @@ fn register_mode_values(ctx: &HostContext<'_>, tool_image_present: bool) -> Resu
     if args.skills_enabled(config) {
         skills_host::register(ctx.lua, host, args, config)?;
     }
-    host.set("extensions_explicit", args.extensions_explicit()).map_err(external)?;
     host.set("core_exec_schema", args.core_preserve_exec_schema).map_err(external)?;
-    // Coding-agent behaviour (verification, truthful completion, batched tools) is not UI: Standard has it too.
+    // Deprecated alongside host.preset. Built-ins use the resolved turn policies.
     host.set("coding_agent", args.preset != "minimum").map_err(external)?;
     // `read` on an image returns a marker the provider turns into the image itself (Full, a root
     // run, and a route whose tool results can carry images). The marker holds a per-process secret
     // so text from a page or a file cannot make hrns send an image the model never read.
     #[cfg(all(feature = "full", feature = "http"))]
     if !child && (config.parent_stdio || config.broker_stdio || config.broker_socket.is_some()) {
-        host.set("attach_images", crate::prompt_images::nonce()).map_err(external)?;
+        let nonce = crate::prompt_images::nonce();
+        host.set("attach_images", nonce)?;
+        let workspace = ctx.workspace.clone();
+        host.set("read_image_marker", ctx.lua.create_function(move |_, path: String| {
+            workspace.confined.sha256_receipt(&path, workspace.file_limit, workspace.cancelled)
+                .map_err(external)?;
+            Ok(format!("Image {path} is attached to this result.\n[[hrns-image:{nonce}:{path}]]"))
+        })?)?;
     }
     host.set("task_mode", child).map_err(external)?;
 
@@ -296,10 +317,6 @@ fn register_mode_values(ctx: &HostContext<'_>, tool_image_present: bool) -> Resu
         host.set("take_notes", ctx.lua.create_function(move |_, ()| {
             Ok(crate::steer::take(&root, &session).unwrap_or_default())
         }).map_err(external)?).map_err(external)?;
-    } else if !child && args.compact && args.ui_skills && args.skills_enabled(config) {
-        // Keep the prompt worker's module revision during compaction and leave pending notes queued.
-        host.set("take_notes", ctx.lua.create_function(|_, ()| Ok(Vec::<String>::new()))
-            .map_err(external)?).map_err(external)?;
     }
     Ok(())
 }
@@ -353,6 +370,7 @@ fn register_read(ctx: &HostContext<'_>) -> Result<()> {
 fn register_files(ctx: &HostContext<'_>) -> Result<()> {
     let HostContext { lua, host, config, workspace, effects, owner, child, .. } = *ctx;
     let evidence = effects.clone();
+    crate::turn_input::register_user_text(lua, host)?;
     #[cfg(feature = "standard")]
     {
         host.set("text_sha256",lua.create_function(|_,text:String| {
@@ -867,120 +885,466 @@ fn register_web_fetch(ctx: &HostContext<'_>) -> Result<()> {
     Ok(())
 }
 
-/// The tools of the stdio MCP servers in `.mcp.json`, for a root run started with `--access full`
-/// that selected the `mcp_servers` extension. The servers live as long as this process.
+/// The tools of the external MCP servers in `.mcp.json`, for a root run started with `--access full`
+/// that selected the `mcp_servers` extension. Connections belong to this runtime.
 #[cfg(feature = "full")]
-fn register_mcp_servers(ctx: &HostContext<'_>) -> Result<()> {
-    let HostContext { lua, host, args, config, owner, child, .. } = *ctx;
-    if child || args.access != crate::config::Access::Full || !args.selected_extensions().contains(&"mcp_servers") {
+fn register_mcp_servers(
+    ctx: &HostContext<'_>,
+    servers: std::sync::Arc<crate::mcp_client::McpConnectionManager>,
+) -> Result<()> {
+    use crate::forms::{
+        DisclosurePolicy, McpDisclosure,
+        builtin::{MCP_BUDGET, MCP_DISCLOSURE, mcp_disclosure_policy},
+    };
+    use crate::mcp_client as client;
+    use crate::mcp_security::{
+        dispatcher::{Caller, Scope},
+        sanitize,
+    };
+    let HostContext {
+        lua,
+        host,
+        args,
+        config,
+        owner,
+        child,
+        provider,
+        storage,
+        ..
+    } = *ctx;
+    if child {
         return Ok(());
     }
-    let root = args.root.canonicalize()?;
-    // A TUI or Web worker can ask its person when a server asks for input (elicitation).
-    crate::mcp_client::PERSON.store(args.tui_ask_worker, std::sync::atomic::Ordering::Relaxed);
-    if let Ok(mut flags) = crate::mcp_client::SAMPLER.lock() {
-        flags.clear();
-        for (flag, value) in [("--model", args.model.clone()), ("--base-url", args.base_url.clone()),
-            ("--config", args.config.as_ref().map(|p| p.display().to_string())), ("--fixture", args.fixture.as_ref().map(|p| p.display().to_string()))] {
-            if let Some(value) = value { flags.push(flag.into()); flags.push(value); }
-        }
+    if args.read_only
+        || args.access != crate::config::Access::Full
+        || !args.selected_extensions().contains(&"mcp_servers")
+    {
+        let scope = Scope::history(args)?;
+        let session = storage.load(&args.session)?;
+        let reference = session.as_ref().and_then(|state| state["mcp_disclosure"].get("skills"));
+        return mcp_skills_host::check_saved_search_history(&scope, reference);
     }
-    // With the tool list kept from an earlier start (same declared servers), the servers start only
-    // when a tool is first called, so a turn that uses none of them does not wait for them.
-    let digest = crate::mcp_client::declared_digest(&root)?;
-    let (started, tools): (Option<Vec<crate::mcp_client::Server>>, Vec<(String, crate::mcp_client::Tool)>) =
-        match crate::mcp_client::cached_tools(&root, &digest) {
-            Some(tools) => (None, tools),
-            None => {
-                let (servers, tools, problems) = crate::mcp_client::start(&root)?;
-                for problem in &problems { eprintln!("hrns: MCP server not used: {problem}"); }
-                if problems.is_empty() { crate::mcp_client::keep_tools(&root, &digest, &servers, &tools); }
-                let named = tools.into_iter().filter_map(|t| Some((servers.get(t.server)?.name.clone(), t))).collect();
-                (Some(servers), named)
+    let scope = Scope::session(args, Caller::Model)?;
+    let root = scope.root.clone();
+    let session = storage.load(&args.session)?;
+    let frozen = session
+        .as_ref()
+        .and_then(|state| state.get("mcp_disclosure"));
+    if frozen.and_then(|plan| plan.get("skills")).is_none() {
+        mcp_skills_host::check_saved_search_history(&scope, None)?;
+    }
+    let need_inventory = frozen.is_none_or(|plan| plan["mode"] == "deferred" || plan["skills"]["mode"] == "deferred");
+    let (inventory, from_kept_list, discovery_failed) = if need_inventory {
+        if let Some(cached) = servers.cached_catalogue(&root) {
+            (cached, true, false)
+        } else {
+            let (catalogue, problems) = servers.discover(&scope)?;
+            for problem in &problems {
+                eprintln!("hrns: MCP server not used: {problem}");
+            }
+            if let Ok(digest) = client::declared_digest(&root)
+                && (problems.is_empty() || !catalogue.errors.is_empty())
+                && catalogue
+                    .servers
+                    .iter()
+                    .all(|server| client::verify_origin(&root, &server.origin).is_ok())
+            {
+                if let Err(error) = client::keep_tools(&root, &digest, &catalogue) {
+                    eprintln!("hrns: MCP catalogue was not cached: {error}");
+                }
+            }
+            (catalogue, false, !problems.is_empty())
+        }
+    } else {
+        (client::Inventory::default(), true, false)
+    };
+    if inventory.limited {
+        eprintln!("hrns: MCP catalogue reached its configured bounds");
+    }
+
+    let (mut plan, eager) = if let Some(plan) = frozen {
+        let mode = plan["mode"]
+            .as_str()
+            .context("invalid saved MCP disclosure")?;
+        if !matches!(mode, "inactive" | "resources_only" | "eager" | "deferred")
+            || !plan["has_resources"].is_boolean()
+            || !plan["prompt"].is_string()
+        {
+            bail!("invalid saved MCP disclosure");
+        }
+        let entries = plan["entries"]
+            .as_array()
+            .context("invalid saved MCP tool definitions")?;
+        if entries.len() > MCP_BUDGET.max_eager_tools || mode != "eager" && !entries.is_empty() {
+            bail!("invalid saved MCP tool definitions");
+        }
+        let eager = entries
+            .iter()
+            .map(|entry| {
+                let entry = client::Entry::from_snapshot(entry)
+                    .context("invalid saved MCP tool definition")?;
+                Ok((entry.tool.name.clone(), entry))
+            })
+            .collect::<Result<client::Catalogue>>()?;
+        (plan.clone(), eager)
+    } else {
+        let resources = inventory
+            .servers
+            .iter()
+            .any(|server| server.offers_resources);
+        let candidates = || {
+            inventory
+                .tools
+                .values()
+                .filter(|entry| entry.tool.for_model)
+        };
+        let bytes = candidates()
+            .map(|entry| {
+                json!({"type":"function","function":entry.definition()})
+                    .to_string()
+                    .len()
+                    + 1
+            })
+            .sum();
+        let policy = mcp_disclosure_policy(config.mcp_disclosure.as_deref());
+        if config.mcp_disclosure.as_deref() == Some("eager")
+            && inventory.servers.iter().any(|server| server.tools_limited)
+        {
+            bail!("MCP eager disclosure refused: the tool catalogue reached its safety limit");
+        }
+        let mode = crate::forms::resolver::evaluate_mcp_disclosure(
+            policy,
+            MCP_BUDGET,
+            candidates().count(),
+            bytes,
+            resources,
+        )
+        .map_err(|error| err!("MCP disclosure refused: {error}"))?;
+        let mut prompt = String::new();
+        let mode = match mode {
+            McpDisclosure::Inactive => "inactive",
+            McpDisclosure::ResourcesOnly => "resources_only",
+            McpDisclosure::Eager => "eager",
+            McpDisclosure::Deferred => {
+                let rows: Vec<_> = inventory
+                    .servers
+                    .iter()
+                    .map(|server| {
+                        (
+                            server.origin.server_id.clone(),
+                            server.model_tools,
+                            server.offers_resources,
+                        )
+                    })
+                    .collect();
+                let DisclosurePolicy::Adaptive(threshold) = MCP_DISCLOSURE else {
+                    unreachable!()
+                };
+                prompt = client::search::directory(&rows, threshold.max_summary_prompt_bytes - 1);
+                "deferred"
             }
         };
-    // A tool only an MCP App may call is not offered to the model.
-    let listed: Vec<Value> = tools.iter().filter(|(_, t)| t.for_model)
-        .map(|(_, t)| json!({"name":t.name,"description":t.description,"parameters":t.schema})).collect();
-    host.set("mcp_tools", lua.create_function(move |lua, ()| lua.to_value(&listed)).map_err(external)?).map_err(external)?;
-    let from_kept_list = started.is_none();
-    let servers = std::rc::Rc::new(std::cell::RefCell::new(started));
-    // Resources: listed and read on demand (starting the servers then, like a tool call).
-    for read in [false, true] {
-        let (servers, root, claim) = (servers.clone(), root.clone(), owner.clone());
-        let name = if read { "mcp_resource_read" } else { "mcp_resource_list" };
+        let tools = if mode == "eager" {
+            candidates()
+                .map(|entry| (entry.tool.name.clone(), entry.clone()))
+                .collect::<client::Catalogue>()
+        } else {
+            client::Catalogue::new()
+        };
+        let saved: Vec<_> = tools.values().map(client::Entry::snapshot).collect();
+        (
+            json!({"mode":mode, "policy":config.mcp_disclosure.as_deref().unwrap_or("adaptive"),
+                "has_resources":resources, "prompt":prompt, "entries":saved,
+            "resource_discovery_failed":!resources && discovery_failed,
+            "eager_tool_bytes":(!inventory.limited && !discovery_failed).then_some(bytes)}),
+            tools,
+        )
+    };
+
+    use crate::forms::McpSkillsDisclosure;
+    let skill_catalog = mcp_skills_host::Catalog::resolve(ctx, &scope, &servers, &inventory, &plan, frozen.is_some())?;
+    let active_skills = mcp_skills_host::ActiveSkills::register(ctx, &scope, &servers, &skill_catalog)?;
+    let eager_skills: Vec<_> = skill_catalog.rows.iter()
+        .filter(|row| skill_catalog.mode == McpSkillsDisclosure::Eager && row.skill.model_invocable())
+        .cloned().collect();
+    let deferred = plan["mode"] == "deferred";
+    let skills_deferred = skill_catalog.mode == McpSkillsDisclosure::Deferred;
+    if frozen.is_none() && (!skill_catalog.rows.is_empty() || !skill_catalog.warnings.is_empty()) {
+        plan["skills"] = skill_catalog.keep(&scope)?;
+        if skills_deferred {
+            let rows: Vec<_> = inventory.servers.iter().map(|server|
+                (server.origin.server_id.clone(), server.model_tools, server.offers_resources)
+            ).collect();
+            let exposed: Vec<_> = skill_catalog.rows.iter().filter(|row| row.skill.model_invocable()).cloned().collect();
+            plan["prompt"] = json!(client::search::skill_directory(&rows, &exposed, deferred, MCP_BUDGET.max_prompt_bytes - 1));
+        }
+    }
+    if skill_catalog.mode != McpSkillsDisclosure::None {
+        let ids: Vec<_> = eager_skills.iter().map(|row| row.id.clone()).collect();
+        let prompt = if eager_skills.is_empty() { String::new() }
+            else { mcp_skills_host::catalog_prompt(&eager_skills) };
+        let mode = skill_catalog.mode.mode();
+        host.set("mcp_skill_catalog", lua.create_function(move |lua, ()| {
+            lua.to_value(&json!({"mode":mode,"ids":ids,"prompt":prompt}))
+        })?)?;
+    }
+    let eager = Rc::new(eager);
+    let has_resources = plan["has_resources"] == true;
+    let search_exposures = Rc::new(client::SearchExposures::default());
+    let first_bytes = client::view_state::snapshot(&scope).bytes.is_none()
+        .then(|| client::view_state::FirstBytes {
+            eager: plan["eager_tool_bytes"].as_u64().and_then(|count| usize::try_from(count).ok()),
+            prompt: plan["prompt"].as_str().unwrap_or_default().to_owned(),
+            resources: has_resources,
+        });
+    let deferred_skills = if skills_deferred { skill_catalog.deferred_rows(&scope, &inventory) } else { Vec::new() };
+    provider.borrow_mut().mcp_exposure = Some(client::ModelExposure {
+        scope: scope.clone(),
+        eager: eager.clone(),
+        eager_skills,
+        deferred_skills: Rc::new(if skills_deferred { skill_catalog.rows } else { Vec::new() }),
+        search: search_exposures.clone(),
+        first_bytes: std::cell::RefCell::new(first_bytes),
+        pending_bytes: Default::default(),
+    });
+    let exposed: Vec<_> = eager.values().map(client::Entry::definition).collect();
+    host.set(
+        "mcp_plan",
+        lua.create_function(move |lua, ()| Ok((lua.to_value(&plan)?, lua.to_value(&exposed)?)))?,
+    )?;
+
+    let index = if deferred || skills_deferred {
+        let tools = inventory.tools.values().filter(|_| deferred);
+        let index = Rc::new(client::search::SearchIndex::with_skills(tools, &deferred_skills));
+        let (digest_index, digest_servers, digest_scope, digest_claim) =
+            (index.clone(), servers.clone(), scope.clone(), owner.clone());
+        host.set("mcp_compaction_digest", lua.create_function(
+            move |_, (targets, budget): (Vec<String>, usize)| {
+                digest_claim.check().map_err(external)?;
+                digest_servers.compaction_digest(&digest_scope, &digest_index, &targets, budget.min(2048))
+                    .map_err(external)
+            },
+        )?)?;
+        let labels = index.clone();
+        host.set("mcp_target_label", lua.create_function(move |_, target: String| {
+            Ok(labels.entry(&target).map_or_else(|| client::view_state::unresolved_target(&target),
+                |entry| format!("{}/{}", entry.origin.server_id, client::view_state::tool_name(entry, true))))
+        })?)?;
+        host.set("mcp_search_label", lua.create_function(move |_, (query, server): (String, Option<String>)| {
+            Ok(client::view_state::search_label(&query, server.as_deref()))
+        })?)?;
+        let (search, claim, search_scope) = (index.clone(), owner.clone(), scope.clone());
+        let cap = config.tool_output_bytes;
+        host.set(
+            "mcp_search",
+            lua.create_function(
+                move |_,
+                      (query, server, cursor, limit, call_id, depth, permits): (
+                    String,
+                    Option<String>,
+                    Option<String>,
+                    Option<usize>,
+                    String,
+                    u32,
+                    mlua::Function,
+                )| {
+                    if depth != 0 {
+                        return Err(external("MCP search requires the root session"));
+                    }
+                    claim.check().map_err(external)?;
+                    let bindings = crate::mcp_security::dispatcher::tool_bindings(&search_scope)
+                        .map_err(external)?;
+                    let query = client::search::Query {
+                        text: &query,
+                        server: server.as_deref(),
+                        cursor: cursor.as_deref(),
+                        limit: limit.unwrap_or(5),
+                    };
+                    let interactive = skills_deferred && client::skills::interactive(&search_scope);
+                    let page = search
+                        .page(
+                            &query,
+                            cap,
+                            |target| {
+                                permits
+                                    .call::<bool>(mcp_skills_host::permit_key(target))
+                                    .unwrap_or(false)
+                                    && search.skill(target).is_none_or(|row|
+                                        interactive || client::skills::approved(&search_scope, &row.skill))
+                            },
+                            |entry| entry.is_deferred_callable(&bindings),
+                        )
+                        .map_err(external)?;
+                    search_exposures
+                        .stage(&search_scope, &call_id, &page, &search)
+                        .map_err(external)?;
+                    Ok(page.text)
+                },
+            )?,
+        )?;
+        Some(index)
+    } else {
+        None
+    };
+    for read in [false, true].into_iter().filter(|_| has_resources) {
+        let active = active_skills.clone();
+        let cap = config.tool_output_bytes;
+        let (servers, scope, claim) = (servers.clone(), scope.clone(), owner.clone());
+        let name = if read {
+            "mcp_resource_read"
+        } else {
+            "mcp_resource_list"
+        };
         host.set(name, lua.create_function(move |lua, (server_name, uri): (Option<String>, Option<String>)| {
             claim.check().map_err(external)?;
-            let mut servers = servers.borrow_mut();
-            if servers.is_none() {
-                let (started, _, problems) = crate::mcp_client::start(&root).map_err(external)?;
-                for problem in &problems { eprintln!("hrns: MCP server not used: {problem}"); }
-                *servers = Some(started);
+            let mut scope = scope.clone();
+            if let Some(mentions) = lua.app_data_ref::<Vec<crate::mcp_security::dispatcher::Mention>>() {
+                scope.mentions.clone_from(&mentions);
             }
-            let servers = servers.as_mut().expect("started above");
             if read {
                 let server_name = server_name.ok_or_else(|| external("server required"))?;
                 let uri = uri.ok_or_else(|| external("uri required"))?;
-                let server = servers.iter_mut().find(|s| s.name == server_name).ok_or_else(|| external(format!("no MCP server {server_name}")))?;
-                let read = server.read_resource(&uri).map_err(|e| external(format!("{server_name}: {e}")))?;
-                // Text as text; binary contents are named, not sent.
-                let parts: Vec<String> = read["contents"].as_array().into_iter().flatten().take(16).map(|c| match c["text"].as_str() {
-                    Some(text) => text.chars().take(100_000).collect(),
-                    None => format!("[{} {} not shown]", c["mimeType"].as_str().unwrap_or("binary"), c["uri"].as_str().unwrap_or("")),
-                }).collect();
-                return lua.to_value(&parts.join("\n\n"));
+                if let Some(active) = &active
+                    && let Some(content) = active.resource(&server_name, &uri, cap).map_err(external)?
+                {
+                    return Ok(content);
+                }
+                let data = servers.resource(&scope, &server_name, |server| server.read_resource(&scope, &uri))
+                    .map_err(external)?;
+                return Ok(client::resource_text(&server_name, &uri, &data));
             }
-            let mut rows = Vec::new();
-            for server in servers.iter_mut().filter(|s| server_name.as_ref().is_none_or(|n| &s.name == n)) {
-                match server.resources() {
-                    Ok(listed) => rows.extend(listed.into_iter().map(|(uri, name, description, mime)|
-                        json!({"server":server.name,"uri":uri,"name":name,"description":description,"mimeType":mime}))),
-                    Err(error) => rows.push(json!({"server":server.name,"error":error.to_string()})),
+            let mut rows = String::from("<mcp-resource-list untrusted=\"true\">");
+            for name in client::enabled_server_names(&scope.root).map_err(external)?
+                .into_iter().filter(|name| server_name.as_ref().is_none_or(|filter| name == filter)) {
+                let entries = servers.resource(&scope, &name, |server| server.resources(&scope));
+                match entries {
+                    Ok(listed) => for (uri, title, description, mime) in listed {
+                        rows.push('\n');
+                        rows.push_str(&sanitize::text_block("resource", &name,
+                            &[("uri", &uri), ("name", &title), ("mime", &mime)], &description, 1024));
+                    },
+                    Err(error) => rows.push_str(&format!("\n<resource-error server=\"{}\" untrusted=\"true\">{}</resource-error>",
+                        sanitize::attribute(&name, 32), sanitize::line(&error.to_string(), 1024))),
                 }
             }
-            lua.to_value(&rows)
+            rows.push_str("\n</mcp-resource-list>");
+            Ok(rows)
         }).map_err(external)?).map_err(external)?;
     }
     let claim = owner.clone();
-    let images_root = (config.parent_stdio || config.broker_stdio || config.broker_socket.is_some()).then(|| args.root.clone());
-    host.set("mcp_call", lua.create_function(move |lua, (name, arguments): (String, mlua::Value)| {
-        claim.check().map_err(external)?;
-        let (server_name, tool) = tools.iter().find(|(_, t)| t.name == name && t.for_model).ok_or_else(|| external("unknown MCP tool"))?;
-        let arguments: Value = crate::lua_json::snapshot(lua, arguments, crate::lua_json::MAX_BYTES).map_err(external)?;
-        let mut servers = servers.borrow_mut();
-        if servers.is_none() {
-            let (started, _, problems) = crate::mcp_client::start(&root).inspect_err(|_| crate::mcp_client::forget_tools(&root)).map_err(external)?;
-            for problem in &problems { eprintln!("hrns: MCP server not used: {problem}"); }
-            *servers = Some(started);
-        }
-        let Some(server) = servers.as_mut().and_then(|s| s.iter_mut().find(|s| &s.name == server_name)) else {
-            crate::mcp_client::forget_tools(&root);
-            return Err(external(format!("MCP server {server_name} did not start")));
-        };
-        // A call that fails with the kept list may mean the server's tools changed: list them again next run.
-        let result = server.call_raw(&tool.tool, arguments.clone())
-            .inspect_err(|_| if from_kept_list { crate::mcp_client::forget_tools(&root) })
-            .map_err(|e| external(format!("{}: {e}", server.name)))?;
-        let (mut text, images) = crate::mcp_client::rendered(&result);
-        // MCP Apps: a tool with a view keeps it (HTML, input, result) for the Web, which shows it to the user.
-        if let Some(uri) = &tool.ui {
-            let kept = server.read_resource(uri).and_then(|read| crate::mcp_client::app_html(&read))
-                .and_then(|(html, ui)| crate::mcp_client::keep_app(&root, &server.name, &tool.tool, uri, &html, &ui, (&arguments, &result)));
-            match kept {
-                Ok(id) => text.push_str(&format!("\n[This tool has an interactive view; the hrns Web shows it to the user. mcp-app:{id}]")),
-                Err(error) => eprintln!("hrns: MCP view of {} not shown: {error}", tool.name),
-            }
-        }
-        // Images come along only on routes whose tool results carry them; otherwise they are named.
-        for (media, data) in images {
-            match images_root.as_deref().and_then(|root| crate::prompt_images::keep_tool_image(root, &media, &data)) {
-                Some(marker) => { text.push_str("\nAn image the tool returned is attached.\n"); text.push_str(&marker); }
-                None => text.push_str(&format!("\n[{media} image returned; not shown on this route]")),
-            }
-        }
-        claim.check().map_err(external)?;
-        Ok(text)
-    }).map_err(external)?).map_err(external)?;
+    let images_root =
+        (config.parent_stdio || config.broker_stdio || config.broker_socket.is_some())
+            .then(|| args.root.clone());
+    let config_tool_output_bytes = config.tool_output_bytes;
+    let call_name = if deferred {
+        "mcp_call_deferred"
+    } else {
+        "mcp_call"
+    };
+    host.set(
+        call_name,
+        lua.create_function(
+            move |lua, (name, arguments, depth): (String, mlua::Value, u32)| {
+                if depth != 0 {
+                    return Err(external("MCP tools require the root session"));
+                }
+                claim.check().map_err(external)?;
+                let entry = if deferred {
+                    index.as_ref().and_then(|index| index.entry(&name))
+                } else {
+                    eager.get(&name)
+                }
+                .filter(|entry| entry.tool.for_model)
+                .ok_or_else(|| external("unknown MCP tool"))?;
+                let tool = &entry.tool;
+                let arguments: Value = crate::lua_json::snapshot(
+                    lua,
+                    arguments,
+                    if deferred {
+                        64 * 1024
+                    } else {
+                        crate::lua_json::MAX_BYTES
+                    },
+                )
+                .map_err(external)?;
+                let result = if deferred {
+                    servers.call_deferred_bound(&scope, &name, entry, arguments.clone())
+                } else {
+                    servers.call_bound(&scope, &name, entry, arguments.clone())
+                }
+                .inspect_err(|_| {
+                    if !deferred && from_kept_list {
+                        client::forget_tools(&root)
+                    }
+                })
+                .map_err(external)?;
+                let binding = if deferred { format!("mcp:{name}") } else { name };
+                client::view_state::called(&scope, &binding, entry, deferred);
+                let server_name = &entry.origin.server_id;
+                let (mut body, images) = crate::mcp_client::rendered(&result);
+                let tag = if result["isError"] == true {
+                    "mcp-tool-error"
+                } else {
+                    "mcp-tool-result"
+                };
+                let mut prefix =
+                    sanitize::opening(tag, server_name, &[("tool", &tool.tool)]) + "\n";
+                let suffix = format!("\n</{tag}>");
+                // Leave room for the page header and body even with the smallest output budget.
+                if prefix.len() + suffix.len() > config_tool_output_bytes - 144 {
+                    prefix = sanitize::opening(tag, server_name, &[]) + "\n";
+                }
+                let mut trailer = String::new();
+                // MCP Apps: a tool with a view keeps it (HTML, input, result) for the Web, which shows it to the user.
+                let mut app_id = None;
+                if let Some(uri) = &tool.ui {
+                    let kept = servers
+                        .read_app_view(&scope, &entry.origin, uri)
+                        .and_then(|read| client::app_html(&read))
+                        .and_then(|(html, ui)| {
+                            client::keep_app(
+                                &scope,
+                                &entry.origin,
+                                &tool.tool,
+                                uri,
+                                &html,
+                                &ui,
+                                (&arguments, &result),
+                            )
+                        });
+                    match kept {
+                        Ok(id) => {
+                            app_id = Some(id);
+                            trailer.push_str("\n[This tool has an interactive view in hrns Web.]");
+                        }
+                        Err(error) => {
+                            eprintln!("hrns: MCP view of {} not shown: {error}", tool.name)
+                        }
+                    }
+                }
+                // Images come along only on routes whose tool results carry them; otherwise they are named.
+                for (media, data) in images {
+                    match images_root
+                        .as_deref()
+                        .and_then(|root| crate::prompt_images::keep_tool_image(root, &media, &data))
+                    {
+                        Some(marker) => {
+                            trailer.push_str("\nAn image the tool returned is attached.\n");
+                            trailer.push_str(&marker);
+                        }
+                        None => body.push_str(&format!(
+                            "\n[{} image returned; not shown on this route]",
+                            sanitize::line(&media, 128)
+                        )),
+                    }
+                }
+                claim.check().map_err(external)?;
+                Ok((body, app_id, prefix, suffix, trailer))
+            },
+        )
+        .map_err(external)?,
+    )
+    .map_err(external)?;
     Ok(())
 }
 
@@ -1185,6 +1549,8 @@ fn register_event(ctx: &HostContext<'_>) -> Result<()> {
                 if let Some(names) = &names {
                     journaled.remove("system");
                     journaled.remove("tools");
+                    journaled.remove("plugins");
+                    journaled.remove("bundle");
                     journaled.insert("tool_names", names);
                 }
                 s.append(&session, &journaled).map_err(external)?;
@@ -1603,6 +1969,13 @@ fn register_candidate(ctx: &HostContext<'_>) -> Result<Option<Rc<RefCell<crate::
     Ok(candidate_gate)
 }
 
+fn record_load(lua: &Lua, name: &str) {
+    // Observing a load must not change its result, including for custom Lua harnesses.
+    let _ = lua.globals().raw_get::<Table>("hrns")
+        .and_then(|hrns| hrns.raw_get::<Table>("_load_record"))
+        .and_then(|record| record.raw_push(name));
+}
+
 fn load_builtin(lua: &Lua, args: &Args, revision: u64, name: &str, embedded: &str) -> Result<u64> {
     let custom_source;
     let source = if let Some(dir) = &args.lua_dir {
@@ -1612,182 +1985,248 @@ fn load_builtin(lua: &Lua, args: &Args, revision: u64, name: &str, embedded: &st
         embedded
     };
     let revision = fingerprint(revision, name, source);
+    // Core creates the hrns table. Prepare the array before core runs, then attach it.
+    let load_record = if name == "core" { lua.create_table().ok() } else { None };
     lua.load(source).set_name(name).set_mode(mlua::chunk::ChunkMode::Text).exec().map_err(external)?;
+    if let Some(record) = load_record {
+        let _ = lua.globals().raw_get::<Table>("hrns")
+            .and_then(|hrns| hrns.raw_set("_load_record", record));
+    }
+    record_load(lua, name);
     Ok(revision)
 }
 
-/// Evaluate the Lua harness in its fixed order and return the revision fingerprint.
-fn load_harness(lua: &Lua, args: &Args, config: &Config, flow: Option<String>,
-    #[cfg(feature = "standard")] locked_plugins: Vec<(String, String)>,
-    #[cfg(feature = "full")] mut verified_plugins: Option<std::vec::IntoIter<String>>,
-    #[cfg(feature = "full")] has_secret_broker: bool) -> Result<u64> {
+fn load_condition_matches(lua: &Lua, condition: LoadCondition) -> Result<bool> {
+    let globals = lua.globals();
+    match condition {
+        LoadCondition::GuidanceEnabled => {
+            use mlua::ObjectLike;
+            let policy: mlua::Value = globals.get::<Table>("hrns")?.get("policy")?;
+            match policy {
+                mlua::Value::UserData(policy) => Ok(policy.get("guidance")?),
+                mlua::Value::Table(policy) => Ok(policy.get("guidance")?),
+                _ => bail!("missing harness policy"),
+            }
+        }
+        LoadCondition::TakeNotesRegistered => Ok(globals.get::<Table>("host")
+            .and_then(|host| host.get::<mlua::Value>("take_notes"))
+            .map(|notes| notes.is_function()).map_err(external)?),
+        LoadCondition::BrowserToolAbsent => {
+            let hrns: Table = globals.get("hrns")?;
+            let tools: Table = hrns.get("tools")?;
+            Ok(tools.get::<mlua::Value>("browser_run")?.is_nil())
+        }
+        // The daemon can attach a validated envelope after building the Runtime.
+        LoadCondition::NativeGoalEnvelope => Ok(false),
+    }
+}
+
+fn embedded_source(module: &ModuleRef) -> Result<&'static str> {
+    match module.source {
+        ModuleSource::Builtin(source) => Ok(source),
+        _ => bail!("expected embedded harness module: {}", module.name),
+    }
+}
+
+fn attach_operator_flow(lua: &Lua, text: &str) -> Result<bool> {
+    let hrns: Table = lua.globals().get("hrns")?;
+    let flow: Table = hrns.get("flow")
+        .map_err(|_| crate::err!("--flow requires the flow extension"))?;
+    let plugin_defined = !flow.get::<mlua::Value>("definition")?.is_nil();
+    #[cfg(feature = "full")]
+    if plugin_defined && serde_json::from_str::<Value>(text).ok() == Some(crate::web::initial_flow()) {
+        return Ok(false);
+    }
+    #[cfg(not(feature = "full"))]
+    let _ = plugin_defined;
+    let load: mlua::Function = flow.get("load")?;
+    load.call::<()>(text).map_err(external)?;
+    Ok(true)
+}
+
+fn load_recipe(lua: &Lua, revision: u64, module: &ModuleRef, label: &str) -> Result<u64> {
+    let source = embedded_source(module)?;
+    lua.load(source).set_name(label).set_mode(mlua::chunk::ChunkMode::Text)
+        .exec().map_err(external)?;
+    record_load(lua, &module.name);
+    Ok(fingerprint(revision, label, source))
+}
+
+fn load_declared_step(lua: &Lua, revision: u64, module: &ModuleRef) -> Result<u64> {
+    use std::borrow::Cow;
+
+    let (label, text): (Cow<'_, str>, Cow<'_, str>) = match &module.source {
+        ModuleSource::Verified { label, code } => (label.as_str().into(), code.as_ref().into()),
+        ModuleSource::File(path) => (path.to_string_lossy(), read_bounded(path, 256 * 1024)?.into()),
+        ModuleSource::Builtin(_) => bail!("expected external harness module: {}", module.name),
+    };
+    let result = load_declared_plugin(lua, &text, &label);
+    if let Some(name) = module.name.strip_prefix("locked:") {
+        result.map_err(|error| crate::err!("locked plugin '{name}' failed to load: {error}; `hrns plugin rollback` or `hrns plugin remove` repairs this"))?;
+    } else {
+        result?;
+    }
+    record_load(lua, &module.name);
+    Ok(fingerprint(revision, &label, &text))
+}
+
+pub(crate) struct TurnPolicyView {
+    resolved: Table,
+    settings: Option<Table>,
+}
+
+impl mlua::UserData for TurnPolicyView {
+    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+        use mlua::{MetaMethod, Value};
+        methods.add_meta_method(MetaMethod::Index, |_, this, key: Value| {
+            if let Some(settings) = &this.settings {
+                let value: Value = settings.raw_get(key.clone())?;
+                if !value.is_nil() {
+                    return Ok(value);
+                }
+            }
+            this.resolved.raw_get(key)
+        });
+        methods.add_meta_method(MetaMethod::NewIndex, |_, this, (key, value): (Value, Value)| {
+            if let Some(settings) = &this.settings
+                && this.resolved.raw_get::<Value>(key.clone())?.is_nil()
+            {
+                return settings.raw_set(key, value);
+            }
+            Err(mlua::Error::RuntimeError("resolved policy is read-only".into()))
+        });
+        methods.add_meta_method(MetaMethod::Pairs, |lua, this, ()| {
+            let snapshot = lua.create_table()?;
+            for source in std::iter::once(&this.resolved).chain(this.settings.iter()) {
+                for pair in source.pairs::<Value, Value>() {
+                    let (key, value) = pair?;
+                    snapshot.raw_set(key, value)?;
+                }
+            }
+            Ok((lua.globals().get::<mlua::Function>("next")?, snapshot, Value::Nil))
+        });
+    }
+}
+
+impl TurnPolicyView {
+    pub(crate) fn live_copy(
+        &self,
+        lua: &Lua,
+        copy: &mlua::Function,
+    ) -> mlua::Result<mlua::AnyUserData> {
+        let settings = self.settings.as_ref()
+            .map(|settings| copy.call((settings.clone(), 65_536)))
+            .transpose()?;
+        lua.create_userdata(Self { resolved: self.resolved.clone(), settings })
+    }
+}
+
+fn install_turn_policy(lua: &Lua, policies: forms::TurnPolicies) -> Result<()> {
+    let policy = lua.create_table()?;
+    policy.set("plain_reply_status", match policies.plain_reply_status {
+        forms::PlainReplyStatus::Completed => "completed",
+        forms::PlainReplyStatus::Answered => "answered",
+    })?;
+    policy.set("pace_context", policies.pace_context.as_str())?;
+    policy.set("rich_compaction", policies.rich_compaction.as_str())?;
+    policy.set("exec_middle_clip", policies.exec_middle_clip)?;
+    policy.set("iteration_yield", policies.iteration_yield)?;
+    policy.set("coding_budget_guidance", policies.coding_budget_guidance)?;
+    policy.set("coding_search", policies.coding_search)?;
+    policy.set("final_response_reserve", policies.final_response_reserve)?;
+    policy.set("partial_nudge", policies.partial_nudge)?;
+    policy.set("work_progress", policies.work_progress)?;
+    policy.set("workflow_parent_tools", policies.workflow_parent_tools)?;
+    policy.set("tool_routing", policies.tool_routing)?;
+    policy.set("full_delegation", policies.full_delegation)?;
+    policy.set("live_model_tools", policies.live_model_tools)?;
+    policy.set("patch_tools", policies.patch_tools)?;
+    policy.set("task_sleep_limit", policies.task_sleep_limit)?;
+    let host: Table = lua.globals().get("host")?;
+    host.set("policy", lua.create_userdata(TurnPolicyView {
+        resolved: policy.clone(),
+        settings: None,
+    })?)?;
+    host.set("_policy_view", lua.create_function(move |lua, settings: Table| {
+        // Keep the overlay private and accept only the legacy initialization flags.
+        let private = lua.create_table()?;
+        for key in ["core", "verify", "guidance"] {
+            private.raw_set(key, settings.raw_get::<Option<bool>>(key)?)?;
+        }
+        lua.create_userdata(TurnPolicyView {
+            resolved: policy.clone(),
+            settings: Some(private),
+        })
+    })?)?;
+    Ok(())
+}
+
+/// Execute the resolved order and fingerprint only the steps that actually run.
+fn load_harness(lua: &Lua, args: &Args, config: &Config, flow: Option<&str>,
+    plan: &SessionPlan) -> Result<u64> {
+    install_turn_policy(lua, plan.policies)?;
+    let modes=lua.create_table()?;
+    for (name,mode) in &plan.tool_modes {
+        modes.set(name.as_str(),if *mode==forms::DisclosureMode::Deferred {"deferred"} else {"eager"})?;
+    }
+    lua.globals().get::<Table>("host")?.set("disclosure",modes)?;
     let mut revision = 0xcbf29ce484222325_u64;
-    for (name, source) in [
-        ("core", CORE_LUA),
-        ("model", include_str!("../lua/model.lua")),
-        ("budget_guidance", include_str!("../lua/budget_guidance.lua")),
-        #[cfg(feature = "standard")]
-        ("verify", include_str!("../lua/verify.lua")),
-        ("tools", include_str!("../lua/tools.lua")),
-    ] {
-        if name == "budget_guidance" && !lua.globals().get::<Table>("hrns")
-            .and_then(|hrns| hrns.get::<Table>("policy"))
-            .and_then(|policy| policy.get::<bool>("guidance")).map_err(external)? {
+    for step in &plan.execution_steps {
+        if let Some(condition) = step.condition
+            && !(condition==LoadCondition::TakeNotesRegistered && args.compact && args.ui_skills)
+            && !load_condition_matches(lua, condition)? {
             continue;
         }
-        #[cfg(feature = "standard")]
-        if name == "verify" && (args.preset == "minimum" || !args.selected_extensions().contains(&"verify")) {
-            continue;
-        }
-        revision = load_builtin(lua, args, revision, name, source)?;
-    }
-    #[cfg(feature = "standard")]
-    {
-        let modules = [
-            ("memory", include_str!("../lua/memory.lua")),
-            ("compaction", include_str!("../lua/compaction.lua")),
-            ("subagent", include_str!("../lua/subagent.lua")),
-            ("standard", include_str!("../lua/standard.lua")),
-            ("skills", include_str!("../lua/skills.lua")),
-            ("workflow", include_str!("../lua/workflow.lua")),
-            (
-                "parent_artifacts",
-                include_str!("../lua/parent_artifacts.lua"),
-            ),
-            ("project", include_str!("../lua/project.lua")),
-            ("patch", include_str!("../lua/patch.lua")),
-            ("tool_routing", include_str!("../lua/tool_routing.lua")),
-            #[cfg(feature = "full")]
-            ("resources", include_str!("../lua/resources.lua")),
-            #[cfg(feature = "full")]
-            ("decide", include_str!("../lua/decide.lua")),
-            #[cfg(feature = "full")]
-            ("flow", include_str!("../lua/flow.lua")),
-            #[cfg(feature = "full")]
-            ("fleet", include_str!("../lua/fleet.lua")),
-            #[cfg(feature = "full")]
-            ("broker", include_str!("../recipes/broker_http.lua")),
-            #[cfg(feature = "full")]
-            ("builder", include_str!("../lua/builder.lua")),
-            #[cfg(feature = "full")]
-            ("pipeline", include_str!("../lua/pipeline.lua")),
-            #[cfg(feature = "full")]
-            ("computer_use", include_str!("../lua/computer_use.lua")),
-            #[cfg(feature = "full")]
-            ("todo", include_str!("../lua/todo.lua")),
-            #[cfg(feature = "full")]
-            ("orchestrate", include_str!("../lua/orchestrate.lua")),
-            #[cfg(feature = "full")]
-            ("external_agents", include_str!("../lua/external_agents.lua")),
-            #[cfg(feature = "full")]
-            ("mcp_servers", include_str!("../lua/mcp_servers.lua")),
-            #[cfg(feature = "full")]
-            ("web_fetch", include_str!("../lua/web_fetch.lua")),
-        ];
-        for name in args.selected_extensions() {
-            if name == "verify" || (name == "skills" && !args.skills_enabled(config)) {
-                continue;
+        match &step.action {
+            LoadAction::Builtin(module) => {
+                revision = load_builtin(lua, args, revision, &module.name, embedded_source(module)?)?;
             }
-            #[cfg(feature = "full")]
-            if name == "broker" && !has_secret_broker {
-                continue;
+            LoadAction::UnknownBuiltinExtension => bail!("unknown built-in extension"),
+            LoadAction::SkillHistory(module) => lua.load(embedded_source(module)?)
+                .set_name(&module.name).exec().map_err(external)?,
+            LoadAction::AppendSystemPrompt => {
+                let text = args.append_system_prompt.as_deref().context("missing append system prompt")?;
+                let hrns: Table = lua.globals().get("hrns").map_err(external)?;
+                let prompt: mlua::Function = hrns.get("prompt").map_err(external)?;
+                let spec = lua.create_table().map_err(external)?;
+                spec.set("id", "~append_system_prompt").map_err(external)?;
+                spec.set("text", text).map_err(external)?;
+                prompt.call::<()>(spec).map_err(external)?;
+                revision = fingerprint(revision, "append_system_prompt", text);
+                record_load(lua, "append_system_prompt");
             }
-            let source = modules
-                .iter()
-                .find(|(module, _)| *module == name)
-                .ok_or_else(|| crate::err!("unknown built-in extension"))?
-                .1;
-            revision = load_builtin(lua, args, revision, name, source)?;
-        }
-    }
-    if config.effective_level() >= 1 {
-        revision = load_builtin(lua, args, revision, "boost", include_str!("../lua/boost.lua"))?;
-    }
-    // Only a worker of the person's own Full TUI or Web takes notes added while it runs.
-    #[cfg(feature = "full")]
-    if lua.globals().get::<Table>("host").and_then(|host| host.get::<mlua::Value>("take_notes"))
-        .map_err(external)?.is_function() {
-        revision = load_builtin(lua, args, revision, "steer", include_str!("../lua/steer.lua"))?;
-    }
-    // --append-system-prompt adds the user's own text through the prompt-module path; nothing changes without it.
-    if let Some(text) = args.append_system_prompt.as_deref() {
-        revision = fingerprint(revision, "append_system_prompt", text);
-        let hrns: Table = lua.globals().get("hrns").map_err(external)?;
-        let prompt: mlua::Function = hrns.get("prompt").map_err(external)?;
-        let spec = lua.create_table().map_err(external)?;
-        spec.set("id", "~append_system_prompt").map_err(external)?;
-        spec.set("text", text).map_err(external)?;
-        prompt.call::<()>(spec).map_err(external)?;
-    }
-    // Tools registered from here on were selected explicitly; core shows them.
-    lua.globals().get::<Table>("hrns").and_then(|hrns|hrns.set("plugins_loading",true)).map_err(external)?;
-    if let Some(policy)=config.policy.as_deref() {
-        if policy!="ask_when_needed" {bail!("unknown policy");}
-        if args.access!=crate::config::Access::Full {
-            bail!("ask_when_needed requires --access full");
-        }
-        let source=include_str!("../recipes/ask_when_needed.lua");
-        revision=fingerprint(revision,"policy:ask_when_needed",source);
-        lua.load(source).set_name("policy:ask_when_needed")
-            .set_mode(mlua::chunk::ChunkMode::Text).exec().map_err(external)?;
-    }
-    // Locked first: an explicit --plugin stays the last word for this invocation.
-    #[cfg(feature = "standard")]
-    for (name, text) in locked_plugins {
-        let label = format!("plugin:{name}");
-        revision = fingerprint(revision, &label, &text);
-        load_declared_plugin(lua, &text, &label)
-            .map_err(|error| crate::err!("locked plugin '{name}' failed to load: {error}; `hrns plugin rollback` or `hrns plugin remove` repairs this"))?;
-    }
-    for plugin in &args.plugin {
-        #[cfg(feature = "full")]
-        let text=match verified_plugins.as_mut() {
-            Some(sources)=>sources.next().context("verified plugin inventory exhausted")?,
-            None=>read_bounded(plugin,256*1024)?,
-        };
-        #[cfg(not(feature = "full"))]
-        let text = read_bounded(plugin, 256 * 1024)?;
-        revision = fingerprint(revision, &plugin.to_string_lossy(), &text);
-        load_declared_plugin(lua, &text, &plugin.to_string_lossy())?;
-    }
-    #[cfg(feature = "full")]
-    if args.preset == "full"
-        && args.task.is_none()
-        && has_secret_broker
-        && config.docker.get("browser").is_some_and(serde_json::Value::is_object)
-    {
-        let hrns: Table = lua.globals().get("hrns")?;
-        let tools: Table = hrns.get("tools")?;
-        if tools.get::<mlua::Value>("browser_run")?.is_nil() {
-            let source = include_str!("../recipes/browser.lua");
-            revision = fingerprint(revision, "browser", source);
-            lua.load(source)
-                .set_name("browser")
-                .set_mode(mlua::chunk::ChunkMode::Text)
-                .exec()
-                .map_err(external)?;
-        }
-    }
-    if let Some(text) = flow {
-        let hrns: Table = lua.globals().get("hrns")?;
-        let flow: Table = hrns.get("flow")
-            .map_err(|_| crate::err!("--flow requires the flow extension"))?;
-        let plugin_defined = !flow.get::<mlua::Value>("definition")?.is_nil();
-        #[cfg(feature = "full")]
-        let untouched_web_default = plugin_defined
-            && serde_json::from_str::<Value>(&text).ok()
-                == Some(crate::web::initial_flow());
-        #[cfg(not(feature = "full"))]
-        let untouched_web_default = false;
-        #[cfg(not(feature = "full"))]
-        let _ = plugin_defined;
-        if !untouched_web_default {
-            let load: mlua::Function = flow.get("load")?;
-            load.call::<()>(text.clone()).map_err(external)?;
-            revision = fingerprint(revision, "operator-flow", &text);
+            LoadAction::AskPolicy(module) => {
+                if config.policy.as_deref() != Some("ask_when_needed") {
+                    bail!("unknown policy");
+                }
+                if args.access != crate::config::Access::Full {
+                    bail!("ask_when_needed requires --access full");
+                }
+                revision = load_recipe(lua, revision, module, "policy:ask_when_needed")?;
+            }
+            LoadAction::Declared(module) => revision = load_declared_step(lua, revision, module)?,
+            LoadAction::BrowserRecipe(module) => revision = load_recipe(lua, revision, module, "browser")?,
+            LoadAction::OperatorFlow => {
+                let text = flow.context("missing operator flow")?;
+                if attach_operator_flow(lua, text)? {
+                    revision = fingerprint(revision, "operator-flow", text);
+                    record_load(lua, "operator-flow");
+                }
+            }
+            LoadAction::Live(_) | LoadAction::NativeGoal(_) => {}
         }
     }
     Ok(revision)
+}
+
+fn resolve_harness(input: &forms::ResolutionInput, registry: &[forms::Plugin]) -> Result<SessionPlan> {
+    match forms::resolver::resolve(input, registry, &forms::builtin::builtin_profiles()) {
+        Ok((plan, _)) => Ok(plan),
+        Err(ResolutionError::UnknownPlugin(_) | ResolutionError::FeaturesUnavailable { .. }) => {
+            bail!("unknown built-in extension");
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1819,6 +2258,7 @@ fn policy_surface(lua: &Lua) -> mlua::Result<Vec<(String, mlua::Value)>> {
         for pair in table.pairs::<mlua::Value, mlua::Value>() {
             let (key, value) = pair?;
             let key = match key { mlua::Value::String(s) => s.to_string_lossy().to_string(), other => format!("{other:?}") };
+            if prefix == "hrns" && key == "_load_record" { continue; }
             entries.push((format!("{prefix}.{key}"), value));
         }
     }
@@ -1845,7 +2285,7 @@ fn load_declared_plugin(lua: &Lua, text: &str, name: &str) -> Result<()> {
     Ok(())
 }
 
-fn install_live_plugin(ctx: &HostContext<'_>, path: &str, mut revision: u64, candidate_gate: Option<Rc<RefCell<crate::candidate::CandidateGate>>>,
+fn install_live_plugin(ctx: &HostContext<'_>, path: &str, controller: &str, mut revision: u64, candidate_gate: Option<Rc<RefCell<crate::candidate::CandidateGate>>>,
     instructions: Rc<Cell<u64>>, initialization_ceiling: Rc<Cell<Option<u64>>>) -> Result<()> {
     let HostContext { lua, config, workspace, effects, provider, .. } = *ctx;
     let host: Table = lua.globals().get("host")?;
@@ -1855,7 +2295,7 @@ fn install_live_plugin(ctx: &HostContext<'_>, path: &str, mut revision: u64, can
     let source = workspace
         .confined
         .read(path, config.file_bytes.min(crate::candidate::SOURCE_LIMIT))?;
-    revision = fingerprint(revision, "live-controller", include_str!("../lua/live.lua"));
+    revision = fingerprint(revision, "live-controller", controller);
     revision = fingerprint(revision, path, &source);
     host.set("harness_revision", format!("{revision:016x}"))?;
     let evidence = effects.clone();
@@ -1871,12 +2311,14 @@ fn install_live_plugin(ctx: &HostContext<'_>, path: &str, mut revision: u64, can
     })?;
     crate::live::install(
         lua,
+        controller,
         candidate_gate.unwrap(),
         &source,
         stamp,
         instructions,
         initialization_ceiling,
     )?;
+    record_load(lua, "live");
     Ok(())
 }
 
@@ -1885,12 +2327,19 @@ impl Runtime {
 
 
 
+    #[cfg(any(not(feature = "full"), test))]
     pub fn new(args: &Args, config: Config, cancelled: &'static AtomicBool) -> Result<Self> {
         Self::build(args,config,cancelled,false,None,RuntimeStartup::default())
     }
 
 
 
+
+    #[cfg(feature = "full")]
+    pub(crate) fn with_mcp(args: &Args, config: Config, cancelled: &'static AtomicBool,
+        mcp: std::sync::Arc<crate::mcp_client::McpConnectionManager>) -> Result<Self> {
+        Self::build(args, config, cancelled, false, None, RuntimeStartup { mcp, ..RuntimeStartup::default() })
+    }
 
     fn build(args: &Args, config: Config, cancelled: &'static AtomicBool, tool_only: bool, tool_image:Option<String>, mut startup:RuntimeStartup) -> Result<Self> {
         #[cfg(feature = "standard")]
@@ -1961,7 +2410,14 @@ impl Runtime {
         }).transpose()?;
         check_controller_sockets(&config, &root)?;
         let child = args.task.is_some();
-        let storage = if child {
+        let pinned_mcp = startup.pinned_mcp_root.is_some();
+        #[cfg(feature = "full")]
+        let mcp_storage = pinned_mcp.then(|| Storage::workspace_mcp(&args.session));
+        #[cfg(not(feature = "full"))]
+        let mcp_storage = None;
+        let storage = if let Some(storage) = mcp_storage {
+            storage
+        } else if child {
             Storage::ephemeral(&root, &args.session, args.workspace_lock_fd)?
         } else {
             match startup.workspace_lock.take() {
@@ -2002,7 +2458,9 @@ impl Runtime {
             commands: Cell::new(0),
             max_commands: if child {config.max_commands.min(crate::task::MAX_EFFECTS)} else {config.max_commands},
             mutations: Cell::new(0),
-            confined: if config.environment_command.is_empty() || child {
+            confined: if let Some(confined) = startup.pinned_mcp_root.take() {
+                confined
+            } else if config.environment_command.is_empty() || child {
                 let confined=crate::confined::Confined::open(&root)?;
                 if args.access==crate::config::Access::Full && args.allow_exec && !args.read_only
                     && config.executor_socket.is_none() && !config.executor_stdio
@@ -2023,12 +2481,12 @@ impl Runtime {
             read_only: args.read_only,
             cancelled,
             // Root sessions keep a host-written witness; a child's effects travel in its task_result.
-            witness: (!child && !args.read_only).then(|| crate::confined::Confined::private_state(&root_for_witness)
+            witness: (!pinned_mcp && !child && !args.read_only).then(|| crate::confined::Confined::private_state(&root_for_witness)
                 .and_then(|state| Ok(state.private_file("witness.jsonl", libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND)?))
                 .map(std::cell::RefCell::new)).transpose()?,
         });
         #[cfg(feature = "full")]
-        let execution_journal = if config.parent_stdio { None } else {
+        let execution_journal = if pinned_mcp || config.parent_stdio { None } else {
             crate::execution_journal::Journal::open_if_needed(&workspace.root, !config.docker.is_null())?.map(Rc::new)
         };
         #[cfg(feature = "full")]
@@ -2036,7 +2494,7 @@ impl Runtime {
             crate::docker_executor::recover(journal, &config.docker, &workspace.root)
         }).transpose()?.flatten();
         #[cfg(feature = "full")]
-        let ssh_journal = if config.parent_stdio { None } else {
+        let ssh_journal = if pinned_mcp || config.parent_stdio { None } else {
             crate::ssh_journal::Journal::open_if_needed(&workspace.root, !config.ssh.is_null())?.map(Rc::new)
         };
         #[cfg(feature = "full")]
@@ -2044,7 +2502,7 @@ impl Runtime {
             crate::supervisor::ssh_deployment::recover(journal, &config.ssh, &workspace.root)
         }).transpose()?.flatten();
         #[cfg(feature = "full")]
-        let scratch = if config.parent_stdio { None } else {
+        let scratch = if pinned_mcp || config.parent_stdio { None } else {
             crate::scratch::Journal::open_if_needed(&workspace.root, !child)?.map(Rc::new)
         };
         #[cfg(feature = "full")]
@@ -2119,7 +2577,7 @@ impl Runtime {
         register_json(&ctx)?;
         register_read(&ctx)?;
         #[cfg(feature = "full")]
-        full::register_workspace_identity(&full_host)?;
+        if !pinned_mcp { full::register_workspace_identity(&full_host)?; }
         register_files(&ctx)?;
         crate::task_sandbox::allow_loopback(config.exec_network_loopback);
         register_parallel_exec(&ctx,
@@ -2128,7 +2586,7 @@ impl Runtime {
         register_exec(&ctx,
             #[cfg(feature = "full")]
             ExecServices { tool_image, broker: secret_broker.clone(), journal: execution_journal.clone() })?;
-        if !config.parent_stdio && config.max_subagents > 0 {
+        if !pinned_mcp && !config.parent_stdio && config.max_subagents > 0 {
             #[cfg_attr(not(feature = "full"), allow(unused_mut))]
             let mut supervisor = crate::supervisor::Supervisor::new(
                 args,
@@ -2152,7 +2610,7 @@ impl Runtime {
         #[cfg(feature = "full")]
         register_external_agents(&ctx)?;
         #[cfg(feature = "full")]
-        register_mcp_servers(&ctx)?;
+        register_mcp_servers(&ctx, startup.mcp.clone())?;
         #[cfg(all(feature = "full", feature = "http"))]
         register_web_fetch(&ctx)?;
         #[cfg(feature = "full")]
@@ -2182,22 +2640,99 @@ impl Runtime {
             let pinned = false;
             if pinned { vec![] } else { crate::plugin_lock::load_verified(cancelled)? }
         } else { vec![] };
-        let revision = load_harness(&lua, args, &config, flow,
-            #[cfg(feature = "standard")]
-            locked_plugins,
+        let mut services = HostServices::new();
+        if flow.is_some() {
+            services.insert("operator-flow".into());
+        }
+        #[cfg(feature = "full")]
+        if has_secret_broker {
+            services.insert("secret".into());
+        }
+        if args.tui_ask_worker || (args.compact && args.ui_skills){services.insert("steer".into());}
+        let mut input = forms::legacy::resolution_input(args, &config, &services);
+        #[cfg(feature = "standard")]
+        for (entry, text) in locked_plugins {
+            let record = format!("locked:{}", entry.name);
+            input.verified_external_plugins.push(forms::legacy::external_plugin(
+                record.clone(),
+                Origin::LockedGitPlugin { repo: entry.repository.clone(), commit: entry.commit.clone() },
+                ModuleRef {
+                    name: record,
+                    source: ModuleSource::Verified {
+                        label: format!("plugin:{}", entry.name),
+                        code: text.into(),
+                    },
+                },
+            ));
+        }
+        for (index, path) in args.plugin.iter().enumerate() {
+            let source = ModuleSource::File(path.clone());
             #[cfg(feature = "full")]
-            verified_plugins.take(),
-            #[cfg(feature = "full")]
-            has_secret_broker)?;
+            let source = match &mut verified_plugins {
+                Some(sources) => ModuleSource::Verified {
+                    label: path.to_string_lossy().into_owned(),
+                    code: sources.next().context("verified plugin inventory exhausted")?.into(),
+                },
+                None => source,
+            };
+            input.verified_external_plugins.push(forms::legacy::external_plugin(
+                format!("explicit-plugin:{index}"),
+                Origin::ExplicitCliPlugin { path: path.display().to_string() },
+                ModuleRef { name: format!("plugin:{}", path.display()), source },
+            ));
+        }
+        let registry=forms::builtin::runtime_plugins();
+        let plan=if args.bundle.layers.is_empty(){resolve_harness(&input,&registry)?}else{
+            forms::resolver::resolve(&input,&registry,&args.bundle.profiles()?)?.0
+        };
+        let revision = load_harness(&lua, args, &config, flow.as_deref(), &plan)?;
         let host: Table = lua.globals().get("host")?;
         host.set("harness_revision", format!("{revision:016x}"))?;
-        if let Some(path) = &args.live_plugin {
-            install_live_plugin(&ctx, path, revision, candidate_gate, instructions, initialization_ceiling)?;
+        #[cfg(feature = "full")]
+        let mut goal_modules = Vec::new();
+        for step in &plan.execution_steps {
+            match &step.action {
+                LoadAction::Live(module) => {
+                    let path = args.live_plugin.as_deref().context("missing live plugin path")?;
+                    install_live_plugin(&ctx, path, embedded_source(&module)?, revision,
+                        candidate_gate.clone(), instructions.clone(), initialization_ceiling.clone())?;
+                }
+                #[cfg(feature = "full")]
+                LoadAction::NativeGoal(module) => goal_modules.push(module.clone()),
+                _ => {}
+            }
         }
+        #[cfg(feature="standard")]
+        if let Some(finalize)=lua.globals().get::<Table>("hrns")?.get::<Option<mlua::Function>>("finalize_discovery")? {
+            if !plan.plugins.iter().any(|p|p=="tool_routing") {
+                lua.load(include_str!("../lua/tool_routing.lua")).set_name("tool_routing").exec()?;
+            }
+            finalize.call::<()>(())?;
+        }
+        let mut snapshot=forms::bundle_store::snapshot(&plan);
+        let hrns:Table=lua.globals().get("hrns")?;
+        if let Ok(record)=hrns.get::<Vec<String>>("_load_record"){snapshot["ordered_modules"]=json!(record);}
+        let schemas=hrns.get::<mlua::Function>("schemas")?.call::<Table>(())?;
+        let names=schemas.sequence_values::<Table>().map(|s|s?.get::<Table>("function")?.get::<String>("name")).collect::<mlua::Result<Vec<_>>>()?;
+        snapshot["preserve_exec_schema"]=json!(names.iter().any(|name|name=="exec"));
+        snapshot["eager_tools"]=json!(names);
+        if let Some(mcp)=hrns.get::<Option<Table>>("mcp_disclosure")? {
+            snapshot["mcp_disclosure"]=json!({"mode":mcp.get::<Option<String>>("mode")?});
+        }
+        if args.bundle.layers.iter().any(|v|v.get("ceilings").is_some()){
+            let c=plan.budget.ceilings;
+            let limits=json!({"tools":c.max_eager_tools,"bytes":c.max_eager_tool_bytes,"system":c.max_system_prompt_bytes});
+            host.set("bundle_limits",lua.to_value(&limits)?)?;
+        }
+        host.set("session_plan",lua.to_value(&snapshot)?)?;
         drop(ctx);
         let runtime=Self {
             #[cfg(feature = "full")]
+            mcp:startup.mcp,
+            #[cfg(feature = "full")]
             goal_storage:storage,
+            #[cfg(feature = "full")]
+            goal_modules,
             #[cfg(feature = "full")]
             goal_session:args.session.clone(),
             #[cfg(feature = "full")]
@@ -2248,7 +2783,7 @@ impl Runtime {
     }
 
     pub fn run_task(&self, task: &crate::task::Task) -> Value {
-        let run = task.prompt().and_then(|prompt| self.run(&prompt));
+        let run = task.prompt().and_then(|prompt| self.run_external(&prompt));
         let outcome = match run {
             Ok(_) => self.outcome.borrow().clone().unwrap_or_else(|| json!({
                 "status":"failed", "reason_code":"missing_outcome", "summary":"No structured outcome was produced.",
@@ -2275,7 +2810,30 @@ impl Runtime {
 
     pub fn usage_snapshot(&self)->Value {self.provider.borrow().usage()}
 
+    #[cfg(feature = "full")]
+    pub(crate) fn run_rpc_turn(&self, args: &Args, prompt: &str) -> Result<String> {
+        use crate::mcp_security::dispatcher::Mention;
+        let mut input = crate::turn_input::TurnInput::typed(prompt.to_owned());
+        let mentions = crate::expand_turn_mentions(&self.mcp, args, &mut input)?;
+        self.lua.set_app_data(mentions);
+        let result = self.run_input(&input);
+        self.lua.remove_app_data::<Vec<Mention>>();
+        result
+    }
+
     pub fn run(&self, prompt: &str) -> Result<String> {
+        self.run_prompt(prompt, Some(prompt), prompt.len())
+    }
+
+    pub(crate) fn run_input(&self, input: &crate::turn_input::TurnInput) -> Result<String> {
+        self.run_prompt(&input.render(), input.original.as_deref(), input.user.len())
+    }
+
+    pub(crate) fn run_external(&self, prompt: &str) -> Result<String> {
+        self.run_prompt(prompt, None, 0)
+    }
+
+    fn run_prompt(&self, prompt: &str, original: Option<&str>, user_bytes: usize) -> Result<String> {
         self.broker_budget_stop.set(None);
         self.session_stop.set(None);
         #[cfg(feature = "full")]
@@ -2286,7 +2844,13 @@ impl Runtime {
         check_dispatch_context(&self.dispatch_claim)?;
         #[cfg(feature = "http")]
         let turn = crate::otel::turn();
-        let result=f.call(prompt).map_err(|e| crate::err!("{e}"));
+        let result = f.call((prompt, original, user_bytes)).map_err(|error| {
+            #[cfg(feature = "full")]
+            if let Some(unavailable) = error.downcast_ref::<crate::approvals::Unavailable>() {
+                return Box::new(unavailable.clone()) as Box<dyn std::error::Error + Send + Sync>;
+            }
+            crate::err!("{error}")
+        });
         #[cfg(feature = "http")]
         turn.end(result.is_err());
         #[cfg(feature="full")]
@@ -2306,11 +2870,14 @@ impl Runtime {
         let host:Table=self.lua.globals().get("host")?;
         let revision:String=host.get("harness_revision")?;
         let mut hash=std::collections::hash_map::DefaultHasher::new();
-        const QUANTUM:&str=include_str!("../lua/goal_quantum.lua");
-        revision.hash(&mut hash);crate::daemon::goal_policy_source().hash(&mut hash);QUANTUM.hash(&mut hash);
+        revision.hash(&mut hash);
         self.lua.load("assert(hrns.tools.goal==nil,'native goal mode cannot duplicate a supplied goal tool')").exec()?;
-        self.lua.load(crate::daemon::goal_policy_source()).set_name("@builtin/goal.lua").exec()?;
-        self.lua.load(QUANTUM).set_name("@builtin/goal_quantum.lua").exec()?;
+        for module in &self.goal_modules {
+            let source = embedded_source(module)?;
+            source.hash(&mut hash);
+            self.lua.load(source).set_name(format!("@builtin/{}.lua", module.name)).exec()?;
+            record_load(&self.lua, &module.name);
+        }
         host.set("harness_revision",format!("{:016x}",hash.finish()))?;
         host.set("native_goal_budget",self.lua.create_function(move |lua,()| {
             let now=std::time::Instant::now();

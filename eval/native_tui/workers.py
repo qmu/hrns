@@ -18,6 +18,42 @@ from .driver import argv_command, BIN, ROOT, Terminal
 
 
 class WorkersTests(unittest.TestCase):
+    def test_user_boundary_terminal_mcp_prompt_and_mention(self):
+        from test_native_web import user_mcp_config
+        from test_native_web_conversation import mcp_turn_audit, mcp_turn_config
+        for op, text in [("prompt_get", "/beta:greet"), ("mention_read", "Read @beta:note://ready")]:
+            for key, change in [("3", False), ("1", True), ("1", False)]:
+                with self.subTest(op=op, key=key, change=change), tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+                    base = Path(tmp)
+                    root = base / "workspace"
+                    root.mkdir()
+                    settings = mcp_turn_config(root)
+                    fixture = base / "fixture.json"
+                    fixture.write_text(json.dumps([{"role": "assistant", "content": "Fixture answer."}]))
+                    t = Terminal(root, fixture, access="full", extensions="+mcp_servers", path="/usr/bin:/bin")
+                    try:
+                        t.wait("| C:")
+                        t.send("Read @alpha:note://one\r")
+                        t.wait("Fixture answer.")
+                        t.wait("終了 0")
+                        fixture.write_text(json.dumps([{"role": "assistant", "content": "Follow-up fixture answer."}]))
+                        start = len(t.data)
+                        t.send(text + "\r")
+                        t.wait("MCP サーバーの依頼", start=start, seconds=15)
+                        self.assertEqual(mcp_turn_audit(root, "main", op, "beta"), [])
+                        if change:
+                            settings["mcpServers"]["beta"]["args"].append("changed")
+                            user_mcp_config(base).write_text(json.dumps(settings))
+                        time.sleep(0.6)
+                        t.send(key)
+                        allowed = key == "1" and not change
+                        expected = "Follow-up fixture answer." if allowed else "MCP connection" if change else "was declined"
+                        t.wait(expected, start=start, seconds=15)
+                        rows = mcp_turn_audit(root, "main", op, "beta")
+                        self.assertEqual([row["outcome"] for row in rows], ["sending", "ok"] if allowed else ["refused"])
+                    finally:
+                        t.close()
+
     def test_tui_ask_records_choice_and_unblocks_command(self):
         from test_native_web import call
         for key, choice, allowed in [('1','once',True),('2','session',True),

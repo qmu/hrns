@@ -1,5 +1,5 @@
 //! `hrns doctor`: what this workspace and environment give a run, one fact per line. No credential
-//! is read or printed; MCP servers are started once to say whether they work.
+//! is printed. Parent-configured MCP servers can be started for diagnostics.
 
 pub(crate) fn report(root: &std::path::Path) -> Vec<String> {
     let mut lines = vec![format!("hrns {} (Full, commit {})", env!("CARGO_PKG_VERSION"), env!("HRNS_COMMIT")), format!("workspace: {}", root.display())];
@@ -19,19 +19,29 @@ pub(crate) fn report(root: &std::path::Path) -> Vec<String> {
         Ok(declared) => {
             lines.push(format!("MCP: {} server(s) declared; used with --access full --extensions +mcp_servers", declared.len()));
             let started = std::time::Instant::now();
-            match crate::mcp_client::start(root) {
-                Ok((servers, tools, problems)) => {
+            match crate::mcp_client::diagnostic(root) {
+                Ok((servers, problems)) => {
                     // Without a kept tool list a run waits for this before it starts.
-                    let kept = crate::mcp_client::declared_digest(root).ok()
-                        .and_then(|digest| crate::mcp_client::cached_tools(root, &digest)).is_some();
-                    lines.push(format!("  started in {:.1} s ({})", started.elapsed().as_secs_f64(),
-                        if kept { "tool list kept: a run starts them only when a tool is called" }
-                        else { "no kept tool list yet: the next run starts them first" }));
-                    for server in &servers {
-                        let count = tools.iter().filter(|t| t.name.starts_with(&format!("mcp__{}__", server.name))).count();
-                        lines.push(format!("  {}: starts, {count} tool(s)", server.name));
+                    let workspace = declared.values().any(|spec| spec["_hrns_config_source"] == "workspace");
+                    let parent_configured = declared.values().any(|spec| spec["_hrns_config_source"] != "workspace");
+                    let kept = !workspace && crate::mcp_client::declared_digest(root).ok()
+                        .and_then(|digest| crate::mcp_client::cached_tools(root, &digest))
+                        .is_some_and(|catalogue| catalogue.errors.is_empty());
+                    if parent_configured {
+                        lines.push(format!("  started in {:.1} s ({})", started.elapsed().as_secs_f64(),
+                            if kept { "tool list kept: a run starts them only when a tool is called" }
+                            else { "no kept tool list yet: the next run starts them first" }));
                     }
-                    for problem in problems { lines.push(format!("  not usable: {problem}")); }
+                    for (server, count) in servers {
+                        lines.push(format!("  {server}: starts, {count} tool(s)"));
+                    }
+                    for problem in problems {
+                        if problem.starts_with("workspace MCP server ") {
+                            lines.push(format!("  {problem}"));
+                        } else {
+                            lines.push(format!("  not usable: {problem}"));
+                        }
+                    }
                 }
                 Err(error) => lines.push(format!("  cannot start: {error}")),
             }

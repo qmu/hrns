@@ -393,7 +393,7 @@ impl Inventory<'_> {
     }
 }
 
-struct Entries(*mut libc::DIR);
+pub(crate) struct Entries(*mut libc::DIR);
 impl Drop for Entries {
     fn drop(&mut self) {
         unsafe {
@@ -413,7 +413,7 @@ unsafe fn errno_pointer() -> *mut libc::c_int {
 }
 
 impl Entries {
-    fn open(dir: &File) -> Result<Self> {
+    pub(crate) fn open(dir: &File) -> Result<Self> {
         use std::os::fd::IntoRawFd;
         // Open a fresh description so enumeration cannot move the pinned root's offset.
         let file = open_at(dir, &CString::new(".")?, libc::O_RDONLY | libc::O_DIRECTORY)?;
@@ -429,7 +429,7 @@ impl Entries {
         Ok(Self(stream))
     }
 
-    fn next(&mut self) -> Result<Option<OsString>> {
+    pub(crate) fn next(&mut self) -> Result<Option<OsString>> {
         unsafe {
             *errno_pointer() = 0;
             let entry = libc::readdir(self.0);
@@ -531,7 +531,7 @@ fn name(value: &OsStr) -> Result<CString> {
     CString::new(value.as_bytes()).context("path contains NUL")
 }
 
-fn open_at(parent: &File, path: &CString, flags: i32) -> std::io::Result<File> {
+fn open_at(parent: &File, path: &CStr, flags: i32) -> std::io::Result<File> {
     // parent and path remain valid for the call; ownership of the new fd is transferred once.
     let fd = unsafe {
         libc::openat(
@@ -548,7 +548,7 @@ fn open_at(parent: &File, path: &CString, flags: i32) -> std::io::Result<File> {
 }
 
 #[cfg(target_os="macos")]
-fn descriptor_path(file:&File)->Result<PathBuf> {
+pub(crate) fn descriptor_path(file:&File)->Result<PathBuf> {
     let mut buffer=[0i8; libc::PATH_MAX as usize];
     if unsafe{libc::fcntl(file.as_raw_fd(),libc::F_GETPATH,buffer.as_mut_ptr())}<0 {
         return Err(std::io::Error::last_os_error().into());
@@ -557,7 +557,7 @@ fn descriptor_path(file:&File)->Result<PathBuf> {
 }
 
 #[cfg(target_os="linux")]
-fn descriptor_path(file:&File)->Result<PathBuf> {
+pub(crate) fn descriptor_path(file:&File)->Result<PathBuf> {
     Ok(std::fs::read_link(format!("/proc/self/fd/{}",file.as_raw_fd()))?)
 }
 
@@ -679,7 +679,6 @@ impl Confined {
         }
     }
 
-    #[cfg(any(feature = "full", target_os = "linux"))]
     pub fn private_state_existing(root: &Path) -> Result<Self> {
         Self::open(root)?.open_private_state_existing()
     }
@@ -768,6 +767,63 @@ impl Confined {
             ));
         }
         Ok(Self(dir, None, Vec::new(), None, None))
+    }
+
+    #[cfg(feature = "full")]
+    pub(crate) fn private_leaf_exists(&self, leaf: &str) -> Result<bool> {
+        let (parent, leaf) = self.parent(leaf, false)?;
+        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+        if unsafe { libc::fstatat(parent.as_raw_fd(), leaf.as_ptr(), stat.as_mut_ptr(), libc::AT_SYMLINK_NOFOLLOW) } == 0 {
+            return Ok(true);
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() == std::io::ErrorKind::NotFound { return Ok(false); }
+        Err(error.into())
+    }
+
+    #[cfg(feature = "full")]
+    pub(crate) fn rename_private_leaf(&self, from: &str, to: &str) -> Result<()> {
+        let (parent, from) = self.parent(from, false)?;
+        let (destination, to) = self.parent(to, false)?;
+        if unsafe { libc::renameat(parent.as_raw_fd(), from.as_ptr(), destination.as_raw_fd(), to.as_ptr()) } < 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        destination.sync_all()?;
+        Ok(())
+    }
+
+    #[cfg(feature = "full")]
+    pub(crate) fn write_private_with(
+        &self, name: &str, fill: impl FnOnce(&mut File) -> Result<()>,
+    ) -> Result<()> {
+        self.write_with(name, true, fill)
+    }
+
+    #[cfg(feature = "full")]
+    pub(crate) fn remove_private_leaf(&self, name: &str) -> Result<()> {
+        let (parent, leaf) = self.parent(name, false)?;
+        if unsafe { libc::unlinkat(parent.as_raw_fd(), leaf.as_ptr(), 0) } < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() != std::io::ErrorKind::NotFound { return Err(error.into()); }
+        }
+        Ok(())
+    }
+
+    /// Anonymous private scratch inode. A failed verification leaves no path.
+    #[cfg(feature = "full")]
+    pub(crate) fn private_scratch(&self) -> Result<File> {
+        use std::os::fd::FromRawFd;
+        let mut random = [0; 16];
+        getrandom::getrandom(&mut random).map_err(|_| err!("cannot allocate private scratch name"))?;
+        let name = CString::new(format!(".tmp.{}.{:032x}", std::process::id(), u128::from_ne_bytes(random)))?;
+        let fd = unsafe { libc::openat(self.0.as_raw_fd(), name.as_ptr(),
+            libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o600) };
+        if fd < 0 { return Err(std::io::Error::last_os_error().into()); }
+        let file = unsafe { File::from_raw_fd(fd) };
+        if unsafe { libc::unlinkat(self.0.as_raw_fd(), name.as_ptr(), 0) } < 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(file)
     }
 
     pub fn names(&self, limit: usize) -> Result<Vec<OsString>> {
@@ -1070,6 +1126,24 @@ impl Confined {
     pub fn read(&self, path: &str, limit: usize) -> Result<String> {
         if let Some(env) = &self.1 { return env.text("read", serde_json::json!({"path":path,"limit":limit})); }
         String::from_utf8(self.read_bytes(path, limit)?).context("file is not UTF-8 text")
+    }
+
+    #[cfg(feature = "full")]
+    pub(crate) fn read_optional_mcp_config(&self) -> Result<Option<Vec<u8>>> {
+        const LIMIT: usize = 256 * 1024;
+        let file = match open_at(&self.0, c".mcp.json", libc::O_RDONLY) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.nlink() != 1 || meta.len() > LIMIT as u64 {
+            bail!("workspace .mcp.json must be a bounded single-link regular file");
+        }
+        let mut bytes = Vec::new();
+        file.take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > LIMIT { bail!("workspace .mcp.json exceeds the byte limit"); }
+        Ok(Some(bytes))
     }
 
     pub fn read_bytes(&self, path: &str, limit: usize) -> Result<Vec<u8>> {

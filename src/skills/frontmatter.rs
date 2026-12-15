@@ -13,6 +13,8 @@ pub(crate) struct Parsed {
     pub metadata: Vec<(String, String)>,
     pub allowed_tools: Vec<String>,
     pub disable_model_invocation: bool,
+    #[cfg(feature = "full")]
+    pub fields: serde_json::Map<String, serde_json::Value>,
     pub body_offset: usize,
     pub warnings: Vec<(&'static str, String)>,
 }
@@ -23,6 +25,24 @@ pub(crate) fn parse(raw: &str) -> ParseResult<Parsed> {
 }
 
 pub(super) fn parse_prefix(prefix: &[u8], clipped: bool) -> ParseResult<Parsed> {
+    parse_fields_prefix(prefix, clipped, false)
+}
+
+#[cfg(feature = "full")]
+pub(super) fn parse_strict(raw: &str) -> ParseResult<serde_json::Value> {
+    let limit = raw.len().min(MAX_FRONTMATTER);
+    let parsed = parse_fields_prefix(&raw.as_bytes()[..limit], limit < raw.len(), true)?;
+    if let Some(problem) = parsed
+        .warnings
+        .into_iter()
+        .find(|(code, _)| *code != "yaml_colon_fallback")
+    {
+        return Err(problem);
+    }
+    Ok(serde_json::Value::Object(parsed.fields))
+}
+
+fn parse_fields_prefix(prefix: &[u8], clipped: bool, capture_fields: bool) -> ParseResult<Parsed> {
     let mut lines = prefix.split_inclusive(|&byte| byte == b'\n');
     let opening = lines.next().unwrap_or_default();
     if marker(opening.strip_prefix(b"\xef\xbb\xbf").unwrap_or(opening)) != b"---" {
@@ -42,7 +62,7 @@ pub(super) fn parse_prefix(prefix: &[u8], clipped: bool) -> ParseResult<Parsed> 
                 body_offset: offset,
                 ..Parsed::default()
             };
-            parse_fields(header, &mut parsed)?;
+            parse_fields(header, &mut parsed, capture_fields)?;
             return Ok(parsed);
         }
     }
@@ -66,7 +86,9 @@ fn unsupported() -> ParseError {
     )
 }
 
-fn parse_fields(header: &str, parsed: &mut Parsed) -> ParseResult<()> {
+fn parse_fields(header: &str, parsed: &mut Parsed, capture_fields: bool) -> ParseResult<()> {
+    #[cfg(not(feature = "full"))]
+    let _ = capture_fields;
     let mut lines = header.lines().peekable();
     let mut keys = BTreeSet::new();
     while let Some(line) = lines.next() {
@@ -87,6 +109,7 @@ fn parse_fields(header: &str, parsed: &mut Parsed) -> ParseResult<()> {
         }) {
             following.push(line);
         }
+        let has_separator = value.starts_with(char::is_whitespace);
         let value = without_comment(value);
         let children: Vec<_> = following
             .iter()
@@ -96,6 +119,19 @@ fn parse_fields(header: &str, parsed: &mut Parsed) -> ParseResult<()> {
         match key {
             "metadata" if value.is_empty() => {
                 parsed.metadata = metadata(&children)?;
+                #[cfg(feature = "full")]
+                if capture_fields {
+                    parsed.fields.insert(
+                        key.into(),
+                        serde_json::json!(
+                            parsed
+                                .metadata
+                                .iter()
+                                .cloned()
+                                .collect::<std::collections::BTreeMap<_, _>>()
+                        ),
+                    );
+                }
                 if parsed.metadata.len() > 32 {
                     parsed.metadata.truncate(32);
                     parsed
@@ -111,15 +147,50 @@ fn parse_fields(header: &str, parsed: &mut Parsed) -> ParseResult<()> {
                         return Err(unsupported());
                     }
                     let item = line[indent..].strip_prefix("- ").ok_or_else(unsupported)?;
-                    let item = scalar(without_comment(item), &[], &[])?;
+                    let item = scalar(without_comment(item), &[], &[], None)?;
                     if item.is_empty() {
                         return Err(unsupported());
                     }
                     parsed.allowed_tools.push(item);
                 }
+                #[cfg(feature = "full")]
+                if capture_fields {
+                    parsed
+                        .fields
+                        .insert(key.into(), serde_json::json!(parsed.allowed_tools));
+                }
+            }
+            #[cfg(feature = "full")]
+            _ if capture_fields
+                && value.is_empty()
+                && !children.is_empty()
+                && !matches!(
+                    key,
+                    "name"
+                        | "description"
+                        | "license"
+                        | "compatibility"
+                        | "disable-model-invocation"
+                ) =>
+            {
+                let map: std::collections::BTreeMap<_, _> =
+                    metadata(&children)?.into_iter().collect();
+                parsed.fields.insert(key.into(), serde_json::json!(map));
             }
             _ => {
-                let scalar = scalar(value, &following, &children)?;
+                let colon_fallback =
+                    (has_separator && children.is_empty()).then_some((key, &mut parsed.warnings));
+                let scalar = scalar(value, &following, &children, colon_fallback)?;
+                #[cfg(feature = "full")]
+                if capture_fields {
+                    let original = match (key, value) {
+                        ("disable-model-invocation", "true" | "false") => {
+                            serde_json::json!(value == "true")
+                        }
+                        _ => serde_json::json!(scalar),
+                    };
+                    parsed.fields.insert(key.into(), original);
+                }
                 match key {
                     "name" => {
                         validate_name(&scalar, &mut parsed.warnings)?;
@@ -180,7 +251,7 @@ fn field(line: &str) -> ParseResult<(&str, &str)> {
     {
         return Err(unsupported());
     }
-    Ok((key, value.trim_start()))
+    Ok((key, value))
 }
 
 fn metadata(lines: &[&str]) -> ParseResult<Vec<(String, String)>> {
@@ -192,11 +263,11 @@ fn metadata(lines: &[&str]) -> ParseResult<Vec<(String, String)>> {
             return Err(unsupported());
         }
         let (key, value) = field(&line[indent..])?;
-        let key = scalar(key, &[], &[])?;
+        let key = scalar(key, &[], &[], None)?;
         if !keys.insert(key.clone()) {
             return Err(("duplicate_key", format!("Duplicate metadata key {key}")));
         }
-        let value = scalar(without_comment(value), &[], &[])?;
+        let value = scalar(without_comment(value), &[], &[], None)?;
         entries.push((key, value));
     }
     Ok(entries)
@@ -254,7 +325,12 @@ fn without_comment(value: &str) -> &str {
     value
 }
 
-fn scalar(value: &str, following: &[&str], children: &[&str]) -> ParseResult<String> {
+fn scalar(
+    value: &str,
+    following: &[&str],
+    children: &[&str],
+    colon_fallback: Option<(&str, &mut Vec<ParseError>)>,
+) -> ParseResult<String> {
     if matches!(value, "|" | "|-" | "|+" | ">" | ">-" | ">+") {
         return block(value, following);
     }
@@ -264,11 +340,11 @@ fn scalar(value: &str, following: &[&str], children: &[&str]) -> ParseResult<Str
         }
         return quoted(value);
     }
-    plain(value)?;
+    plain(value, colon_fallback)?;
     let mut out = value.to_owned();
     for line in children {
         let line = without_comment(line);
-        plain(line)?;
+        plain(line, None)?;
         if !out.is_empty() {
             out.push(' ');
         }
@@ -277,17 +353,28 @@ fn scalar(value: &str, following: &[&str], children: &[&str]) -> ParseResult<Str
     Ok(out)
 }
 
-fn plain(value: &str) -> ParseResult<()> {
+fn plain(value: &str, colon_fallback: Option<(&str, &mut Vec<ParseError>)>) -> ParseResult<()> {
     if value.starts_with(['&', '*', '!', '[', ']', '{', '}', '|', '>', '@', '`', '%'])
         || value == "-"
         || value.starts_with("- ")
         || value.starts_with("? ")
-        || value.ends_with(':')
-        || value
-            .char_indices()
-            .any(|(i, c)| c == ':' && value[i + 1..].starts_with(char::is_whitespace))
     {
         return Err(unsupported());
+    }
+    let mut needs_fallback = false;
+    for (i, _) in value.match_indices(':') {
+        match value[i + 1..].chars().next() {
+            None | Some(' ') => needs_fallback = true,
+            Some(ch) if ch.is_whitespace() => return Err(unsupported()),
+            _ => (),
+        }
+    }
+    if needs_fallback {
+        let (key, warnings) = colon_fallback.ok_or_else(unsupported)?;
+        warnings.push((
+            "yaml_colon_fallback",
+            format!("Read unquoted value for {key} as text because it contains a colon"),
+        ));
     }
     Ok(())
 }

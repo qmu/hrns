@@ -141,7 +141,21 @@ function h.project_memory(request, state)
         local tail_start = #body - math.floor((allocation-#marker)/3) + 1
         while tail_start <= #body and (body:byte(tail_start) & 0xC0) == 0x80 do tail_start=tail_start+1 end
         local brief = head .. marker .. body:sub(tail_start)
-        replacement = { role=m.role, content=prefix .. brief .. suffix }
+        replacement = {}
+        for key, value in pairs(m) do replacement[key] = value end
+        if m._hrns_original_input == true then
+          replacement._hrns_original_input = m.content
+        end
+        replacement.content = prefix .. brief .. suffix
+        local span = m._hrns_user_text_span or {0, #h.user_text(m)}
+        if span[2] <= #prefix then
+          replacement._hrns_user_text_span = span
+        elseif span[1] >= #prefix + #body then
+          local shift = #brief - #body
+          replacement._hrns_user_text_span = {span[1] + shift, span[2] + shift}
+        else
+          replacement._hrns_user_text_span = {math.min(span[1], #prefix), #prefix}
+        end
         stage=math.max(stage,level)
       end
       before=before+#m.content;after=after+#replacement.content;age=math.max(age,target.age)

@@ -130,6 +130,7 @@ fn data(lua: &Lua, value: LValue, limit: usize) -> mlua::Result<LValue> {
 
 pub fn install(
     lua: &Lua,
+    controller_source: &str,
     gate: Rc<RefCell<CandidateGate>>,
     initial: &str,
     stamp: Function,
@@ -157,10 +158,21 @@ pub fn install(
         ceiling.set(previous);
         result
     })?;
+    let policy_copy = {
+        let api = api.clone();
+        let copy = copy.clone();
+        lua.create_function(move |lua, ()| match api.get::<LValue>("policy")? {
+            LValue::UserData(value) if value.is::<crate::runtime::TurnPolicyView>() => {
+                Ok(LValue::UserData(value.borrow::<crate::runtime::TurnPolicyView>()?
+                    .live_copy(lua, &copy)?))
+            }
+            value => copy.call((value, 65_536)),
+        })?
+    };
     let controller: Table = lua
-        .load(include_str!("../lua/live.lua"))
+        .load(controller_source)
         .set_name("live-controller")
-        .call((host.clone(), api.clone(), copy, compile, limited, stamp))?;
+        .call((host.clone(), api.clone(), copy, compile, limited, stamp, policy_copy))?;
     let pending = Rc::new(RefCell::new(None::<Value>));
     let attempts = Rc::new(Cell::new(0_usize));
     let batches = Rc::new(Cell::new(0_usize));

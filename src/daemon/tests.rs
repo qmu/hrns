@@ -179,8 +179,17 @@ fn typed_tui_jobs_keep_the_verified_parent_policy() {
         }
     }
     drop(competing);
-    queue.enqueue_after_for_active_policy(&json!({"id":"delayed","prompt":"delayed"}),
+    let prompt = "Review src/example.rs and @other.png";
+    queue.enqueue_after_for_active_policy(&json!({"id":"delayed","prompt":prompt}),
         &parent_policy, &QueuePublicationGuard {check:&||Ok(()),fence:Some(&fence)}, Some(3)).unwrap();
+    queue.enqueue_for_policy(&json!({"id":"operator","prompt":prompt}), &parent_policy).unwrap();
+    let state = queue.load().unwrap();
+    let jobs = state["jobs"].as_array().unwrap();
+    for (id, origin) in [("delayed", "agent"), ("operator", "user")] {
+        let entry = jobs.iter().find(|job| job["id"] == id).unwrap();
+        assert_eq!(entry["prompt"], prompt);
+        assert_eq!(entry["prompt_origin"], origin);
+    }
     let delayed=queue.result("delayed").unwrap();
     assert_eq!(delayed["not_before"].as_u64().unwrap(), delayed["enqueued_at"].as_u64().unwrap() + 3);
 
@@ -1390,4 +1399,41 @@ fn archive_aggregate_byte_limit_refuses_batch_before_first_receipt() {
     assert_eq!(queue.load().unwrap(), before);
     assert!(queue.archived("first").unwrap().is_none());
     assert!(queue.archived("second").unwrap().is_none());
+}
+
+#[test]
+fn turn_provenance_queued_prompts_only_read_typed_paths() {
+    let directory = crate::supervisor::scoped::Directory::new().unwrap();
+    let root = &directory.0;
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/example.rs"), "const PREVIEW_FIXTURE: usize = 1;\n").unwrap();
+    let fixture = root.join("fixture.json");
+    fs::write(&fixture, json!([
+        {"role":"assistant","tool_calls":[{"id":"inspect","type":"function",
+            "function":{"name":"inspect_project","arguments":"{}"}}]},
+        {"role":"assistant","content":"Done."}
+    ]).to_string()).unwrap();
+    let prompt = "Look at src/example.rs and @other.png";
+    for (session, origin, typed) in [("user", json!("user"), true),
+        ("agent", json!("agent"), false), ("legacy", Value::Null, false)] {
+        let mut args = Args::parse_from(std::iter::empty()).unwrap().unwrap();
+        args.root = root.clone();
+        args.preset = "full".into();
+        args.session = session.into();
+        args.fixture = Some(fixture.clone());
+        args.extensions = Some(vec!["standard".into()]);
+        let runtime = Runtime::new(&args, Config::load(&args).unwrap(), &JOB_CANCELLED).unwrap();
+        run_queued_prompt(&runtime, &json!({"prompt":prompt,"prompt_origin":origin})).unwrap();
+        drop(runtime);
+        let state = crate::storage::Storage::load_snapshot(root, session).unwrap().unwrap();
+        let user = &state["messages"][1];
+        assert_eq!(crate::turn_input::message_user_text(user), if typed { prompt } else { "" });
+        let user_images = crate::prompt_images::user_image_paths(&state);
+        assert_eq!(user_images[1].contains(&"other.png".to_owned()), typed);
+        let journal = crate::interactive::views::journal_tail(root, session).unwrap().unwrap();
+        let user = journal.iter().find(|event| event["type"] == "user").unwrap();
+        assert_eq!(user["original_input"].as_str(), typed.then_some(prompt));
+        let result = journal.iter().find(|event| event["type"] == "tool_end").unwrap();
+        assert_eq!(result["result"].as_str().unwrap().contains("PREVIEW_FIXTURE"), typed);
+    }
 }

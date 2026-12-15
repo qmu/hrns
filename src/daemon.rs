@@ -29,7 +29,6 @@ mod validation;
 mod goal;
 mod goal_notes;
 mod goal_receipt;
-pub(crate) use goal::policy_source as goal_policy_source;
 use budget::*;
 use decision::*;
 pub(crate) use queue_store::*;
@@ -354,14 +353,14 @@ fn execute_inner(args: &mut Args, config: &Config, job: &Value,queue_path:&Path,
                 job["goal_progress"]["iterations"].as_u64().context("goal iteration missing")?,
                 job["goal"]["max_iterations"].as_u64().context("goal iteration bound missing")?)?;
         }
-        let response=if let Some(note)=goal_notes::prompt(job)? {runtime.run(&note)}
+        let response=if let Some(note)=goal_notes::prompt(job)? {runtime.run_external(&note)}
             else if job.get("goal").is_some() && job["goal_progress"]["iterations"].as_u64().unwrap_or(0)>1 {runtime.resume()}
             else if let Some(start)=job.get("pipeline_start") {runtime.start_pipeline_job(&args.root,start["path"].as_str().unwrap(),start["sha256"].as_str().unwrap(),start.get("bindings"),file_limit)}
             else if let Some(start)=job.get("harness_start") {runtime.start_harness_job(&args.root,start["path"].as_str().unwrap(),start["sha256"].as_str().unwrap(),start.get("bindings"),file_limit)}
             else if let Some(start)=job.get("repair_start") {runtime.start_repair_chain_job(&args.root,start["path"].as_str().unwrap(),start["sha256"].as_str().unwrap(),&start["bindings"],file_limit)}
             else if let Some(report)=job["pipeline_resume"].as_str() {runtime.resume_pipeline_job(report)}
             else if let Some(report)=job["harness_resume"].as_str() {runtime.resume_harness_job(report)}
-        else {runtime.run(job["prompt"].as_str().unwrap())};
+        else {run_queued_prompt(&runtime, job)};
         observed.usage=Some(runtime.request_usage());
         observed.budget_stop=runtime.broker_budget_stop_reason();
         observed.token_stop=runtime.token_budget_stopped();
@@ -374,6 +373,15 @@ fn execute_inner(args: &mut Args, config: &Config, job: &Value,queue_path:&Path,
     args.config = original;
     drop(broker);
     result
+}
+
+fn run_queued_prompt(runtime: &Runtime, job: &Value) -> Result<String> {
+    let prompt = job["prompt"].as_str().context("queued prompt missing")?;
+    if job["prompt_origin"] == "user" {
+        runtime.run(prompt)
+    } else {
+        runtime.run_external(prompt)
+    }
 }
 
 fn recover_idle(root: &Path, config: &Config) -> Result<Value> {

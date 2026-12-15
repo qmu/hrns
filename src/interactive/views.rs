@@ -46,7 +46,12 @@ pub(crate) fn journal_tail(root: &Path, session: &str) -> Result<Option<Vec<Valu
             .fold(Vec::new(), |mut events: Vec<Value>, event| {
                 // A rewind takes the last request and everything after it off the conversation.
                 if event["type"] == "rewound" {
-                    if let Some(last) = events.iter().rposition(|e| e["type"] == "user") { events.truncate(last); }
+                    let proven = event["original_input"].is_string();
+                    if let Some(last) = events.iter().rposition(|e| e["type"] == "user"
+                        && (!proven || e["original_input"] == event["original_input"]))
+                    {
+                        events.truncate(last);
+                    }
                 } else { events.push(event); }
                 events
             }),
@@ -342,15 +347,14 @@ pub(crate) fn recall(root: &Path, session: &str, previous: Option<&str>) -> Resu
                 .into_iter()
                 .filter_map(|event| {
                     (event["type"] == "user")
-                        .then(|| event["text"].as_str().map(str::to_owned))
-                        .flatten()
+                        .then(|| crate::turn_input::original_event(&event).to_owned())
                 })
                 .collect::<Vec<_>>(),
             None => crate::storage::Storage::load_snapshot(root, name)?
                 .iter()
                 .flat_map(|state| state["messages"].as_array().into_iter().flatten())
                 .filter(|message| message["role"] == "user")
-                .filter_map(|message| message["content"].as_str().map(str::to_owned))
+                .map(|message| crate::turn_input::original_message(message).to_owned())
                 .collect(),
         };
         for text in entries {
@@ -525,10 +529,10 @@ mod tests {
         let root = crate::supervisor::scoped::Directory::new().unwrap();
         let storage = crate::storage::Storage::open(&root.0).unwrap();
         storage
-            .append("main", &json!({"type":"user","text":"first"}))
+            .append("main", &json!({"type":"user","text":"first","original_input":"first"}))
             .unwrap();
         storage
-            .append("main", &json!({"type":"user","text":"second"}))
+            .append("main", &json!({"type":"user","text":"second","original_input":"second"}))
             .unwrap();
         storage.append("main", &json!({"type":"assistant","requests":3,"tokens":42,
             "estimated_total_tokens":true,"message":{"content":"reply"},"context":{"bytes":10,"limit":40}})).unwrap();
@@ -570,7 +574,72 @@ pub(super) fn skills(
     };
     let state = skill_snapshot(args)?;
     let mut view = discovery.view(state.as_ref());
-    let pages = discovery.skills.len().div_ceil(SKILLS_PER_PAGE).max(1);
+    if mcp_enabled(args)
+        && let Ok(scope) = crate::mcp_security::dispatcher::Scope::session(args, crate::mcp_security::dispatcher::Caller::Catalogue)
+    {
+        use crate::{mcp_client, mcp_security::sanitize, skills::mcp::{self, CatalogSkill}};
+        let saved = state.as_ref().and_then(|state| state["mcp_disclosure"].get("skills"))
+            .and_then(|reference| mcp::load_session_catalog(&scope, reference).ok());
+        let (remote, warnings) = if let Some(saved) = &saved {
+            let rows = saved["rows"].as_array().into_iter().flatten().take(mcp::MAX_TOTAL)
+                .filter_map(|row| CatalogSkill::from_snapshot(row).ok()).collect();
+            let warnings = serde_json::from_value(saved["warnings"].clone()).unwrap_or_default();
+            (rows, warnings)
+        } else {
+            let cached = mcp_client::McpConnectionManager::default().cached_catalogue(&scope.root)
+                .and_then(|inventory| mcp_client::skills::cached_skills(&scope.root, &inventory.servers).ok());
+            let (skills, mut warnings) = cached.unwrap_or_default();
+            let (rows, collisions) = mcp::namespace(skills.into_iter().map(|skill| (skill, false)),
+                discovery.skills.iter().map(|skill| skill.name.as_str()));
+            warnings.extend(collisions);
+            (rows, warnings)
+        };
+        if let Some(rows) = view["skills"].as_array_mut() {
+            let pages = (rows.len() + remote.len()).div_ceil(SKILLS_PER_PAGE).max(1);
+            let start = (page.clamp(1, pages) - 1) * SKILLS_PER_PAGE;
+            let visible = start..start + SKILLS_PER_PAGE;
+            for row in remote {
+                let server = &row.skill.origin.server_id;
+                let approval = visible.contains(&rows.len()).then(|| {
+                    crate::approvals::skill_ref::verify_mcp_skill(&scope.root, row.skill.manifest.clone(),
+                        None, mcp_client::skills::approval_context(&scope)).ok().flatten()
+                }).flatten();
+                let active = approval.as_ref().is_some_and(|approval| {
+                    state.as_ref().and_then(|state| state["skills"]["pins"].as_array())
+                        .is_some_and(|pins| pins.iter().any(|pin|
+                            pin["mcp"]["exposure"] == row.skill.exposure_digest()
+                                && pin["mcp"]["generation"] == approval.approval().approval_generation()))
+                });
+                let status = match approval.as_ref().map(|approval| approval.approval().scope()) {
+                    Some(crate::forms::ApprovalScope::SessionContentBound) => "approved_session",
+                    Some(crate::forms::ApprovalScope::PersistedContentBound) => "approved_persistent",
+                    _ => "unapproved",
+                };
+                rows.push(json!({
+                    "name":sanitize::plain_line(&row.id,192),"scope":"mcp","server":server,
+                    "active":active,"in_session":true,"approval_status":status,"collision":row.collision,
+                    "description":sanitize::label(server,row.skill.description(),512),
+                    "display_path":sanitize::line(row.skill.manifest.entry_uri(),512),
+                    "model_invocable":row.skill.model_invocable(),
+                    "approved":approval.is_some(),
+                    "allowed_tools":[],"metadata":{}
+                }));
+            }
+        }
+        if let Some(rows) = view["diagnostics"].as_array_mut() {
+            for note in warnings.iter().take(128) {
+                let code = match note.split_whitespace().next() {
+                    Some("same_server_name_collision") => "same_server_name_collision",
+                    Some("cross_origin_same_name") => "cross_origin_same_name",
+                    _ => "mcp_skill_discovery",
+                };
+                rows.push(json!({"level":"warning","code":code,"path":"MCP","message":sanitize::line(note,512)}));
+            }
+        }
+    }
+    let total = view["skills"].as_array().map_or(0, Vec::len);
+    let pages = total.div_ceil(SKILLS_PER_PAGE).max(1);
+    view["total"] = json!(total);
     let page = page.clamp(1, pages);
     if let Some(rows) = view["skills"].as_array_mut() {
         let start = (page - 1) * SKILLS_PER_PAGE;
@@ -581,4 +650,231 @@ pub(super) fn skills(
     view["page"] = json!(page);
     view["pages"] = json!(pages);
     Ok(view)
+}
+
+pub(crate) fn mcp_session(args: &Args) -> Result<Option<Value>> {
+    match crate::storage::Storage::load_snapshot(&args.root, &args.session) {
+        Err(error) if error.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == io::ErrorKind::NotFound) => Ok(None),
+        result => result,
+    }
+}
+
+pub(crate) fn mcp_enabled(args: &Args) -> bool {
+    args.access == crate::config::Access::Full && !args.read_only
+        && args.selected_extensions().contains(&"mcp_servers")
+}
+
+/// The worker returns discovery results. Each view resolves its current
+/// declarations, approvals, and session bindings in the parent.
+#[derive(serde::Deserialize, serde::Serialize)]
+pub(crate) struct McpRefresh {
+    pub(crate) session: String,
+    declarations_sha256: String,
+    servers: Vec<crate::mcp_client::ServerOffers>,
+    errors: std::collections::BTreeMap<String, String>,
+}
+
+impl McpRefresh {
+    pub(crate) fn discover(args: &Args, manager: &crate::mcp_client::McpConnectionManager)
+        -> Result<Self>
+    {
+        use crate::mcp_security::dispatcher::{Caller, Scope};
+        let declared = crate::mcp_client::declared_servers(&args.root)?;
+        let scope = Scope::session(args, Caller::Catalogue)?;
+        let inventory = manager.refresh_in(&scope)?;
+        Ok(Self {
+            session: args.session.clone(),
+            declarations_sha256: crate::mcp_security::dispatcher::digest(&serde_json::to_vec(&declared)?),
+            servers: inventory.servers,
+            errors: inventory.errors,
+        })
+    }
+
+    pub(crate) fn inventory(&self, args: &Args) -> Option<crate::mcp_client::Inventory> {
+        use crate::mcp_security::dispatcher::{Caller, Scope, digest};
+        if self.session != args.session || !mcp_enabled(args) {
+            return None;
+        }
+        let declared = crate::mcp_client::declared_servers(&args.root).ok()?;
+        if digest(&serde_json::to_vec(&declared).ok()?) != self.declarations_sha256 {
+            return None;
+        }
+        let scope = Scope::session(args, Caller::Model).ok()?;
+        let mut errors = self.errors.clone();
+        let servers: Vec<_> = self.servers.iter().filter(|server| {
+            let current = crate::mcp_client::verify_scope_origin(&scope, &server.origin).is_ok();
+            if !current {
+                errors.remove(&server.origin.server_id);
+            }
+            current
+        }).cloned().collect();
+        errors.retain(|name, _| declared.get(name).is_some_and(|spec| {
+            spec["_hrns_config_source"] != "workspace"
+                || crate::approvals::require_in(&args.root, name, spec, false, scope.approval.as_ref(), false).is_ok()
+        }));
+        let limited = servers.iter().any(|server| server.tools_limited);
+        Some(crate::mcp_client::Inventory {
+            servers, errors, limited, ..Default::default()
+        })
+    }
+}
+
+pub(crate) fn mcp(
+    args: &Args, config: &crate::config::Config, running: bool,
+    focus: Option<Option<&str>>, refreshed: Option<crate::mcp_client::Inventory>,
+) -> Result<Value> {
+    use crate::mcp_client as client;
+    use crate::mcp_security::{dispatcher::{self, Caller, Scope}, sanitize};
+    let enabled = mcp_enabled(args);
+    let state = mcp_session(args)?.unwrap_or_default();
+    let policy = args.mcp_disclosure.as_deref().or(config.mcp_disclosure.as_deref()).unwrap_or("adaptive");
+    let active = state["mcp_disclosure"]["mode"].as_str().filter(|mode|
+        matches!(*mode, "inactive" | "resources_only" | "eager" | "deferred"));
+    let scope = Scope::session(args, Caller::Model);
+    let records = match &scope {
+        Ok(scope) => dispatcher::view_bindings(scope).ok(),
+        Err(_) if !enabled => Some(Default::default()),
+        Err(_) => None,
+    };
+    let display = scope.as_ref().map(client::view_state::snapshot).unwrap_or_default();
+    let focus_server = focus.flatten();
+    let tools: Vec<_> = records.iter().flat_map(|(_, bindings)| bindings)
+        .filter(|(key, _)| !key.starts_with("mcp-skill:") && !key.starts_with(client::SKILL_SEARCH_HISTORY))
+        .map(|(key, digest)| {
+        let row = display.tools.get(key).filter(|(kept, _)| kept == digest).map(|(_, row)| row);
+        let name = row.map(|row| row.name.as_str()).filter(|name| !name.is_empty());
+        let id = key.strip_prefix("mcp:").filter(|target| target.len() == 64
+            && target.bytes().all(|byte| byte.is_ascii_hexdigit())).or(name).unwrap_or(digest);
+        json!({"id":id, "server":row.map(|row| sanitize::line(&row.server, 32)),
+            "name":name, "schema_bytes":row.map(|row| row.schema_bytes), "called":row.map(|row| row.called)})
+    }).collect();
+    let loaded_counts_known = records.is_some() && tools.iter().all(|tool| tool["server"].is_string());
+    let declared = client::declared_servers(&args.root);
+    let inventory = refreshed.or_else(|| {
+        client::cached_tools(&args.root, &client::declared_digest(&args.root).ok()?)
+    });
+    let servers: Vec<_> = declared.as_ref().ok().into_iter().flat_map(client::selected_servers)
+        .filter(|(name, _)| client::valid_name(name))
+        .filter(|(name, _)| focus_server.is_none_or(|filter| filter == *name))
+        .map(|(name, spec)| {
+            let cached = inventory.as_ref().and_then(|inv| inv.servers.iter().find(|server| &server.origin.server_id == name));
+            let error = inventory.as_ref().and_then(|inv| inv.errors.get(name)).and_then(|error| match error.as_str() {
+                "tool_list_failed" => Some("tool_list_failed"),
+                "connection_failed" => Some("connection_failed"),
+                _ => None,
+            });
+            let counts = cached.filter(|server| error.is_none() && !server.tools_limited);
+            let disabled = spec["disabled"] == true || spec["enabled"] == false;
+            json!({"name":name, "source":spec["_hrns_config_source"].as_str().filter(|source|
+                    matches!(*source, "codex" | "user" | "workspace")),
+                "transport":mcp_transport(spec),
+                "login":client::oauth_login_state(&args.root, name, spec),
+                "approval":(spec["_hrns_config_source"] == "workspace" && !disabled).then(||
+                    crate::approvals::workspace_status(&args.root, name, spec, args.approval_context().as_ref())),
+                "state":if disabled { "disabled" } else if error.is_some() { "error" }
+                    else if cached.is_some() { "ready_cached" } else { "undiscovered" },
+                "error":error, "model_tools":counts.map(|server| server.model_tools),
+                "app_only_tools":counts.map(|server| server.app_only_tools),
+                "resources":cached.map(|server| server.offers_resources),
+                "prompts":cached.map(|server| server.offers_prompts),
+                "limited":cached.is_some_and(|server| server.tools_limited),
+                "loaded_in_session":loaded_counts_known.then(|| tools.iter().filter(|tool| tool["server"].as_str() == Some(name)).count()),
+                "active_origin":records.as_ref().map(|(origins, _)| origins.iter().any(|origin| &origin.server_id == name
+                    && cached.map_or_else(|| scope.as_ref().is_ok_and(|scope| client::verify_scope_origin(scope, origin).is_ok()),
+                        |server| &server.origin == origin))),
+            })
+        }).collect();
+    let cached_tools = focus.and_then(|_| inventory.as_ref()).map(|inv| inv.tools.values()
+        .filter(|entry| focus_server.is_none_or(|filter| filter == entry.origin.server_id))
+        .map(|entry| json!({"server":entry.origin.server_id, "name":client::view_state::tool_name(entry, true),
+            "schema_bytes":entry.tool.schema.to_string().len(), "model":entry.tool.for_model})).collect::<Vec<_>>());
+    let tools: Vec<_> = tools.into_iter().filter(|tool| focus_server.is_none_or(|name| tool["server"] == name)).collect();
+    let crate::forms::DisclosurePolicy::Adaptive(threshold) = crate::forms::builtin::MCP_DISCLOSURE else {
+        unreachable!()
+    };
+    let mut errors = Vec::new();
+    if declared.is_err() {
+        errors.push("invalid_configuration");
+    }
+    if declared.as_ref().is_ok_and(|declared| client::selected_servers(declared).count() < declared.len())
+        || inventory.as_ref().is_some_and(|inv| inv.limited)
+    {
+        errors.push("catalogue_limit");
+    }
+    if records.is_none() {
+        errors.push("origin_state_unavailable");
+    }
+    Ok(json!({"session":args.session, "enabled":enabled, "running":running,
+        "mode":if enabled { active.unwrap_or("inactive") } else { "inactive" },
+        "policy":policy, "threshold":{"tools":threshold.max_eager_tools,"bytes":threshold.max_eager_tool_bytes},
+        "errors":errors,
+        "focused":focus.is_some(), "servers":servers, "tools":tools, "cached_tools":cached_tools,
+        "bytes":display.bytes,
+    }))
+}
+
+fn mcp_transport(spec: &Value) -> String {
+    if spec["type"] != "http" {
+        let command = Path::new(spec["command"].as_str().unwrap_or(""))
+            .file_name().and_then(|name| name.to_str()).unwrap_or("?");
+        return format!("stdio {}", crate::mcp_security::sanitize::line(command, 128));
+    }
+    let url = spec["url"].as_str().unwrap_or("");
+    if let Some((scheme @ ("https" | "http"), rest)) = url.split_once("://") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let host_port = authority.rsplit('@').next().unwrap_or("");
+        if !host_port.is_empty() && host_port.len() <= 255 && host_port.bytes().all(|byte|
+            byte.is_ascii_alphanumeric() || b".-:[]".contains(&byte))
+        {
+            return format!("{scheme}://{host_port}");
+        }
+    }
+    "http".into()
+}
+
+#[cfg(test)]
+mod mcp_review_tests {
+    use super::*;
+    use crate::mcp_security::dispatcher::{Caller, Scope};
+
+    fn workspace(servers: Value) -> Args {
+        let root = std::env::temp_dir().join(crate::execution_journal::owner().unwrap());
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join(".mcp.json"), json!({"mcpServers":servers}).to_string()).unwrap();
+        Args::parse_from(["--root", root.to_str().unwrap(), "--access", "full",
+            "--extensions", "+mcp_servers", "--session", "mcp-review-fixture"]
+            .into_iter().map(str::to_owned)).unwrap().unwrap()
+    }
+
+    #[test]
+    fn mcp_review_view_marks_unreadable_origins_unknown() {
+        let args = workspace(json!({"review-origin": {"command":"/bin/false"}}));
+        let view = || mcp(&args, &Default::default(), false, None, None).unwrap();
+        let row = |data: Value| data["servers"].as_array().unwrap().iter()
+            .find(|row| row["name"] == "review-origin").unwrap().clone();
+        assert_eq!(row(view())["loaded_in_session"], 0);
+        assert_eq!(row(view())["active_origin"], false);
+        let scope = Scope::session(&args, Caller::Model).unwrap();
+        let dir = scope.directory().unwrap();
+        let oversized = vec![b' '; 1024 * 1024];
+        for data in [b"{broken-canary".as_slice(), &oversized] {
+            dir.write_private("origins.json", data).unwrap();
+            let broken = view();
+            assert!(!broken.to_string().contains("broken-canary"));
+            assert!(row(broken.clone())["loaded_in_session"].is_null());
+            assert!(row(broken.clone())["active_origin"].is_null());
+            assert!(broken["errors"].as_array().unwrap().contains(&json!("origin_state_unavailable")));
+        }
+        std::fs::remove_dir_all(args.root).unwrap();
+    }
+
+    #[test]
+    fn mcp_review_view_does_not_show_workspace_servers_outside_discovery() {
+        let servers = (0..65).map(|i| (format!("review-selection-{i:02}"), json!({"command":"/bin/false"})))
+            .collect::<serde_json::Map<_, _>>();
+        let args = workspace(json!(servers));
+        let data = mcp(&args, &Default::default(), false, Some(Some("review-selection-08")), None).unwrap();
+        assert_eq!(data["servers"], json!([]));
+        std::fs::remove_dir_all(args.root).unwrap();
+    }
 }

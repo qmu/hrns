@@ -18,7 +18,7 @@ local function final_response_only(state,budget)
     and budget.last_measured_input_tokens or 0
   local reserve = math.max(math.min(16384,math.floor(h.config.context_bytes/8)),
     math.min(recent, math.floor(h.config.max_total_tokens/4), math.floor(h.config.context_bytes/2)))
-  return host.coding_agent and (budget.requests_remaining == 1
+  return h.policy.final_response_reserve and (budget.requests_remaining == 1
     or (budget.token_threshold_remaining < h.config.max_total_tokens
       and budget.token_threshold_remaining <= reserve))
 end
@@ -235,7 +235,7 @@ h.on("before_request", function(request, state)
     local messages = h.array({})
     for _, message in ipairs(request.messages) do table.insert(messages, message) end
     local context = "Current work plan:\n" .. serialized
-    table.insert(messages, { role = "user", content = context })
+    table.insert(messages, h.external_user(context))
     h.emit(state, { type = "context_injection", content = context })
     request.messages = messages
   end
@@ -255,7 +255,7 @@ h.on("before_finish", function(state)
   -- Ask once to continue; a second partial finish is accepted as truthful.
   local chose_partial = state.chose_partial
   state.chose_partial = nil
-  if chose_partial and state.finish_status == "partial" and host.coding_agent and not host.task_mode
+  if chose_partial and state.finish_status == "partial" and h.policy.partial_nudge and not host.task_mode
     and (state.depth or 0) == 0 and not state.partial_pushed
     and not (h.goal_waiting and h.goal_waiting(state))
     and not parent_wall_closing(host.budget_status and host.budget_status() or {}) then
@@ -284,7 +284,7 @@ local progress_started = {}
 local progress_fields = { calls=work_calls, notice=work_notice, edited=work_edited,
   urgent=work_urgent_notice, pre_edit=work_pre_edit_notice }
 h.on("before_save", function(state)
-  if not host.coding_agent or (state.depth or 0) ~= 0 or not progress_started[state.id] then return end
+  if not h.policy.work_progress or (state.depth or 0) ~= 0 or not progress_started[state.id] then return end
   local saved = { version = 1 }
   for key, values in pairs(progress_fields) do saved[key] = values[state.id] end
   state.work_progress_v1 = saved
@@ -326,7 +326,7 @@ local function source_path(path)
 end
 h.on("tool_end", function(event, state)
   if event.deferred then return end
-  if not host.coding_agent or (state.depth or 0) ~= 0 then return end
+  if not h.policy.work_progress or (state.depth or 0) ~= 0 then return end
   if h.direct_change(event) or h.exec_observed_change(event) then
     work_calls[state.id], work_notice[state.id], work_pending[state.id] = nil, nil, nil
     work_edit_pending[state.id] = true
@@ -503,64 +503,43 @@ function h.inspection_feedback(request, state)
   h.emit(state, { type = "inspection_feedback", tool = notice.name, call_id = notice.call_id })
 end
 
--- Keep specialized parent operations available to an ordinary Full parent turn
--- (TUI or headless) without paying for every large schema on each request during
--- source inspection and editing. Child workers retain their complete tool set.
-if host.coding_agent and not host.task_mode then
-  local parent_tools = {
-    build_harness=true, deploy_harness=true, reconcile_harness=true,
-    resume_harness=true, revise_harness=true, run_pipeline=true,
-    run_pipeline_with_repair=true, repair_pipeline_step=true,
-    prepare_repaired_pipeline=true, reconcile_pipeline=true,
-    resume_pipeline=true,
-  }
-  if host.parent_deployment_status then parent_tools.deployment_status=true end
-  if host.parent_deployment_client then
-    if host.parent_deployment_client_initialize then parent_tools.initialize_deployment_client=true end
-    parent_tools.deployment_client_status=true
+-- Finalize after the last plugin has registered its tools.
+-- The isolated live API has no catalogue and cannot export loader callbacks.
+if not h.disclosure then return end
+function h.finalize_discovery()
+  if host.task_mode or not h.policy.tool_routing then return end
+  local targets={}
+  for name,tool in pairs(h.tools) do
+    if h.disclosure[name]=="deferred" and not tool.finish_bookkeeping
+      and name~="tool_call" and name~="tool_lookup" then targets[#targets+1]=name end
   end
-  if host.parent_deployment_authority then
-    if host.parent_deployment_authority_initialize then parent_tools.initialize_deployment_authority=true end
-    parent_tools.deployment_authority_status=true
-  end
+  if #targets==0 then return end
+  table.sort(targets)
+  if not h.resolve_tool_call then h.register_tool_router{targets=targets} end
   h.tool {
     name="tool_discover",
-    description="Find and enable specialized Full parent tools for harness generation, deployment, pipeline execution and repair. Search by name or topic (harness, pipeline, repair), or use parent to show all. Matching tool schemas appear in the next model response; no approval is needed.",
+    description="Find deferred tools by name or use parent for all. Invoke matches through tool_call.",
     parameters=h.object({query={type="string",maxLength=64}}, {"query"}),
     run=function(a,ctx)
       local query=a.query:lower()
       assert(#query>=2,"query is too short")
-      local names=h.array({})
-      for name in pairs(parent_tools) do
-        if query=="parent" or name:find(query,1,true) then names[#names+1]=name end
+      local names,schemas,available=h.array({}),h.array({}),h.array({})
+      for _,name in ipairs(targets) do
+        local ok,schema=pcall(h.tools.tool_lookup.run,{name=name},ctx)
+        if ok then
+          available[#available+1]=name
+          if query=="parent" or name:find(query,1,true) then
+            names[#names+1]=name
+            schemas[#schemas+1]=schema
+          end
+        end
       end
-      table.sort(names)
-      if #names>0 then
-        local enabled=ctx.state.enabled_parent_tools or {}
-        for _,name in ipairs(names) do enabled[name]=true end
-        ctx.state.enabled_parent_tools=enabled
-        h.save(ctx.state)
+      if not h.config.stable_tool_interface and not h.has_native_history(ctx.state) then
+        local revealed=ctx.state.revealed_tools or {}
+        for _,name in ipairs(names) do revealed[name]=true end
+        ctx.state.revealed_tools=revealed
       end
-      local available
-      if #names==0 then
-        available=h.array({})
-        for name in pairs(parent_tools) do available[#available+1]=name end
-        table.sort(available)
-      end
-      return {enabled=names,available=available}
+      return {enabled=names,available=available,schemas=schemas}
     end,
   }
-  h.on("run_start", function(_,state) state.enabled_parent_tools=nil end)
-  h.on("before_request", function(request,state)
-    if (state.depth or 0)~=0 or type(request.tools)~="table" then return end
-    if state.coding_toolset=="full" or (h.config and h.config.stable_tool_interface) then return end  -- recipes/coding_toolset.lua asked for everything
-    local offered=h.array({})
-    for _,schema in ipairs(request.tools) do
-      local name=schema["function"] and schema["function"].name
-      if not parent_tools[name] or (state.enabled_parent_tools or {})[name] then
-        offered[#offered+1]=schema
-      end
-    end
-    request.tools=offered
-  end)
 end

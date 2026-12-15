@@ -41,7 +41,7 @@ h.on("run_start", function(_, state)
   checked_edit_cycle[state.id], late_edit_pending[state.id], finish_followup[state.id] = nil, nil, nil
 end)
 h.on("tool_end", function(event, state)
-  if not host.coding_agent or host.task_mode or (state.depth or 0) ~= 0
+  if host.task_mode or (state.depth or 0) ~= 0
     or event.is_error then return end
   if h.direct_change(event) then
     if not h.source_change_observed(event) then return end
@@ -64,7 +64,7 @@ end)
 
 h.on("before_finish", function(state)
   if h.policy and h.policy.verify == false then return end
-  if not host.coding_agent or host.task_mode or (state.depth or 0) ~= 0
+  if host.task_mode or (state.depth or 0) ~= 0
     or not host.allow_exec
     or (state.source_edit_needs_explicit_finish and type(state.source_edit_receipts)=="table"
       and not state.source_edit_needs_check and not state.source_edit_failed_check)
@@ -86,7 +86,7 @@ h.on("before_finish", function(state)
 end)
 h.on("before_request", function(request, state)
   if h.policy and h.policy.guidance == false then return end
-  if not host.coding_agent or host.task_mode or (state.depth or 0) ~= 0
+  if host.task_mode or (state.depth or 0) ~= 0
     or not edited[state.id] or edit_notice[state.id] then return end
   local offered = false
   for _,tool in ipairs(type(request.tools) == "table" and request.tools or {}) do
@@ -116,7 +116,7 @@ h.on("run_start", function(_, state)
   missing_dependencies[state.id], dependency_block_noticed[state.id] = nil, nil
 end)
 h.on("tool_end", function(event, state)
-  if not host.coding_agent or host.task_mode or (state.depth or 0) ~= 0 then return end
+  if host.task_mode or (state.depth or 0) ~= 0 then return end
   if event.name ~= "exec" and event.name ~= "edit" and event.name ~= "edit_many" then return end
   local ok, args = pcall(h.decode, event.arguments)
   if not ok or type(args) ~= "table" then return end
@@ -135,7 +135,7 @@ end)
 
 h.on("before_finish", function(state)
   if h.policy and h.policy.verify == false then return end
-  if host.coding_agent and not host.task_mode and (state.depth or 0) == 0
+  if not host.task_mode and (state.depth or 0) == 0
     and state.finish_status == "blocked" and missing_dependencies[state.id]
     and not dependency_block_noticed[state.id] and not host.read_only and host.allow_exec then
     local budget = host.budget_status()
@@ -214,39 +214,82 @@ local function cargo_test_filters(arguments)
   end
   return filters, limited
 end
-h.on("tool_end", function(event, state)
-  if not host.coding_agent or event.is_error then return end
-  if event.name == "write" or event.name == "edit" or event.name == "edit_many" or event.name == "apply_patch" then
+local function rust_edit_paths(event)
+  if event.name == "edit_many" then
+    local ok, result = pcall(h.decode, event.result)
+    if ok and type(result) == "table" then
+      return result.changed_paths or {}, result.uncertain_path
+    end
+  elseif h.direct_change(event) then
     local ok, args = pcall(h.decode, event.arguments)
-    local paths = ok and type(args) == "table" and (args.path and { args.path } or args.paths) or {}
-    if ok and type(args) == "table" and type(args.edits) == "table" then
-      for _, edit in ipairs(args.edits) do paths[#paths + 1] = edit.path end
+    if ok and type(args) == "table" then return {args.path} end
+  end
+  return {}
+end
+local function file_receipt(path)
+  local ok, receipt = pcall(host.file_receipt, path, false)
+  if ok and type(receipt) == "table" and type(receipt.sha256) == "string"
+    and type(receipt.bytes) == "number" then return receipt end
+  return false
+end
+local function track_rust_edit(state, path, uncertain)
+  local module = rust_module(path)
+  if not module then return end
+  state.rust_edited = state.rust_edited or {}
+  if not h.source_receipt then
+    local receipts = state.verify_rust_receipts or {}
+    local entry = receipts[module]
+    if not entry or not entry.paths then
+      -- Older sessions may already have edits with only one retained receipt.
+      entry = {paths={}, incomplete=state.rust_edited[module] ~= nil}
+      receipts[module] = entry
     end
-    for _, path in ipairs(paths) do
-      local module = rust_module(path)
-      if module then
-        state.rust_edited = state.rust_edited or {}
-        state.rust_edited[module] = "unchecked"
-        state.rust_filtered_tests_seen = nil
-      end
+    local count = state.verify_rust_receipt_count or 0
+    if entry.paths[path] ~= nil or count < 32 then
+      if entry.paths[path] == nil then state.verify_rust_receipt_count = count + 1 end
+      entry.paths[path] = not uncertain and file_receipt(path) or false
+    else
+      entry.incomplete = true
     end
+    state.verify_rust_receipts = receipts
+  end
+  state.rust_edited[module] = "unchecked"
+  state.rust_filtered_tests_seen = nil
+end
+local function rust_receipts_match(state, module)
+  local entry = (state.verify_rust_receipts or {})[module]
+  if not entry or entry.incomplete or not entry.paths or next(entry.paths) == nil then return false end
+  for path, prior in pairs(entry.paths) do
+    local current = prior and file_receipt(path)
+    if not current or prior.sha256 ~= current.sha256 or prior.bytes ~= current.bytes then return false end
+  end
+  return true
+end
+h.on("tool_end", function(event, state)
+  if event.is_error then return end
+  if event.name == "write" or event.name == "edit" or event.name == "edit_many" or event.name == "apply_patch" then
+    local paths, uncertain = rust_edit_paths(event)
+    for _, path in ipairs(paths) do track_rust_edit(state, path, false) end
+    track_rust_edit(state, uncertain, true)
   elseif event.name == "exec" and type(state.rust_edited) == "table" then
     if type(event.result) ~= "string" or not event.result:match("^exit_code=0 timed_out=false") then return end
     local filters, limited = cargo_test_filters(event.arguments)
     if not filters then return end
     if #filters > 0 or limited then state.rust_filtered_tests_seen = true end
-    for module, status in pairs(state.rust_edited) do
-      if #filters == 0 and not limited then state.rust_edited[module] = "checked"
-      elseif not limited then
-        for _, filter in ipairs(filters) do
-          if filter == module or filter == module .. "::" then state.rust_edited[module] = "checked" end
-        end
+    for module in pairs(state.rust_edited) do
+      local matched = #filters == 0
+      for _, filter in ipairs(filters) do
+        if filter == module or filter == module .. "::" then matched = true; break end
+      end
+      if matched and not limited then
+        local bound = h.source_receipt or rust_receipts_match(state, module)
+        state.rust_edited[module] = bound and "checked" or "unchecked"
       end
     end
   end
 end)
 h.on("before_finish", function(state)
-  if (h.policy and h.policy.verify == false) or not host.coding_agent or (state.depth or 0) ~= 0 or type(state.rust_edited) ~= "table"
+  if (h.policy and h.policy.verify == false) or (state.depth or 0) ~= 0 or type(state.rust_edited) ~= "table"
     or not state.rust_filtered_tests_seen or state.module_tests_asked then return end
   local present, manifest = pcall(host.read, "Cargo.toml")
   if not present or type(manifest) ~= "string" or #manifest == 0 then return end

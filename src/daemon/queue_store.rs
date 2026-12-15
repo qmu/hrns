@@ -5,6 +5,23 @@ pub(super) struct Queue {
     pub(super) dir: Confined,
     pub(super) root: PathBuf,
 }
+#[derive(Clone, Copy)]
+pub(super) enum PromptOrigin {
+    User,
+    Agent,
+    Policy,
+}
+
+impl PromptOrigin {
+    fn name(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Agent => "agent",
+            Self::Policy => "policy",
+        }
+    }
+}
+
 impl Queue {
     pub(super) fn open(path: &Path) -> Result<Self> {
         if !path.exists() {
@@ -138,9 +155,9 @@ impl Queue {
         Ok(())
     }
     pub(super) fn enqueue(&self, state: &mut Value, input: &Value) -> Result<()> {
-        self.enqueue_at(state, input, now())
+        self.enqueue_at(state, input, now(), PromptOrigin::User)
     }
-    fn enqueue_at(&self, state: &mut Value, input: &Value, enqueued_at: u64) -> Result<()> {
+    pub(super) fn enqueue_at(&self, state: &mut Value, input: &Value, enqueued_at: u64, origin: PromptOrigin) -> Result<()> {
         validate_job(input)?;
         let key = input["id"].as_str().unwrap();
         let jobs = state["jobs"].as_array_mut().unwrap();
@@ -150,6 +167,7 @@ impl Queue {
         }
         let mut job = input.clone();
         if job.get("goal").is_some() {goal::initialize(&mut job);}
+        job["prompt_origin"] = json!(origin.name());
         job["status"] = json!("queued");
         job["enqueued_at"] = json!(enqueued_at);
         job["automatic_replay"] = json!(false);
@@ -436,15 +454,15 @@ impl WebQueue {
     }
     #[cfg(test)]
     pub fn enqueue(&self, input: &Value) -> Result<Value> {
-        self.enqueue_bound(input, None, false, None, None)
+        self.enqueue_bound(input, None, false, None, None, PromptOrigin::User)
     }
     pub fn enqueue_for_policy(&self, input: &Value, identity: &str) -> Result<Value> {
         if !valid_parent_policy(&json!(identity)) { bail!("invalid submitting parent policy"); }
-        self.enqueue_bound(input, Some(identity), false, None, None)
+        self.enqueue_bound(input, Some(identity), false, None, None, PromptOrigin::User)
     }
     pub(crate) fn enqueue_for_active_policy(&self, input: &Value, identity: &str) -> Result<Value> {
         if !valid_parent_policy(&json!(identity)) { bail!("invalid submitting parent policy"); }
-        self.enqueue_bound(input, Some(identity), true, None, None)
+        self.enqueue_bound(input, Some(identity), true, None, None, PromptOrigin::User)
     }
     pub(crate) fn enqueue_for_active_policy_checked(&self, input: &Value, identity: &str,
         guard: &QueuePublicationGuard<'_>) -> Result<Value> {
@@ -453,10 +471,10 @@ impl WebQueue {
     pub(crate) fn enqueue_after_for_active_policy(&self, input: &Value, identity: &str,
         guard: &QueuePublicationGuard<'_>, delay_seconds: Option<u64>) -> Result<Value> {
         if !valid_parent_policy(&json!(identity)) { bail!("invalid submitting parent policy"); }
-        self.enqueue_bound(input, Some(identity), true, Some(guard), delay_seconds)
+        self.enqueue_bound(input, Some(identity), true, Some(guard), delay_seconds, PromptOrigin::Agent)
     }
-    pub(super) fn enqueue_bound(&self, input: &Value, identity: Option<&str>, require_active: bool,
-        guard: Option<&QueuePublicationGuard<'_>>, delay_seconds: Option<u64>) -> Result<Value> {
+    fn enqueue_bound(&self, input: &Value, identity: Option<&str>, require_active: bool,
+        guard: Option<&QueuePublicationGuard<'_>>, delay_seconds: Option<u64>, origin: PromptOrigin) -> Result<Value> {
         let _lock = self.queue.write_lock()?;
         if let Some(guard)=guard {(guard.check)()?;}
         let mut state = self.load()?;
@@ -485,7 +503,7 @@ impl WebQueue {
                 scheduled["not_before"] = json!(enqueued_at.checked_add(delay).context("queue due time overflow")?);
                 &scheduled
             } else { input };
-            self.queue.enqueue_at(&mut state, job, enqueued_at)?;
+            self.queue.enqueue_at(&mut state, job, enqueued_at, origin)?;
             // Publish payload and binding in the same locked durable write.
             if let Some(identity) = identity {
                 state["jobs"].as_array_mut().unwrap().last_mut().unwrap()["parent_policy"] = json!(identity);

@@ -101,9 +101,12 @@ Host functions depend on the build and invocation. Lua APIs also depend on the s
 | API | Behaviour |
 | --- | --- |
 | `hrns.tools`, `hrns.hooks`, `hrns.commands` | Look up tool definitions, callback lists by event and terminal commands by name. Register entries with `hrns.tool`, `hrns.on` and `hrns.command`. |
-| `host.config`, `host.preset`, `host.profile` | The Lua configuration table (shared with `hrns.config`), selected preset and request profile. |
+| `host.config`, `host.profile` | The Lua configuration table (shared with `hrns.config`) and request profile. |
 | `host.root`, `host.workspace_root`, `host.os`, `host.session` | The absolute workspace path (both names), operating system and session name. |
-| `host.task_mode`, `host.coding_agent`, `host.extensions` | The first two flags indicate child-task mode and a Standard or Full preset. In Standard/Full builds, `extensions` lists the selected modules. |
+| `host.task_mode`, `host.extensions` | The flag indicates child-task mode. In Standard/Full builds, `extensions` lists the selected modules. |
+| `hrns.policy` | Resolved behavior settings such as `iteration_yield` and `pace_context`. These profile rows are read-only. |
+| `host.policy` | Read-only profile rows. The same rows are available through both policy views in managed live modules. |
+| `host.preset`, `host.coding_agent` | Deprecated compatibility fields for external Lua plugins. Use the behavior-specific rows in `hrns.policy`. |
 | `host.allow_exec`, `host.read_only`, `host.external_exec` | Check command permission, read-only mode and whether a stdio or socket executor is configured. |
 | `host.delegate_exec_available`, `host.process_children_available` | Indicate whether an executor route can be granted to a child and whether local process children are permitted. |
 | `host.remote_targets`, `host.harness_revision` | Configured SSH target names and the revision identifier for the loaded Lua. |

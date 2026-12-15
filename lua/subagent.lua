@@ -131,7 +131,7 @@ end
 -- fan: the model writes a small Lua worker and hrns runs it over many jobs at once, in-process and bounded.
 -- Use it for many similar steps; use subagents for a few open-ended tasks. A worker may call agent.run for the
 -- items that do need a full agent, so the two combine in either direction.
-if host.preset == 'full' and host.run_fan and not host.task_mode and host.read_only ~= true then
+if h.policy.full_delegation and host.run_fan and not host.task_mode and host.read_only ~= true then
   h.tool {
     name = "fan",
     description = "Run many small jobs at the same time through a Lua worker you write, then get every job's record back. "
@@ -179,7 +179,7 @@ if host.preset == 'full' and host.run_fan and not host.task_mode and host.read_o
 end
 local docker = h.config.docker
 local images = type(docker) == 'table' and docker.images or nil
-if h.delegate and h.config.max_subagents > 0 and host.preset == 'full' and host.allow_exec == true
+if h.delegate and h.config.max_subagents > 0 and h.policy.full_delegation and host.allow_exec == true
   and host.read_only ~= true and host.external_exec ~= true
   and type(images) == 'table' and #images > 0 then
   local allowed = {}
@@ -264,10 +264,10 @@ if h.config.max_subagents > 0 then h.tool {
     local child = h.new_state(id, prompt
       .. "\nYou are a read-only research subagent. Return concrete findings and file references to your parent.")
     child.depth = 1
-    table.insert(child.messages, { role = "user", content = a.task })
+    table.insert(child.messages, h.external_user(a.task))
     h.save(child)
     h.emit(ctx.state, { type = "subagent_start", child = id, task = a.task })
-    h.emit(child, { type = "user", text = a.task })
+    h.emit(child, { type = "user", text = a.task, original_input = "" })
     local limit = a.max_tokens or math.max(1, math.min(40000, math.floor(h.config.max_total_tokens / 5)))
     assert(limit <= h.config.max_total_tokens, "research token limit exceeds parent budget")
     local result = h.agent(child, h.research_allowed(), h.config.subagent_turns, limit)

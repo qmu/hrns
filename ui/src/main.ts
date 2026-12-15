@@ -64,6 +64,7 @@ type EventRecord = {
   display?: string;
   arguments?: string;
   result?: string;
+  mcp_app_id?: string;
   child?: string;
   task?: string;
   diff?: string;
@@ -183,7 +184,7 @@ declare global {
       };
     };
     hrns: {
-      takeAppContext(): string;
+      takeAppContext(session: string): {items: AppContext[]; labels: string[]; clear(id?: string): void};
       openSession(name: string): void;
       openQueueForm(form: "new" | "build"): void;
       openFleetReport(path: string, step: string): void;
@@ -206,7 +207,7 @@ declare global {
   }
 }
 
-const viewTitles = {conditions: "条件", status: "状況", plan: "計画", diff: "変更", tools: "操作履歴", memory: "記憶", skills: "スキル", pipeline_report: "パイプラインの報告"} as const;
+const viewTitles = {conditions: "条件", status: "状況", plan: "計画", diff: "変更", tools: "操作履歴", memory: "記憶", mcp: "MCP", approvals: "承認", skills: "スキル", pipeline_report: "パイプラインの報告"} as const;
 type ConversationView = keyof typeof viewTitles;
 function isConversationView(value: string | undefined): value is ConversationView {
   return value !== undefined && Object.hasOwn(viewTitles, value);
@@ -707,8 +708,10 @@ function argumentData(call: ToolCall): Record<string, unknown> | null {
 }
 
 function argumentSummary(call: ToolCall): string {
-  const args = argumentData(call);
   const name = call.start.name;
+  if (name === "mcp_call" || name === "mcp_search")
+    return firstLine(call.start.display ?? call.end?.display ?? "");
+  const args = argumentData(call);
   if (name === "exec" && Array.isArray(args?.argv)) return firstLine(JSON.stringify(args.argv));
   const preferred = name === "exec" ? args?.command :
     ["read", "write", "edit"].includes(name ?? "") ? args?.path : undefined;
@@ -725,6 +728,10 @@ function resultSummary(call: ToolCall, status: string): string {
   if (status === "実行中") return "";
   if (status === "不明") return unknownCall(call);
   const result = call.end?.result ?? "";
+  if (call.start.name === "mcp_search") {
+    const counts = /^<mcp-search-results total="(\d+)" returned="(\d+)"/.exec(result);
+    if (counts) return counts[2] + "/" + counts[1] + " 件";
+  }
   const exec = execFacts(call);
   const code = exec[0]?.[1];
   if (status === "失敗") {
@@ -1297,8 +1304,10 @@ function paintTranscript(force = false, saveScroll = true): void {
       }
       for (const [ordinal, event] of run.events.entries()) {
         const code = callCodes.get(event);
-        const app = event.type === "tool_end" && typeof event.result === "string" ? /mcp-app:([0-9a-f]{32})/.exec(event.result) : null;
-        if (app) block.append(mcpAppFrame(app[1]));
+        const app = event.mcp_app_id;
+        if (event.type === "tool_end" && typeof app === "string" && /^[0-9a-f]{32}$/.test(app)) {
+          block.append(mcpAppFrame(app));
+        }
         // The todo extension's list shows as a checklist, as in the terminal; the latest one stays.
         if (event.type === "tool_end" && event.name === "todo" && typeof event.result === "string" && !event.is_error) {
           block.querySelector(":scope > .todo-list")?.remove();
@@ -1314,6 +1323,9 @@ function paintTranscript(force = false, saveScroll = true): void {
           case "tui_queue_followup_start_failed":
             followupPending = false;
             block.append(node("p", "セッションを自動で再開できませんでした。キューで結果を確認してください。", "pm-hint"));
+            break;
+          case "skill_diagnostic":
+            if (event.text) block.append(node("p", event.text, "pm-hint"));
             break;
           case "user_note": block.append(textBlock("あなた", event.text ?? "", "run-request")); break;
           case "user": {
@@ -1795,7 +1807,9 @@ async function navigate(next: Trail, mode: "push" | "replace", refresh = false, 
       } else if (kind === "pipeline_report") {
         viewData = {error:"/pipeline --report PATH"};
       } else {
-        const path = kind === "diff" ? "/api/diff" : "/api/conversation-view?type=" + kind + "&session=" + encodeURIComponent(name);
+        const sessionQuery = "session=" + encodeURIComponent(name);
+        const path = kind === "approvals" ? "/api/approvals?" + sessionQuery : kind === "diff" ? "/api/diff" :
+          "/api/conversation-view?type=" + kind + "&" + sessionQuery;
         const url = new URL(path, location.href);
         const result: unknown = await hrnsAuth.request(url).then(response => response.json()).catch(() => ({error:"読み込めません"}));
         if (current !== revision) return;
@@ -2248,8 +2262,11 @@ type SkillsView = {
   page: number;
   pages: number;
   roots: {scope: "project" | "user"; path: string; present: boolean}[];
+  inspection?: {binding_sha256: string; summary: {fields: [string, string][]}};
+  directory?: {server: string; uri: string; entries: [string, boolean][]};
   skills: {
-    name: string; description: string; scope: "project" | "user"; model_invocable: boolean;
+    name: string; description: string; scope: "project" | "user" | "mcp"; model_invocable: boolean;
+    server?: string; collision?: boolean; approval_status?: "approved_session" | "approved_persistent" | "unapproved";
     in_session: boolean; active: boolean; display_path: string; license: string | null;
     compatibility: string | null; allowed_tools: string[]; metadata: Record<string, string>;
   }[];
@@ -2257,13 +2274,34 @@ type SkillsView = {
 };
 
 function skillsView(data: SkillsView): Html<Message>[] {
+  if (data.inspection) {
+    return [factList([["SHA-256", data.inspection.binding_sha256], ...data.inspection.summary.fields])];
+  }
+  if (data.directory) {
+    const {server, uri, entries} = data.directory;
+    return [
+      el("h3", [], [text(`MCP: ${server} · ${uri}`)]),
+      el("ul", [], entries.map(([entry, directory]) => el("li", [], [
+        text(entry),
+        ...(directory
+          ? [control("開く", () => void page.submit(`/skills browse ${server} ${entry}`))]
+          : entry.endsWith("/SKILL.md")
+            ? [control("内容を確認", () => void page.submit(`/skills inspect ${server}:${entry}`)),
+               control("承認する", () => void page.submit(`/skills approve ${server}:${entry}`))]
+            : []),
+      ]))),
+    ];
+  }
   const scope = (value: "project" | "user") => value === "project" ? "プロジェクト" : "ユーザー";
   return [
     ...(!data.enabled ? [el<Message>("p", [], [text(data.reason || "スキルは無効です。")])] : []),
     ...data.skills.map(skill => {
+      const approval = skill.approval_status === "approved_session" ? "承認済み・セッション"
+        : skill.approval_status === "approved_persistent" ? "承認済み・保存" : "承認が必要";
       const badges = [
-        scope(skill.scope),
+        skill.scope === "mcp" ? `MCP: ${skill.server} · ${approval}` : scope(skill.scope),
         ...(skill.active ? ["このセッションで有効"] : []),
+        ...(skill.collision ? ["同名のスキルあり"] : []),
         ...(!skill.model_invocable ? ["手動のみ"] : []),
         ...(!skill.in_session ? ["新しいセッションで利用可"] : []),
       ];
@@ -2280,6 +2318,10 @@ function skillsView(data: SkillsView): Html<Message>[] {
         el("p", [], [text(skill.description)]),
         factList(facts),
         control("入力欄に用意", () => prepare("/skill " + skill.name + " "), "", !data.enabled || !skill.in_session),
+        ...(skill.scope === "mcp" ? [
+          control("ファイルとダイジェストを確認", () => void page.submit("/skills inspect " + skill.name)),
+          control("承認する", () => void page.submit("/skills approve " + skill.name)),
+        ] : []),
       ]);
     }),
     ...(data.enabled && !data.skills.length ? [el<Message>("p", [], [text("スキルは見つかりませんでした。")])] : []),
@@ -2303,9 +2345,99 @@ function skillsView(data: SkillsView): Html<Message>[] {
   ];
 }
 
+type McpView = {
+  session: string; enabled: boolean; running: boolean; mode: string; policy: string;
+  threshold: { tools: number; bytes: number };
+  bytes: Record<string, number | null> | null;
+  errors: string[];
+  servers: {name: string; source: string; state: string; transport: string; login: string | null; approval: string | null; error: string | null;
+    model_tools: number | null; app_only_tools: number | null; loaded_in_session: number | null;
+    resources: boolean | null; prompts: boolean | null; active_origin: boolean | null; limited: boolean}[];
+  tools: {id: string; name: string | null; server: string | null; schema_bytes: number | null; called: boolean | null}[];
+  cached_tools: {server: string; name: string; schema_bytes: number}[] | null;
+  notice?: string;
+};
+
+async function mcpAction(data: McpView, mode?: string): Promise<void> {
+  const result = await appApi(mode ? "/api/mcp/mode" : "/api/mcp/refresh",
+    mode ? {session: data.session, mode} : {session: data.session});
+  if (trail[2] !== "mcp" || trail[1] !== data.session) return;
+  const session = result.session ?? data.session;
+  suppliedView = {kind: "mcp", session, data: result.view ? {...result.view, notice: result.notice} :
+    {...data, running: !!result.started, notice: result.started ? "MCP カタログを再取得中" :
+      result.error ?? "MCP の操作に失敗しました"}};
+  await navigate(["sessions", session, "mcp"], session === data.session ? "replace" : "push",
+    false, session !== data.session);
+}
+
+document.addEventListener("hrns-mcp-refreshed", () => {
+  if (trail[2] === "mcp") void navigate(trail, "replace", false, true);
+});
+
+function mcpView(data: McpView): Html<Message>[] {
+  const number = (value: number | null | undefined, unit = "") => value == null ? "不明" : value + unit;
+  const available = (value: boolean | null) => value == null ? "不明" : value ? "あり" : "なし";
+  const states: Record<string, string> = {ready_cached:"取得済", undiscovered:"未取得", disabled:"無効", error:"エラー"};
+  const errors: Record<string, string> = {invalid_configuration:"設定を読めません", catalogue_limit:"カタログの上限に到達",
+    connection_failed:"接続できません", tool_list_failed:"道具一覧を取得できません",
+    origin_state_unavailable:"認可記録を読めません"};
+  const modes: Record<string, string> = {adaptive:"自動", eager:"即時", deferred:"遅延", resources_only:"リソースのみ", inactive:"未使用"};
+  return [
+    ...(data.notice ? [el("p", [attr("role", "status")], [text(data.notice)])] : []),
+    factList([["セッションのモード", modes[data.mode] ?? data.mode], ["設定", modes[data.policy] ?? data.policy],
+      ["自動のしきい値", data.threshold.tools + " 件 / " + data.threshold.bytes + " B"],
+      ["初回の節約", number(data.bytes?.saved_bytes, " B") + " · " + number(data.bytes?.saved_percent, "%")],
+      ["全件即時", number(data.bytes?.raw_eager_tool_bytes, " B")],
+      ["初回の送信", number(data.bytes?.sent_total_bytes, " B") + " · 定義 " +
+        number(data.bytes?.sent_tool_bytes, " B") + " · 案内 " + number(data.bytes?.sent_prompt_bytes, " B")]]),
+    ...(data.enabled ? [el("div", [attr("class", "skill-badges")], [
+      control("再取得", () => void mcpAction(data), "", data.running),
+      ...["adaptive", "deferred", "eager"].map(mode =>
+        control(modes[mode], () => void mcpAction(data, mode), "", data.running)),
+    ])] : [el("p", [], [text("有効化するには --access full --extensions +mcp_servers")])]),
+    ...data.errors.map(error => el("p", [], [text(errors[error] ?? error)])),
+    ...data.servers.map(row => el("section", [], [el("h3", [], [text(row.name)]),
+      factList([["状態", states[row.state] ?? row.state], ["設定元", row.source ?? "不明"], ["接続", row.transport],
+        ...(row.login ? [["OAuth", row.login] as [string, string]] : []),
+        ...(row.approval ? [["承認", row.approval] as [string, string]] : []),
+        ["道具", "モデル " + number(row.model_tools) + " · App 専用 " + number(row.app_only_tools)],
+        ["リソース / プロンプト", available(row.resources) + " / " + available(row.prompts)],
+        ["このセッション", number(row.loaded_in_session, " 件読込") +
+          (row.active_origin == null ? " · 公開状態不明" : row.active_origin ? " · 公開済" : "")],
+        ...(row.error ? [[ "エラー", errors[row.error] ?? row.error ] as [string, string]] : []),
+        ...(row.limited ? [["取得範囲", "上限到達"] as [string, string]] : [])])
+    ])),
+    el("h3", [], [text("このセッションで読み込んだ道具")]),
+    el("ul", [], data.tools.map(tool => el("li", [], [text([
+      tool.called === true ? "呼出済" : tool.called == null ? "呼出不明" : data.mode === "deferred" ? "検索読込" : "公開済",
+      tool.name && tool.server ? tool.server + "/" + tool.name : tool.id, number(tool.schema_bytes, " B"),
+    ].join(" · "))]))),
+    ...(data.cached_tools ? [el("h3", [], [text("キャッシュされた道具")]),
+      el("ul", [], data.cached_tools.map(tool => el("li", [], [text(tool.server + "/" + tool.name + " · " + tool.schema_bytes + " B")])))] : []),
+  ];
+}
+
 function conversationView(kind: ConversationView, value: unknown): Html<Message>[] {
   const data = value as Record<string, unknown> | undefined;
   if (data?.error) return [el("p", [], [text(String(data.error))])];
+  if (kind === "mcp") return value ? mcpView(value as McpView) : [];
+  if (kind === "approvals") {
+    const session = trail[1];
+    const records = (data?.records ?? []) as {record_id: string; scope: {kind: string};
+      subject_kind: string; binding_sha256: string; summary: {title: string}}[];
+    if (!records.length) return [el("p", [], [text("有効な承認はありません")])];
+    return records.map(record => el("section", [], [
+      el("h3", [], [text(record.summary.title)]),
+      factList([["範囲", record.scope.kind === "session" ? "このセッション" : "保存済み"],
+        ["対象", record.subject_kind], ["SHA-256", record.binding_sha256]]),
+      control("取り消す", async () => {
+        const result = await appApi("/api/approvals/revoke", {session, record_id: record.record_id});
+        if (trail[1] !== session || trail[2] !== "approvals") return;
+        if (result.error) suppliedView = {kind, session, data: {error:result.error}};
+        await navigate(trail, "replace", false, true);
+      }, "", page.readOnly()),
+    ]));
+  }
   if (kind === "skills") return value ? skillsView(value as SkillsView) : [];
   if (kind === "memory") {
     const page = data?.page as Record<string, unknown> | undefined;
@@ -2385,6 +2517,7 @@ function conversationView(kind: ConversationView, value: unknown): Html<Message>
     ["接続", String(data?.connection ?? "未設定")], ["モデル", [data?.model, data?.effort].join(":")],
     ["権限", String(data?.access ?? "")], ["確認", String(data?.policy ?? "なし")],
     ["セッション", String(data?.session ?? "")], ["状態", data?.running ? "実行中" : "待機中"],
+    ["バンドル", String(data?.bundle ?? "")], ["プラグイン", Array.isArray(data?.resolved_plugins) ? data.resolved_plugins.join(" · ") : ""],
     ["文脈", typeof data?.context_remaining === "number" ? "残り " + data.context_remaining + "%" : "未計測"],
     ["キュー", data?.queue ? "接続済み" : "未接続"],
     ["リクエスト", usage ? formatNumber.format(usage.requests) : "未計測"],
@@ -3000,33 +3133,72 @@ void page.aboutReady().then(restore);
 // MCP Apps (SEP-1865): a tool's interactive view, in an iframe of its own opaque origin (sandbox
 // without allow-same-origin) under the view's CSP. The view talks JSON-RPC over postMessage; its
 // tools/call and resources/read go to the server that provided it, through hrns.
-type AppRecord = {server: string; tool: string; html: string; ui?: {csp?: Record<string, string[]>; prefersBorder?: boolean};
-  input: unknown; result: unknown; calls: boolean; error?: string};
+type AppRecord = {server: string; tool: string; ui?: {csp?: Record<string, string[]>; prefersBorder?: boolean};
+  input: unknown; result: unknown; calls: boolean; view_ticket: string; error?: string};
 const appFrames = new Map<string, HTMLElement>();
-/** What views asked to add to the model's context (ui/update-model-context), sent with the next request. */
-const appContext = new Map<string, string>();
-function takeAppContext(): string {
-  if (!appContext.size) return "";
-  const text = [...appContext.values()].join("\n\n");
-  appContext.clear();
-  return "\n\n<mcp-app-context>\nWhat the MCP App views on screen reported (not the user's words):\n" + text + "\n</mcp-app-context>";
+/** App attachments awaiting the next ordinary message for this session. */
+type AppContext = {id: string; text: string; structuredContent?: unknown};
+type PendingAppContext = {item: AppContext; label: string};
+const appContext = new Map<string, Map<string, PendingAppContext>>();
+function takeAppContext(session: string) {
+  const pending = appContext.get(session);
+  const entries = [...(pending?.values() ?? [])];
+  return {
+    items: entries.map(entry => entry.item),
+    labels: entries.map(entry => entry.label),
+    clear(id?: string) {
+      if (!pending || appContext.get(session) !== pending) return;
+      for (const entry of entries) {
+        const key = entry.item.id;
+        if ((id === undefined || id === key) && pending.get(key) === entry) pending.delete(key);
+      }
+      if (pending.size === 0) appContext.delete(session);
+      window.dispatchEvent(new Event("hrns:app-context-changed"));
+    },
+  };
+}
+
+function queueAppContext(session: string, item: AppContext, label: string) {
+  let pending = appContext.get(session);
+  if (!pending) {
+    if (appContext.size >= 16) {
+      const oldest = appContext.keys().next().value;
+      if (oldest !== undefined) appContext.delete(oldest);
+    }
+    pending = new Map();
+    appContext.set(session, pending);
+  }
+  if (!pending.has(item.id) && pending.size >= 4) {
+    const oldest = pending.keys().next().value;
+    if (oldest !== undefined) pending.delete(oldest);
+  }
+  pending.set(item.id, {item, label});
+  window.dispatchEvent(new Event("hrns:app-context-changed"));
 }
 
 function appApi(path: string, body?: unknown): Promise<any> {
-  return hrnsAuth.request(path,
-    body ? {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)} : {})
+  let encoded: string | undefined;
+  try {
+    encoded = body === undefined ? undefined : JSON.stringify(body);
+  } catch {
+    return Promise.resolve({error: "MCP App request must be JSON-serializable."});
+  }
+  return hrnsAuth.request(path, encoded === undefined ? {}
+    : {method: "POST", headers: {"Content-Type": "application/json"}, body: encoded})
     .then(response => response.json()).catch(() => ({error: "hrns に接続できません。"}));
 }
 
 function mcpAppFrame(id: string): HTMLElement {
   const kept = appFrames.get(id);
-  if (kept) return kept;
+  if (kept && (!kept.dataset.viewExpires || Number(kept.dataset.viewExpires) > Date.now())) return kept;
   const box = node("section", undefined, "mcp-app pm-embed");
   box.dataset.mcpApp = id;
   const status = node("p", "MCP アプリを読み込んでいます…", "pm-hint pm-embed-note");
   box.append(status);
   appFrames.set(id, box);
-  void appApi("/api/mcp-app?id=" + id).then((app: AppRecord) => {
+  const session = page.sessionState().current;
+  const query = new URLSearchParams({id, session});
+  void appApi("/api/mcp-app?" + query).then((app: AppRecord) => {
     if (app.error) { status.textContent = "MCP アプリを表示できません: " + app.error; return; }
     status.textContent = `${app.server} · ${app.tool}`;
     const frame = document.createElement("iframe");
@@ -3034,14 +3206,17 @@ function mcpAppFrame(id: string): HTMLElement {
     frame.title = `${app.server} の ${app.tool} の画面`;
     frame.className = app.ui?.prefersBorder === false ? "pm-embed-frame pm-embed-bare" : "pm-embed-frame";
     // Served by hrns under the view's own CSP, without the page's capability in its address.
-    frame.src = "/mcp-app?id=" + id;
+    query.set("v", app.view_ticket);
+    box.dataset.viewExpires = String(Date.now() + 290_000);
+    frame.src = "/mcp-app?" + query;
+    frame.referrerPolicy = "no-referrer";
     box.append(frame);
-    bridgeApp(id, app, frame);
+    bridgeApp(id, session, app, frame);
   });
   return box;
 }
 
-function bridgeApp(id: string, app: AppRecord, frame: HTMLIFrameElement): void {
+function bridgeApp(id: string, session: string, app: AppRecord, frame: HTMLIFrameElement): void {
   // Leaving the page tears the view down (ui/resource-teardown), so it can save what it holds.
   window.addEventListener("pagehide", () => post({id: "teardown-" + id, method: "ui/resource-teardown", params: {reason: "page closed"}}));
   const post = (message: object) => frame.contentWindow?.postMessage({jsonrpc: "2.0", ...message}, "*");
@@ -3085,15 +3260,6 @@ function bridgeApp(id: string, app: AppRecord, frame: HTMLIFrameElement): void {
         reply(requestId, {mode});
         break;
       }
-      case "ui/update-model-context": {
-        // Sent with the next request, marked as the view's, not the user's words.
-        const said = typeof params?.content === "string" ? params.content
-          : Array.isArray(params?.content) ? params.content.map((c: any) => c?.text ?? "").join("\n") : "";
-        const structured = params?.structuredContent === undefined ? "" : JSON.stringify(params.structuredContent);
-        appContext.set(id, `${app.server} · ${app.tool}: ${[said, structured].filter(Boolean).join("\n")}`.slice(0, 4000));
-        reply(requestId);
-        break;
-      }
       case "ui/notifications/size-changed":
         if (typeof params?.height === "number") frame.style.height = Math.min(Math.max(params.height, 60), 2000) + "px";
         break;
@@ -3101,18 +3267,26 @@ function bridgeApp(id: string, app: AppRecord, frame: HTMLIFrameElement): void {
         if (typeof params?.url === "string" && /^https?:\/\//.test(params.url)) { window.open(params.url, "_blank", "noopener,noreferrer"); reply(requestId); }
         else reply(requestId, undefined, "only http(s) links open");
         break;
+      case "ui/update-model-context":
       case "ui/message": {
-        const said = params?.content?.text ?? (Array.isArray(params?.content) ? params.content.map((c: any) => c?.text ?? "").join("\n") : "");
-        const prompt = document.getElementById("prompt") as HTMLTextAreaElement | null;
-        if (prompt && typeof said === "string" && said) { prompt.value = said; prompt.focus(); reply(requestId); }
-        else reply(requestId, undefined, "nothing to send");
+        const said = typeof params?.content === "string" ? params.content
+          : typeof params?.content?.text === "string" ? params.content.text
+          : Array.isArray(params?.content) ? params.content.flatMap((c: any) => typeof c?.text === "string" ? [c.text] : []).join("\n") : "";
+        if ((!said && method === "ui/message") || page.sessionState().current !== session) {
+          reply(requestId, undefined, "nothing to send");
+          break;
+        }
+        const item = {id, text: said.slice(0, 4000), structuredContent: params?.structuredContent};
+        const result = await appApi("/api/mcp-app/context", {session, ...item});
+        if (!result.error) queueAppContext(session, item, `${app.server} · ${app.tool}`);
+        reply(requestId, undefined, result.error);
         break;
       }
       case "tools/call": case "resources/read": {
         if (!app.calls) { reply(requestId, undefined, "this hrns does not let apps call their server"); break; }
         const result = method === "tools/call"
-          ? await appApi("/api/mcp-app/call", {id, name: params?.name, arguments: params?.arguments ?? {}})
-          : await appApi("/api/mcp-app/read", {id, uri: params?.uri});
+          ? await appApi("/api/mcp-app/call", {id, session, name: params?.name, arguments: params?.arguments ?? {}})
+          : await appApi("/api/mcp-app/read", {id, session, uri: params?.uri});
         if (result?.error && !result.content && !result.contents) reply(requestId, undefined, String(result.error));
         else reply(requestId, result);
         break;

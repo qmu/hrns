@@ -292,6 +292,8 @@ Core modules:
 | core.lua | Tool registry, validation, durable loop, resume, revision notice |
 | model.lua | Budget-aware retries and context recovery |
 | tools.lua | File tools, optional exec, result paging |
+| source_gate.lua | Source change tracking, syntax receipts and verification hooks |
+| coding_tools.lua | Deferred multi-file edits, source receipts, syntax checks and result inspection |
 | memory.lua | Persistent notes and bounded context injection |
 | compaction.lua | Summaries and retention of complete tool exchanges |
 | subagent.lua | Sequential, restricted child loops with shared budgets |

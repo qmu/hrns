@@ -1,5 +1,239 @@
 use super::*;
 
+#[test]
+fn measured_builtin_requests_fit_resolved_plugin_budgets() {
+    use crate::forms::{BudgetUsage, ContributionKind, MeasuredBudgets};
+
+    let mut cases: Vec<&[&str]> = vec![
+        &["--preset", "minimum"],
+        &["--preset", "minimum", "--no-exec"],
+    ];
+    if cfg!(feature = "standard") {
+        cases.extend([
+            &["--preset", "standard"][..],
+            &["--preset", "standard", "--task", "task.json"],
+            &["--preset", "standard", "--read-only", "--task", "task.json"],
+            &["--preset", "standard", "--read-only"],
+            &["--preset", "standard", "--no-exec"],
+            &["--preset", "standard", "--no-exec", "--task", "task.json"],
+            &["--preset", "standard", "--extensions", "standard"],
+        ]);
+    }
+    if cfg!(feature = "full") {
+        cases.push(&["--preset", "full"]);
+        cases.push(&["--preset", "full", "--task", "task.json"]);
+        cases.push(&["--preset", "full", "--no-exec"]);
+    }
+    for argv in cases {
+        let args = Args::parse_from(argv.iter().copied().map(str::to_owned)).unwrap().unwrap();
+        let config = Config::default();
+        let input = forms::legacy::resolution_input(&args, &config, &HostServices::new());
+        let (plan, catalogue) = forms::resolver::resolve(
+            &input, &forms::builtin::runtime_plugins(), &forms::builtin::builtin_profiles(),
+        ).unwrap();
+        let lua = Lua::new();
+        let host = lua.create_table().unwrap();
+        host.set("array", lua.create_function(|lua, array: Table| {
+            array.set_metatable(Some(lua.array_metatable()))?;
+            Ok(array)
+        }).unwrap()).unwrap();
+        host.set("authority", lua.create_function(|lua, ()| lua.to_value(&json!({"access":"hermetic"}))).unwrap()).unwrap();
+        host.set("config", lua.to_value(&config.to_json()).unwrap()).unwrap();
+        host.set("allow_exec", args.allow_exec && !args.read_only).unwrap();
+        host.set("read_only", args.read_only).unwrap();
+        host.set("task_mode", args.task.is_some()).unwrap();
+        #[cfg(feature = "standard")]
+        host.set("extensions", args.selected_extensions()).unwrap();
+        host.set("root", ".").unwrap();
+        host.set("os", std::env::consts::OS).unwrap();
+        lua.globals().set("host", host).unwrap();
+        load_harness(&lua, &args, &config, None, &plan).unwrap();
+
+        let tools: Table = lua.load("return hrns.schemas()").eval().unwrap();
+        let tools: Vec<Value> = lua.from_value(mlua::Value::Table(tools)).unwrap();
+        let prompts: Table = lua.load("return hrns.prompts").eval().unwrap();
+        let mut measured = MeasuredBudgets::default();
+        let mut by_plugin = std::collections::BTreeMap::<_, Vec<_>>::new();
+        let owner = |kind, name: &str| {
+            catalogue.contributions.values().find(|(_, item)| {
+                item.kind == kind && item.public_name == name
+            }).unwrap_or_else(|| panic!("{argv:?}: no owner for {name}")).0.clone()
+        };
+        for schema in &tools {
+            let plugin = owner(ContributionKind::Tool, schema["function"]["name"].as_str().unwrap());
+            by_plugin.entry(plugin).or_default().push(schema);
+        }
+        for (plugin, schemas) in by_plugin {
+            measured.per_plugin.insert(plugin, BudgetUsage {
+                eager_tools: schemas.len(),
+                eager_tool_bytes: serde_json::to_vec(&schemas).unwrap().len(),
+                ..Default::default()
+            });
+        }
+        for pair in prompts.pairs::<String, String>() {
+            let (name, prompt) = pair.unwrap();
+            let plugin = owner(ContributionKind::Prompt, &name);
+            measured.per_plugin.entry(plugin).or_default().prompt_bytes += prompt.len();
+        }
+        measured.request = BudgetUsage {
+            eager_tools: tools.len(),
+            eager_tool_bytes: serde_json::to_vec(&tools).unwrap().len(),
+            ..Default::default()
+        };
+        let core_prompt: String = lua.load("return hrns.system_prompt(false)").eval().unwrap();
+        let plugin_prompt_bytes: usize = measured.per_plugin.values().map(|usage| {
+            if usage.prompt_bytes > 0 { usage.prompt_bytes + 1 } else { 0 }
+        }).sum();
+        measured.request.prompt_bytes = core_prompt.len();
+        measured.per_plugin.entry("core".into()).or_default().prompt_bytes = core_prompt.len() - plugin_prompt_bytes;
+        forms::resolver::verify_budgets(&plan, &measured).unwrap_or_else(|error| {
+            panic!("{argv:?}: {error}; {measured:?}")
+        });
+    }
+}
+
+#[test]
+fn standalone_verify_checks_every_changed_rust_file() {
+    let lua = Lua::new();
+    lua.load(r#"
+        files = {}
+        host = {file_receipt=function(path)
+          if not files[path] then error('unavailable receipt') end
+          return {path=path,sha256=files[path],bytes=#files[path]}
+        end}
+        hrns = {hooks={}, decode=function(v) return v end}
+        function hrns.on(name, fn)
+          hrns.hooks[name] = hrns.hooks[name] or {}
+          table.insert(hrns.hooks[name], fn)
+        end
+    "#).exec().unwrap();
+    load_command_helpers(&lua);
+    let tools = include_str!("../../lua/tools.lua");
+    lua.load(tools.split("-- Optional source verification").next().unwrap()).exec().unwrap();
+    lua.load(include_str!("../../lua/verify.lua")).exec().unwrap();
+    lua.load(r#"
+        local a, b, ignored = 'src/foo/a.rs', 'src/foo/b.rs', 'src/bar/unchanged.rs'
+        local function emit(state, name, arguments, result)
+          for _, fn in ipairs(hrns.hooks.tool_end) do
+            fn({name=name, arguments=arguments, result=result}, state)
+          end
+        end
+        local function check(state, module)
+          emit(state, 'exec', {argv={'cargo','test',module}}, 'exit_code=0 timed_out=false')
+          return state.rust_edited[module]
+        end
+        local state = {id='direct'}
+        files[a], files[b] = 'a', 'b'
+        emit(state, 'write', {path=a})
+        emit(state, 'edit', {path=b})
+        files[a] = 'changed externally'
+        assert(check(state, 'foo') == 'unchecked', 'a later receipt hid the first file')
+        files[a] = 'a'
+        assert(check(state, 'foo') == 'checked')
+        files[a] = nil
+        assert(check(state, 'foo') == 'unchecked', 'receipt failure retained checked status')
+
+        state = {id='batch'}
+        files[a] = 'a'
+        emit(state, 'edit_many', {changes={{path=a},{path=b},{path=ignored}}}, {changed_paths={a,b}})
+        assert(state.rust_edited and state.rust_edited.bar == nil, 'batch did not track its actual changed paths')
+        files[a] = 'changed externally'
+        assert(check(state, 'foo') == 'unchecked')
+        files[a] = 'a'
+        assert(check(state, 'foo') == 'checked')
+
+        state = {id='overflow'}
+        for i = 1, 33 do
+          local path = 'src/foo/file' .. i .. '.rs'
+          files[path] = 'current'
+          emit(state, 'write', {path=path})
+        end
+        assert(check(state, 'foo') == 'unchecked', 'receipt overflow certified the module')
+    "#).exec().unwrap();
+}
+
+#[test]
+fn live_loader_executes_registry_modules_in_plan_order() {
+    use crate::forms::{Activation, ModuleRef, ModuleSource, builtin};
+
+    let mut registry = builtin::builtin_plugins();
+    let mut marker = registry.iter().find(|plugin| plugin.id == "model").unwrap().clone();
+    marker.id = "test_marker".into();
+    marker.modules = vec![ModuleRef {
+        name: "test_marker".into(),
+        source: ModuleSource::Builtin("assert(hrns.tools.read)"),
+    }];
+    marker.activation = Activation::Always;
+    marker.contributions.clear();
+    marker.after = vec!["tools".into()];
+
+    registry.push(marker);
+    let lua = Lua::new();
+    lua.load("host = {config = {}, array = function(value) return value end}").exec().unwrap();
+    let args = Args::parse_from(["--preset", "minimum"].into_iter().map(str::to_owned))
+        .unwrap().unwrap();
+    let config = Config::default();
+    let input = forms::legacy::resolution_input(&args, &config, &HostServices::new());
+    let plan = resolve_harness(&input, &registry).unwrap();
+    load_harness(&lua, &args, &config, None, &plan).unwrap();
+    let record: Vec<String> = lua.load("return hrns._load_record").eval().unwrap();
+    assert_eq!(record, ["core", "model", "tools", "test_marker"]);
+}
+
+#[cfg(feature = "full")]
+#[test]
+fn live_loader_checks_registration_after_verified_plugins() {
+    let directory = crate::supervisor::scoped::Directory::new().unwrap();
+    let path = directory.0.join("verified.lua");
+    let args = Args::parse_from([
+        "--preset", "full", "--extensions", "broker", "--append-system-prompt", "Capture.",
+    ].into_iter().map(str::to_owned)).unwrap().unwrap();
+    let config = Config { docker: json!({"browser": {}}), ..Config::default() };
+    let services = HostServices::from(["secret".into(), "operator-flow".into()]);
+    let mut input = forms::legacy::resolution_input(&args, &config, &services);
+    let flow = serde_json::to_string(&crate::web::initial_flow()).unwrap();
+    let lua = Lua::new();
+    lua.load(r#"host = {allow_exec = true,
+        take_notes = function() return {} end, array = function(value) return value end}"#)
+        .exec().unwrap();
+    let host: Table = lua.globals().get("host").unwrap();
+    host.set("config", lua.to_value(&config.to_json()).unwrap()).unwrap();
+    let label = path.display().to_string();
+    std::fs::write(&path, r#"-- hrns-plugin: adds
+        assert(hrns.tools.broker_http)
+        assert(hrns.prompts["~append_system_prompt"] == "Capture.")
+        hrns.tools.browser_run = { verified = true }
+        hrns.flow = { definition = {}, load = function() error("flow was overwritten") end }"#).unwrap();
+    let code = read_bounded(&path, 256 * 1024).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    input.verified_external_plugins.push(forms::legacy::external_plugin(
+        "verified-test".into(),
+        Origin::ExplicitCliPlugin { path: label.clone() },
+        ModuleRef {
+            name: format!("plugin:{label}"),
+            source: ModuleSource::Verified { label: label.clone(), code: code.into() },
+        },
+    ));
+    let plan = resolve_harness(&input, &forms::builtin::builtin_plugins()).unwrap();
+    assert!(plan.execution_steps.iter().any(|step| {
+        matches!(step.action, LoadAction::BrowserRecipe(_))
+            && step.condition == Some(LoadCondition::BrowserToolAbsent)
+    }));
+    load_harness(&lua, &args, &config, Some(&flow), &plan).unwrap();
+    let record: Vec<String> = lua.load("return hrns._load_record").eval().unwrap();
+    assert_eq!(record, [
+        "core", "model", "tools", "broker", "steer", "append_system_prompt", &format!("plugin:{label}"),
+    ]);
+    assert!(lua.load("return hrns.tools.browser_run.verified").eval::<bool>().unwrap());
+}
+
+fn load_test_policy(lua: &Lua, preset: &str) {
+    let profile = forms::builtin::builtin_profiles().into_iter()
+        .find(|profile| profile.name == preset).unwrap();
+    install_turn_policy(lua, profile.policies).unwrap();
+    lua.load("if hrns then hrns.policy = host.policy end").exec().unwrap();
+}
+
 /// The `h.argv_name` and `h.shell_script` text of core.lua, for fixtures with a stub `hrns`.
 fn command_helpers() -> String {
     let core = include_str!("../../lua/core.lua");
@@ -11,6 +245,15 @@ fn command_helpers() -> String {
 
 fn load_command_helpers(lua: &Lua) {
     lua.load(format!("local h = hrns\n{}", command_helpers())).exec().unwrap();
+}
+
+fn load_input_helpers(lua: &Lua) {
+    let host = lua.globals().get("host").unwrap();
+    crate::turn_input::register_user_text(lua, &host).unwrap();
+    let core = include_str!("../../lua/core.lua");
+    let from = core.find("function h.user_text").unwrap();
+    let to = core.find("function h.run(prompt").unwrap();
+    lua.load(format!("local h = hrns\n{}", &core[from..to])).exec().unwrap();
 }
 
 #[cfg(test)]
@@ -25,6 +268,7 @@ mod handoff_tests {
           host={}
           hrns={config={context_bytes=8192,automatic_native_compaction=false}}
         "#).exec().unwrap();
+        crate::runtime::tests::load_input_helpers(&lua);
         lua.load(include_str!("../../lua/compaction.lua")).exec().unwrap();
         let reproduced: bool = lua.load(r#"
           local state={messages={
@@ -51,6 +295,7 @@ mod handoff_tests {
           hrns={config={context_bytes=8192},truncate=function(s,n) return s:sub(1,n) end}
           host={complete=function() return {message={content=reply},tokens=1} end}
         "#).exec().unwrap();
+        crate::runtime::tests::load_input_helpers(&lua);
         lua.load(include_str!("../../lua/decide.lua")).exec().unwrap();
         let result:bool=lua.load(r#"
           local spec={question='Review',evidence='bounded',options={{id='accept'},{id='revise'}}}
@@ -81,6 +326,7 @@ mod handoff_tests {
             return {message={content=reply},tokens=1}
           end}
         "#).exec().unwrap();
+        crate::runtime::tests::load_input_helpers(&lua);
         lua.load(include_str!("../../lua/decide.lua")).exec().unwrap();
         let result:bool=lua.load(r#"
           local spec={question='Review',options={{id='accept'},{id='revise'}},feedback_bytes=32}
@@ -115,7 +361,7 @@ mod handoff_tests {
     #[cfg(feature = "full")]
     #[test]
     fn observed_check_summaries_are_bounded_and_incomplete_output_stays_unknown() {
-        let source=include_str!("../../lua/tools.lua");
+        let source=include_str!("../../lua/source_gate.lua");
         let from=source.find("local function observed_test_summaries(result)").unwrap();
         let to=source[from..].find("local function rust_passed_tests(result)").unwrap()+from;
         let lua=Lua::new();
@@ -202,7 +448,7 @@ mod queued_pipeline_tests {
         let (description,error,saves):(String,String,i64)=lua.load(format!(r#"
             host={{delegate_exec_available=false}}
             saved=0
-            hrns={{config={{max_subagents=0}},delegate=function() error('child started') end,
+            hrns={{policy={{}},config={{max_subagents=0}},delegate=function() error('child started') end,
               object=function(value) return {{type='object',properties=value}} end,
               array=function(value) return value end,
               save=function() saved=saved+1 end}}
@@ -224,7 +470,7 @@ mod queued_pipeline_tests {
         let lua=Lua::new();
         let description:String=lua.load(format!(r#"
             host={{delegate_exec_available=true}}
-            hrns={{config={{max_subagents=0}},delegate=function() end,
+            hrns={{policy={{}},config={{max_subagents=0}},delegate=function() end,
               object=function(value) return {{type='object',properties=value}} end,
               array=function(value) return value end}}
             function hrns.tool(definition) selected=definition end
@@ -250,7 +496,7 @@ mod queued_pipeline_tests {
               delegate_exec_available=false,
               budget_status=function() return {{requests_remaining=requests,
                   token_threshold_remaining=tokens}} end}}
-            hrns={{tools={{}},config={{max_subagents=2,max_requests=8,max_total_tokens=20000,
+            hrns={{policy={{full_delegation=true}},tools={{}},config={{max_subagents=2,max_requests=8,max_total_tokens=20000,
                 docker={{images={{image}}}}}},
               delegate=function(envelope,scope,deployment)
                 calls=calls+1
@@ -310,7 +556,7 @@ mod queued_pipeline_tests {
         let absent:bool=lua.load(format!(r#"
             host={{preset='full',coding_agent=true,allow_exec=true,read_only=false,external_exec=false,
               delegate_exec_available=false}}
-            hrns={{tools={{}},config={{max_subagents=2,docker={{images={{}}}}}},delegate=function() end,
+            hrns={{policy={{full_delegation=true}},tools={{}},config={{max_subagents=2,docker={{images={{}}}}}},delegate=function() end,
               object=function(value) return {{properties=value}} end,
               array=function(value) return value end}}
             function hrns.tool(definition) hrns.tools[definition.name]=definition end
@@ -326,16 +572,19 @@ mod queued_pipeline_tests {
         let lua=Lua::new();
         let output:String=lua.load(format!(r#"
             host={{allow_exec=true,read_only=false,preset='minimum'}}
-            function host.exec() return {{exit_code=125,stdout='',stderr='command not started',
-              timed_out=false,truncated=false,preflight_no_effect=true}} end
-            hrns={{config={{tool_output_bytes=1024,command_timeout_secs=60}}}}
+            function host.exec(argv)
+              assert(argv[1]=='/bin/sh' and argv[2]=='-c' and argv[3]=='/bin/true')
+              return {{exit_code=125,stdout='',stderr='command not started',
+                timed_out=false,truncated=false,preflight_no_effect=true}}
+            end
+            hrns={{policy={{}},config={{tool_output_bytes=1024,command_timeout_secs=60}}}}
             function hrns.array(value) return value end
             function hrns.object(value) return value end
             function hrns.on() end
             function hrns.tool(definition) if definition.name=='exec' then run_exec=definition.run end end
             function hrns.exec_argv(a) return a.argv end
             {tools}
-            return run_exec({{argv={{'/bin/true'}}}})
+            return run_exec({{command='/bin/true'}})
         "#,tools=include_str!("../../lua/tools.lua"))).eval().unwrap();
         assert!(output.starts_with("exit_code=125 timed_out=false truncated=false preflight_no_effect=true"));
         assert!(output.contains("command not started"));
@@ -482,7 +731,7 @@ mod research_budget_tests {
     fn module_test_advice_requires_observed_cargo_scope_and_keeps_unverified_status() {
         // Optional pinned old source is used only for the retained negative control.
         let source=std::env::var_os("HRNS_TEST_TOOLS_LUA").map(|p|std::fs::read_to_string(p).unwrap())
-            .unwrap_or_else(||concat!(include_str!("../../lua/verify.lua"), "\n", include_str!("../../lua/tools.lua")).to_owned());
+            .unwrap_or_else(||concat!(include_str!("../../lua/verify.lua"), "\n", include_str!("../../lua/tools.lua"), "\n", include_str!("../../lua/source_gate.lua")).to_owned());
         let cases=[
             (false,json!(["rustc","src/lib.rs"]),0,false),
             (true,json!(["rustc","src/lib.rs"]),0,false),
@@ -515,6 +764,7 @@ mod research_budget_tests {
                 error('manifest unavailable')
               end
             "#).exec().unwrap();
+            super::load_test_policy(&lua, "standard");
             lua.globals().set("has_manifest",manifest).unwrap();
             let h:mlua::Table=lua.globals().get("hrns").unwrap();
             h.set("decode",lua.create_function(|lua,s:String| {
@@ -567,6 +817,7 @@ mod research_budget_tests {
           hrns.array=function(v)return v end
           hrns.save=function()end
         "#).exec().unwrap();
+        super::load_test_policy(&lua, "full");
         let h:mlua::Table=lua.globals().get("hrns").unwrap();
         h.set("decode",lua.create_function(|lua,s:String| {
             let value:serde_json::Value=serde_json::from_str(&s).map_err(mlua::Error::external)?;
@@ -574,7 +825,7 @@ mod research_budget_tests {
         }).unwrap()).unwrap();
         super::load_command_helpers(&lua);
         let tools=include_str!("../../lua/tools.lua");
-        lua.load(tools.split("-- A successful no-op").next().unwrap()).exec().unwrap();
+        lua.load(tools.split("-- Optional source verification").next().unwrap()).exec().unwrap();
         lua.load(include_str!("../../lua/verify.lua")).exec().unwrap();
         lua.load(r#"
           local h=hrns
@@ -651,6 +902,8 @@ mod research_budget_tests {
             return {message={content='Source was read'},requests=1,tokens=10}
           end
         "#).exec().unwrap();
+        crate::runtime::tests::load_input_helpers(&lua);
+        super::load_test_policy(&lua, "full");
         lua.load(include_str!("../../lua/compaction.lua")).exec().unwrap();
         let kept:bool=lua.load(r#"
           local lines={}
@@ -660,7 +913,7 @@ mod research_budget_tests {
           local seen={['lua/standard.lua']={sha256=string.rep('a',64),prefix=140,covered={{1,140}}}}
           local state={system='system',read_many_seen=seen,messages={
             {role='system',content='system'},
-            {role='user',content='Improve target_symbol in lua/standard.lua'},
+            {role='user',content='Improve target_symbol in lua/standard.lua',_hrns_original_input='Improve target_symbol in lua/standard.lua',_hrns_user_text_span={0,41}},
             {role='assistant',tool_calls={{id='read-1',['function']={name='read_many',arguments='{}'}}}},
             {role='tool',tool_call_id='read-1',content=hrns.encode({hrns.decode(source)})},
           }}
@@ -684,6 +937,7 @@ mod research_budget_tests {
           hrns.emit=function() end
           hrns.model=function() return {message={content='Earlier reads summarized'},requests=1,tokens=10} end
         "#).exec().unwrap();
+        super::load_test_policy(&lua, "full");
         let hrns:mlua::Table=lua.globals().get("hrns").unwrap();
         hrns.set("encode",lua.create_function(|lua,value:mlua::Value| {
             let json:serde_json::Value=lua.from_value(value)?;
@@ -693,6 +947,7 @@ mod research_budget_tests {
             let json:serde_json::Value=serde_json::from_str(&source).map_err(mlua::Error::external)?;
             lua.to_value(&json)
         }).unwrap()).unwrap();
+        crate::runtime::tests::load_input_helpers(&lua);
         lua.load(include_str!("../../lua/compaction.lua")).exec().unwrap();
         let result:mlua::Value=lua.load(r#"
           local target='eval/test_native_terminal.py'
@@ -711,7 +966,7 @@ mod research_budget_tests {
           local first,first_result=read('first',relevant,relevant_sha)
           local second,second_result=read('second',unrelated,unrelated_sha)
           local state={system='system',messages={{role='system',content='system'},
-            {role='user',content='Improve edit_many in eval/test_native_terminal.py'},
+            {role='user',content='Improve edit_many in eval/test_native_terminal.py',_hrns_original_input='Improve edit_many in eval/test_native_terminal.py',_hrns_user_text_span={0,49}},
             first,first_result,second,second_result}}
           hrns.compact(state,8192)
           local kept=state.messages[2].content:find('RELEVANT_SOURCE_LINE',1,true)~=nil
@@ -721,7 +976,7 @@ mod research_budget_tests {
           local edit=call('edit','edit',{path=target,old='before',new='after'})
           local after,after_result=read('after',unrelated,unrelated_sha)
           local changed={system='system',messages={{role='system',content='system'},
-            {role='user',content='Improve edit_many in eval/test_native_terminal.py'},
+            {role='user',content='Improve edit_many in eval/test_native_terminal.py',_hrns_original_input='Improve edit_many in eval/test_native_terminal.py',_hrns_user_text_span={0,49}},
             first,first_result,edit,{role='tool',tool_call_id='edit',content='changed'},
             after,after_result}}
           hrns.compact(changed,8192)
@@ -757,6 +1012,7 @@ mod research_budget_tests {
             return {argv={'cargo','check'}}
           end
         "#).exec().unwrap();
+        super::load_test_policy(&lua, "full");
         crate::runtime::tests::load_command_helpers(&lua);
         lua.load(include_str!("../../lua/workflow.lua")).exec().unwrap();
         let result:mlua::Value=lua.load(r#"
@@ -819,6 +1075,7 @@ mod research_budget_tests {
           hrns.direct_change=function() return false end
           hrns.exec_observed_change=function() return false end
         "#).exec().unwrap();
+        super::load_test_policy(&lua, "full");
         crate::runtime::tests::load_command_helpers(&lua);
         lua.load(include_str!("../../lua/workflow.lua")).exec().unwrap();
         let result:mlua::Value=lua.load(r#"
@@ -872,6 +1129,7 @@ mod research_budget_tests {
           hrns.direct_change=function() return false end
           hrns.exec_observed_change=function() return false end
         "#).exec().unwrap();
+        super::load_test_policy(&lua, "full");
         crate::runtime::tests::load_command_helpers(&lua);
         lua.load(include_str!("../../lua/workflow.lua")).exec().unwrap();
         let result:mlua::Value=lua.load(r#"
@@ -923,8 +1181,11 @@ mod research_budget_tests {
           end
           file_bytes=bytes
         "#).exec().unwrap();
+        super::load_test_policy(&lua, "full");
         crate::runtime::tests::load_command_helpers(&lua);
         lua.load(include_str!("../../lua/tools.lua")).exec().unwrap();
+        lua.load(include_str!("../../lua/source_gate.lua")).exec().unwrap();
+        lua.load(include_str!("../../lua/coding_tools.lua")).exec().unwrap();
         let result:mlua::Value=lua.load(r#"
           local result=hrns.tools.edit_many.run({changes={
             {path='a.txt',old='first',new='first updated',expected_sha256=string.rep('a',64)},
@@ -962,8 +1223,11 @@ mod research_budget_tests {
             bytes=content
           end
         "#).exec().unwrap();
+        super::load_test_policy(&lua, "full");
         crate::runtime::tests::load_command_helpers(&lua);
         lua.load(include_str!("../../lua/tools.lua")).exec().unwrap();
+        lua.load(include_str!("../../lua/source_gate.lua")).exec().unwrap();
+        lua.load(include_str!("../../lua/coding_tools.lua")).exec().unwrap();
         let result:mlua::Value=lua.load(r#"
           local changes={{path='one.txt',old='fir',new='FIR',expected_sha256=string.rep('a',64)},
                          {path='one.txt',old='st',new='ST'}}
@@ -997,8 +1261,10 @@ mod research_budget_tests {
           result={exit_code=1,timed_out=false,truncated=false,stdout='compiler failed',stderr=''}
           host.exec=function() calls=calls+1;return result end
         "#).exec().unwrap();
+        super::load_test_policy(&lua, "standard");
         crate::runtime::tests::load_command_helpers(&lua);
         lua.load(include_str!("../../lua/tools.lua")).exec().unwrap();
+        lua.load(include_str!("../../lua/source_gate.lua")).exec().unwrap();
         lua.load(r#"
           local ctx={state={id='test'}}
           local function run() return hrns.tools.exec.run({command='cargo test'},ctx) end
@@ -1020,9 +1286,11 @@ mod research_budget_tests {
           assert(ctx.state.finish_status==nil and ctx.state.source_edit_needs_check==nil)
           ctx.state={id='task'};host.task_mode=true
           assert(not run():find('test_review=',1,true))
-          host.task_mode=false;host.coding_agent=false
+          local h=hrns
+          local source_check_before=h.source_check_before
+          host.task_mode=false;h.source_check_before=nil
           assert(not run():find('test_review=',1,true))
-          host.coding_agent=true;result.exit_code=0
+          h.source_check_before=source_check_before;result.exit_code=0
           assert(not run():find('test_review=',1,true))
           assert(calls==9)
         "#).exec().unwrap();
@@ -1044,8 +1312,10 @@ mod research_budget_tests {
           hrns.on=function() end
           hrns.truncate=function(v) return v end
         "#).exec().unwrap();
+        super::load_test_policy(&lua, "full");
         crate::runtime::tests::load_command_helpers(&lua);
         lua.load(include_str!("../../lua/tools.lua")).exec().unwrap();
+        lua.load(include_str!("../../lua/source_gate.lua")).exec().unwrap();
         let result:mlua::Value=lua.load(r#"
           checked='other'
           local stale=hrns.post_edit_lua_syntax('script.lua','return 1')
@@ -1088,8 +1358,10 @@ mod research_budget_tests {
           hrns.save=function() end
           hrns.direct_change=function(event) return event.name=='edit' end
         "#).exec().unwrap();
+        super::load_test_policy(&lua, "full");
         crate::runtime::tests::load_command_helpers(&lua);
         lua.load(include_str!("../../lua/tools.lua")).exec().unwrap();
+        lua.load(include_str!("../../lua/source_gate.lua")).exec().unwrap();
         let result:mlua::Value=lua.load(r#"
           local state={id='edit',depth=0,finish_explicit=true}
           local function event(name,value)
@@ -1158,6 +1430,7 @@ mod research_budget_tests {
             table.insert(hrns.hooks[name],fn)
           end
         "#).exec().unwrap();
+        super::load_test_policy(&lua, "full");
         crate::runtime::tests::load_command_helpers(&lua);
         lua.load(include_str!("../../lua/verify.lua")).exec().unwrap();
         let result:mlua::Value=lua.load(r#"
@@ -1208,8 +1481,10 @@ mod research_budget_tests {
             invalid={path='b.lua',syntax='invalid'}
           }
         "#).exec().unwrap();
+        super::load_test_policy(&lua, "full");
         crate::runtime::tests::load_command_helpers(&lua);
         lua.load(include_str!("../../lua/tools.lua")).exec().unwrap();
+        lua.load(include_str!("../../lua/source_gate.lua")).exec().unwrap();
         let result: mlua::Value = lua.load(r#"
           local function run(edit,checks)
             local state={id='node-check',depth=0,finish_explicit=true}
@@ -1273,8 +1548,10 @@ mod research_budget_tests {
             rust={argv={'cargo','test'}}
           }
         "#).exec().unwrap();
+        super::load_test_policy(&lua, "full");
         crate::runtime::tests::load_command_helpers(&lua);
         lua.load(include_str!("../../lua/tools.lua")).exec().unwrap();
+        lua.load(include_str!("../../lua/source_gate.lua")).exec().unwrap();
         let result: mlua::Value = lua.load(r#"
           local function run(edit,checks)
             local state={id='node-check',depth=0,finish_explicit=true}
@@ -1324,6 +1601,7 @@ mod research_budget_tests {
           hrns.direct_change=function(event) return event.name=='edit' end
           hrns.exec_observed_change=function() return false end
         "#).exec().unwrap();
+        super::load_test_policy(&lua, "full");
         crate::runtime::tests::load_command_helpers(&lua);
         lua.load(include_str!("../../lua/workflow.lua")).exec().unwrap();
         let result:mlua::Value=lua.load(r#"
@@ -1386,6 +1664,7 @@ mod research_budget_tests {
           hrns.direct_change=function() return false end
           hrns.exec_observed_change=function() return false end
         "#).exec().unwrap();
+        super::load_test_policy(&lua, "full");
         lua.load("hrns.observations={}; hrns.emit=function(_,event) table.insert(hrns.observations,event) end").exec().unwrap();
         crate::runtime::tests::load_command_helpers(&lua);
         lua.load(include_str!("../../lua/workflow.lua")).exec().unwrap();
@@ -1429,78 +1708,48 @@ mod research_budget_tests {
 
     #[test]
     fn full_tui_discovers_parent_tools_without_hiding_coding_or_headless_tools() {
-        let lua=Lua::new();
-        lua.load(r#"
-          host={preset='full',coding_agent=true,task_mode=false,queue_job=function() end}
-          hrns={tools={exec={},build_harness={},run_pipeline={}},hooks={}}
-          hrns.array=function(value) return value end
-          hrns.object=function(properties,required)
-            return {type='object',properties=properties,required=required}
-          end
-          hrns.tool=function(spec) hrns.tools[spec.name]=spec end
-          hrns.prompt=hrns.prompt or function() end
-          hrns.prompt=function() end
-          hrns.on=function(name,fn)
-            hrns.hooks[name]=hrns.hooks[name] or {}
-            table.insert(hrns.hooks[name],fn)
-          end
-          hrns.save=function() end
-        "#).exec().unwrap();
-        crate::runtime::tests::load_command_helpers(&lua);
-        lua.load(include_str!("../../lua/workflow.lua")).exec().unwrap();
-        let result:serde_json::Value=lua.from_value(lua.load(r#"
-          local h=hrns
-          local state={depth=0}
-          local filter=h.hooks.before_request[#h.hooks.before_request]
-          local function request()
-            return {tools=h.array({
-              {['function']={name='exec'}},
-              {['function']={name='build_harness'}},
-              {['function']={name='run_pipeline'}},
-              {['function']={name='tool_discover'}},
-            })}
-          end
-          local function names(value)
-            local found={}
-            for _,schema in ipairs(value.tools) do found[schema['function'].name]=true end
-            return found
-          end
-          filter(request(),state)
-          local first=request(); filter(first,state)
-          local initial=names(first)
-          local enabled=h.tools.tool_discover.run({query='pipeline'},{state=state})
-          local second=request(); filter(second,state)
-          local after=names(second)
-          h.hooks.run_start[#h.hooks.run_start]({},state)
-          local third=request(); filter(third,state)
-          local reset=names(third)
-          return {initial=initial,enabled=enabled.enabled,after=after,reset=reset}
-        "#).eval().unwrap()).unwrap();
-        assert_eq!(result,json!({"initial":{"exec":true,"tool_discover":true},
-            "enabled":["prepare_repaired_pipeline","reconcile_pipeline",
-                "repair_pipeline_step","resume_pipeline","run_pipeline",
-                "run_pipeline_with_repair"],
-            "after":{"exec":true,"run_pipeline":true,"tool_discover":true},
-            "reset":{"exec":true,"tool_discover":true}}));
-        let headless=Lua::new();
-        headless.load(r#"
-          host={preset='full',coding_agent=true,task_mode=false}
-          hrns={tools={},hooks={}}
-          hrns.array=function(value) return value end
-          hrns.object=function(properties,required)
-            return {type='object',properties=properties,required=required}
-          end
-          hrns.tool=function(spec) hrns.tools[spec.name]=spec end
-          hrns.prompt=hrns.prompt or function() end
-          hrns.prompt=function() end
-          hrns.on=function(name,fn)
-            hrns.hooks[name]=hrns.hooks[name] or {}
-            table.insert(hrns.hooks[name],fn)
-          end
-        "#).exec().unwrap();
-        headless.load(include_str!("../../lua/workflow.lua")).exec().unwrap();
-        let discoverable:bool=headless.load("return hrns.tools.tool_discover~=nil").eval().unwrap();
-        assert!(discoverable, "headless Full parents also discover specialized tools on demand");
+        for tui in [false, true] {
+            let lua = Lua::new();
+            lua.load(r#"
+                host={config={},array=function(value) return value end,
+                      json_encode=function(value) return value.name end}
+            "#).exec().unwrap();
+            if tui {
+                lua.load("host.queue_job=function() end").exec().unwrap();
+            }
+            lua.load(include_str!("../../lua/core.lua")).exec().unwrap();
+            super::load_test_policy(&lua, "full");
+            lua.load(include_str!("../../lua/model.lua")).exec().unwrap();
+            lua.load(include_str!("../../lua/workflow.lua")).exec().unwrap();
+            lua.load(include_str!("../../lua/tool_routing.lua")).exec().unwrap();
+            lua.load(r#"
+                local h=hrns
+                local function register(name,mode)
+                  h.tool{name=name,description=name,parameters=h.object({}),disclosure=mode,run=function() end}
+                end
+                register("exec","eager")
+                h.finalize_discovery()
+                assert(not h.tools.tool_discover)
+                register("build_harness","deferred")
+                register("run_pipeline","deferred")
+                h.finalize_discovery()
+                local state={depth=0}
+                local function names()
+                  local found={}
+                  for _,schema in ipairs(h.schemas(nil,state)) do found[schema['function'].name]=true end
+                  return found
+                end
+                local initial=names()
+                assert(initial.exec and initial.tool_discover and initial.tool_call)
+                assert(not initial.run_pipeline and not initial.build_harness)
+                local result=h.tools.tool_discover.run({query='pipeline'},{state=state})
+                assert(#result.enabled==1 and result.enabled[1]=='run_pipeline')
+                local after=names()
+                assert(after.exec and after.tool_discover and after.run_pipeline and not after.build_harness)
+                state={depth=0}
+                assert(not names().run_pipeline)
+            "#).exec().unwrap();
+        }
     }
 
     #[test]
@@ -1537,6 +1786,7 @@ mod research_budget_tests {
                 hrns.hooks[name]=hrns.hooks[name] or {};table.insert(hrns.hooks[name],fn)
               end
             "#).exec().unwrap();
+            super::load_test_policy(&lua, "full");
             let host:mlua::Table=lua.globals().get("host").unwrap();
             host.set("task_mode",task).unwrap();host.set("read_only",readonly).unwrap();host.set("allow_exec",allow).unwrap();
             host.set("budget_status",lua.create_function(move |lua,()|lua.to_value(&json!({
@@ -1553,7 +1803,7 @@ mod research_budget_tests {
             super::load_command_helpers(&lua);
             lua.load(include_str!("../../lua/verify.lua")).exec().unwrap();
             let tools = include_str!("../../lua/tools.lua");
-            lua.load(tools.split("-- A successful no-op").next().unwrap()).exec().unwrap();
+            lua.load(tools.split("-- Optional source verification").next().unwrap()).exec().unwrap();
             lua.load(include_str!("../../lua/workflow.lua")).exec().unwrap();
             let args=if tool=="exec" {json!({"argv":["cargo","test"]})} else {json!({"check_argv":["cargo","test"]})};
             lua.globals().set("args",args.to_string()).unwrap();lua.globals().set("tool",tool).unwrap();
@@ -1611,7 +1861,9 @@ mod research_budget_tests {
           hrns.emit=function()end
           hrns.encode=function()return '[]' end
         "#).exec().unwrap();
+        super::load_test_policy(&lua, "full");
         super::load_command_helpers(&lua);
+        crate::runtime::tests::load_input_helpers(&lua);
         lua.load(include_str!("../../lua/model.lua")).exec().unwrap();
         lua.load(include_str!("../../lua/budget_guidance.lua")).exec().unwrap();
         lua.load(include_str!("../../lua/workflow.lua")).exec().unwrap();
@@ -1661,6 +1913,7 @@ mod research_budget_tests {
           hrns.prompt=hrns.prompt or function() end
           hrns.on=function() end
         "#).exec().unwrap();
+        super::load_test_policy(&lua, "full");
         crate::runtime::tests::load_command_helpers(&lua);
         lua.load(include_str!("../../lua/workflow.lua")).exec().unwrap();
         let result:mlua::Value=lua.load(r#"
@@ -1717,7 +1970,7 @@ mod research_budget_tests {
     #[test]
     fn research_tool_defaults_to_one_fifth_and_accepts_explicit_ceiling() {
         let lua=Lua::new();
-        let result:mlua::Value=lua.load(r#"
+        lua.load(r#"
           host={}; hrns={config={max_subagents=4,max_total_tokens=200000,subagent_turns=20}}
           local h=hrns
           h.object=function() return {} end
@@ -1728,7 +1981,10 @@ mod research_budget_tests {
           h.save=function() end
           h.emit=function() end
           h.agent=function(_,_,_,limit) return limit end
-        "#).exec().and_then(|()|lua.load(include_str!("../../lua/subagent.lua")).exec())
+        "#).exec().unwrap();
+        super::load_test_policy(&lua, "minimum");
+        crate::runtime::tests::load_input_helpers(&lua);
+        let result:mlua::Value=lua.load(include_str!("../../lua/subagent.lua")).exec()
             .and_then(|()|lua.load(r#"
               local ctx={depth=0,state={id='parent'}}
               local default=hrns.research.run({task='inspect'},ctx)
@@ -1807,6 +2063,7 @@ mod research_budget_tests {
         lua.globals().set("host",host).unwrap();
         lua.load(include_str!("../../lua/core.lua")).exec().unwrap();
         crate::runtime::tests::load_command_helpers(&lua);
+        crate::runtime::tests::load_input_helpers(&lua);
         lua.load(include_str!("../../lua/model.lua")).exec().unwrap();
         let result:mlua::Value=lua.load(r#"
           local h=hrns
@@ -1887,7 +2144,7 @@ mod command_classification_tests {
     }
 
     fn classifiers(lua: &Lua) -> [Function; 5] {
-        let tools = include_str!("../../lua/tools.lua");
+        let source_gate = include_str!("../../lua/source_gate.lua");
         let helpers = super::command_helpers();
         let chunk = format!("h = {{ decode = function(value) return value end }}\n{helpers}{}{}{}{}{}{}
             return possible_command_edit_, static_command_, h.check_command,
@@ -1898,9 +2155,9 @@ mod command_classification_tests {
             slice(include_str!("../../lua/workflow.lua"), "local function static_command")
                 .replace("local function static_command", "local function static_command_"),
             slice(include_str!("../../lua/boost.lua"), "local runners"),
-            slice(tools, "local function source_check_families"),
-            slice(tools, "local function source_check_command"),
-            slice(tools, "local function node_checked_path"));
+            slice(source_gate, "local function source_check_families"),
+            slice(source_gate, "local function source_check_command"),
+            slice(source_gate, "local function node_checked_path"));
         let (a, b, c, d, e) = lua.load(&chunk).eval().expect("classifiers load");
         [a, b, c, d, e]
     }
@@ -1942,7 +2199,7 @@ mod command_classification_tests {
     #[test]
     fn rust_test_receipts_reject_ambiguous_builds_and_incomplete_results() {
         let lua=Lua::new();
-        let source=include_str!("../../lua/tools.lua");
+        let source=include_str!("../../lua/source_gate.lua");
         for (argv,expected) in [
             (r#"{'rustc','--test','check.rs','--emit=link,dep-info','-o','./test-bin'}"#,true),
             (r#"{'rustc','--test','check.rs','--emit=dep-info,link','-o','test-bin'}"#,true),
@@ -1979,7 +2236,7 @@ mod command_classification_tests {
     #[test]
     fn fixture_failure_advice_is_once_only_and_does_not_verify_source() {
         let lua=Lua::new();
-        let code=slice(include_str!("../../lua/tools.lua"),"local function fixture_exhaustion_note");
+        let code=slice(include_str!("../../lua/source_gate.lua"),"local function fixture_exhaustion_note");
         let observed:(bool,bool,bool,bool)=lua.load(format!(r#"{code}
           local state={{source_edit_needs_check=true}}
           local ordinary=fixture_exhaustion_note({{exit_code=1,stderr='another failure'}},state)
@@ -2135,13 +2392,15 @@ fn signed_compaction_requires_explicit_retention_and_removes_entire_native_tail(
       end
       state={system='current rules',messages={
         {role='system',content='old rules'},
-        {role='user',content='Complete original task'},
+        {role='user',content='Complete original task',_hrns_original_input=true,_hrns_user_text_span={0,22}},
         {role='assistant',content='Old answer',_hrns_responses_output={{
           type='reasoning',_hrns_anthropic_block={block={type='thinking',signature='opaque signature',thinking='old thought'}}}}},
-        {role='user',content='Continue with writable tools'}
+        {role='user',content='Continue with writable tools',_hrns_original_input=true,_hrns_user_text_span={0,28}}
       }}
       original=hrns.encode(state.messages)
     "#).exec().unwrap();
+    crate::runtime::tests::load_input_helpers(&lua);
+    load_test_policy(&lua, "standard");
     lua.load(include_str!("../../lua/compaction.lua")).exec().unwrap();
     lua.load(r#"
       local ok,why=pcall(hrns.compact,state)
@@ -2331,4 +2590,130 @@ fn core_noop_edit_does_not_record_a_change_or_clear_a_failed_edit() {
         assert(state.source_edit_failed_call and state.source_edit_failed_paths['missing.rs'])
         assert(not state.source_edit_receipts and not state.source_edit_needs_check)
     "#).exec().unwrap();
+}
+
+#[cfg(feature = "standard")]
+#[test]
+fn turn_provenance_compaction_keeps_request_and_excludes_host_metadata() {
+    let lua = Lua::new();
+    lua.load(r#"
+        host={}
+        hrns={config={context_bytes=8192}}
+        hrns.array=function(value) return value end
+        hrns.utf8_prefix=function(value,limit) return value:sub(1,limit) end
+        hrns.utf8_suffix=function(value,limit) return value:sub(-limit) end
+        hrns.truncate=hrns.utf8_prefix
+        hrns.save=function() end
+        hrns.emit=function() end
+    "#).exec().unwrap();
+    let hrns: Table = lua.globals().get("hrns").unwrap();
+    hrns.set("encode", lua.create_function(|lua, value: mlua::Value| {
+        let value: Value = lua.from_value(value)?;
+        serde_json::to_string(&value).map_err(mlua::Error::external)
+    }).unwrap()).unwrap();
+    load_input_helpers(&lua);
+    load_test_policy(&lua, "minimum");
+    lua.load(include_str!("../../lua/compaction.lua")).exec().unwrap();
+    lua.load(r#"
+        for _, failed in ipairs({false,true}) do
+            local observed
+            hrns.model=function(_,request)
+                observed=request.messages[2].content
+                if failed then return {error='fixture error'} end
+                return {message={content='Summary'}}
+            end
+            local request={role='user',content='Rendered prompt',
+                _hrns_user_text_span={0,0},_hrns_original_input='/server:greet UNUSED_ARGUMENT'}
+            local state={messages={
+                {role='system',content='rules'}, request,
+                hrns.external_user('Continue the existing task.' .. string.rep('x',3000)),
+            }}
+            hrns.compact(state,8192)
+            assert(observed:find('Rendered prompt',1,true))
+            assert(not observed:find('UNUSED_ARGUMENT',1,true))
+            assert(not observed:find('_hrns_user_text_span',1,true))
+            assert(not state.messages[2].content:find('UNUSED_ARGUMENT',1,true))
+            assert(state.messages[3]==request)
+        end
+    "#).exec().unwrap();
+}
+
+#[cfg(feature = "full")]
+#[test]
+fn turn_provenance_skill_pin_recall_and_rewind_keep_only_the_typed_input() {
+    use crate::mcp_security::turn_handoff::{DeferredInput, DeferredTurn, Handoff};
+
+    static STOP: AtomicBool = AtomicBool::new(false);
+    let directory = crate::supervisor::scoped::Directory::new().unwrap();
+    let root = &directory.0;
+    let skill = root.join(".agents/skills/provenance-demo");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"),
+        "---\nname: provenance-demo\ndescription: Example.\n---\nExample skill body.\n").unwrap();
+    std::fs::write(root.join("private.png"), [137, 80, 78, 71]).unwrap();
+    let fixture = root.join("fixture.json");
+    std::fs::write(&fixture, r#"[{"role":"assistant","content":"Done."}]"#).unwrap();
+    let reference = "Look at @private.png";
+    for (session, typed) in [("typed", true), ("attached", false)] {
+        let original = if typed {
+            format!("/skill provenance-demo {reference}")
+        } else {
+            "/skill provenance-demo use the attachment".into()
+        };
+        let attachment = if typed { "External data." } else { reference };
+        let handoff = Handoff::create(root, session, DeferredTurn {
+            original: Some(original.clone()),
+            input: DeferredInput::Text { user: original.clone(), attachments: vec![attachment.into()] },
+        }).unwrap();
+        let mut args = Args::parse_from(std::iter::empty()).unwrap().unwrap();
+        args.root = root.clone();
+        args.session = session.into();
+        args.preset = "full".into();
+        args.fixture = Some(fixture.clone());
+        args.turn_handoff = Some(handoff.nonce.clone());
+        args.extensions = Some(vec!["skills".into()]);
+        let config = Config::load(&args).unwrap();
+        let mcp = std::sync::Arc::new(crate::mcp_client::McpConnectionManager::default());
+        let input = crate::prepare_prompt(&mut args, &config, false, &mcp).unwrap().unwrap();
+        let runtime = Runtime::with_mcp(&args, config, &STOP, mcp).unwrap();
+        runtime.run_input(&input).unwrap();
+        drop(runtime);
+        let mut state = crate::storage::Storage::load_snapshot(root, session).unwrap().unwrap();
+        assert_eq!(state["skills"]["pins"][0]["input"], original);
+        assert!(state["messages"][1]["content"].as_str().unwrap().ends_with(attachment));
+        let paths = crate::prompt_images::user_image_paths(&state);
+        crate::turn_input::strip_metadata(&mut state);
+        crate::prompt_images::attach(&mut state, root, false, paths);
+        assert_eq!(state["messages"][1]["content"][1]["type"] == "input_image", typed);
+        assert_eq!(crate::interactive::views::recall(root, session, None).unwrap(), [original.clone()]);
+        assert_eq!(crate::rewind::rewind(root, session).unwrap(), original);
+        assert!(crate::interactive::views::recall(root, session, None).unwrap().is_empty());
+    }
+}
+
+#[cfg(feature = "full")]
+#[test]
+fn turn_provenance_steering_is_rewound_with_its_request_after_reload() {
+    static STOP: AtomicBool = AtomicBool::new(false);
+    let directory = crate::supervisor::scoped::Directory::new().unwrap();
+    let root = &directory.0;
+    let fixture = root.join("fixture.json");
+    std::fs::write(&fixture, r#"[{"role":"assistant","content":"One."},{"role":"assistant","content":"Two."}]"#).unwrap();
+    let mut args = Args::parse_from(std::iter::empty()).unwrap().unwrap();
+    args.root = root.clone();
+    args.preset = "full".into();
+    args.fixture = Some(fixture);
+    args.tui_ask_worker = true;
+    let runtime = Runtime::new(&args, Config::load(&args).unwrap(), &STOP).unwrap();
+    runtime.run("first request").unwrap();
+    crate::steer::append(root, "main", "note on the second request").unwrap();
+    runtime.run("second request").unwrap();
+    drop(runtime);
+    let events = || crate::interactive::views::journal_tail(root, "main").unwrap().unwrap();
+    assert!(events().iter().any(|row| row["type"] == "user_note"));
+    assert_eq!(crate::rewind::rewind(root, "main").unwrap(), "second request");
+    assert!(!events().iter().any(|row| row["type"] == "user_note"));
+    assert_eq!(crate::interactive::views::recall(root, "main", None).unwrap(), ["first request"]);
+    assert_eq!(crate::rewind::rewind(root, "main").unwrap(), "first request");
+    assert!(crate::interactive::views::recall(root, "main", None).unwrap().is_empty());
 }

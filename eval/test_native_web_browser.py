@@ -16,7 +16,7 @@ import tempfile
 import unittest
 from urllib.parse import parse_qs, urlsplit
 
-from test_native_web import BIN, Server, call, finish
+from test_native_web import BIN, Server, call, finish, user_mcp_config
 from test_native_web_conversation import streaming_broker
 
 RUN_START_MS = 15000
@@ -152,6 +152,83 @@ def kit_color(page, token):
 
 @unittest.skipUnless(os.environ.get("HRNS_WEB_BROWSER"), "set HRNS_WEB_BROWSER for real browser controls")
 class NativeWebBrowserTests(unittest.TestCase):
+    def test_next_workspace_approval_requires_a_new_deliberate_action(self):
+        from playwright.sync_api import sync_playwright, expect
+
+        with tempfile.TemporaryDirectory() as directory:
+            server = Server(directory, [], ("--access", "full", "--extensions", "+mcp_servers"))
+            try:
+                spec = {"command": "hrns", "args": ["mcp", "--root", "."], "tools": ["list"]}
+                (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"alpha": spec, "beta": spec}}))
+                with sync_playwright() as playwright:
+                    browser = playwright.chromium.launch(
+                        executable_path=os.environ["HRNS_WEB_BROWSER"], headless=True)
+                    page = browser.new_page()
+                    server.open_ui(page, server.url.geturl() + "?x=sessions.main")
+                    expect(page.locator("#prompt")).to_be_visible()
+                    server.api("/api/mcp/refresh", {"session": "main"})
+                    first = server.wait_for_ask()
+                    modal = page.locator("#ask-modal")
+                    expect(modal).to_have_attribute("data-number", str(first["number"]))
+                    expect(modal.locator('[data-choice="persistent"]')).to_be_enabled()
+                    # Observe the next question before it can close or lose focus.
+                    modal.evaluate("""dialog => {
+                        const number = dialog.dataset.number;
+                        const allow = dialog.querySelector('[data-choice="persistent"]');
+                        allow.focus();
+                        const observer = new MutationObserver(() => {
+                            if (dialog.dataset.number === number || !dialog.open) return;
+                            observer.disconnect();
+                            dialog.dataset.nextFocus = document.activeElement.dataset.choice;
+                            allow.dispatchEvent(new MouseEvent("click", {bubbles: true}));
+                        });
+                        observer.observe(dialog, {attributes: true, attributeFilter: ["data-number"]});
+                    }""")
+                    # The other tab answers while this tab still has the first allow button focused.
+                    server.answer_approval(first, "persistent")
+                    expect(modal).to_have_attribute("data-next-focus", "deny")
+                    page.keyboard.press("Enter")
+                    expect(modal).to_be_hidden()
+                    server.done()
+                    records = server.api("/api/approvals?session=main")["records"]
+                    self.assertEqual([record["binding_sha256"] for record in records], [first["binding_sha256"]])
+                    browser.close()
+            finally:
+                server.close()
+
+    def test_workspace_approval_dialog_and_revoke(self):
+        from playwright.sync_api import sync_playwright, expect
+
+        with tempfile.TemporaryDirectory() as directory:
+            server = Server(directory, [], ("--access", "full", "--extensions", "+mcp_servers"))
+            try:
+                (server.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"workspace": {
+                    "command": "hrns", "args": ["mcp", "--root", "."], "tools": ["list"]}}}))
+                with sync_playwright() as playwright:
+                    browser = playwright.chromium.launch(
+                        executable_path=os.environ["HRNS_WEB_BROWSER"], headless=True)
+                    page = browser.new_page(viewport={"width": 1400, "height": 900})
+                    server.open_ui(page, server.url.geturl() + "?x=sessions.main")
+                    expect(page.locator("#prompt")).to_be_visible()
+                    server.api("/api/mcp/refresh", {"session": "main"})
+                    ask = server.wait_for_ask()
+                    modal = page.locator("#ask-modal")
+                    expect(modal).to_be_visible()
+                    expect(modal.locator("#ask-digest")).to_have_text(ask["binding_sha256"])
+                    expect(modal.locator("#ask-fields")).to_contain_text("executable_sha256")
+                    modal.get_by_role("button", name="2 保存して許可").click()
+                    expect(modal).to_be_hidden()
+                    server.done()
+                    open_menu(page)
+                    page.get_by_role("menuitem", name="承認", exact=True).click()
+                    expect(page.get_by_text(ask["binding_sha256"], exact=True)).to_be_visible()
+                    page.get_by_role("button", name="取り消す", exact=True).click()
+                    expect(page.get_by_text("有効な承認はありません")).to_be_visible()
+                    browser.close()
+            finally:
+                server.close()
+
+
     def test_web_session_persists_across_reload_and_logout_revokes_it(self):
         from playwright.sync_api import sync_playwright, expect
 
@@ -315,8 +392,10 @@ class NativeWebBrowserTests(unittest.TestCase):
             workspace = Path(tmp) / "workspace"
             workspace.mkdir()
             script = Path(__file__).parent / "fixtures" / "mcp_apps_server.py"
-            (workspace / ".mcp.json").write_text(json.dumps({"mcpServers": {"counter": {"command": sys.executable, "args": [str(script)]}}}))
-            server = Server(tmp, [call("mcp__counter__show", {"start": 5}), {"role": "assistant", "content": "Shown."}],
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {"counter": {"command": sys.executable, "args": [str(script)]}}}))
+            fake_id = "0" * 32
+            server = Server(tmp, [call("exec", {"command": f"printf 'mcp-app:{fake_id}'"}),
+                                  call("mcp__counter__show", {"start": 5}), {"role": "assistant", "content": "Shown."}],
                             ("--access", "full", "--extensions", "+mcp_servers"), path="/usr/bin:/bin")
             try:
                 with sync_playwright() as playwright:
@@ -332,6 +411,13 @@ class NativeWebBrowserTests(unittest.TestCase):
                         server.done()
                         frame_element = page.locator("iframe.pm-embed-frame")
                         expect(frame_element).to_have_count(1)
+                        events = [json.loads(line) for line in (server.root / ".hrns" / "main.jsonl").read_text().splitlines()]
+                        ends = {event["name"]: event for event in events if event["type"] == "tool_end"}
+                        self.assertIn("mcp-app:" + fake_id, ends["exec"]["result"])
+                        self.assertNotIn("mcp_app_id", ends["exec"])
+                        expect(page.locator("section.mcp-app")).to_have_count(1)
+                        app_id = ends["mcp__counter__show"]["mcp_app_id"]
+                        expect(frame_element).to_have_attribute("src", re.compile(r"^/mcp-app\?id=" + app_id + r"&session=main&v=[0-9a-f]{64}$"))
                         self.assertNotIn("t=", frame_element.get_attribute("src"))
                         self.assertEqual(frame_element.get_attribute("sandbox"), "allow-scripts allow-forms")
                         view = page.frame_locator("iframe.pm-embed-frame")
@@ -340,8 +426,34 @@ class NativeWebBrowserTests(unittest.TestCase):
                         expect(frame_element).to_have_attribute("style", re.compile(r"height: 180px"))
                         view.locator("#bump").click()
                         expect(view.locator("#bumped")).to_have_text("bumped by 2")
+                        document = view.locator("body")
+                        for name, error in [("missing", "MCP App tool was not found"),
+                                            ("<sample>\x1b[31m", "MCP App tool was not found"),
+                                            ("model_only", "MCP tool is not available to apps"),
+                                            ("model_<sample>", "MCP tool is not available to apps")]:
+                            reply = document.evaluate("(el, name) => request('tools/call', {name})", name)
+                            self.assertEqual(reply["error"]["message"], error)
+                        deep = None
+                        for _ in range(17):
+                            deep = {"nested": deep}
+                        for value in [[0] * 1024, deep]:
+                            reply = document.evaluate("(el, value) => request('ui/update-model-context', {structuredContent: value})", value)
+                            self.assertIn("limit", reply["error"]["message"])
+                        reply = document.evaluate("""() => {
+                            const cyclic = {};
+                            cyclic.self = cyclic;
+                            return Promise.race([
+                                request("ui/update-model-context", {structuredContent: cyclic}),
+                                new Promise(resolve => setTimeout(() => resolve({timedOut: true}), 5000))
+                            ]);
+                        }""")
+                        self.assertIn("JSON", reply["error"]["message"])
                         # What the view adds to the model's context goes with the next request, marked as the view's.
-                        view.locator("#ctx").click()
+                        reply = document.evaluate("""() => request("ui/update-model-context", {
+                            content: [{type: "text", text: "count is 9 <sample>"}],
+                            structuredContent: {normal: "Readable", external: "<sample> & value"}
+                        })""")
+                        self.assertIn("result", reply)
                         view.locator("#full").click()
                         expect(view.locator("#mode")).to_have_text("mode fullscreen")
                         expect(page.locator("section.mcp-app.pm-embed-full")).to_have_count(1)
@@ -350,9 +462,45 @@ class NativeWebBrowserTests(unittest.TestCase):
                         server.fixture.write_text(json.dumps([{"role": "assistant", "content": "Noted."}]))
                         prompt.fill("What now?"); prompt.press("Enter")
                         server.done()
-                        journal = "".join(p.read_text() for p in (server.root / ".hrns").glob("*.jsonl"))
-                        self.assertIn("<mcp-app-context>", journal)
-                        self.assertIn("counter · show: count is 9", journal)
+                        events = [json.loads(line) for line in (server.root / ".hrns" / "main.jsonl").read_text().splitlines()]
+                        user = [event["text"] for event in events if event["type"] == "user"][-1]
+                        self.assertIn('<mcp-app-context server="counter" tool="show"', user)
+                        self.assertIn('untrusted="true">', user)
+                        self.assertIn("counter · show: count is 9 &lt;sample&gt;", user)
+                        self.assertIn('{"external":"&lt;sample&gt; &amp; value","normal":"Readable"}', user)
+                        prompt.fill("What now?")
+                        reply = document.evaluate("""() => request("ui/message", {
+                            content: [{type: "text", text: "Reference @external.png"}]
+                        })""")
+                        self.assertIn("result", reply)
+                        expect(prompt).to_have_value("What now?")
+                        prompt.press("Enter")
+                        self.assertEqual(server.done()["exit_code"], 0)
+                        events = [json.loads(line) for line in (server.root / ".hrns" / "main.jsonl").read_text().splitlines()]
+                        user = [event for event in events if event["type"] == "user"][-1]
+                        self.assertIn("counter · show: Reference @external.png", user["text"])
+                        self.assertEqual(user["original_input"], "What now?")
+                        self.assertEqual(server.api("/api/recall?session=main")["prompts"][-1], "What now?")
+                        reply = document.evaluate("""() => request("ui/message", {
+                            content: [{type: "text", text: "Pending stale context"}]
+                        })""")
+                        self.assertIn("result", reply)
+                        settings = user_mcp_config(tmp)
+                        original_settings = settings.read_text()
+                        changed_settings = json.loads(original_settings)
+                        changed_settings["mcpServers"]["counter"]["env"] = {"FIXTURE_CHANGED": "1"}
+                        settings.write_text(json.dumps(changed_settings))
+                        prompt.fill("Keep this draft.")
+                        prompt.press("Enter")
+                        expect(page.locator("#run-error")).to_contain_text("MCP App 添付を確認できませんでした")
+                        expect(prompt).to_have_value("Keep this draft.")
+                        page.get_by_role("button", name=re.compile("MCP App 添付を取り消す")).click()
+                        expect(prompt).to_have_value("Keep this draft.")
+                        prompt.press("Enter")
+                        expect(prompt).to_have_value("")
+                        self.assertEqual(server.done()["exit_code"], 0)
+                        self.assertEqual(server.api("/api/recall?session=main")["prompts"][-1], "Keep this draft.")
+                        settings.write_text(original_settings)
                         self.assertEqual(errors, [])
                     finally:
                         browser.close()

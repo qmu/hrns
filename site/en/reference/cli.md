@@ -45,3 +45,24 @@ Use `--list-tools` to see what the selected preset, permissions and extensions e
 | `hrns --daemon DIR --root WORKSPACE`, `hrns queue DIR status` | Start a queue parent and inspect jobs. [Queue and daemon](/ops/queue-daemon) |
 | `hrns fan`, `hrns fleet-plan FILE` | Distribute jobs or plan child resource allocations from JSON. [hrns fan](/ops/fan) · [Pipelines and deployment](/ops/pipelines) |
 | `hrns mcp --root DIR`, `hrns env-serve --root DIR` | Serve file and command operations to an MCP client or to an hrns execution environment, respectively. [MCP server](/ops/mcp) |
+
+## Select a bundle
+
+Use `hrns bundle list` and `hrns bundle show standard --json` to inspect available selections.
+Choose either `--bundle` or `--preset`. The request profile stays `core`. Full defaults to the
+`web` bundle for Web sessions. Check the terminal status line or the Web status panel.
+
+On Standard or Full, save this as `~/.config/hrns/bundles/edge-verify.json`.
+
+```json
+{"schema_version":1,"name":"edge-verify","extends":"minimum","plugins":["+compaction","+source_gate","+verify"]}
+```
+
+```sh
+hrns bundle validate edge-verify
+hrns --bundle edge-verify -p "Review the changes"
+```
+
+You can also pass a trusted JSON path explicitly or set `HRNS_BUNDLE` or the `bundle` config key.
+Explicit bundles override saved UI extensions. Omitted request limits keep the allowances for tasks and selected tools. Bundles cannot disable the child task sleep limit.
+The loader never searches the workspace. MCP skills still require separate approval.
