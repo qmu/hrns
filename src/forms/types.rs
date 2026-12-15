@@ -229,6 +229,9 @@ pub struct CeilingOverrides {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Profile {
+    /// Native surface plugins are declarations only. The entrypoint starts the UI.
+    pub surfaces: Vec<String>,
+    pub extension_tier: Option<Feature>,
     pub name: String,
     pub extends: Option<String>,
     pub selectors: Vec<PluginSelector>,

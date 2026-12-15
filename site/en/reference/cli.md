@@ -52,6 +52,17 @@ Use `hrns bundle list` and `hrns bundle show standard --json` to inspect availab
 Choose either `--bundle` or `--preset`. The request profile stays `core`. Full defaults to the
 `web` bundle for Web sessions. Check the terminal status line or the Web status panel.
 
+The list counts headless plugins and shows the edition’s available Lua extension count and
+UI separately. Minimum and Standard are headless by default. Full declares `tui`, Web declares
+`web`, and both offer Full extensions such as `todo`. Compare `plugins` with `ui_plugins` in
+`hrns bundle show web --json` to see steering and eligible skills. `available_plugins` includes
+opt-ins. `conditional_plugins` shows when defaults apply, including Web’s automatic `flow`
+for a changed workflow.
+
+On a Full build, use `"surfaces":["web"]` or `"surfaces":["tui","web"]` to replace inherited UI
+declarations. An empty array clears them. Start Web with `--web` and add `"plugins":["+flow"]`
+to use workflows in a custom bundle. Declaring a UI does not start it or grant permissions.
+
 On Standard or Full, save this as `~/.config/hrns/bundles/edge-verify.json`.
 
 ```json

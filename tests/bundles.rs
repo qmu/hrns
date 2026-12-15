@@ -52,6 +52,11 @@ fn custom_bundle_inheritance_selectors_and_validation_errors() {
         write("minimum", &["+verify", "-core"]);
         assert!(!show().status.success());
     }
+    for surfaces in [vec!["unknown"], vec!["tui", "tui"]] {
+        fs::write(&file, serde_json::json!({"schema_version":1,"name":"edge-verify",
+            "extends":"minimum","surfaces":surfaces}).to_string()).unwrap();
+        assert!(!show().status.success());
+    }
     write("edge-verify", &[]);
     assert!(String::from_utf8_lossy(&show().stdout).contains("cycle"));
     write("minimum", &["verify", "+memory"]);
@@ -207,4 +212,53 @@ fn partial_ceiling_keeps_no_exec_budget() {
         out.status.success() && String::from_utf8_lossy(&out.stdout).contains("ok"),
         "{out:?}"
     );
+}
+
+#[cfg(feature = "full")]
+#[test]
+fn edition_declarations_keep_surfaces_and_opt_ins_out_of_headless_loads() {
+    let temp = plugin_temp::Temp::new();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_hrns"))
+            .current_dir(temp.path())
+            .env("HOME", temp.path())
+            .env_remove("HRNS_EXTENSIONS")
+            .args(args)
+            .output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let show = |name: &str| serde_json::from_str::<serde_json::Value>(
+        &run(&["bundle", "show", name, "--json"])).unwrap();
+    let minimum = show("minimum");
+    let standard = show("standard");
+    let full = show("full");
+    let web = show("web");
+    assert_eq!(minimum["available_plugins"], serde_json::json!([]));
+    assert_eq!(standard["surfaces"], serde_json::json!([]));
+    assert_eq!(full["surfaces"], serde_json::json!(["tui"]));
+    assert_eq!(web["surfaces"], serde_json::json!(["web"]));
+    assert_eq!(web["ordered_modules"], full["ordered_modules"]);
+    for id in ["skills", "steer"] {
+        let id = serde_json::json!(id);
+        assert!(web["ui_plugins"].as_array().unwrap().contains(&id));
+        assert!(!full["plugins"].as_array().unwrap().contains(&id));
+    }
+    assert_eq!(web["conditional_plugins"]["web_custom_flow"], serde_json::json!(["flow"]));
+    for id in ["todo", "flow", "broker", "web_fetch"] {
+        let id = serde_json::json!(id);
+        assert!(full["available_plugins"].as_array().unwrap().contains(&id));
+        assert!(!standard["available_plugins"].as_array().unwrap().contains(&id));
+        assert!(!web["plugins"].as_array().unwrap().contains(&id));
+    }
+    let list = run(&["bundle", "list"]);
+    for (name, surface) in [("full", "tui"), ("web", "web")] {
+        assert!(list.lines().any(|line| line.starts_with(name) && line.contains(&format!("surface={surface}"))));
+    }
+    fs::write(temp.path().join("desk.json"),
+        r#"{"schema_version":1,"name":"desk","extends":"full","surfaces":["web"],"plugins":["+todo"]}"#).unwrap();
+    let desk = show("./desk.json");
+    assert_eq!(desk["surfaces"], web["surfaces"]);
+    assert!(desk["plugins"].as_array().unwrap().contains(&serde_json::json!("todo")));
+    assert!(desk["conditional_plugins"]["web_custom_flow"].is_null());
 }

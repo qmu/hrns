@@ -52,6 +52,16 @@ hrns --root . --session review --read-only -p "関係するテストも挙げて
 `--bundle` は `--preset` と併用できません。`--profile core` はリクエスト形式を指定します。
 Full の Web 起動時は既定で `web` が選ばれます。使用中の名前は端末のステータス行と Web の「状況」に表示されます。
 
+一覧には、ヘッドレス実行時のプラグイン数、各版で選べる Lua 拡張の数、UI を分けて表示します。
+Minimum と Standard は既定で UI なし、Full は `tui`、Web は `web` です。Full と Web では
+`todo` なども選べます。`hrns bundle show web --json` の `plugins` と `ui_plugins` を比べると、
+対話時の追記や条件を満たすスキルの有無が分かります。`available_plugins` は選択可能な拡張、
+`conditional_plugins` は条件付きの既定値です。既定の Web ではワークフローを変更すると `flow` が有効になります。
+
+Full ビルドでは `"surfaces":["web"]` や `"surfaces":["tui","web"]` で継承した UI 宣言を置き換え、
+空配列で解除できます。宣言だけで UI が起動したり権限が増えたりすることはありません。
+Web の起動には `--web` を使い、独自バンドルでワークフローを使う場合は `"plugins":["+flow"]` を指定します。
+
 Standard 以上で次の内容を `~/.config/hrns/bundles/edge-verify.json` に保存します。
 
 ```json

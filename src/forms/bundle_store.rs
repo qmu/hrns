@@ -129,6 +129,7 @@ impl Bundle {
                             | "extends"
                             | "schema_version"
                             | "plugins"
+                            | "surfaces"
                             | "policies"
                             | "ceilings"
                             | "disclosure"
@@ -165,6 +166,19 @@ impl Bundle {
             // Selection was already normalized together with CLI selectors.
             p.extends = Some(p.name);
             p.name = layer["name"].as_str().context("bundle name")?.into();
+            if let Some(surfaces) = layer.get("surfaces") {
+                p.surfaces.clear();
+                for entry in surfaces.as_array().context("expected surface array")? {
+                    let id = entry.as_str().context("invalid surface")?;
+                    if !cfg!(feature = "full") || !matches!(id, "tui" | "web") {
+                        bail!("unknown or unavailable surface {id}")
+                    }
+                    if p.surfaces.iter().any(|s| s == id) {
+                        bail!("duplicate surface {id}")
+                    }
+                    p.surfaces.push(id.into());
+                }
+            }
             p.selectors.clear();
             p.conditional_defaults.clear();
             for key in ["policies", "ceilings", "disclosure"] {
@@ -315,6 +329,45 @@ fn resolve_current(args: &Args, config: &Config) -> Result<SessionPlan> {
 pub(crate) fn describe(args: &Args, config: &Config) -> Result<Value> {
     let plan = resolve_current(args, config)?;
     let mut value = snapshot(&plan);
+    // Keep edition metadata out of persisted plans, worker grants and Lua load order.
+    let profiles = args.bundle.profiles()?;
+    let chain = resolver::profile_chain(&plan.profile_name, &profiles)?;
+    let profile = chain.last().context("missing bundle profile")?;
+    value["surfaces"] = json!(profile.surfaces);
+    let mut available = Vec::new();
+    for plugin in builtin::builtin_plugins() {
+        if !Args::known_extension(&plugin.id) {
+            continue;
+        }
+        let tier = if plugin.requires_features.contains(&Feature::Full) {
+            Feature::Full
+        } else {
+            Feature::Standard
+        };
+        if matches!(profile.extension_tier, Some(Feature::Full))
+            || profile.extension_tier == Some(tier)
+            || plan.plugins.contains(&plugin.id)
+        {
+            available.push(plugin.id);
+        }
+    }
+    value["available_plugins"] = json!(available);
+    value["conditional_plugins"] = json!({});
+    // Absolute selectors replace inherited conditional defaults as well.
+    if args.extensions.is_none() {
+        for (condition, ids) in chain.iter().flat_map(|p| &p.conditional_defaults) {
+            let key = match condition {
+                Condition::ReadOnlyOrNoExec => "read_only_or_no_exec",
+                Condition::PolicyEnabled(key) => key.as_str(),
+                _ => continue,
+            };
+            value["conditional_plugins"][key] = json!(ids);
+        }
+    }
+    #[cfg(feature = "full")]
+    if !profile.surfaces.is_empty() {
+        value["ui_plugins"] = json!(interactive_plan(args, config)?.plugins);
+    }
     value["eager_tools"] = json!(
         plan.tool_modes
             .iter()
@@ -421,9 +474,14 @@ pub(crate) fn cli() -> Result<()> {
         let plan = describe(&args, &Config::load(&args)?)?;
         if action == "list" {
             println!(
-                "{name} {} {} plugins",
+                "{name} {} {} plugins available={} surface={}",
                 args.preset,
-                plan["plugins"].as_array().unwrap().len()
+                plan["plugins"].as_array().unwrap().len(),
+                plan["available_plugins"].as_array().unwrap().len(),
+                match plan["surfaces"].as_array().unwrap().as_slice() {
+                    [] => "none".to_owned(),
+                    ids => ids.iter().map(|id| id.as_str().unwrap()).collect::<Vec<_>>().join(","),
+                }
             )
         } else {
             println!("{plan}")
