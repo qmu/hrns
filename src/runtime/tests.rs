@@ -4,18 +4,25 @@ use super::*;
 fn measured_builtin_requests_fit_resolved_plugin_budgets() {
     use crate::forms::{BudgetUsage, ContributionKind, MeasuredBudgets};
 
-    let mut cases: Vec<&[&str]> = vec![&["--preset", "minimum"]];
+    let mut cases: Vec<&[&str]> = vec![
+        &["--preset", "minimum"],
+        &["--preset", "minimum", "--no-exec"],
+    ];
     if cfg!(feature = "standard") {
         cases.extend([
             &["--preset", "standard"][..],
             &["--preset", "standard", "--task", "task.json"],
             &["--preset", "standard", "--read-only", "--task", "task.json"],
             &["--preset", "standard", "--read-only"],
+            &["--preset", "standard", "--no-exec"],
+            &["--preset", "standard", "--no-exec", "--task", "task.json"],
             &["--preset", "standard", "--extensions", "standard"],
         ]);
     }
     if cfg!(feature = "full") {
+        cases.push(&["--preset", "full"]);
         cases.push(&["--preset", "full", "--task", "task.json"]);
+        cases.push(&["--preset", "full", "--no-exec"]);
     }
     for argv in cases {
         let args = Args::parse_from(argv.iter().copied().map(str::to_owned)).unwrap().unwrap();
@@ -38,6 +45,7 @@ fn measured_builtin_requests_fit_resolved_plugin_budgets() {
         #[cfg(feature = "standard")]
         host.set("extensions", args.selected_extensions()).unwrap();
         host.set("extensions_explicit", args.extensions_explicit()).unwrap();
+        host.set("standard_tools_explicit", args.standard_tools_explicit()).unwrap();
         host.set("root", ".").unwrap();
         host.set("os", std::env::consts::OS).unwrap();
         lua.globals().set("host", host).unwrap();
@@ -69,17 +77,81 @@ fn measured_builtin_requests_fit_resolved_plugin_budgets() {
             let plugin = owner(ContributionKind::Prompt, &name);
             measured.per_plugin.entry(plugin).or_default().prompt_bytes += prompt.len();
         }
-        measured.core = measured.per_plugin["tools"];
+        measured.request = BudgetUsage {
+            eager_tools: tools.len(),
+            eager_tool_bytes: serde_json::to_vec(&tools).unwrap().len(),
+            ..Default::default()
+        };
         let core_prompt: String = lua.load("return hrns.system_prompt(false)").eval().unwrap();
         let plugin_prompt_bytes: usize = measured.per_plugin.values().map(|usage| {
             if usage.prompt_bytes > 0 { usage.prompt_bytes + 1 } else { 0 }
         }).sum();
-        measured.core.prompt_bytes = core_prompt.len() - plugin_prompt_bytes;
-        measured.per_plugin.entry("core".into()).or_default().prompt_bytes = measured.core.prompt_bytes;
+        measured.request.prompt_bytes = core_prompt.len();
+        measured.per_plugin.entry("core".into()).or_default().prompt_bytes = core_prompt.len() - plugin_prompt_bytes;
         forms::resolver::verify_budgets(&plan, &measured).unwrap_or_else(|error| {
             panic!("{argv:?}: {error}; {measured:?}")
         });
     }
+}
+
+#[test]
+fn standalone_verify_checks_every_changed_rust_file() {
+    let lua = Lua::new();
+    lua.load(r#"
+        files = {}
+        host = {file_receipt=function(path)
+          if not files[path] then error('unavailable receipt') end
+          return {path=path,sha256=files[path],bytes=#files[path]}
+        end}
+        hrns = {hooks={}, decode=function(v) return v end}
+        function hrns.on(name, fn)
+          hrns.hooks[name] = hrns.hooks[name] or {}
+          table.insert(hrns.hooks[name], fn)
+        end
+    "#).exec().unwrap();
+    load_command_helpers(&lua);
+    let tools = include_str!("../../lua/tools.lua");
+    lua.load(tools.split("-- Optional source verification").next().unwrap()).exec().unwrap();
+    lua.load(include_str!("../../lua/verify.lua")).exec().unwrap();
+    lua.load(r#"
+        local a, b, ignored = 'src/foo/a.rs', 'src/foo/b.rs', 'src/bar/unchanged.rs'
+        local function emit(state, name, arguments, result)
+          for _, fn in ipairs(hrns.hooks.tool_end) do
+            fn({name=name, arguments=arguments, result=result}, state)
+          end
+        end
+        local function check(state, module)
+          emit(state, 'exec', {argv={'cargo','test',module}}, 'exit_code=0 timed_out=false')
+          return state.rust_edited[module]
+        end
+        local state = {id='direct'}
+        files[a], files[b] = 'a', 'b'
+        emit(state, 'write', {path=a})
+        emit(state, 'edit', {path=b})
+        files[a] = 'changed externally'
+        assert(check(state, 'foo') == 'unchecked', 'a later receipt hid the first file')
+        files[a] = 'a'
+        assert(check(state, 'foo') == 'checked')
+        files[a] = nil
+        assert(check(state, 'foo') == 'unchecked', 'receipt failure retained checked status')
+
+        state = {id='batch'}
+        files[a] = 'a'
+        emit(state, 'edit_many', {changes={{path=a},{path=b},{path=ignored}}}, {changed_paths={a,b}})
+        assert(state.rust_edited and state.rust_edited.bar == nil, 'batch did not track its actual changed paths')
+        files[a] = 'changed externally'
+        assert(check(state, 'foo') == 'unchecked')
+        files[a] = 'a'
+        assert(check(state, 'foo') == 'checked')
+
+        state = {id='overflow'}
+        for i = 1, 33 do
+          local path = 'src/foo/file' .. i .. '.rs'
+          files[path] = 'current'
+          emit(state, 'write', {path=path})
+        end
+        assert(check(state, 'foo') == 'unchecked', 'receipt overflow certified the module')
+    "#).exec().unwrap();
 }
 
 #[test]

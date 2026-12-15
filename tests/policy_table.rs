@@ -42,6 +42,10 @@ assert(p.pace_context == "{scope}" and p.rich_compaction == "{scope}")
 assert(p.iteration_yield == {})
 local changed = pcall(function() p.pace_context = "other" end)
 assert(not changed and p.pace_context == "{scope}")
+assert(not pcall(function() host.policy.plain_reply_status = "other" end))
+assert(not pcall(rawset, host.policy, "plain_reply_status", "other"))
+assert(not pcall(rawset, p, "plain_reply_status", "other"))
+assert(host.policy.plain_reply_status == "{status}" and p.plain_reply_status == "{status}")
 "#,
                 preset != "minimum"
             ),

@@ -105,6 +105,7 @@ Host functions depend on the build and invocation. Lua APIs also depend on the s
 | `host.root`, `host.workspace_root`, `host.os`, `host.session` | The absolute workspace path (both names), operating system and session name. |
 | `host.task_mode`, `host.extensions` | The flag indicates child-task mode. In Standard/Full builds, `extensions` lists the selected modules. |
 | `hrns.policy` | Resolved behavior settings such as `iteration_yield` and `pace_context`. These profile rows are read-only. |
+| `host.policy` | Read-only profile rows. The same rows are available through both policy views in managed live modules. |
 | `host.preset`, `host.coding_agent` | Deprecated compatibility fields for external Lua plugins. Use the behavior-specific rows in `hrns.policy`. |
 | `host.allow_exec`, `host.read_only`, `host.external_exec` | Check command permission, read-only mode and whether a stdio or socket executor is configured. |
 | `host.delegate_exec_available`, `host.process_children_available` | Indicate whether an executor route can be granted to a child and whether local process children are permitted. |

@@ -351,6 +351,8 @@ pub struct ResolutionInput {
     pub features: FeatureSet,
     pub grant: GrantSummary,
     pub task_mode: bool,
+    /// Whether the legacy Standard catalogue is explicitly exposed.
+    pub standard_tools_explicit: bool,
     pub services: HostServices,
     pub effective_level: u8,
     pub active_policies: BTreeSet<String>,
@@ -409,8 +411,8 @@ pub struct BudgetUsage {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MeasuredBudgets {
     pub per_plugin: BTreeMap<PluginId, BudgetUsage>,
-    /// Core usage excludes selected extension contributions.
-    pub core: BudgetUsage,
+    /// Usage of the complete request, including selected extensions.
+    pub request: BudgetUsage,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -53,7 +53,8 @@ if {verify} and not {gate} then
   for _, fn in ipairs(h.hooks.tool_end) do
     fn({{name="write",arguments=h.encode({{path="src/main_mod.rs"}}),result="wrote"}}, state)
   end
-  assert(state.verify_rust_receipts.main_mod.sha256 == host.file_receipt("src/main_mod.rs").sha256)
+  assert(state.verify_rust_receipts.main_mod.paths["src/main_mod.rs"].sha256 ==
+    host.file_receipt("src/main_mod.rs").sha256)
 end
 local ok, failure = pcall(h.tools.exec.run, {{command="exit 0"}}, ctx)
 assert(not ok and tostring(failure):find("exec is disabled",1,true), tostring(failure))

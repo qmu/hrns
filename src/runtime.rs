@@ -266,6 +266,7 @@ fn register_mode_values(ctx: &HostContext<'_>, tool_image_present: bool) -> Resu
         skills_host::register(ctx.lua, host, args, config)?;
     }
     host.set("extensions_explicit", args.extensions_explicit()).map_err(external)?;
+    host.set("standard_tools_explicit", args.standard_tools_explicit()).map_err(external)?;
     host.set("core_exec_schema", args.core_preserve_exec_schema).map_err(external)?;
     // Deprecated alongside host.preset. Built-ins use the resolved turn policies.
     host.set("coding_agent", args.preset != "minimum").map_err(external)?;
@@ -2000,9 +2001,15 @@ fn load_builtin(lua: &Lua, args: &Args, revision: u64, name: &str, embedded: &st
 fn load_condition_matches(lua: &Lua, condition: LoadCondition) -> Result<bool> {
     let globals = lua.globals();
     match condition {
-        LoadCondition::GuidanceEnabled => Ok(globals.get::<Table>("hrns")
-            .and_then(|hrns| hrns.get::<Table>("policy"))
-            .and_then(|policy| policy.get("guidance")).map_err(external)?),
+        LoadCondition::GuidanceEnabled => {
+            use mlua::ObjectLike;
+            let policy: mlua::Value = globals.get::<Table>("hrns")?.get("policy")?;
+            match policy {
+                mlua::Value::UserData(policy) => Ok(policy.get("guidance")?),
+                mlua::Value::Table(policy) => Ok(policy.get("guidance")?),
+                _ => bail!("missing harness policy"),
+            }
+        }
         LoadCondition::TakeNotesRegistered => Ok(globals.get::<Table>("host")
             .and_then(|host| host.get::<mlua::Value>("take_notes"))
             .map(|notes| notes.is_function()).map_err(external)?),
@@ -2065,6 +2072,57 @@ fn load_declared_step(lua: &Lua, revision: u64, module: &ModuleRef) -> Result<u6
     Ok(fingerprint(revision, &label, &text))
 }
 
+pub(crate) struct TurnPolicyView {
+    resolved: Table,
+    settings: Option<Table>,
+}
+
+impl mlua::UserData for TurnPolicyView {
+    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+        use mlua::{MetaMethod, Value};
+        methods.add_meta_method(MetaMethod::Index, |_, this, key: Value| {
+            if let Some(settings) = &this.settings {
+                let value: Value = settings.raw_get(key.clone())?;
+                if !value.is_nil() {
+                    return Ok(value);
+                }
+            }
+            this.resolved.raw_get(key)
+        });
+        methods.add_meta_method(MetaMethod::NewIndex, |_, this, (key, value): (Value, Value)| {
+            if let Some(settings) = &this.settings
+                && this.resolved.raw_get::<Value>(key.clone())?.is_nil()
+            {
+                return settings.raw_set(key, value);
+            }
+            Err(mlua::Error::RuntimeError("resolved policy is read-only".into()))
+        });
+        methods.add_meta_method(MetaMethod::Pairs, |lua, this, ()| {
+            let snapshot = lua.create_table()?;
+            for source in std::iter::once(&this.resolved).chain(this.settings.iter()) {
+                for pair in source.pairs::<Value, Value>() {
+                    let (key, value) = pair?;
+                    snapshot.raw_set(key, value)?;
+                }
+            }
+            Ok((lua.globals().get::<mlua::Function>("next")?, snapshot, Value::Nil))
+        });
+    }
+}
+
+impl TurnPolicyView {
+    pub(crate) fn live_copy(
+        &self,
+        lua: &Lua,
+        copy: &mlua::Function,
+    ) -> mlua::Result<mlua::AnyUserData> {
+        let settings = self.settings.as_ref()
+            .map(|settings| copy.call((settings.clone(), 65_536)))
+            .transpose()?;
+        lua.create_userdata(Self { resolved: self.resolved.clone(), settings })
+    }
+}
+
 fn install_turn_policy(lua: &Lua, policies: forms::TurnPolicies) -> Result<()> {
     let policy = lua.create_table()?;
     policy.set("plain_reply_status", match policies.plain_reply_status {
@@ -2086,7 +2144,22 @@ fn install_turn_policy(lua: &Lua, policies: forms::TurnPolicies) -> Result<()> {
     policy.set("live_model_tools", policies.live_model_tools)?;
     policy.set("patch_tools", policies.patch_tools)?;
     policy.set("task_sleep_limit", policies.task_sleep_limit)?;
-    lua.globals().get::<Table>("host")?.set("policy", policy)?;
+    let host: Table = lua.globals().get("host")?;
+    host.set("policy", lua.create_userdata(TurnPolicyView {
+        resolved: policy.clone(),
+        settings: None,
+    })?)?;
+    host.set("_policy_view", lua.create_function(move |lua, settings: Table| {
+        // Keep the overlay private and accept only the legacy initialization flags.
+        let private = lua.create_table()?;
+        for key in ["core", "verify", "guidance"] {
+            private.raw_set(key, settings.raw_get::<Option<bool>>(key)?)?;
+        }
+        lua.create_userdata(TurnPolicyView {
+            resolved: policy.clone(),
+            settings: Some(private),
+        })
+    })?)?;
     Ok(())
 }
 

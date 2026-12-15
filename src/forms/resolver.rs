@@ -155,6 +155,30 @@ fn build_plan(
     ordered: Vec<&Plugin>,
     input: &ResolutionInput,
 ) -> ResolutionResult<(SessionPlan, Catalogue)> {
+    let mut ceilings = profile.ceilings;
+    ceilings.max_eager_tools = ceilings
+        .max_eager_tools
+        .saturating_add(usize::from(input.task_mode));
+    if let Some(standard) = ordered.iter().find(|plugin| plugin.id == "standard") {
+        if input.standard_tools_explicit {
+            ceilings.max_eager_tools = ceilings
+                .max_eager_tools
+                .saturating_add(standard.budget.max_eager_tools);
+            ceilings.max_eager_tool_bytes = ceilings
+                .max_eager_tool_bytes
+                .saturating_add(standard.budget.max_eager_tool_bytes);
+        } else if !input.grant.read_only
+            && !input.grant.allow_exec
+            && !input.grant.core_preserve_exec_schema
+        {
+            // Writable no-exec keeps write/edit and replaces exec with list/search.
+            // A task also retains finish and its schema.
+            ceilings.max_eager_tools = ceilings.max_eager_tools.saturating_add(1);
+            if input.task_mode {
+                ceilings.max_eager_tool_bytes = ceilings.max_eager_tool_bytes.max(4_096);
+            }
+        }
+    }
     let mut plan = SessionPlan {
         profile_name: profile.name.clone(),
         execution_steps: Vec::new(),
@@ -165,10 +189,7 @@ fn build_plan(
         prompt_ids: Vec::new(),
         disclosure: BTreeMap::new(),
         budget: BudgetLedger {
-            ceilings: super::RequestCeiling {
-                max_eager_tools: profile.ceilings.max_eager_tools.saturating_add(usize::from(input.task_mode)),
-                ..profile.ceilings
-            },
+            ceilings,
             ..BudgetLedger::default()
         },
     };
@@ -189,7 +210,7 @@ fn build_plan(
         if let Some(policy) = policy {
             plan.disclosure.insert(plugin.id.clone(), *policy);
         }
-        let budget = if plugin.id == "standard" && input.selectors.is_empty() {
+        let budget = if plugin.id == "standard" && !input.standard_tools_explicit {
             // Only list and search can be eager when the profile selects standard.
             PluginBudgetLimit {
                 max_eager_tools: 2,
@@ -635,7 +656,7 @@ pub fn verify_budgets(plan: &SessionPlan, measured: &MeasuredBudgets) -> Resolut
     }
 
     let limit = plan.budget.ceilings;
-    let usage = measured.core;
+    let usage = measured.request;
     check_budget(
         None,
         [
@@ -712,6 +733,7 @@ mod tests {
                 core_preserve_exec_schema: false,
             },
             task_mode: false,
+            standard_tools_explicit: false,
             services: Default::default(),
             effective_level: 0,
             active_policies: Default::default(),
@@ -1134,7 +1156,7 @@ mod tests {
                 },
             )]
             .into(),
-            core: BudgetUsage {
+            request: BudgetUsage {
                 eager_tools: 2,
                 eager_tool_bytes: 24,
                 prompt_bytes: 16,
@@ -1142,7 +1164,7 @@ mod tests {
             },
         };
         assert_eq!(verify_budgets(&plan, &measured), Ok(()));
-        measured.core.eager_tool_bytes += 1;
+        measured.request.eager_tool_bytes += 1;
         assert_eq!(
             verify_budgets(&plan, &measured),
             Err(ResolutionError::BudgetExceeded {

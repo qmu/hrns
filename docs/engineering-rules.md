@@ -8,9 +8,12 @@ lasting product invariants and working rules are kept here. User statements in
 ## Product invariants
 
 1. **The core request has a budget.** Core is the only request profile (classic was removed on 2026-11-23;
-   `--profile core` is still accepted, any other value is refused). Its first request has at most
-   5 tools, 3,000 bytes of tool definitions, 1,600 bytes of first system instruction in an empty workspace, and
-   no harness-written extra messages. No unregistered tool name appears in the instruction.
+   `--profile core` is still accepted, any other value is refused). The ordinary first request has at most
+   5 tools and 3,000 bytes of tool definitions. Writable Standard/Full no-exec requests allow 6 tools for
+   list and search alongside write and edit. A task allows one additional tool for finish, with up to
+   4,096 schema bytes for writable Standard/Full no-exec tasks. Explicit Standard tool disclosure has a
+   separate allowance. The first system instruction in an empty workspace is limited to 1,600 bytes,
+   with no harness-written extra messages. No unregistered tool name appears in the instruction.
    `tests/request_shape.rs` measures it from the request seen at `request_ready`. Minimum runs the same core
    request without the standard-only modules (no compaction, list or search).
 2. **Core history is append-only.** Request N+1 starts with request N's input. The only exceptions are

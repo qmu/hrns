@@ -106,6 +106,7 @@ pub fn resolution_input(args: &Args, config: &Config, services: &HostServices) -
             core_preserve_exec_schema: args.core_preserve_exec_schema,
         },
         task_mode,
+        standard_tools_explicit: args.standard_tools_explicit(),
         services,
         effective_level: config.effective_level(),
         active_policies,

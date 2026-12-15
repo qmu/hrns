@@ -2,15 +2,8 @@
 hrns = { api_version = 1, tools = {}, hooks = {}, config = host.config }
 local h = hrns
 -- A parent task keeps its closing-budget advice so its final handoff stays truthful.
-local resolved_policy = host.policy or {}
-h.policy = setmetatable({ core = true, verify = false, guidance = host.task_mode == true }, {
-  __index = resolved_policy,
-  __newindex = function(policy, key, value)
-    assert(resolved_policy[key] == nil, "resolved policy is read-only: " .. key)
-    rawset(policy, key, value)
-  end,
-  __metatable = false,
-})
+local policy_settings = { core = true, verify = false, guidance = host.task_mode == true }
+h.policy = host._policy_view and host._policy_view(policy_settings) or policy_settings
 local core_tools = {read=true,write=true,edit=true,exec=true,result_read=true}
 if (host.read_only or (not host.allow_exec and not host.core_exec_schema)) then
   core_tools.exec = nil
@@ -45,7 +38,7 @@ function h.prompt(spec)
 end
 for _, module in ipairs(host.extensions or {}) do
   if module == "verify" then h.policy.verify, h.policy.guidance = true, true end
-  if module ~= "standard" or host.extensions_explicit then
+  if module ~= "standard" or host.standard_tools_explicit then
     for _, name in ipairs(extension_tools[module] or {}) do core_tools[name] = true end
   end
 end

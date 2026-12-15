@@ -214,34 +214,63 @@ local function cargo_test_filters(arguments)
   end
   return filters, limited
 end
+local function rust_edit_paths(event)
+  if event.name == "edit_many" then
+    local ok, result = pcall(h.decode, event.result)
+    if ok and type(result) == "table" then
+      return result.changed_paths or {}, result.uncertain_path
+    end
+  elseif h.direct_change(event) then
+    local ok, args = pcall(h.decode, event.arguments)
+    if ok and type(args) == "table" then return {args.path} end
+  end
+  return {}
+end
+local function file_receipt(path)
+  local ok, receipt = pcall(host.file_receipt, path, false)
+  if ok and type(receipt) == "table" and type(receipt.sha256) == "string"
+    and type(receipt.bytes) == "number" then return receipt end
+  return false
+end
+local function track_rust_edit(state, path, uncertain)
+  local module = rust_module(path)
+  if not module then return end
+  state.rust_edited = state.rust_edited or {}
+  if not h.source_receipt then
+    local receipts = state.verify_rust_receipts or {}
+    local entry = receipts[module]
+    if not entry or not entry.paths then
+      -- Older sessions may already have edits with only one retained receipt.
+      entry = {paths={}, incomplete=state.rust_edited[module] ~= nil}
+      receipts[module] = entry
+    end
+    local count = state.verify_rust_receipt_count or 0
+    if entry.paths[path] ~= nil or count < 32 then
+      if entry.paths[path] == nil then state.verify_rust_receipt_count = count + 1 end
+      entry.paths[path] = not uncertain and file_receipt(path) or false
+    else
+      entry.incomplete = true
+    end
+    state.verify_rust_receipts = receipts
+  end
+  state.rust_edited[module] = "unchecked"
+  state.rust_filtered_tests_seen = nil
+end
+local function rust_receipts_match(state, module)
+  local entry = (state.verify_rust_receipts or {})[module]
+  if not entry or entry.incomplete or not entry.paths or next(entry.paths) == nil then return false end
+  for path, prior in pairs(entry.paths) do
+    local current = prior and file_receipt(path)
+    if not current or prior.sha256 ~= current.sha256 or prior.bytes ~= current.bytes then return false end
+  end
+  return true
+end
 h.on("tool_end", function(event, state)
   if event.is_error then return end
   if event.name == "write" or event.name == "edit" or event.name == "edit_many" or event.name == "apply_patch" then
-    local ok, args = pcall(h.decode, event.arguments)
-    local paths = ok and type(args) == "table" and (args.path and { args.path } or args.paths) or {}
-    if ok and type(args) == "table" and type(args.edits) == "table" then
-      for _, edit in ipairs(args.edits) do paths[#paths + 1] = edit.path end
-    end
-    for _, path in ipairs(paths) do
-      local module = rust_module(path)
-      if module then
-        state.rust_edited = state.rust_edited or {}
-        state.rust_edited[module] = "unchecked"
-        -- With verify alone, keep a bounded file receipt for the latest edit
-        -- of each module so a check of different bytes cannot clear it.
-        if not h.source_receipt and host.file_receipt then
-          local receipts = state.verify_rust_receipts or {}
-          local count = 0
-          for _ in pairs(receipts) do count = count + 1 end
-          if receipts[module] ~= nil or count < 32 then
-            local ok, receipt = pcall(host.file_receipt, path, false)
-            receipts[module] = ok and receipt or false
-          end
-          state.verify_rust_receipts = receipts
-        end
-        state.rust_filtered_tests_seen = nil
-      end
-    end
+    local paths, uncertain = rust_edit_paths(event)
+    for _, path in ipairs(paths) do track_rust_edit(state, path, false) end
+    track_rust_edit(state, uncertain, true)
   elseif event.name == "exec" and type(state.rust_edited) == "table" then
     if type(event.result) ~= "string" or not event.result:match("^exit_code=0 timed_out=false") then return end
     local filters, limited = cargo_test_filters(event.arguments)
@@ -253,14 +282,8 @@ h.on("tool_end", function(event, state)
         if filter == module or filter == module .. "::" then matched = true; break end
       end
       if matched and not limited then
-        local bound = true
-        if state.verify_rust_receipts then
-          local prior = state.verify_rust_receipts[module]
-          local ok, receipt = pcall(host.file_receipt, prior and prior.path, false)
-          bound = prior and ok and type(receipt) == "table"
-            and prior.sha256 == receipt.sha256 and prior.bytes == receipt.bytes
-        end
-        if bound then state.rust_edited[module] = "checked" end
+        local bound = h.source_receipt or rust_receipts_match(state, module)
+        state.rust_edited[module] = bound and "checked" or "unchecked"
       end
     end
   end

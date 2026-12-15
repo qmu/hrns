@@ -44,7 +44,7 @@ impl Drop for Temp {
     }
 }
 
-fn captured_request(preset: &str) -> (Value, Value, Value) {
+fn captured_request(preset: &str, flags: &[&str]) -> (Value, Value, Value) {
     let temp = Temp::new();
     let fixture = temp.0.join("fixture.json");
     let plugin = temp.0.join("capture.lua");
@@ -56,6 +56,7 @@ fn captured_request(preset: &str) -> (Value, Value, Value) {
         .arg(temp.0.join("empty-workspace"))
         .args(["--preset", preset, "--fixture"])
         .arg(&fixture)
+        .args(flags)
         .arg("--plugin")
         .arg(&plugin)
         .args(["-p", "x"])
@@ -181,7 +182,7 @@ fn first_requests_and_tool_catalogs_are_frozen() {
         include_str!("fixtures/request_shape/full-config.json"),
     )];
     for (preset, request_fixture, tools_fixture, config_fixture) in presets {
-        let (request, listed, config) = captured_request(preset);
+        let (request, listed, config) = captured_request(preset, &[]);
         // Invariant 1: the core request budget, for every tier.
         let tools = request["tools"].as_array().unwrap();
         assert!(tools.len() <= 5, "{preset}: {} tools", tools.len());
@@ -205,6 +206,22 @@ fn first_requests_and_tool_catalogs_are_frozen() {
             serde_json::from_str::<Value>(config_fixture).unwrap(),
             "{preset} default config changed"
         );
+    }
+}
+
+#[cfg(feature = "standard")]
+#[test]
+fn legacy_skills_selection_keeps_the_same_bounded_standard_request() {
+    for (flag, tool_count) in [("--read-only", 4), ("--no-exec", 6)] {
+        let (implicit, _, _) = captured_request("standard", &[flag]);
+        let (legacy, _, _) = captured_request(
+            "standard",
+            &[flag, "--extensions", "compaction,standard,skills"],
+        );
+        assert_eq!(legacy, implicit, "{flag}");
+        let tools = legacy["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), tool_count, "{flag}");
+        assert!(serde_json::to_vec(tools).unwrap().len() <= 3_000, "{flag}");
     }
 }
 

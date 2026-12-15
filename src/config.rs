@@ -691,11 +691,23 @@ impl Args {
     }
 
     pub(crate) fn extensions_explicit(&self) -> bool {
+        self.extensions_differ_from_defaults(|name| name != "skills")
+    }
+
+    pub(crate) fn standard_tools_explicit(&self) -> bool {
+        // The source/verification split affects module activation, not the
+        // legacy Standard tool disclosure decision.
+        self.extensions_differ_from_defaults(|name| {
+            !matches!(name, "skills" | "source_gate" | "coding_tools")
+        })
+    }
+
+    fn extensions_differ_from_defaults(&self, include: impl Fn(&str) -> bool) -> bool {
         self.extensions.as_ref().is_some_and(|names| {
             // A skills-only opt-in or opt-out must not expose other modules' tools.
             !self.skills_declined && !names.iter().any(|name| name == "skills")
-                || !names.iter().map(String::as_str).filter(|name| *name != "skills")
-                    .eq(self.default_extensions().into_iter().filter(|name| *name != "skills"))
+                || !names.iter().map(String::as_str).filter(|name| include(name))
+                    .eq(self.default_extensions().into_iter().filter(|name| include(name)))
         })
     }
 
