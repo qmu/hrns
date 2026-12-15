@@ -17,9 +17,9 @@ use std::{
 
 /// The built-in modules a test needs beyond core's five tools.
 #[cfg(not(feature = "full"))]
-const MODULES: &str = "memory,compaction,subagent,standard,workflow,parent_artifacts,project,patch,tool_routing,verify";
+const MODULES: &str = "source_gate,coding_tools,memory,compaction,subagent,standard,workflow,parent_artifacts,project,patch,tool_routing,verify";
 #[cfg(feature = "full")]
-const MODULES: &str = "memory,compaction,subagent,standard,workflow,parent_artifacts,project,patch,tool_routing,verify,resources,decide,flow,fleet,broker,builder,pipeline";
+const MODULES: &str = "source_gate,coding_tools,memory,compaction,subagent,standard,workflow,parent_artifacts,project,patch,tool_routing,verify,resources,decide,flow,fleet,broker,builder,pipeline";
 struct Sandbox(PathBuf, bool);
 impl Sandbox {
     fn with_modules() -> Self {

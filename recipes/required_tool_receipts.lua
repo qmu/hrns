@@ -1,7 +1,7 @@
 -- hrns-plugin: policy
 -- Parent-selected operational evidence, not a semantic task grader.
 local h=hrns
-assert(host.coding_agent,'required tool receipts need a coding agent')
+assert(h.policy.plain_reply_status == "answered",'required tool receipts need a coding agent')
 assert(not h.require_tool_receipts,'required tool receipts already loaded')
 local registered=false
 function h.require_tool_receipts(spec)

@@ -13,8 +13,8 @@ See [native product migration](history/native-product-migration.md) for acceptan
 
 > **Status (2026-11-04).** The tier definitions below stand. These parts no longer match the code: `lua/full/`
 > does not exist, Full's UI is a native TUI in the main process rather than a separate process, `run_pi_live.py`
-> is gone, and the `resources` module is Full-only. Verification and truthful-completion behaviour is
-> gated by `host.coding_agent`, true in Standard and Full (2026-11-04).
+> is gone, and the `resources` module is Full-only. Standard and Full select the `source_gate` and `coding_tools` plugins by default.
+> Truthful-completion behaviour is selected by the profile policy.
 
 2026-11-17 authority update: the current default for direct sessions is `--access hermetic`.
 `--access full` enables ordinary user commands for a direct TUI, `-p`, or `--rpc` session.
@@ -37,6 +37,11 @@ Standard or Minimum clones unchanged.
 | Capability | Minimum | Standard | Full |
 | --- | --- | --- | --- |
 | [Agent Skills](../site/en/extend/skills.md) | Unavailable | Direct headless opt-in with `--extensions +skills` | TUI and Web by default, direct headless opt-in with `--extensions +skills` |
+
+Standard and Full can disable either default plugin with `--extensions -source_gate` or
+`--extensions -coding_tools`. An absolute extension list selects the listed plugins.
+In a Standard or Full build, `--preset minimum --extensions +source_gate,+verify`
+opts into source checks and verification advice.
 
 ## What "basics of a modern coding agent" means for Full
 

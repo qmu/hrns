@@ -3,7 +3,7 @@
 -- hrns.evidence_review={requirements='...',paths={'src/lib.rs','tests/spec.rs'}}
 -- Model agreement is an assessment, not an independent correctness proof.
 local h=hrns
-assert(host.coding_agent and not host.task_mode and h.decide,
+assert(h.policy.plain_reply_status == "answered" and not host.task_mode and h.decide,
   'evidence_finish_gate needs a Full coding parent with decide')
 local spec=assert(h.evidence_review,'parent evidence_review configuration required')
 assert(type(spec.requirements)=='string' and #spec.requirements>0 and #spec.requirements<=4096,

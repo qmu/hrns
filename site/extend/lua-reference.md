@@ -101,9 +101,11 @@ end)
 | API | 動作 |
 | --- | --- |
 | `hrns.tools`, `hrns.hooks`, `hrns.commands` | ツール定義、イベント名ごとのコールバック列、端末コマンドを名前で引けます。登録にはそれぞれ `hrns.tool`、`hrns.on`、`hrns.command` を使います。 |
-| `host.config`, `host.preset`, `host.profile` | Lua の設定表（`hrns.config` と共通）、選択中のプリセット、要求プロファイルを返す値です。 |
+| `host.config`, `host.profile` | Lua の設定表（`hrns.config` と共通）、要求プロファイルを返す値です。 |
 | `host.root`, `host.workspace_root`, `host.os`, `host.session` | 作業場所の絶対パス（最初の二つは同じ）、OS 名、セッション名です。 |
-| `host.task_mode`, `host.coding_agent`, `host.extensions` | 子タスクであるか、プリセットが Standard 以上かを示します。`extensions` は Standard / Full ビルドで選んだモジュール名の一覧です。 |
+| `host.task_mode`, `host.extensions` | 子タスクであるかを示します。`extensions` は Standard / Full ビルドで選んだモジュール名の一覧です。 |
+| `hrns.policy` | `iteration_yield` や `pace_context` など、プロファイルで決まる読み取り専用の設定です。 |
+| `host.preset`, `host.coding_agent` | 外部 Lua プラグインのための非推奨フィールドです。機能ごとの設定は `hrns.policy` を参照してください。 |
 | `host.allow_exec`, `host.read_only`, `host.external_exec` | コマンド実行の許可、読み取り専用の指定、stdio またはソケットの外部実行サービスの設定をそれぞれ確認できます。 |
 | `host.delegate_exec_available`, `host.process_children_available` | 子にコマンドを許せる実行経路があるか、ローカルな子プロセスの並列起動条件を満たすかを示します。 |
 | `host.remote_targets`, `host.harness_revision` | 設定された SSH 宛先名と、読み込み済み Lua のリビジョン識別子です。 |

@@ -176,6 +176,51 @@ pub struct GrantSummary {
     pub core_preserve_exec_schema: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PolicyScope {
+    #[default]
+    None,
+    Root,
+    All,
+}
+
+impl PolicyScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Root => "root",
+            Self::All => "all",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PlainReplyStatus {
+    #[default]
+    Completed,
+    Answered,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TurnPolicies {
+    pub plain_reply_status: PlainReplyStatus,
+    pub pace_context: PolicyScope,
+    pub rich_compaction: PolicyScope,
+    pub exec_middle_clip: bool,
+    pub iteration_yield: bool,
+    pub coding_budget_guidance: bool,
+    pub coding_search: bool,
+    pub final_response_reserve: bool,
+    pub partial_nudge: bool,
+    pub work_progress: bool,
+    pub workflow_parent_tools: bool,
+    pub tool_routing: bool,
+    pub full_delegation: bool,
+    pub live_model_tools: bool,
+    pub patch_tools: bool,
+    pub task_sleep_limit: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Profile {
     pub name: String,
@@ -184,6 +229,7 @@ pub struct Profile {
     pub conditional_defaults: Vec<(Condition, Vec<PluginId>)>,
     pub disclosure: BTreeMap<PluginId, DisclosurePolicy>,
     pub ceilings: RequestCeiling,
+    pub policies: TurnPolicies,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -316,6 +362,7 @@ pub struct ResolutionInput {
 pub struct SessionPlan {
     pub profile_name: String,
     pub execution_steps: Vec<LoadStep>,
+    pub policies: TurnPolicies,
     /// Projection using the registration facts supplied to the resolver.
     pub ordered_modules: Vec<String>,
     pub plugins: Vec<PluginId>,

@@ -39,7 +39,7 @@ if h.config.tool_output_bytes >= 1024 then
       local limit = h.config.tool_output_bytes
       local targets, target, prompt = {}, nil, nil
       local unavailable, checked, checked_count = h.array({}), {}, 0
-      if host.coding_agent and limit >= 4096 then
+      if h.policy.coding_search and limit >= 4096 then
         for index = #ctx.state.messages, 1, -1 do
           local message = ctx.state.messages[index]
           if message.role == "user" and type(message.content) == "string" then
@@ -114,7 +114,7 @@ if h.config.tool_output_bytes >= 1024 then
       local result = { paths = paths,
         paths_truncated = files.truncated or scoped_truncated or #paths < #files.paths }
       if #unavailable > 0 then result.named_source_unavailable = unavailable end
-      if target and host.coding_agent then
+      if target and h.policy.coding_search then
         local stem = target:match("([^/]+)%.[%w]+$")
         if stem and #stem >= 4 then
           local related = h.array({})
@@ -191,7 +191,7 @@ if h.config.tool_output_bytes >= 1024 then
       end
       if targets[1] then preview_source(targets[1],"target_source") end
       if targets[2] then preview_source(targets[2],"additional_source") end
-      if host.coding_agent and limit >= 4096 then
+      if h.policy.coding_search and limit >= 4096 then
         local manifest
         for _, path in ipairs({'Cargo.toml','package.json','pyproject.toml','go.mod'}) do
           if root_paths[path] then manifest = path; break end
@@ -345,7 +345,7 @@ if h.config.tool_output_bytes >= 1024 then
         end
       end
       source_matches(target, result.target_source, 'target_matches')
-      if host.coding_agent then
+      if h.policy.coding_search then
         source_matches(targets[2], result.additional_source, 'additional_matches')
       end
       assert(#h.encode(result) <= limit, "project inspection exceeds output allocation")
@@ -354,7 +354,7 @@ if h.config.tool_output_bytes >= 1024 then
   }
 end
 
-if host.coding_agent and h.config.tool_output_bytes >= 1024 then
+if h.policy.coding_search and h.config.tool_output_bytes >= 1024 then
   h.tool {
     name = "find_paths",
     description = "Find workspace paths by a literal filename or path fragment (ASCII case-insensitive), without searching file contents. A bounded breadth-first native scan finds shallow files even when a large nested directory exceeds the ordinary recursive listing; set path to search a specific subtree. Returns at most 64 paths, with separate result and listing truncation flags.",
@@ -368,7 +368,7 @@ end
 
 local search_properties = { query = { type = "string", maxLength = 1024 },
   path = { type = "string" } }
-if host.coding_agent then
+if h.policy.coding_search then
   search_properties.case_sensitive = { type = "boolean" }
   search_properties.matches_per_file = { type = "integer", minimum = 1, maximum = 16 }
 end
@@ -379,13 +379,13 @@ local function search_one(a, budget, max_matches)
     local limited = false
     local function result(truncated)
       local row={matches=matches,truncated=truncated or limited,skipped=skipped}
-      if host.coding_agent then row.listing_truncated=files.truncated end
+      if h.policy.coding_search then row.listing_truncated=files.truncated end
       return row
     end
     for _, path in ipairs(files.paths) do
       host.check()
       local ok, found = pcall(host.search_file, path, a.query, math.max(0, budget - 256 - bytes),
-         not host.coding_agent or a.case_sensitive ~= false)
+         not h.policy.coding_search or a.case_sensitive ~= false)
       if not ok then skipped = skipped + 1
       else
         for index, match in ipairs(found.matches) do
@@ -413,12 +413,12 @@ local function search_one(a, budget, max_matches)
 end
 h.tool {
   name = "search", description = "Search literal text in UTF-8 files. Returns path, line and excerpt. Skips oversized/binary files."
-    .. (host.coding_agent and " Set path to scope the search. Set matches_per_file=1 to collect the first matching line from each file within the shared output budget. truncated reports omitted matches; listing_truncated reports an incomplete listing. case_sensitive=false ignores ASCII A-Z case only." or ""),
+    .. (h.policy.coding_search and " Set path to scope the search. Set matches_per_file=1 to collect the first matching line from each file within the shared output budget. truncated reports omitted matches; listing_truncated reports an incomplete listing. case_sensitive=false ignores ASCII A-Z case only." or ""),
   parameters = h.object(search_properties, { "query" }),
   run = function(a) return search_one(a, h.config.tool_output_bytes) end,
 }
 
-if host.coding_agent and h.config.tool_output_bytes >= 4096 then
+if h.policy.coding_search and h.config.tool_output_bytes >= 4096 then
   h.tool {
     name = "search_many",
     description = "Search 1-4 independent literal queries in one bounded call. Each query returns at most 12 matches by default; set max_matches up to 64 if needed. truncated=true means some results may be missing; listing_truncated=true specifically means the file listing stopped early, so narrow by path. Each query has its own matches and skipped count; unused output room can expand a byte-clipped query. case_sensitive defaults to true.",

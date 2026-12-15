@@ -131,7 +131,7 @@ end
 -- fan: the model writes a small Lua worker and hrns runs it over many jobs at once, in-process and bounded.
 -- Use it for many similar steps; use subagents for a few open-ended tasks. A worker may call agent.run for the
 -- items that do need a full agent, so the two combine in either direction.
-if host.preset == 'full' and host.run_fan and not host.task_mode and host.read_only ~= true then
+if h.policy.full_delegation and host.run_fan and not host.task_mode and host.read_only ~= true then
   h.tool {
     name = "fan",
     description = "Run many small jobs at the same time through a Lua worker you write, then get every job's record back. "
@@ -179,7 +179,7 @@ if host.preset == 'full' and host.run_fan and not host.task_mode and host.read_o
 end
 local docker = h.config.docker
 local images = type(docker) == 'table' and docker.images or nil
-if h.delegate and h.config.max_subagents > 0 and host.preset == 'full' and host.allow_exec == true
+if h.delegate and h.config.max_subagents > 0 and h.policy.full_delegation and host.allow_exec == true
   and host.read_only ~= true and host.external_exec ~= true
   and type(images) == 'table' and #images > 0 then
   local allowed = {}

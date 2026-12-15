@@ -253,6 +253,7 @@ fn register_config_values(ctx: &HostContext<'_>) -> Result<()> {
 
 fn register_mode_values(ctx: &HostContext<'_>, tool_image_present: bool) -> Result<()> {
     let HostContext { host, args, config, child, .. } = *ctx;
+    // Deprecated compatibility fields for external Lua plugins.
     host.set("preset", args.preset.clone()).map_err(external)?;
     host.set("profile", crate::config::PROFILE).map_err(external)?;
     host.set("workspace_root", args.root.canonicalize()?.to_string_lossy().to_string()).map_err(external)?;
@@ -266,14 +267,21 @@ fn register_mode_values(ctx: &HostContext<'_>, tool_image_present: bool) -> Resu
     }
     host.set("extensions_explicit", args.extensions_explicit()).map_err(external)?;
     host.set("core_exec_schema", args.core_preserve_exec_schema).map_err(external)?;
-    // Coding-agent behaviour (verification, truthful completion, batched tools) is not UI: Standard has it too.
+    // Deprecated alongside host.preset. Built-ins use the resolved turn policies.
     host.set("coding_agent", args.preset != "minimum").map_err(external)?;
     // `read` on an image returns a marker the provider turns into the image itself (Full, a root
     // run, and a route whose tool results can carry images). The marker holds a per-process secret
     // so text from a page or a file cannot make hrns send an image the model never read.
     #[cfg(all(feature = "full", feature = "http"))]
     if !child && (config.parent_stdio || config.broker_stdio || config.broker_socket.is_some()) {
-        host.set("attach_images", crate::prompt_images::nonce()).map_err(external)?;
+        let nonce = crate::prompt_images::nonce();
+        host.set("attach_images", nonce)?;
+        let workspace = ctx.workspace.clone();
+        host.set("read_image_marker", ctx.lua.create_function(move |_, path: String| {
+            workspace.confined.sha256_receipt(&path, workspace.file_limit, workspace.cancelled)
+                .map_err(external)?;
+            Ok(format!("Image {path} is attached to this result.\n[[hrns-image:{nonce}:{path}]]"))
+        })?)?;
     }
     host.set("task_mode", child).map_err(external)?;
 
@@ -2057,9 +2065,35 @@ fn load_declared_step(lua: &Lua, revision: u64, module: &ModuleRef) -> Result<u6
     Ok(fingerprint(revision, &label, &text))
 }
 
+fn install_turn_policy(lua: &Lua, policies: forms::TurnPolicies) -> Result<()> {
+    let policy = lua.create_table()?;
+    policy.set("plain_reply_status", match policies.plain_reply_status {
+        forms::PlainReplyStatus::Completed => "completed",
+        forms::PlainReplyStatus::Answered => "answered",
+    })?;
+    policy.set("pace_context", policies.pace_context.as_str())?;
+    policy.set("rich_compaction", policies.rich_compaction.as_str())?;
+    policy.set("exec_middle_clip", policies.exec_middle_clip)?;
+    policy.set("iteration_yield", policies.iteration_yield)?;
+    policy.set("coding_budget_guidance", policies.coding_budget_guidance)?;
+    policy.set("coding_search", policies.coding_search)?;
+    policy.set("final_response_reserve", policies.final_response_reserve)?;
+    policy.set("partial_nudge", policies.partial_nudge)?;
+    policy.set("work_progress", policies.work_progress)?;
+    policy.set("workflow_parent_tools", policies.workflow_parent_tools)?;
+    policy.set("tool_routing", policies.tool_routing)?;
+    policy.set("full_delegation", policies.full_delegation)?;
+    policy.set("live_model_tools", policies.live_model_tools)?;
+    policy.set("patch_tools", policies.patch_tools)?;
+    policy.set("task_sleep_limit", policies.task_sleep_limit)?;
+    lua.globals().get::<Table>("host")?.set("policy", policy)?;
+    Ok(())
+}
+
 /// Execute the resolved order and fingerprint only the steps that actually run.
 fn load_harness(lua: &Lua, args: &Args, config: &Config, flow: Option<&str>,
     plan: &SessionPlan) -> Result<u64> {
+    install_turn_policy(lua, plan.policies)?;
     let mut revision = 0xcbf29ce484222325_u64;
     for step in &plan.execution_steps {
         if let Some(condition) = step.condition

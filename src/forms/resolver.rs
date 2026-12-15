@@ -158,13 +158,17 @@ fn build_plan(
     let mut plan = SessionPlan {
         profile_name: profile.name.clone(),
         execution_steps: Vec::new(),
+        policies: profile.policies,
         ordered_modules: Vec::new(),
         plugins: Vec::new(),
         eager_tools: Vec::new(),
         prompt_ids: Vec::new(),
         disclosure: BTreeMap::new(),
         budget: BudgetLedger {
-            ceilings: profile.ceilings,
+            ceilings: super::RequestCeiling {
+                max_eager_tools: profile.ceilings.max_eager_tools.saturating_add(usize::from(input.task_mode)),
+                ..profile.ceilings
+            },
             ..BudgetLedger::default()
         },
     };
@@ -185,9 +189,17 @@ fn build_plan(
         if let Some(policy) = policy {
             plan.disclosure.insert(plugin.id.clone(), *policy);
         }
-        plan.budget
-            .per_plugin_limits
-            .insert(plugin.id.clone(), plugin.budget);
+        let budget = if plugin.id == "standard" && input.selectors.is_empty() {
+            // Only list and search can be eager when the profile selects standard.
+            PluginBudgetLimit {
+                max_eager_tools: 2,
+                max_eager_tool_bytes: 1_200,
+                ..plugin.budget
+            }
+        } else {
+            plugin.budget
+        };
+        plan.budget.per_plugin_limits.insert(plugin.id.clone(), budget);
         for declaration in &plugin.contributions {
             use ContributionKind::{Command, Hook, Policy, Prompt, Tool, View};
 
@@ -490,7 +502,7 @@ fn load_stage(plugin: &Plugin) -> LoadStage {
             "model" => Model,
             "budget_guidance" => BudgetGuidance,
             "verify" => Verify,
-            "tools" => Tools,
+            "tools" | "source_gate" | "coding_tools" => Tools,
             "boost" => Boost,
             "steer" => Steer,
             "append_system_prompt" => AppendSystemPrompt,
@@ -671,6 +683,7 @@ mod tests {
 
     fn profile(name: &str) -> Profile {
         Profile {
+            policies: Default::default(),
             name: name.into(),
             extends: None,
             selectors: Vec::new(),

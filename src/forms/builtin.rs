@@ -11,7 +11,7 @@ use super::{
     LoadCondition, ModuleRef, ModuleSource,
     Origin, Plugin, PluginBudgetLimit,
     PluginKind::{self, Adds, Policy as PolicyPlugin},
-    PluginSelector, Profile, RequestCeiling,
+    PlainReplyStatus, PluginSelector, PolicyScope, Profile, RequestCeiling, TurnPolicies,
 };
 #[cfg(test)]
 use super::AuxiliaryVm;
@@ -180,15 +180,25 @@ pub fn builtin_plugins() -> Vec<Plugin> {
                         "exec",
                         "result_read",
                         "finish",
-                        "source_receipt",
-                        "lua_syntax",
-                        "lua_syntax_many",
-                        "edit_many",
                         "try_extension",
                     ],
                 ),
-                (Hook, &["tool_end", "before_finish", "before_request"]),
+                (Hook, &["before_finish", "before_request"]),
             ],
+        ),
+        #[cfg(any(feature = "standard", test))]
+        selected(
+            lua!("source_gate"),
+            STANDARD_BUILD,
+            PolicyPlugin,
+            &[(Hook, &["tool_end", "before_finish"])],
+        ),
+        #[cfg(any(feature = "standard", test))]
+        selected(
+            lua!("coding_tools"),
+            STANDARD_BUILD,
+            Adds,
+            &[(Tool, &["source_receipt", "lua_syntax", "lua_syntax_many", "edit_many"])],
         ),
         plugin(lua!("mcp_skill_history"), ANY_BUILD, Always, PolicyPlugin, &[]),
         #[cfg(any(feature = "standard", test))]
@@ -477,16 +487,39 @@ pub fn builtin_plugins() -> Vec<Plugin> {
     ];
 
     for plugin in &mut plugins {
-        if plugin.id == "mcp_servers" {
-            plugin.budget = MCP_BUDGET;
+        match plugin.id.as_str() {
+            "core" => plugin.budget = PluginBudgetLimit {
+                max_prompt_bytes: 1_600,
+                ..PluginBudgetLimit::default()
+            },
+            "mcp_servers" => plugin.budget = MCP_BUDGET,
+            "tools" => plugin.budget = PluginBudgetLimit {
+                // Includes task finish and the opt-in extension trial.
+                max_eager_tools: 7,
+                max_eager_tool_bytes: 4_096,
+                ..PluginBudgetLimit::default()
+            },
+            "source_gate" | "coding_tools" => {
+                plugin.dependencies = vec!["core".into(), "tools".into()];
+                plugin.required_ops.insert(super::OperationKind::FsRead);
+                plugin.budget = PluginBudgetLimit::default();
+            }
+            "standard" => plugin.budget = PluginBudgetLimit {
+                max_eager_tools: 8,
+                max_eager_tool_bytes: 8_192,
+                max_prompt_bytes: 256,
+                ..PluginBudgetLimit::default()
+            },
+            _ => {}
+        }
+        if plugin.id == "coding_tools" {
+            plugin.after.push("source_gate".into());
         }
         for item in &mut plugin.contributions {
             item.disclosure = match (plugin.id.as_str(), item.kind, item.public_name.as_str()) {
                 ("standard", Tool, "list" | "search") => Eager,
                 ("standard", Tool, _) => Deferred,
-                ("tools", Tool, "edit_many" | "source_receipt" | "lua_syntax" | "lua_syntax_many") => {
-                    Deferred
-                }
+                ("coding_tools", Tool, _) => Deferred,
                 ("tool_routing", Tool, _) => Deferred,
                 _ => item.disclosure,
             };
@@ -551,14 +584,39 @@ pub fn builtin_profiles() -> Vec<Profile> {
                 (Vec::new(), Vec::new())
             } else {
                 (
-                    vec![PluginSelector::Add("compaction".into())],
+                    ["source_gate", "coding_tools", "compaction"]
+                        .map(|name| PluginSelector::Add(name.into())).to_vec(),
                     vec![
                         (ReadOnlyOrNoExec, vec!["standard".into()]),
                         (PolicyEnabled("ui_skills".into()), vec!["skills".into()]),
                     ],
                 )
             };
+            let policies = if name == "minimum" {
+                TurnPolicies::default()
+            } else {
+                let scope = if name == "full" { PolicyScope::All } else { PolicyScope::Root };
+                TurnPolicies {
+                    plain_reply_status: PlainReplyStatus::Answered,
+                    pace_context: scope,
+                    rich_compaction: scope,
+                    exec_middle_clip: true,
+                    iteration_yield: true,
+                    coding_budget_guidance: true,
+                    coding_search: true,
+                    final_response_reserve: true,
+                    partial_nudge: true,
+                    work_progress: true,
+                    workflow_parent_tools: true,
+                    tool_routing: true,
+                    full_delegation: name == "full",
+                    live_model_tools: name == "standard",
+                    patch_tools: true,
+                    task_sleep_limit: true,
+                }
+            };
             Profile {
+                policies,
                 name: name.into(),
                 extends: parent.map(str::to_owned),
                 selectors,

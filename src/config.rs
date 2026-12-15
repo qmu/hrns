@@ -700,7 +700,7 @@ impl Args {
     }
 
     fn known_extension(name:&str)->bool {
-        ["memory","compaction","subagent","standard","workflow","parent_artifacts",
+        ["source_gate","coding_tools","memory","compaction","subagent","standard","workflow","parent_artifacts",
             "project","patch","tool_routing","resources","decide","flow","fleet",
             "broker","builder","pipeline","verify","external_agents","orchestrate","computer_use","mcp_servers","web_fetch","todo","skills"].contains(&name)
     }
@@ -708,8 +708,8 @@ impl Args {
     fn default_extensions(&self)->Vec<&str> {
         if !cfg!(feature = "standard") || self.preset == "minimum" {return vec![];}
         let mut names = if self.read_only || (!self.allow_exec && !self.core_preserve_exec_schema) {
-            vec!["compaction", "standard"]
-        } else {vec!["compaction"]};
+            vec!["source_gate", "coding_tools", "compaction", "standard"]
+        } else {vec!["source_gate", "coding_tools", "compaction"]};
         if self.ui_skills && self.skills_ui_wanted() {
             names.push("skills");
         }
@@ -1925,7 +1925,7 @@ mod elastic_tests {
         let parse=|items:&[&str]| Args::parse_from(items.iter().map(|s|(*s).to_owned())).unwrap().unwrap();
         let args=parse(&["--extensions","+workflow,+memory,-memory","--profile","core",
             "--preset","standard","-p","go"]);
-        assert_eq!(args.selected_extensions(),vec!["compaction","workflow"]);
+        assert_eq!(args.selected_extensions(),vec!["source_gate","coding_tools","compaction","workflow"]);
         let first=Config::load(&args).unwrap().prompt_cache_key.unwrap();
         assert_eq!(first.len(),32);
         assert_eq!(first,Config::load(&args).unwrap().prompt_cache_key.unwrap());

@@ -1,7 +1,7 @@
 local h = hrns
 local function call_function(call) return h.call_function and h.call_function(call) or call["function"] end
 -- A Standard child keeps the small summary input its parent budgeted for.
-local function rich_summary() return host.preset == "full" or (host.coding_agent and not host.task_mode) end
+local function rich_summary() return h.policy.rich_compaction == "all" or (h.policy.rich_compaction == "root" and not host.task_mode) end
 local summary_header = "Earlier conversation summary (may be incomplete; verify against files):\n"
 local skill_restore_header = "Activated Agent Skills kept from earlier in this conversation (already active; do not activate again):\n\n"
 

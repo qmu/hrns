@@ -153,6 +153,31 @@ fn current_loader_matches_golden_records() {
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
 
+#[test]
+fn only_profile_default_tools_expand_to_the_split_modules() {
+    for case in cases() {
+        let argv = strings(&case["argv"]);
+        let value_of = |flag| argv.windows(2).find(|pair| pair[0] == flag).map(|pair| pair[1]);
+        let default_profile = case["name"] == "implicit-standard";
+        let standard_or_full = default_profile || matches!(value_of("--preset"), Some("standard" | "full"));
+        let uses_defaults = value_of("--extensions")
+            .is_none_or(|value| value.starts_with(['+', '-']));
+        let modules = strings(&case["expected"]);
+        let start = modules.iter().position(|name| *name == "tools").unwrap();
+        let split = if standard_or_full && uses_defaults {
+            &["tools", "source_gate", "coding_tools"][..]
+        } else {
+            &["tools"][..]
+        };
+        assert_eq!(&modules[start..start + split.len()], split, "{}", case["name"]);
+        for (index, name) in modules.iter().enumerate() {
+            if matches!(*name, "source_gate" | "coding_tools") {
+                assert!((start + 1..start + split.len()).contains(&index), "{}", case["name"]);
+            }
+        }
+    }
+}
+
 #[cfg(feature = "standard")]
 #[test]
 fn captures_extension_order_and_removal() {

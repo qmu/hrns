@@ -1,7 +1,7 @@
 -- Full's bundled exact unified-diff editor. It never invokes a shell or Git.
 local h = hrns
 h.prompt{id="patch",text="Use apply_patch for exact multi-file diff edits when needed."}
-if host.coding_agent and not host.read_only then
+if h.policy.patch_tools and not host.read_only then
   local function split(text)
     local final_newline = text:sub(-1) == "\n"
     if final_newline then text = text:sub(1,-2) end
@@ -102,8 +102,10 @@ if host.coding_agent and not host.read_only then
 
   h.tool {
     name = "apply_patch",
-    description = "Apply exact unified diff hunks to one UTF-8 workspace file without shell, Git or Python. Supply path separately and patch starting with @@ -old,count +new,count @@; include context, -removed and +added lines. A standard \\ No newline at end of file marker after the final removed or added line changes final-newline state. Set create=true only for a new file with zero old lines; an existing target is rejected atomically. Otherwise the target must exist and all old/context lines must match. Rejection reports the hunk and bounded current-line context or declared/actual counts. No fuzzy matches, file headers, renames or deletions. All hunks validate before one atomic write; existing-file writes use a complete-file SHA-256 guard. Lua syntax is checked after a successful write. With Full execution authority, optional check_argv runs a recognized direct build/test after the patch succeeds.",
-    parameters = h.object(h.edit_check_parameters({path={type="string",maxLength=512},
+    description = "Apply exact unified diff hunks to one UTF-8 workspace file without shell, Git or Python. Supply path separately and patch starting with @@ -old,count +new,count @@; include context, -removed and +added lines. A standard \\ No newline at end of file marker after the final removed or added line changes final-newline state. Set create=true only for a new file with zero old lines; an existing target is rejected atomically. Otherwise the target must exist and all old/context lines must match. Rejection reports the hunk and bounded current-line context or declared/actual counts. No fuzzy matches, file headers, renames or deletions. All hunks validate before one atomic write; existing-file writes use a complete-file SHA-256 guard."
+      .. (h.post_edit_lua_syntax and " Lua syntax is checked after a successful write." or "")
+      .. (h.run_edit_check and " With Full execution authority, optional check_argv runs a recognized direct build/test after the patch succeeds." or ""),
+    parameters = h.object(h.edit_check_schema({path={type="string",maxLength=512},
       patch={type="string",minLength=1,maxLength=65536},
       create={type="boolean"}}), {"path","patch"}),
     run = function(a,ctx)
@@ -114,8 +116,9 @@ if host.coding_agent and not host.read_only then
         h.policy and h.policy.write_scope and {scope=h.policy.write_scope} or nil)
       else host.write(a.path,updated,host.text_sha256(original),
         h.policy and h.policy.write_scope and {scope=h.policy.write_scope} or nil) end
-      return h.run_edit_check(a,ctx,{patched=a.path,hunks=hunks,bytes=#updated,changed=true,created=a.create==true,
-        post_edit_lua_syntax=h.post_edit_lua_syntax(a.path,updated)},{a.path})
+      local result = {patched=a.path,hunks=hunks,bytes=#updated,changed=true,created=a.create==true,
+        post_edit_lua_syntax=h.post_edit_lua_syntax and h.post_edit_lua_syntax(a.path,updated)}
+      return h.run_edit_check and h.run_edit_check(a,ctx,result,{a.path}) or result
     end,
   }
 end

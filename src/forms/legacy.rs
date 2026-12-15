@@ -39,7 +39,6 @@ pub fn resolution_input(args: &Args, config: &Config, services: &HostServices) -
             .iter()
             .filter(|&&name| match name {
                 "skills" => skills,
-                "verify" => args.preset != "minimum",
                 _ => true,
             })
             .map(|name| (*name).to_owned())
@@ -60,7 +59,7 @@ pub fn resolution_input(args: &Args, config: &Config, services: &HostServices) -
     let allowed_ops = allowed_operations(args, config, services, allow_exec, skills);
 
     let mut active_policies = BTreeSet::from(["core".to_owned()]);
-    // Core sets guidance from the host extension list even when the Minimum preset skips verify.lua.
+    // Core sets verify and guidance in order from the host extension list.
     let verify = selected.contains(&"verify");
     if verify {
         active_policies.insert("verify".into());
@@ -236,6 +235,11 @@ mod tests {
                             let expected = match selected {
                                 None => vec![],
                                 Some([]) => vec![PluginSelector::ResetNone],
+                                Some(names) if preset != "minimum"
+                                    && selection.is_some_and(|spec| spec.starts_with('-')) =>
+                                {
+                                    vec![absolute(&[&["source_gate", "coding_tools"], names].concat())]
+                                }
                                 Some(names) => vec![absolute(names)],
                             };
                             assert_eq!(input.profile_name, preset, "{argv:?}");
@@ -288,15 +292,15 @@ mod tests {
             args.read_only = true;
             args.allow_exec = false;
         }
-        assert_eq!(implicit.selected_extensions(), ["compaction", "standard"]);
+        assert_eq!(implicit.selected_extensions(), ["source_gate", "coding_tools", "compaction", "standard"]);
         assert!(
             resolution_input(&implicit, &config, &services)
                 .selectors
                 .is_empty()
         );
-        assert_eq!(signed.selected_extensions(), ["compaction", "patch"]);
+        assert_eq!(signed.selected_extensions(), ["source_gate", "coding_tools", "compaction", "patch"]);
         let input = resolution_input(&signed, &config, &services);
-        assert_eq!(input.selectors, [absolute(&["compaction", "patch"])]);
+        assert_eq!(input.selectors, [absolute(&["source_gate", "coding_tools", "compaction", "patch"])]);
         assert!(!input.grant.allow_exec);
     }
 
@@ -309,7 +313,7 @@ mod tests {
             (None, vec![PluginSelector::Add("skills".into())]),
             (Some("none"), vec![PluginSelector::ResetNone]),
             (Some("patch"), vec![absolute(&["patch", "skills"])]),
-            (Some("-skills"), vec![absolute(&["compaction"])]),
+            (Some("-skills"), vec![absolute(&["source_gate", "coding_tools", "compaction"])]),
         ] {
             let mut argv = vec!["--preset", "full", "--json", "-p", "prompt"];
             if let Some(selection) = selection {
@@ -380,7 +384,7 @@ mod tests {
         assert_eq!(input.effective_level, 1);
         assert!(input.active_policies.contains("guidance"));
         assert!(input.active_policies.contains("ask_when_needed"));
-        assert_eq!(input.selectors, [absolute(&["patch"])]);
+        assert_eq!(input.selectors, [absolute(&["verify", "patch"])]);
         assert!(input.grant.core_preserve_exec_schema);
         assert!(!input.grant.allowed_ops.contains(&OperationKind::ExecHost));
     }
@@ -444,7 +448,7 @@ mod tests {
             argv.extend(["--lua-dir", workspace.0.to_str().unwrap()]);
         }
         let args = parse(&argv);
-        assert_eq!(args.selected_extensions(), ["compaction", "todo"]);
+        assert_eq!(args.selected_extensions(), ["source_gate", "coding_tools", "compaction", "todo"]);
         match crate::runtime::Runtime::new(&args, Config::default(), &CANCELLED) {
             Ok(_) => panic!("Standard unexpectedly loaded +todo"),
             Err(error) => error.to_string(),

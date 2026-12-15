@@ -2,7 +2,15 @@
 hrns = { api_version = 1, tools = {}, hooks = {}, config = host.config }
 local h = hrns
 -- A parent task keeps its closing-budget advice so its final handoff stays truthful.
-h.policy = { core = true, verify = false, guidance = host.task_mode == true }
+local resolved_policy = host.policy or {}
+h.policy = setmetatable({ core = true, verify = false, guidance = host.task_mode == true }, {
+  __index = resolved_policy,
+  __newindex = function(policy, key, value)
+    assert(resolved_policy[key] == nil, "resolved policy is read-only: " .. key)
+    rawset(policy, key, value)
+  end,
+  __metatable = false,
+})
 local core_tools = {read=true,write=true,edit=true,exec=true,result_read=true}
 if (host.read_only or (not host.allow_exec and not host.core_exec_schema)) then
   core_tools.exec = nil
@@ -496,7 +504,7 @@ function h.execute(call, state, allowed, request_finish)
     local key = "artifact-" .. state.id .. "-" .. state.tool_sequence
     local stored, failure = pcall(host.save, key, { content = h.truncate(text, 1024 * 1024), total_bytes = #text })
     if stored then
-      if host.coding_agent and call["function"].name == "exec" then
+      if h.policy.exec_middle_clip and call["function"].name == "exec" then
         local marker = "\n[middle omitted; final exec output follows]\n"
         local reference = "\n[result_read id=" .. key .. "; offset="
         local boundary = "; stop before offset="
@@ -565,8 +573,8 @@ local function try_finish(state, text, source)
   end
   state.initial_worktree = nil
   state.completed = true
-  local status = finish_status or ((host.coding_agent and not host.task_mode
-    and not finish_explicit) and "answered" or "completed")
+  local status = finish_status or ((not host.task_mode and not finish_explicit)
+    and h.policy.plain_reply_status or "completed")
   save_finish(state, text, status, source or "message")
   if finish_status then
     local pending = {}
@@ -635,7 +643,7 @@ local function yield_iteration(state, reason)
 end
 
 local function yield_reason(hook, budget, state, call)
-  if not host.coding_agent or host.task_mode or (state.depth or 0) ~= 0 then return end
+  if not h.policy.iteration_yield or host.task_mode or (state.depth or 0) ~= 0 then return end
   local reason
   for _, fn in ipairs(h.hooks[hook] or {}) do reason = fn(budget, state, call) or reason end
   if reason then
@@ -697,7 +705,7 @@ function h.agent(state, allowed, max_turns, token_limit)
     local ok, response = pcall(h.model, state, request, true, allowed)
     if not ok then
       if type(response) == "table" and response.kind == "iteration_yield" then
-        assert(host.coding_agent and not host.task_mode and (state.depth or 0) == 0,
+        assert(h.policy.iteration_yield and not host.task_mode and (state.depth or 0) == 0,
           "iteration yield is root coding-agent only")
         assert(type(response.reason) == "string" and #response.reason > 0 and #response.reason <= 4096,
           "iteration yield needs a bounded reason")
@@ -1047,7 +1055,7 @@ function h.agent(state, allowed, max_turns, token_limit)
     end
     ::continue::
   end
-  if host.coding_agent and not host.task_mode and (state.depth or 0) == 0
+  if h.policy.iteration_yield and not host.task_mode and (state.depth or 0) == 0
     and h.hooks.turn_limit and #h.hooks.turn_limit > 0 then
     local budget = host.budget_status and host.budget_status()
     if budget and (budget.broker_halted == true or budget.broker_requests_remaining == 0 or budget.broker_token_threshold_remaining == 0) then

@@ -18,7 +18,7 @@ local function final_response_only(state,budget)
     and budget.last_measured_input_tokens or 0
   local reserve = math.max(math.min(16384,math.floor(h.config.context_bytes/8)),
     math.min(recent, math.floor(h.config.max_total_tokens/4), math.floor(h.config.context_bytes/2)))
-  return host.coding_agent and (budget.requests_remaining == 1
+  return h.policy.final_response_reserve and (budget.requests_remaining == 1
     or (budget.token_threshold_remaining < h.config.max_total_tokens
       and budget.token_threshold_remaining <= reserve))
 end
@@ -255,7 +255,7 @@ h.on("before_finish", function(state)
   -- Ask once to continue; a second partial finish is accepted as truthful.
   local chose_partial = state.chose_partial
   state.chose_partial = nil
-  if chose_partial and state.finish_status == "partial" and host.coding_agent and not host.task_mode
+  if chose_partial and state.finish_status == "partial" and h.policy.partial_nudge and not host.task_mode
     and (state.depth or 0) == 0 and not state.partial_pushed
     and not (h.goal_waiting and h.goal_waiting(state))
     and not parent_wall_closing(host.budget_status and host.budget_status() or {}) then
@@ -284,7 +284,7 @@ local progress_started = {}
 local progress_fields = { calls=work_calls, notice=work_notice, edited=work_edited,
   urgent=work_urgent_notice, pre_edit=work_pre_edit_notice }
 h.on("before_save", function(state)
-  if not host.coding_agent or (state.depth or 0) ~= 0 or not progress_started[state.id] then return end
+  if not h.policy.work_progress or (state.depth or 0) ~= 0 or not progress_started[state.id] then return end
   local saved = { version = 1 }
   for key, values in pairs(progress_fields) do saved[key] = values[state.id] end
   state.work_progress_v1 = saved
@@ -326,7 +326,7 @@ local function source_path(path)
 end
 h.on("tool_end", function(event, state)
   if event.deferred then return end
-  if not host.coding_agent or (state.depth or 0) ~= 0 then return end
+  if not h.policy.work_progress or (state.depth or 0) ~= 0 then return end
   if h.direct_change(event) or h.exec_observed_change(event) then
     work_calls[state.id], work_notice[state.id], work_pending[state.id] = nil, nil, nil
     work_edit_pending[state.id] = true
@@ -506,7 +506,7 @@ end
 -- Keep specialized parent operations available to an ordinary Full parent turn
 -- (TUI or headless) without paying for every large schema on each request during
 -- source inspection and editing. Child workers retain their complete tool set.
-if host.coding_agent and not host.task_mode then
+if h.policy.workflow_parent_tools and not host.task_mode then
   local parent_tools = {
     build_harness=true, deploy_harness=true, reconcile_harness=true,
     resume_harness=true, revise_harness=true, run_pipeline=true,

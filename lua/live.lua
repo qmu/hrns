@@ -264,7 +264,7 @@ function controller.boundary(state, action)
   return true
 end
 
-if host.preset=='standard' then
+if root.policy.live_model_tools then
   root.tool{name='activate_candidate',description='Queue an independently validated candidate for the next completed tool-batch boundary. Initialization/migration failure keeps the current version. Observe the version notice before finishing.',
     parameters=root.object({id={type='string',maxLength=64}},{'id'}),run=function(a)return root.activate_candidate(a.id)end}
   root.tool{name='rollback_candidate',description='Queue restoration of the previous live module, without undoing observed file/command effects.',

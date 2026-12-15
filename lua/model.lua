@@ -46,7 +46,8 @@ local function context_limit(state, conversation)
   -- working context small enough that about eight more full requests still fit
   -- (about 3 bytes per token), so large reads compact instead of ending the task.
   -- A Standard child keeps its parent-chosen context; the parent owns its budget.
-  if not host.coding_agent or not h.compact or (host.task_mode and host.preset ~= "full") then
+  if not h.compact or not h.policy.pace_context or h.policy.pace_context == "none"
+    or (host.task_mode and h.policy.pace_context ~= "all") then
     return limit
   end
   -- The first user request has no previous work to summarize. Apply the
@@ -190,7 +191,7 @@ function h.model(state, request, recover_context, allowed, summary_request)
     if pace_ms > 0 then sleep_split(pace_ms) end
     -- Preparation/compaction and explicit retries can consume the last quantum
     -- request. Yield only before dispatch, never reinterpret a failed dispatch.
-    if host.coding_agent and not host.task_mode and (state.depth or 0) == 0
+    if h.policy.iteration_yield and not host.task_mode and (state.depth or 0) == 0
       and h.iteration_yield_reason and h.hooks.before_inference and #h.hooks.before_inference > 0 then
       local budget = host.budget_status and host.budget_status()
       if budget and (budget.broker_halted == true or budget.broker_requests_remaining == 0 or budget.broker_token_threshold_remaining == 0) then

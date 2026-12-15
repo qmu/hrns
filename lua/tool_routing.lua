@@ -14,7 +14,7 @@ local function flow_allows(name,state)
 end
 
 function h.register_tool_router(spec)
-  assert(host.coding_agent and not host.task_mode,'tool routing requires a coding parent')
+  assert(h.policy.tool_routing and not host.task_mode,'tool routing requires a coding parent')
   assert(not route,'only one immutable tool router per harness')
   assert(type(spec)=='table' and type(spec.targets)=='table' and #spec.targets>=1 and #spec.targets<=128,
     'select 1..128 routing targets')

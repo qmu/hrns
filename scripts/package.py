@@ -11,7 +11,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE = ("core", "model", "budget_guidance", "tools")
-STANDARD = ("verify", "memory", "compaction", "subagent", "standard", "workflow", "parent_artifacts")
+STANDARD = ("source_gate", "coding_tools", "verify", "memory", "compaction", "subagent", "standard", "workflow", "parent_artifacts")
 FULL = ("tool_routing", "project", "patch", "resources", "decide", "flow", "fleet", "builder", "pipeline", "computer_use", "todo",
         "orchestrate", "external_agents", "mcp_servers", "web_fetch", "boost", "steer", "daemon", "live", "mcp_tools")
 

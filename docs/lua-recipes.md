@@ -1288,8 +1288,8 @@ Coding-agent verification guidance derives expected test behavior from user requ
 allows justified corrections to conflicting tests, and discourages weakening assertions
 just to pass. On complete failed Rust/libtest output, the common exec tool returns a
 once-per-state `test_review` reminder. It is advisory: no new authority, retry, model
-request, semantic-test validator or completion gate. Standard and Full share this via
-`host.coding_agent`; task-mode leaves do not receive the reminder.
+request, semantic-test validator or completion gate. Standard and Full load the
+`source_gate` plugin by default. The reminder applies to ordinary sessions.
 
 ### Parent-selected evidence for finish review
 

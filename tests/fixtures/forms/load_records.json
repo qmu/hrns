@@ -9,7 +9,7 @@
     "name": "implicit-standard",
     "argv": ["--root", "workspace", "--fixture", "response.json", "--plugin", "capture.lua", "-p", "x"],
     "features": {"required": ["standard"], "excluded": []},
-    "expected": ["core", "model", "tools", "compaction", "plugin:capture.lua"]
+    "expected": ["core", "model", "tools", "source_gate", "coding_tools", "compaction", "plugin:capture.lua"]
   },
   {
     "name": "minimum-preset",
@@ -45,25 +45,25 @@
     "name": "standard-preset",
     "argv": ["--root", "workspace", "--fixture", "response.json", "--plugin", "capture.lua", "--preset", "standard", "-p", "x"],
     "features": {"required": ["standard"], "excluded": []},
-    "expected": ["core", "model", "tools", "compaction", "plugin:capture.lua"]
+    "expected": ["core", "model", "tools", "source_gate", "coding_tools", "compaction", "plugin:capture.lua"]
   },
   {
     "name": "standard-readonly",
     "argv": ["--root", "workspace", "--fixture", "response.json", "--plugin", "capture.lua", "--preset", "standard", "--read-only", "-p", "x"],
     "features": {"required": ["standard"], "excluded": []},
-    "expected": ["core", "model", "tools", "compaction", "standard", "plugin:capture.lua"]
+    "expected": ["core", "model", "tools", "source_gate", "coding_tools", "compaction", "standard", "plugin:capture.lua"]
   },
   {
     "name": "standard-no-exec",
     "argv": ["--root", "workspace", "--fixture", "response.json", "--plugin", "capture.lua", "--preset", "standard", "--no-exec", "-p", "x"],
     "features": {"required": ["standard"], "excluded": []},
-    "expected": ["core", "model", "tools", "compaction", "standard", "plugin:capture.lua"]
+    "expected": ["core", "model", "tools", "source_gate", "coding_tools", "compaction", "standard", "plugin:capture.lua"]
   },
   {
     "name": "standard-preserved-exec-schema",
     "argv": ["--root", "workspace", "--fixture", "response.json", "--plugin", "capture.lua", "--preset", "standard", "--no-exec", "--core-exec-schema", "-p", "x"],
     "features": {"required": ["standard"], "excluded": []},
-    "expected": ["core", "model", "tools", "compaction", "plugin:capture.lua"]
+    "expected": ["core", "model", "tools", "source_gate", "coding_tools", "compaction", "plugin:capture.lua"]
   },
   {
     "name": "standard-none-readonly",
@@ -87,13 +87,13 @@
     "name": "standard-signed-append",
     "argv": ["--root", "workspace", "--fixture", "response.json", "--plugin", "capture.lua", "--preset", "standard", "--extensions", "+workflow,+memory", "-p", "x"],
     "features": {"required": ["standard"], "excluded": []},
-    "expected": ["core", "model", "tools", "compaction", "workflow", "memory", "plugin:capture.lua"]
+    "expected": ["core", "model", "tools", "source_gate", "coding_tools", "compaction", "workflow", "memory", "plugin:capture.lua"]
   },
   {
     "name": "standard-signed-reappend",
     "argv": ["--root", "workspace", "--fixture", "response.json", "--plugin", "capture.lua", "--preset", "standard", "--extensions", "+workflow,-compaction,+compaction", "-p", "x"],
     "features": {"required": ["standard"], "excluded": []},
-    "expected": ["core", "model", "tools", "workflow", "compaction", "plugin:capture.lua"]
+    "expected": ["core", "model", "tools", "source_gate", "coding_tools", "workflow", "compaction", "plugin:capture.lua"]
   },
   {
     "name": "standard-verify-order",
@@ -105,25 +105,25 @@
     "name": "standard-task-writable",
     "argv": ["--root", "workspace", "--fixture", "response.json", "--plugin", "capture.lua", "--preset", "standard", "--task", "task-writable.json", "-p"],
     "features": {"required": ["standard"], "excluded": []},
-    "expected": ["core", "model", "budget_guidance", "tools", "compaction", "plugin:capture.lua"]
+    "expected": ["core", "model", "budget_guidance", "tools", "source_gate", "coding_tools", "compaction", "plugin:capture.lua"]
   },
   {
     "name": "standard-task-readonly",
     "argv": ["--root", "workspace", "--fixture", "response.json", "--plugin", "capture.lua", "--preset", "standard", "--task", "task-readonly.json", "-p"],
     "features": {"required": ["standard"], "excluded": []},
-    "expected": ["core", "model", "budget_guidance", "tools", "compaction", "standard", "plugin:capture.lua"]
+    "expected": ["core", "model", "budget_guidance", "tools", "source_gate", "coding_tools", "compaction", "standard", "plugin:capture.lua"]
   },
   {
     "name": "standard-task-no-exec",
     "argv": ["--root", "workspace", "--fixture", "response.json", "--plugin", "capture.lua", "--preset", "standard", "--task", "task-no-exec.json", "-p"],
     "features": {"required": ["standard"], "excluded": []},
-    "expected": ["core", "model", "budget_guidance", "tools", "compaction", "standard", "plugin:capture.lua"]
+    "expected": ["core", "model", "budget_guidance", "tools", "source_gate", "coding_tools", "compaction", "standard", "plugin:capture.lua"]
   },
   {
     "name": "standard-task-signed-parse-defaults",
     "argv": ["--root", "workspace", "--fixture", "response.json", "--plugin", "capture.lua", "--preset", "standard", "--extensions", "+workflow", "--task", "task-readonly.json", "-p"],
     "features": {"required": ["standard"], "excluded": []},
-    "expected": ["core", "model", "budget_guidance", "tools", "compaction", "workflow", "plugin:capture.lua"]
+    "expected": ["core", "model", "budget_guidance", "tools", "source_gate", "coding_tools", "compaction", "workflow", "plugin:capture.lua"]
   },
   {
     "name": "standard-task-none",
@@ -135,19 +135,19 @@
     "name": "full-preset",
     "argv": ["--root", "workspace", "--fixture", "response.json", "--plugin", "capture.lua", "--preset", "full", "-p", "x"],
     "features": {"required": ["full"], "excluded": []},
-    "expected": ["core", "model", "tools", "compaction", "plugin:capture.lua"]
+    "expected": ["core", "model", "tools", "source_gate", "coding_tools", "compaction", "plugin:capture.lua"]
   },
   {
     "name": "full-readonly",
     "argv": ["--root", "workspace", "--fixture", "response.json", "--plugin", "capture.lua", "--preset", "full", "--read-only", "-p", "x"],
     "features": {"required": ["full"], "excluded": []},
-    "expected": ["core", "model", "tools", "compaction", "standard", "plugin:capture.lua"]
+    "expected": ["core", "model", "tools", "source_gate", "coding_tools", "compaction", "standard", "plugin:capture.lua"]
   },
   {
     "name": "full-no-exec",
     "argv": ["--root", "workspace", "--fixture", "response.json", "--plugin", "capture.lua", "--preset", "full", "--no-exec", "-p", "x"],
     "features": {"required": ["full"], "excluded": []},
-    "expected": ["core", "model", "tools", "compaction", "standard", "plugin:capture.lua"]
+    "expected": ["core", "model", "tools", "source_gate", "coding_tools", "compaction", "standard", "plugin:capture.lua"]
   },
   {
     "name": "full-none",
@@ -165,24 +165,24 @@
     "name": "full-signed-without-broker-service",
     "argv": ["--root", "workspace", "--fixture", "response.json", "--plugin", "capture.lua", "--preset", "full", "--extensions", "+broker,+todo,-compaction", "-p", "x"],
     "features": {"required": ["full"], "excluded": []},
-    "expected": ["core", "model", "tools", "todo", "plugin:capture.lua"]
+    "expected": ["core", "model", "tools", "source_gate", "coding_tools", "todo", "plugin:capture.lua"]
   },
   {
     "name": "full-append-system-prompt",
     "argv": ["--root", "workspace", "--fixture", "response.json", "--plugin", "capture.lua", "--preset", "full", "--append-system-prompt", "Capture.", "-p", "x"],
     "features": {"required": ["full"], "excluded": []},
-    "expected": ["core", "model", "tools", "compaction", "append_system_prompt", "plugin:capture.lua"]
+    "expected": ["core", "model", "tools", "source_gate", "coding_tools", "compaction", "append_system_prompt", "plugin:capture.lua"]
   },
   {
     "name": "full-task-readonly",
     "argv": ["--root", "workspace", "--fixture", "response.json", "--plugin", "capture.lua", "--preset", "full", "--task", "task-readonly.json", "-p"],
     "features": {"required": ["full"], "excluded": []},
-    "expected": ["core", "model", "budget_guidance", "tools", "compaction", "standard", "plugin:capture.lua"]
+    "expected": ["core", "model", "budget_guidance", "tools", "source_gate", "coding_tools", "compaction", "standard", "plugin:capture.lua"]
   },
   {
     "name": "full-task-writable",
     "argv": ["--root", "workspace", "--fixture", "response.json", "--plugin", "capture.lua", "--preset", "full", "--task", "task-writable.json", "-p"],
     "features": {"required": ["full"], "excluded": []},
-    "expected": ["core", "model", "budget_guidance", "tools", "compaction", "plugin:capture.lua"]
+    "expected": ["core", "model", "budget_guidance", "tools", "source_gate", "coding_tools", "compaction", "plugin:capture.lua"]
   }
 ]

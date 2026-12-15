@@ -12,7 +12,7 @@ evidence record behind it. When a change alters behaviour a user sees, update th
 | Is it a security boundary, resource limit, or parsing that must be trusted? | Rust |
 | Is it a prompt, heuristic, retry or continuation decision, or command catalogue? | Lua |
 | Does it need a UI or a parent capability? | Full |
-| Does it make a headless agent work better? | Standard: use `host.coding_agent`, not a preset check |
+| Does it make a headless agent work better? | Standard: select a named plugin or profile policy row |
 | Could a leaf worker do without it? | Then it is not in Minimum |
 
 The tiers are described in [tier-design.md](tier-design.md).
