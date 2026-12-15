@@ -124,6 +124,14 @@ Web GUI のキーとコマンドの対応状況は [端末版との対応表](de
 - 確認中に設定が変わると、表示していた内容への回答は無効になります。開いている会話を切り替えると、その会話のセッション承認は失効します。ヘッドレス実行では永続承認済みのサーバーを使えます。
 - TUI の `/approvals` と Web のセッションメニュー「承認」には、表示中のセッションの承認と、ワークスペースの永続承認が表示されます。書き込みが許可されている場合、TUI は `/approvals revoke RECORD_ID`、Web は各記録の「取り消す」で撤回できます。
 
+### Skills over MCP
+
+Full を `--access full --extensions +skills,+mcp_servers` で起動します。`/skills` でサーバー名、承認状態、名前の衝突を確認し、`/skill SERVER:NAME 依頼` または `/SERVER:NAME 依頼` で有効化します。TUI と Web の承認画面に全ファイルのパス、バイト数、SHA-256 が表示されます。`1` でセッション中の許可、`2` で保存、`3` または Esc で拒否します。承認画面が期限切れになった場合やセッションを切り替えた場合は、承認を開き直してください。
+
+起動前に `/skills inspect SERVER:NAME` で全ファイルを確認し、`/skills approve SERVER:NAME` で承認できます。サーバーがディレクトリの探索に対応していれば、`/skills browse SERVER [URI]` で一覧にないスキルを探せます。
+
+ヘッドレス実行の前に `hrns approvals inspect skill SERVER NAME` と `hrns approvals approve skill SERVER NAME --yes SHA256` で承認します。`hrns approvals revoke RECORD_ID` または UI の「承認」から撤回できます。ファイルが変わると再承認が必要です。
+
 ## Adding your own command
 
 A Lua plugin can add a prompt command: `hrns.command{name="ship",description="...",prompt="..."}`,

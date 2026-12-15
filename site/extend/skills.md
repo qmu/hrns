@@ -71,4 +71,20 @@ Minimum、子タスク、キュージョブ、外部の実行環境を使う構�
 
 ## MCP サーバーのスキル
 
-Full では、`--access full --extensions +skills,+mcp_servers` で Skills over MCP 対応サーバーのカタログを利用できます。MCP スキルにはサーバー名が付き、同名のローカルスキルも表示されます。項目が多いときはモデルが `mcp_search` で検索できます。ヘッドレス実行でモデルに公開するのは、有効な事前承認がある項目だけです。ヘッドレスで再開するとき、保存済みの検索結果に有効な永続承認がないスキルが含まれていれば、モデルへ送信する前に停止します。`/skills` を開くと、その時点の承認状態を表示します。この段階で利用できるのはカタログと検索です。MCP スキルの起動と承認操作は後続の変更で提供します。
+Full は Skills over MCP に対応します。`hrns --access full --extensions +skills,+mcp_servers` で起動し、`/skill SERVER:NAME 依頼` または `/SERVER:NAME 依頼` で有効化します。一覧にないスキルには `/skill SERVER:skill://PATH/SKILL.md` を指定できます。`/skills` でサーバー、承認状態、名前の衝突を確認できます。モデルは、項目が多いときに `mcp_search` で探し、`activate_skill` で有効化します。
+
+TUI と Web は、承認が必要になると全ファイルのパス、サイズ、SHA-256 を表示します。このセッションだけ許可するには `1`、承認を保存するには `2`、拒否するには `3` を選びます。承認はサーバーと全ファイルの内容に結び付きます。ファイルが変われば再承認が必要です。入れ子のスキルは個別に承認します。スキルが指定する `allowed-tools` で権限は広がりません。
+
+起動前に `/skills inspect SERVER:NAME` で全ファイルを確認し、`/skills approve SERVER:NAME` で承認できます。サーバーがディレクトリの探索に対応していれば、`/skills browse SERVER [URI]` で一覧にないスキルを探せます。
+
+ヘッドレス実行で使えるのは、現在の内容に一致する永続承認を持つスキルです。未承認の場合は入力を待たず、利用不可を返します。
+
+```sh
+hrns approvals inspect skill SERVER NAME
+hrns approvals approve skill SERVER NAME --yes SHA256
+hrns --access full --extensions +skills,+mcp_servers -p '/skill SERVER:NAME 依頼'
+hrns approvals list
+hrns approvals revoke RECORD_ID
+```
+
+`SHA256` には `inspect` が表示した承認対象のダイジェストを指定します。承認の撤回やスキルの変更後は資料を読み取れません。会話を再開すると、次にモデルに送る内容から失効したスキル本文を除き、入力した依頼を残します。

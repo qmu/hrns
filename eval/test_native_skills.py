@@ -5,12 +5,15 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
+import subprocess
 import tempfile
+import time
 import unittest
 
 from native_tui.driver import BIN, Terminal
 from test_native_replan_request_shape import PLUGIN
-from test_native_web import ROOT, Server
+from test_native_web import ROOT, Server, user_mcp_config
 
 
 REPLY = "Skill fixture completed."
@@ -98,6 +101,60 @@ class NativeSkillsTests(unittest.TestCase):
             terminal.send("/quit\r")
             terminal.wait("あなた: " + prompt)
             self.assertEqual(terminal.finish(), 0)
+
+    def test_tui_mcp_shorthand_displays_approval_then_activates(self):
+        fixture = ROOT / "eval/fixtures/mcp_skills_server.py"
+        user_mcp_config(self.home).write_text(json.dumps({"mcpServers": {"fixture": {
+            "command": sys.executable,
+            "args": [str(fixture), "--scratch", str(self.home), "--scale-skills", "1"],
+        }}}))
+        terminal = Terminal(self.root, self.fixture, home=self.home, access="full",
+                            extensions="+skills,+mcp_servers")
+        self.addCleanup(terminal.close)
+        terminal.wait("| C:")
+        terminal.send("/fixture:skill-0 apply the instructions\r")
+        terminal.wait_wrapped("MCP スキルの承認", seconds=15)
+        terminal.wait_wrapped("SKILL.md")
+        self.assertRegex(terminal.screen(), r"SHA-256 [a-f0-9]{64}")
+        log = self.home / "requests.jsonl"
+        self.assertNotIn('"resources/read"', log.read_text())
+        time.sleep(.55)
+        terminal.send("1")
+        terminal.wait_wrapped(REPLY, seconds=15)
+        self.assertIn('"resources/read"', log.read_text())
+        terminal.send("/skills\r")
+        terminal.wait_wrapped("fixture:skill-0 [有効]")
+
+    def test_tui_mcp_skill_answer_is_stale_after_switching_sessions(self):
+        fixture = ROOT / "eval/fixtures/mcp_skills_server.py"
+        user_mcp_config(self.home).write_text(json.dumps({"mcpServers": {"fixture": {
+            "command": sys.executable,
+            "args": [str(fixture), "--scratch", str(self.home), "--scale-skills", "1"],
+        }}}))
+        terminal = Terminal(self.root, self.fixture, home=self.home, access="full",
+                            extensions="+skills,+mcp_servers")
+        self.addCleanup(terminal.close)
+        terminal.wait("| C:")
+        terminal.send("/skill fixture:skill-0 apply the instructions\r")
+        terminal.wait_wrapped("MCP スキルの承認", seconds=15)
+        time.sleep(.55)
+        terminal.send("\x1b")
+        terminal.wait_wrapped("approval declined or expired")
+        terminal.wait("待機")
+        terminal.send("/session other\r")
+        terminal.wait_wrapped("セッション: other")
+        terminal.send("/session main\r")
+        terminal.wait_wrapped("セッション: main")
+        terminal.send("2")
+        terminal.wait_wrapped("> 2")
+        self.assertNotIn('"resources/read"', (self.home / "requests.jsonl").read_text())
+        snapshot = json.loads((self.root / ".hrns" / "main.json").read_text())
+        self.assertEqual(snapshot["skills"]["pins"], [])
+        self.assertNotIn("Fixture body.", json.dumps(snapshot["messages"]))
+        listed = subprocess.check_output(
+            [str(BIN), "approvals", "list", "--root", str(self.root), "--json"],
+            env={"HOME": str(self.home)}, text=True)
+        self.assertEqual(json.loads(listed), [])
 
     def test_tui_unknown_skill_keeps_the_draft(self):
         terminal = self.terminal()

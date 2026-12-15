@@ -26,7 +26,8 @@ pub(crate) enum Launch {
 }
 
 #[derive(Debug)]
-pub(crate) struct Unavailable(String);
+#[derive(Clone)]
+pub(crate) struct Unavailable(pub(crate) String);
 
 impl std::fmt::Display for Unavailable {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

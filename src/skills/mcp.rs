@@ -167,7 +167,6 @@ impl RemoteSkill {
         dispatcher::digest(self.snapshot().to_string().as_bytes())
     }
 
-    #[allow(dead_code)] // P4-3 uses this to restrict active resource reads.
     pub(crate) fn owns(&self, uri: &str) -> bool {
         manifest_owns(&self.manifest, uri)
     }
@@ -199,7 +198,7 @@ pub(crate) struct CatalogSkill {
     pub(crate) id: String,
     pub(crate) skill: RemoteSkill,
     pub(crate) approved: bool,
-    collision: bool,
+    pub(crate) collision: bool,
 }
 
 impl CatalogSkill {

@@ -166,6 +166,8 @@ pub(super) fn output(reader: impl Read + Send + 'static, tx: mpsc::SyncSender<Wo
                                 after = assistant_usage_line(e);
                                 assistant_line(e)
                             }
+                            "skill_diagnostic" if e["code"] == "mcp_pin_invalidated" =>
+                                e["text"].as_str().unwrap_or_default().to_owned(),
                             "compaction" => compaction_line(e),
                             "user_note" => "  ✎ 追記をモデルへ渡しました".to_owned(),
                             "memory_projection" => format!("  記憶の投影準備 · 段階 {} · {} → {} bytes{}{}{}",

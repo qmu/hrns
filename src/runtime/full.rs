@@ -70,13 +70,18 @@ pub(crate) fn request_worker_answer(mut question: Value) -> Result<String> {
     let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     question["type"] = json!("tui_ask");
     question["number"] = json!(number);
+    let lifetime = crate::approvals::interactive::ASK_LIFETIME;
+    let deadline = std::time::Instant::now() + lifetime;
+    if question["subject_kind"] == "mcp_skill" {
+        let expires = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)? + lifetime;
+        question["expires_unix_ms"] = json!(u64::try_from(expires.as_millis())?);
+    }
     use std::io::Write;
     let mut output = std::io::stdout().lock();
     output.write_all(serde_json::to_string(&question)?.as_bytes())?;
     output.write_all(b"\n")?;
     output.flush()?;
     drop(output);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
     let mut bytes = Vec::with_capacity(128);
     let reply = loop {
         if std::time::Instant::now() >= deadline || bytes.len() >= 512

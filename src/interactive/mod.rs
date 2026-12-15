@@ -400,6 +400,7 @@ pub(crate) enum Effect {
     TurnStarted { prompt: String, resume: bool },
     Compact,
     RefreshMcp,
+    SkillApproval(Question),
     PreparedPrompt(DeferredTurn),
     Stopping,
     Deferred,
@@ -491,9 +492,19 @@ impl Conversation {
     }
 
     pub fn skill_shorthand(&self, name: &str) -> bool {
+        if let Some(name) = name.strip_prefix('/') && self.mcp_skill_name(name) {
+            return true;
+        }
         self.command_catalogue.base_command_count.is_some_and(|count| {
             self.lua_commands()[count..].iter().any(|item| item.0 == name)
         })
+    }
+
+    fn mcp_skill_name(&self, name: &str) -> bool {
+        views::mcp_enabled(&self.args) && self.command_catalogue.skills.is_some()
+            && name.split_once(':').is_some_and(|(server, selector)| {
+                crate::mcp_client::valid_name(server) && !selector.is_empty() && selector.len() <= 512
+            })
     }
 
     fn refresh_skills(&mut self) -> Result<()> {
@@ -516,6 +527,49 @@ impl Conversation {
         )?))
     }
 
+    fn manage_skills(&mut self, words: &[&str]) -> Result<Effect> {
+        use crate::mcp_security::dispatcher::{Caller, Scope};
+        if self.command_catalogue.skills.is_none() {
+            self.refresh_skills()?;
+        }
+        if !views::mcp_enabled(&self.args) || self.command_catalogue.skills.is_none() {
+            bail!("Skills over MCP はこのセッションで無効です");
+        }
+        self.ensure_approval_session()?;
+        let mut view = json!({"enabled":true,"session":self.args.session,"page":1,"pages":1,
+            "roots":[],"skills":[],"diagnostics":[]});
+        match words {
+            [action @ ("inspect" | "approve"), handle] => {
+                let (server, lookup) = handle.split_once(':').context("SERVER:NAME または SERVER:URI を指定してください")?;
+                let pending = crate::approvals::interactive::Pending::for_skill(
+                    &self.args.root, self.args.approval_context(), server, lookup,
+                )?;
+                if *action == "approve" {
+                    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 32);
+                    let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    return Ok(Effect::SkillApproval(Question {
+                        number, text: pending.text(), hash: pending.digest().to_owned(),
+                        allow_session: true, approval: Some(pending),
+                    }));
+                }
+                view["inspection"] = pending.display();
+            }
+            ["browse", server] | ["browse", server, _] => {
+                let uri = words.get(2).copied().unwrap_or("skill://");
+                let scope = Scope::session(&self.args, Caller::Catalogue)?;
+                let manager = crate::mcp_client::McpConnectionManager::default();
+                let entries = manager.resource(&scope, server, |connection| connection.skill_directory(&scope, uri))?;
+                view["directory"] = json!({"server":server,"uri":uri,"entries":entries});
+            }
+            ["revoke", id] => {
+                crate::approvals::interactive::revoke(&self.args, &self.args.session, id)?;
+                return self.skills_view(1).map(Effect::View);
+            }
+            _ => bail!("使用法 /skills [inspect SERVER:NAME | approve SERVER:NAME | browse SERVER [URI] | revoke RECORD_ID]"),
+        }
+        Ok(Effect::View(View::Skills(view)))
+    }
+
     /// `shorthand` keeps the typed `/NAME request` as the prompt so the journal shows what the user typed;
     /// `lua/skills.lua` accepts that form only in UI workers.
     fn skill_turn(&mut self, argument: &str, shorthand: bool) -> Result<Effect> {
@@ -526,6 +580,11 @@ impl Conversation {
             return Ok(Effect::Notice(views::SKILLS_DISABLED.into()));
         };
         let (name, request) = argument.split_once(char::is_whitespace).unwrap_or((argument, ""));
+        if self.mcp_skill_name(name) {
+            let command = if shorthand { format!("/{name}") } else { format!("/skill {name}") };
+            let prompt = format!("{command} {}", request.trim()).trim_end().to_owned();
+            return Ok(Effect::TurnStarted { prompt, resume: false });
+        }
         let Some(skill) = discovery.get(name) else {
             let name = crate::terminal_frame::clip(&crate::terminal_frame::safe(name), 128);
             return Ok(Effect::Notice(format!("スキル「{name}」が見つかりません。/skills で一覧を確認できます。")));
@@ -922,6 +981,14 @@ impl Conversation {
             }
             "/approvals" => Effect::Notice("実行中は使用できません".into()),
             "/skill" if running => Effect::Notice("実行中はスキルを有効にできません。".into()),
+            "/skills" if matches!(argument.split_whitespace().next(), Some("inspect" | "approve" | "browse" | "revoke")) => {
+                if running {
+                    Effect::Notice("実行中はスキルの承認や探索を操作できません。".into())
+                } else {
+                    self.manage_skills(&argument.split_whitespace().collect::<Vec<_>>())
+                        .unwrap_or_else(|error| Effect::Notice(format!("MCP スキルを確認できませんでした: {error}")))
+                }
+            }
             "/skills" | "/skill" if name == "/skills" || argument.is_empty() => {
                 let page = if argument.is_empty() { Ok(1) } else { argument.parse::<usize>() };
                 match page {
@@ -934,11 +1001,6 @@ impl Conversation {
             }
             "/skill" => self.skill_turn(argument, false)
                 .unwrap_or_else(|error| Effect::Notice(format!("スキルを確認できませんでした: {error}"))),
-            _ if !running && self.skill_shorthand(name) => {
-                let argument = format!("{} {argument}", &name[1..]);
-                self.skill_turn(argument.trim_end(), true)
-                    .unwrap_or_else(|error| Effect::Notice(format!("スキルを確認できませんでした: {error}")))
-            }
             "/status" | "/usage" | "/cost" => {
                 let events = views::journal_tail(&self.args.root, &self.args.session)?.unwrap_or_default();
                 let usage = views::usage(&events).map(|(requests,tokens,estimated)| {
@@ -1058,6 +1120,11 @@ impl Conversation {
             _ if let Some(turn) = self.deferred_mcp_prompt(text)? => {
                 if running { Effect::Notice("実行中は MCP プロンプトを取得できません。".into()) }
                 else { Effect::PreparedPrompt(turn) }
+            }
+            _ if !running && self.skill_shorthand(name) => {
+                let argument = format!("{} {argument}", &name[1..]);
+                self.skill_turn(argument.trim_end(), true)
+                    .unwrap_or_else(|error| Effect::Notice(format!("スキルを確認できませんでした: {error}")))
             }
             _ => match lua_prompt(self.lua_commands(), command) {
                 Some(prompt) => Effect::PreparedPrompt(DeferredTurn::external(Some(text.to_owned()), prompt)),
@@ -1198,13 +1265,13 @@ pub(crate) struct Question {
 }
 
 impl Question {
-    pub fn parse(root: &Path, value: &Value) -> Result<Self> {
+    pub fn parse(root: &Path, value: &Value, context: Option<crate::approvals::interactive::ContextKey>) -> Result<Self> {
         let number = value["number"]
             .as_u64()
             .filter(|n| *n > 0)
             .context("invalid ask number")?;
         if value["kind"] == "approval" {
-            let approval = crate::approvals::interactive::Pending::verify(root, value)?;
+            let approval = crate::approvals::interactive::Pending::verify(root, value, context)?;
             return Ok(Self { number, text: approval.text(), hash: approval.digest().to_owned(),
                 allow_session: true, approval: Some(approval) });
         }

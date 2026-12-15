@@ -69,6 +69,22 @@ The model sees project skills labelled `source="repository"`. Review the skill i
 
 Future work includes a skills section in `hrns doctor`, adding the new roots to legacy `skill_load`, access from `subagent`, `delegate` and `fan`, enforcement of `allowed-tools`, `skills-ref`-level validation, a per-repository trust setting and opt-in support for symlinked user roots.
 
-## Skills from MCP servers
+## Skills over MCP
 
-In Full, enable catalogs from servers that support Skills over MCP with `--access full --extensions +skills,+mcp_servers`. MCP skill names include a server label, and local skills with the same name remain visible. The model can use `mcp_search` for larger catalogs. Headless sessions expose entries to the model only when a matching prior approval is valid. A headless resume stops before sending saved search results if any disclosed skill lacks a current persistent approval. The `/skills` view reads the current approval status when opened. This increment provides catalog and search support. MCP skill activation and approval controls follow in a later increment.
+Full supports Skills over MCP. Start with `hrns --access full --extensions +skills,+mcp_servers`, then activate a skill with `/skill SERVER:NAME request` or `/SERVER:NAME request`. For an unlisted skill, use `/skill SERVER:skill://PATH/SKILL.md`. Use `/skills` to see each server, approval status, and name collisions. The model uses `mcp_search` for larger catalogues and `activate_skill` to load a skill.
+
+The TUI and Web display every file's path, size, and SHA-256 when approval is required. Choose `1` for the current session, `2` to persist the approval, or `3` to decline. Approval binds to the server and the full file manifest. Changed content and nested skills require separate approval. A skill's `allowed-tools` cannot expand tool permissions.
+
+Use `/skills inspect SERVER:NAME` to review the manifest and `/skills approve SERVER:NAME` to approve before activation. If the server supports directory browsing, use `/skills browse SERVER [URI]` to find unlisted skills.
+
+Headless runs use current, persisted approvals and return immediately when a skill is unavailable.
+
+```sh
+hrns approvals inspect skill SERVER NAME
+hrns approvals approve skill SERVER NAME --yes SHA256
+hrns --access full --extensions +skills,+mcp_servers -p '/skill SERVER:NAME request'
+hrns approvals list
+hrns approvals revoke RECORD_ID
+```
+
+Use the approval digest displayed by `inspect` in place of `SHA256`. Revoking approval or changing the skill blocks further resource reads. On resume, the next model request omits the invalidated skill content and keeps the request you typed.

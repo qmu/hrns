@@ -1324,6 +1324,9 @@ function paintTranscript(force = false, saveScroll = true): void {
             followupPending = false;
             block.append(node("p", "セッションを自動で再開できませんでした。キューで結果を確認してください。", "pm-hint"));
             break;
+          case "skill_diagnostic":
+            if (event.text) block.append(node("p", event.text, "pm-hint"));
+            break;
           case "user_note": block.append(textBlock("あなた", event.text ?? "", "run-request")); break;
           case "user": {
             const isFollowup = event.queue_followup_ids?.length ||
@@ -2259,9 +2262,11 @@ type SkillsView = {
   page: number;
   pages: number;
   roots: {scope: "project" | "user"; path: string; present: boolean}[];
+  inspection?: {binding_sha256: string; summary: {fields: [string, string][]}};
+  directory?: {server: string; uri: string; entries: [string, boolean][]};
   skills: {
     name: string; description: string; scope: "project" | "user" | "mcp"; model_invocable: boolean;
-    approved?: boolean;
+    server?: string; collision?: boolean; approval_status?: "approved_session" | "approved_persistent" | "unapproved";
     in_session: boolean; active: boolean; display_path: string; license: string | null;
     compatibility: string | null; allowed_tools: string[]; metadata: Record<string, string>;
   }[];
@@ -2269,13 +2274,34 @@ type SkillsView = {
 };
 
 function skillsView(data: SkillsView): Html<Message>[] {
+  if (data.inspection) {
+    return [factList([["SHA-256", data.inspection.binding_sha256], ...data.inspection.summary.fields])];
+  }
+  if (data.directory) {
+    const {server, uri, entries} = data.directory;
+    return [
+      el("h3", [], [text(`MCP: ${server} · ${uri}`)]),
+      el("ul", [], entries.map(([entry, directory]) => el("li", [], [
+        text(entry),
+        ...(directory
+          ? [control("開く", () => void page.submit(`/skills browse ${server} ${entry}`))]
+          : entry.endsWith("/SKILL.md")
+            ? [control("内容を確認", () => void page.submit(`/skills inspect ${server}:${entry}`)),
+               control("承認する", () => void page.submit(`/skills approve ${server}:${entry}`))]
+            : []),
+      ]))),
+    ];
+  }
   const scope = (value: "project" | "user") => value === "project" ? "プロジェクト" : "ユーザー";
   return [
     ...(!data.enabled ? [el<Message>("p", [], [text(data.reason || "スキルは無効です。")])] : []),
     ...data.skills.map(skill => {
+      const approval = skill.approval_status === "approved_session" ? "承認済み・セッション"
+        : skill.approval_status === "approved_persistent" ? "承認済み・保存" : "承認が必要";
       const badges = [
-        skill.scope === "mcp" ? (skill.approved ? "MCP（承認済み、起動不可）" : "MCP（承認が必要）") : scope(skill.scope),
+        skill.scope === "mcp" ? `MCP: ${skill.server} · ${approval}` : scope(skill.scope),
         ...(skill.active ? ["このセッションで有効"] : []),
+        ...(skill.collision ? ["同名のスキルあり"] : []),
         ...(!skill.model_invocable ? ["手動のみ"] : []),
         ...(!skill.in_session ? ["新しいセッションで利用可"] : []),
       ];
@@ -2291,9 +2317,11 @@ function skillsView(data: SkillsView): Html<Message>[] {
         el("p", [attr("class", "skill-badges")], badges.map(label => el("span", [], [text(label)]))),
         el("p", [], [text(skill.description)]),
         factList(facts),
-        ...(skill.scope === "mcp" ? [] : [
-          control("入力欄に用意", () => prepare("/skill " + skill.name + " "), "", !data.enabled || !skill.in_session),
-        ]),
+        control("入力欄に用意", () => prepare("/skill " + skill.name + " "), "", !data.enabled || !skill.in_session),
+        ...(skill.scope === "mcp" ? [
+          control("ファイルとダイジェストを確認", () => void page.submit("/skills inspect " + skill.name)),
+          control("承認する", () => void page.submit("/skills approve " + skill.name)),
+        ] : []),
       ]);
     }),
     ...(data.enabled && !data.skills.length ? [el<Message>("p", [], [text("スキルは見つかりませんでした。")])] : []),

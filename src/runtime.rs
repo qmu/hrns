@@ -1055,6 +1055,7 @@ fn register_mcp_servers(
 
     use crate::forms::McpSkillsDisclosure;
     let skill_catalog = mcp_skills_host::Catalog::resolve(ctx, &scope, &servers, &inventory, &plan, frozen.is_some())?;
+    let active_skills = mcp_skills_host::ActiveSkills::register(ctx, &scope, &servers, &skill_catalog)?;
     let eager_skills: Vec<_> = skill_catalog.rows.iter()
         .filter(|row| skill_catalog.mode == McpSkillsDisclosure::Eager && row.skill.model_invocable())
         .cloned().collect();
@@ -1178,6 +1179,8 @@ fn register_mcp_servers(
         None
     };
     for read in [false, true].into_iter().filter(|_| has_resources) {
+        let active = active_skills.clone();
+        let cap = config.tool_output_bytes;
         let (servers, scope, claim) = (servers.clone(), scope.clone(), owner.clone());
         let name = if read {
             "mcp_resource_read"
@@ -1193,6 +1196,11 @@ fn register_mcp_servers(
             if read {
                 let server_name = server_name.ok_or_else(|| external("server required"))?;
                 let uri = uri.ok_or_else(|| external("uri required"))?;
+                if let Some(active) = &active
+                    && let Some(content) = active.resource(&server_name, &uri, cap).map_err(external)?
+                {
+                    return Ok(content);
+                }
                 let data = servers.resource(&scope, &server_name, |server| server.read_resource(&scope, &uri))
                     .map_err(external)?;
                 return Ok(client::resource_text(&server_name, &uri, &data));
@@ -2003,6 +2011,10 @@ fn load_harness(lua: &Lua, args: &Args, config: &Config, flow: Option<String>,
         }
         revision = load_builtin(lua, args, revision, name, source)?;
     }
+    lua.load(include_str!("../lua/mcp_skill_history.lua"))
+        .set_name("mcp_skill_history")
+        .exec()
+        .map_err(external)?;
     #[cfg(feature = "standard")]
     {
         let modules = [
@@ -2697,7 +2709,13 @@ impl Runtime {
         check_dispatch_context(&self.dispatch_claim)?;
         #[cfg(feature = "http")]
         let turn = crate::otel::turn();
-        let result=f.call((prompt, original, user_bytes)).map_err(|e| crate::err!("{e}"));
+        let result = f.call((prompt, original, user_bytes)).map_err(|error| {
+            #[cfg(feature = "full")]
+            if let Some(unavailable) = error.downcast_ref::<crate::approvals::Unavailable>() {
+                return Box::new(unavailable.clone()) as Box<dyn std::error::Error + Send + Sync>;
+            }
+            crate::err!("{error}")
+        });
         #[cfg(feature = "http")]
         turn.end(result.is_err());
         #[cfg(feature="full")]

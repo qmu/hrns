@@ -435,7 +435,7 @@ fn interactive_dialog_rederives_the_cli_proposal_and_rejects_changed_content() {
     let proposal = cli::workspace_proposal(&home.0, "alpha").unwrap();
     let message = json!({"number":1,"kind":"approval","subject_kind":"workspace_mcp_server",
         "target_name":"alpha","expected_sha256":proposal.binding_sha256});
-    let question = Question::parse(&home.0, &message).unwrap();
+    let question = Question::parse(&home.0, &message, None).unwrap();
     assert!(question.text.contains(&proposal.binding_sha256));
     assert!(question.text.contains("http://127.0.0.1:12345/mcp"));
     let pending = question.approval.unwrap();
@@ -454,9 +454,9 @@ fn interactive_dialog_rederives_the_cli_proposal_and_rejects_changed_content() {
     assert!(rows.iter().all(|row| row.binding_sha256 == pending.digest()));
     let mut forged = message.clone();
     forged["expected_sha256"] = json!("0".repeat(64));
-    assert!(Question::parse(&home.0, &forged).is_err());
+    assert!(Question::parse(&home.0, &forged, None).is_err());
     configure(12346);
     assert!(pending.decide_in(&store, &home.0, "main", &session, "persistent", "test").is_err());
     assert_eq!(store.records().unwrap().records.len(), 2);
-    assert!(Question::parse(&home.0, &message).is_err());
+    assert!(Question::parse(&home.0, &message, None).is_err());
 }

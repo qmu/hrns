@@ -262,6 +262,23 @@ impl DetailView {
         }
         let page = data["page"].as_u64().unwrap_or(1) as usize;
         let pages = data["pages"].as_u64().unwrap_or(1) as usize;
+        if let Some(facts) = data["inspection"]["summary"]["fields"].as_array() {
+            let mut lines = vec![format!("SHA-256 {}", data["inspection"]["binding_sha256"].as_str().unwrap_or("?"))];
+            for field in facts {
+                lines.push(format!("{}  {}", field[0].as_str().unwrap_or(""), field[1].as_str().unwrap_or("")));
+            }
+            let mut view = Self::new("MCP スキル".into(), "↑↓ スクロール · Esc 閉じる".into(), "");
+            view.lines = lines;
+            return view;
+        }
+        if let Some(entries) = data["directory"]["entries"].as_array() {
+            let lines: Vec<_> = entries.iter().map(|row| format!("{} {}",
+                if row[1] == true { "dir" } else { "file" }, safe(row[0].as_str().unwrap_or("")))).collect();
+            return Self::new(format!("MCP: {} · {}",
+                safe(data["directory"]["server"].as_str().unwrap_or("")),
+                safe(data["directory"]["uri"].as_str().unwrap_or(""))),
+                "↑↓ スクロール · Esc 閉じる".into(), &lines.join("\n"));
+        }
         let total = data["total"].as_u64().map_or(total, |count| count as usize);
         let skills = data["skills"].as_array().map_or(&[][..], Vec::as_slice);
         let diagnostics = data["diagnostics"].as_array().map_or(&[][..], Vec::as_slice);
@@ -276,10 +293,18 @@ impl DetailView {
             if skill["in_session"] == false { row.push_str(" [新しいセッションで利用可]"); }
             row.push_str(match skill["scope"].as_str() {
                 Some("project") => " · プロジェクト",
-                Some("mcp") if skill["approved"] == true => " · MCP（承認済み、起動不可）",
-                Some("mcp") => " · MCP（承認が必要）",
+                Some("mcp") => "",
                 _ => " · ユーザー",
             });
+            if skill["scope"] == "mcp" {
+                let server = skill["server"].as_str().unwrap_or("?");
+                let status = match skill["approval_status"].as_str() {
+                    Some("approved_session") => "承認済み・セッション",
+                    Some("approved_persistent") => "承認済み・保存",
+                    _ => "承認が必要",
+                };
+                row.push_str(&format!(" · MCP:{} [{status}]", safe(server)));
+            }
             if let Some(description) = skill["description"].as_str() {
                 row.push_str(" · ");
                 row.push_str(&safe(description).replace('\n', " "));

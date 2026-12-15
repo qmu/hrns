@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const USAGE: &str = "usage: hrns approvals list [--all] | show mcp NAME | approve mcp NAME [--ttl SECS] [--yes SHA256] | revoke RECORD_ID [--root DIR] ([OPTIONS] -- mcp NAME for names beginning with -)";
+const USAGE: &str = "usage: hrns approvals list [--all] | show (mcp NAME | skill SERVER NAME_OR_URI) | approve (mcp NAME | skill SERVER NAME_OR_URI) [--ttl SECS] [--yes SHA256] | revoke (RECORD_ID | --skill SERVER[:NAME_OR_URI]) [--root DIR] ([OPTIONS] -- mcp NAME for names beginning with -)";
 
 pub(crate) fn workspace_proposal(root: &Path, name: &str) -> Result<Proposal> {
     let declared = crate::mcp_client::declared_servers(root)?;
@@ -39,6 +39,7 @@ pub(crate) fn run(mut words: impl Iterator<Item = String>) -> Result<()> {
     let mut json = false;
     let mut all = false;
     let mut selector = None;
+    let mut skill = None;
     let mut positional = Vec::new();
     while let Some(word) = words.next() {
         match word.as_str() {
@@ -68,10 +69,19 @@ pub(crate) fn run(mut words: impl Iterator<Item = String>) -> Result<()> {
                         .parse::<u64>()?,
                 )
             }
-            "--mcp" if action == "revoke" && selector.is_none() => {
+            "--skill" if action == "revoke" && skill.is_none() && selector.is_none() => {
+                skill = Some(
+                    words
+                        .next()
+                        .context("--skill requires SERVER[:NAME_OR_URI]")?,
+                );
+            }
+            "--mcp" if action == "revoke" && selector.is_none() && skill.is_none() => {
                 selector = Some(Some(words.next().context("--mcp requires a server name")?))
             }
-            "--all-workspace" if action == "revoke" && selector.is_none() => selector = Some(None),
+            "--all-workspace" if action == "revoke" && selector.is_none() && skill.is_none() => {
+                selector = Some(None)
+            }
             value if !value.starts_with('-') => positional.push(word),
             _ => bail!("{USAGE}"),
         }
@@ -79,6 +89,13 @@ pub(crate) fn run(mut words: impl Iterator<Item = String>) -> Result<()> {
     let explicit_root = root.is_some();
     let root = root.unwrap_or(std::env::current_dir()?).canonicalize()?;
     crate::task_roots::check(&root)?;
+    let proposal = || match positional.as_slice() {
+        [kind, name] if kind == "mcp" => workspace_proposal(&root, name),
+        [kind, server, selector] if kind == "skill" => {
+            super::skill_ref::inspect(&root, None, server, selector)
+        }
+        _ => bail!("{USAGE}"),
+    };
     match (action.as_str(), positional.as_slice()) {
         ("list", []) => {
             let workspace = workspace_digest(&root)?;
@@ -127,14 +144,12 @@ pub(crate) fn run(mut words: impl Iterator<Item = String>) -> Result<()> {
                 .context("no matching approval record")?;
             print(&row, json)?;
         }
-        ("show" | "inspect", [kind, name]) if kind == "mcp" => {
-            print(&workspace_proposal(&root, name)?, json)?
-        }
-        ("approve", [kind, name]) if kind == "mcp" => {
-            let proposal = workspace_proposal(&root, name)?;
-            print(&proposal, json)?;
+        ("show" | "inspect", _) => print(&proposal()?, json)?,
+        ("approve", _) => {
+            let current = proposal()?;
+            print(&current, json)?;
             match yes {
-                Some(digest) if digest != proposal.binding_sha256 => {
+                Some(digest) if digest != current.binding_sha256 => {
                     bail!("approval digest does not match current content")
                 }
                 Some(_) => {}
@@ -146,7 +161,7 @@ pub(crate) fn run(mut words: impl Iterator<Item = String>) -> Result<()> {
                     }
                     print!(
                         "Approve persistent binding {}? Type yes: ",
-                        proposal.binding_sha256
+                        current.binding_sha256
                     );
                     io::stdout().flush()?;
                     let mut answer = String::new();
@@ -156,23 +171,76 @@ pub(crate) fn run(mut words: impl Iterator<Item = String>) -> Result<()> {
                     }
                 }
             }
-            if workspace_proposal(&root, name)?.binding_sha256 != proposal.binding_sha256 {
-                bail!("workspace MCP configuration changed while approving");
+            if proposal()?.binding_sha256 != current.binding_sha256 {
+                bail!("MCP approval target changed while approving");
             }
             let scope = Scope::Persistent {
-                workspace_sha256: proposal.workspace_sha256.clone(),
+                workspace_sha256: current.workspace_sha256.clone(),
             };
             let record = Store::open(true)?
                 .context("approval store missing")?
-                .grant(proposal, scope, ttl.unwrap_or(2_592_000))?;
+                .grant(current, scope, ttl.unwrap_or(2_592_000))?;
             eprintln!(
                 "Granted {} (expires {})",
                 record.record_id, record.expires_unix
             );
         }
+        ("revoke", []) if let Some(target) = skill => {
+            let (server, name) = target
+                .split_once(':')
+                .map_or((target.as_str(), None), |(server, name)| {
+                    (server, Some(name))
+                });
+            if !crate::mcp_client::valid_name(server) {
+                bail!("invalid MCP skill server");
+            }
+            let entry = name
+                .filter(|name| name.starts_with("skill://"))
+                .map(crate::skills::mcp::entry_path)
+                .transpose()?;
+            let matching = |row: &super::Record| {
+                row.subject_kind == crate::forms::ApprovalSubjectKind::McpSkill
+                    && row
+                        .canonical_id
+                        .strip_prefix("mcp-skill:")
+                        .and_then(|id| id.split_once(':'))
+                        .is_some_and(|(origin, path)| {
+                            origin == server
+                                && match (entry, name) {
+                                    (Some(entry), _) => path == entry,
+                                    (_, Some(name)) => {
+                                        path == name || path.rsplit('/').next() == Some(name)
+                                    }
+                                    _ => true,
+                                }
+                        })
+            };
+            let workspace = workspace_digest(&root)?;
+            let store = Store::open(false)?.context("no matching approval record")?;
+            let scoped =
+                |row: &super::Record| row.scope.workspace() == Some(&workspace) && matching(row);
+            if name.is_some() {
+                let rows = store.records()?;
+                let ids: std::collections::BTreeSet<_> = rows
+                    .records
+                    .iter()
+                    .filter(|row| scoped(row))
+                    .map(|row| &row.canonical_id)
+                    .collect();
+                if ids.len() > 1 {
+                    bail!("ambiguous MCP skill; specify its full entry URI");
+                }
+            }
+            let rows = store.revoke(scoped)?;
+            if rows.is_empty() {
+                bail!("no matching approval record");
+            }
+            print(&rows, json)?;
+        }
         ("revoke", values)
-            if selector.is_some() && values.is_empty()
-                || selector.is_none() && values.len() == 1 =>
+            if skill.is_none()
+                && (selector.is_some() && values.is_empty()
+                    || selector.is_none() && values.len() == 1) =>
         {
             let Some(store) = Store::open(false)? else {
                 bail!("no matching approval record");

@@ -381,7 +381,7 @@ impl Tui {
                             let _=event::read()?;
                             drained+=1;
                         }
-                        match crate::interactive::Question::parse(&self.conversation.args.root, &value) {
+                        match crate::interactive::Question::parse(&self.conversation.args.root, &value, self.conversation.args.approval_context()) {
                             Ok(question) if crate::interactive::approval_question_allowed(
                                 &question, self.conversation.approval_session.as_ref()) =>
                             {
@@ -834,7 +834,7 @@ impl Tui {
             view.approval.as_ref().map(|pending| (pending, self.conversation.approval_session.as_ref(), "tui")))? {
             push(&mut self.log,format!("承認記録を保存できず拒否しました: {error}"));
         }
-        self.status="実行中".into();
+        self.status = if self.worker.is_some() { "実行中" } else { "待機中" }.into();
         self.dirty=true;
         Ok(())
     }
@@ -1268,7 +1268,7 @@ impl Tui {
             self.recall.reset_navigation();
             return self.mcp_command(&text, true);
         }
-        if matches!(name, "/skills" | "/skill") || self.conversation.skill_shorthand(name) {
+        if matches!(name, "/skills" | "/skill") {
             let text = self.input.take();
             return self.skill_command(&text, true);
         }
@@ -1464,6 +1464,9 @@ impl Tui {
                 return Ok(Flow::Next);
             }
             Ok(None) => {}
+        }
+        if self.conversation.skill_shorthand(name) {
+            return self.skill_command(&text, false);
         }
         let known = IDLE_COMMANDS.iter().any(|name| command == *name || command.strip_prefix(name).is_some_and(|rest| rest.starts_with(' ')));
         let known = known || crate::interactive::lua_prompt(self.conversation.lua_commands(), command).is_some();
@@ -1700,6 +1703,11 @@ impl Tui {
                 }
                 Effect::View(View::Skills(data)) => {
                     self.detail_view = Some(DetailView::skills(&data, self.conversation.skills().len()));
+                }
+                Effect::SkillApproval(question) => {
+                    self.ask = Some(AskView::from_worker(question)?);
+                    self.status = "承認の回答待ち".into();
+                    self.dirty = true;
                 }
                 Effect::TurnStarted { prompt, .. } => self.start_skill_prompt(&prompt, text),
                 _ => {}

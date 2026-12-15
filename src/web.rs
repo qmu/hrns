@@ -654,7 +654,7 @@ impl Runner {
                         self.live.push(&session, "preview_done", Value::Null);
                     }
                     Ok(WorkerMessage::Ask(value)) if self.status["stop_requested"] != true => {
-                        match Question::parse(&self.conversation.args.root, &value) {
+                        match Question::parse(&self.conversation.args.root, &value, self.conversation.args.approval_context()) {
                             Ok(question) if interactive::approval_question_allowed(
                                 &question, self.conversation.approval_session.as_ref()) =>
                             {
@@ -864,7 +864,7 @@ impl Runner {
         }
         Ok(())
     }
-    fn active(&self) -> bool { self.worker.is_some() || self.shell.is_some() }
+    fn active(&self) -> bool { self.worker.is_some() || self.shell.is_some() || self.ask.is_some() }
 
     fn start_shell(&mut self, session: &str, command: &str) -> Result<Value> {
         if self.active() || self.login.is_some() {
@@ -1022,6 +1022,11 @@ impl Runner {
         if command == "/mcp" && !self.active() {
             self.conversation.select_session(session);
         }
+        if command == "/skills" && !self.active() && text.split_whitespace().nth(1)
+            .is_some_and(|action| matches!(action, "inspect" | "approve" | "browse" | "revoke"))
+        {
+            self.conversation.select_session(session);
+        }
         let skill_command = matches!(command, "/skills" | "/skill") || self.conversation.skill_shorthand(command);
         let effects = if skill_command || command.starts_with("/mcp__") || (self.worker.is_none() && matches!(command,
             "/status" | "/usage" | "/cost" | "/plan" | "/tools" | "/copy" | "/export" | "/memory")) {
@@ -1048,6 +1053,16 @@ impl Runner {
                 Effect::View(View::Approvals(data)) => json!({"kind":"view","view":{"type":"approvals","data":data}}),
                 Effect::View(View::Mcp(data)) => json!({"kind":"view","view":{"type":"mcp","data":data}}),
                 Effect::View(View::Memory(data)) => json!({"kind":"view","view":{"type":"memory","data":data}}),
+                Effect::SkillApproval(question) => {
+                    let approval = question.approval.as_ref().context("skill approval proposal missing")?;
+                    let mut display = approval.display();
+                    display["number"] = json!(question.number);
+                    self.status["ask"] = display;
+                    self.status["session"] = json!(session);
+                    self.ask = Some((question.number, question));
+                    self.live.push(session, "ask", self.status["ask"].clone());
+                    json!({"kind":"notice","text":"MCP スキルの承認を確認してください。"})
+                }
                 Effect::View(View::Skills(data)) => json!({"kind":"view","view":{"type":"skills","data":data}}),
                 Effect::View(View::PipelineReport(data)) => json!({"kind":"view","view":{"type":"pipeline_report","data":data}}),
                 Effect::View(View::Leave) => json!({"kind":"view","view":{"type":"leave"}}),

@@ -5,9 +5,13 @@ use super::{
 };
 use crate::error::{Context, Result};
 use serde_json::{Value, json};
-use std::{cell::RefCell, collections::BTreeSet, path::Path};
+use std::{
+    cell::RefCell, collections::BTreeSet, path::Path,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
 const MAX_PROMPTED_BINDINGS: usize = 64;
+pub(crate) const ASK_LIFETIME: Duration = Duration::from_secs(300);
 
 pub(crate) struct Session {
     root: String,
@@ -69,16 +73,32 @@ impl ContextKey {
 
 pub(crate) struct Pending {
     target: String,
+    skill_uri: Option<String>,
+    context: Option<ContextKey>,
     proposal: Proposal,
-    checked_at: std::time::Instant,
+    checked_at: Instant,
+    skill_deadline: Option<Instant>,
 }
 
 impl Pending {
-    pub(crate) fn verify(root: &Path, message: &Value) -> Result<Self> {
+    pub(crate) fn verify(root: &Path, message: &Value, context: Option<ContextKey>) -> Result<Self> {
         let target = message["target_name"]
             .as_str()
             .context("MCP approval target required")?;
-        let proposal = super::cli::workspace_proposal(root, target)?;
+        let checked_at = Instant::now();
+        let (proposal, skill_uri, skill_deadline) = if message["subject_kind"] == "mcp_skill" {
+            let uri = message["skill_uri"].as_str().context("MCP skill entry URI required")?;
+            crate::skills::mcp::entry_path(uri)?;
+            let expires = Duration::from_millis(message["expires_unix_ms"].as_u64()
+                .context("MCP skill approval deadline required")?);
+            let remaining = expires.saturating_sub(SystemTime::now().duration_since(UNIX_EPOCH)?);
+            if remaining.is_zero() { bail!("MCP skill approval expired"); }
+            let deadline = checked_at + remaining.min(ASK_LIFETIME);
+            let proposal = super::skill_ref::inspect(root, context.clone(), target, uri)?;
+            (proposal, Some(uri.to_owned()), Some(deadline))
+        } else {
+            (super::cli::workspace_proposal(root, target)?, None, None)
+        };
         if message["subject_kind"] != serde_json::to_value(proposal.subject_kind)?
             || message["expected_sha256"] != proposal.binding_sha256
         {
@@ -86,14 +106,32 @@ impl Pending {
         }
         Ok(Self {
             target: target.into(),
+            skill_uri,
+            context,
             proposal,
-            checked_at: std::time::Instant::now(),
+            checked_at,
+            skill_deadline,
         })
+    }
+
+    pub(crate) fn for_skill(
+        root: &Path, context: Option<ContextKey>, target: &str, selector: &str,
+    ) -> Result<Self> {
+        let proposal = super::skill_ref::inspect(root, context.clone(), target, selector)?;
+        let prefix = format!("mcp-skill:{target}:");
+        let path = proposal.canonical_id.strip_prefix(&prefix).context("invalid MCP skill identifier")?;
+        let skill_uri = Some(format!("skill://{path}/SKILL.md"));
+        Ok(Self { target: target.into(), skill_uri, context, proposal,
+            checked_at: Instant::now(), skill_deadline: Some(Instant::now() + ASK_LIFETIME) })
     }
 
     pub(crate) fn display(&self) -> Value {
         let mut value = json!(self.proposal);
         value["kind"] = json!("approval");
+        if self.skill_uri.is_some() {
+            value["canonical_id"] = json!(self.proposal.canonical_id.escape_default().to_string());
+        }
+
         value
     }
 
@@ -106,7 +144,7 @@ impl Pending {
         let mut text = format!(
             "{}\n{}\nSHA-256 {}\n",
             summary.title,
-            self.proposal.canonical_id,
+            crate::mcp_security::sanitize::plain_line(&self.proposal.canonical_id, 1024),
             self.digest()
         );
         for (label, value) in &summary.fields {
@@ -115,17 +153,30 @@ impl Pending {
         text
     }
 
+    #[cfg(test)]
+    pub(crate) fn expire_for_test(&mut self) {
+        assert!(self.skill_deadline.is_some());
+        self.skill_deadline = Some(Instant::now());
+    }
+
     pub(crate) fn invalidated(&mut self, root: &Path) -> bool {
-        if self.checked_at.elapsed() < std::time::Duration::from_millis(750) {
+        if let Some(deadline) = self.skill_deadline {
+            return Instant::now() >= deadline;
+        }
+        if self.checked_at.elapsed() < Duration::from_millis(750) {
             return false;
         }
-        self.checked_at = std::time::Instant::now();
+        self.checked_at = Instant::now();
         self.current(root).is_err()
     }
 
     pub(crate) fn current(&self, root: &Path) -> Result<()> {
-        if super::cli::workspace_proposal(root, &self.target)?.binding_sha256 != self.digest() {
-            bail!("workspace MCP configuration changed while approving");
+        let proposal = match &self.skill_uri {
+            Some(uri) => super::skill_ref::inspect(root, self.context.clone(), &self.target, uri)?,
+            None => super::cli::workspace_proposal(root, &self.target)?,
+        };
+        if proposal.binding_sha256 != self.digest() {
+            bail!("MCP approval target changed while approving");
         }
         Ok(())
     }
@@ -151,10 +202,19 @@ impl Pending {
         choice: &str,
         caller: &str,
     ) -> Result<()> {
-        self.current(root)?;
-        if self.proposal.workspace_sha256.as_deref() != Some(&session.root) || session.name != name
+        if self.skill_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            bail!("MCP skill approval expired");
+        }
+        if self.proposal.workspace_sha256.as_deref() != Some(&session.root)
+            || session.name != name
+            || self.skill_uri.is_some() && !self.context.as_ref().is_some_and(|key|
+                key.session == name && session.nonce(name) == Some(key.nonce.as_str()))
         {
             bail!("approval session changed");
+        }
+        self.current(root)?;
+        if self.skill_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            bail!("MCP skill approval expired");
         }
         let (scope, ttl) = match choice {
             "deny" => {
@@ -280,4 +340,23 @@ pub(super) fn ask(
     let approved = matches!(answer.as_str(), "session" | "persistent");
     asked.push((proposal.binding_sha256.clone(), approved));
     Ok(approved)
+}
+
+pub(crate) fn ask_skill(
+    scope: &crate::mcp_security::dispatcher::Scope,
+    skill: &crate::skills::mcp::RemoteSkill,
+) -> Result<()> {
+    if !scope.approval_prompt || !crate::mcp_client::skills::interactive(scope) {
+        bail!("MCP skill unavailable; approve its current content with hrns approvals");
+    }
+    let proposal = super::skill_ref::proposal_for_skill(&scope.root, skill)?;
+    let answer = crate::runtime::request_worker_answer(json!({
+        "kind": "approval", "subject_kind": proposal.subject_kind,
+        "target_name": skill.origin.server_id, "skill_uri": skill.manifest.entry_uri(),
+        "expected_sha256": proposal.binding_sha256,
+    }))?;
+    if !matches!(answer.as_str(), "session" | "persistent") {
+        bail!("MCP skill unavailable; approval declined or expired");
+    }
+    Ok(())
 }

@@ -298,7 +298,11 @@ impl Exchange<'_> {
 fn is_explicit_input(exchange: &Exchange<'_>) -> bool {
     matches!(
         (exchange.scope.caller, exchange.operation),
-        (Caller::Mention, Operation::MentionRead) | (Caller::Prompt, Operation::PromptGet)
+        (Caller::Mention, Operation::MentionRead)
+            | (Caller::Prompt, Operation::PromptGet)
+    ) || exchange.scope.ask.is_some() && matches!(
+        (exchange.scope.caller, exchange.operation),
+        (Caller::Model, Operation::SkillGet | Operation::SkillResourceRead)
     )
 }
 
@@ -716,7 +720,7 @@ mod tests {
             let command = display(&target).unwrap();
             let question = crate::interactive::Question::parse(&scope.root, &json!({
                 "number":1,"kind":"mcp","command":command,"reason":"fixture"
-            })).unwrap();
+            }), None).unwrap();
             assert!(question.text.contains(&target));
         }
         assert!(display("note://a\u{202e}b").unwrap().contains(r"\u{202e}"));

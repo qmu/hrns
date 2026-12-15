@@ -50,6 +50,8 @@ def build_skill(path, description, header, changed):
         else:
             files[root + "big.bin"] = b"z" * (5 * 1024 * 1024)
             files[root + "escaped.txt"] = b"\x00" * 16
+    if path == "team/parent/sub/child":
+        files[f"skill://{path}/guide.txt"] = b"Nested guide.\n"
     if path == "team/parent":
         files.update(skill("team/parent/sub/child")[1])
     if changed:

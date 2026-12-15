@@ -515,6 +515,122 @@ class NativeWebTests(unittest.TestCase):
                 finally:
                     server.close()
 
+    def test_mcp_skill_cli_inspect_approve_and_revoke(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "workspace"
+            root.mkdir()
+            fixture = ROOT / "eval/fixtures/mcp_skills_server.py"
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {"fixture": {
+                "command": sys.executable, "args": [str(fixture), "--scratch", tmp],
+            }}}))
+            env = dict(os.environ, HOME=tmp, TMPDIR=tmp)
+
+            def approvals(action, *args, child=False):
+                child_env = dict(env, HRNS_IN_COMMAND="1") if child else env
+                return subprocess.run([str(BIN), "approvals", action, *args,
+                                       "--root", str(root), "--json"],
+                                      env=child_env, capture_output=True, text=True, timeout=20)
+
+            target = ("skill", "fixture", "skill://hidden/audit/SKILL.md")
+            inspect = approvals("inspect", *target)
+            self.assertEqual(inspect.returncode, 0, inspect.stderr)
+            digest = json.loads(inspect.stdout)["binding_sha256"]
+            self.assertNotEqual(approvals("approve", *target, "--yes", "0"*64).returncode, 0)
+            self.assertNotEqual(approvals("approve", *target, "--yes", digest, child=True).returncode, 0)
+            approved = approvals("approve", *target, "--yes", digest)
+            self.assertEqual(approved.returncode, 0, approved.stderr)
+            record, = json.loads(approvals("list").stdout)
+            self.assertEqual(record["binding_sha256"], digest)
+            self.assertEqual(approvals("revoke", record["record_id"]).returncode, 0)
+            self.assertEqual(json.loads(approvals("list").stdout), [])
+            self.assertNotIn('"resources/read"', (Path(tmp) / "requests.jsonl").read_text())
+
+    def test_mcp_skill_approval_displays_manifest_and_controls_activation(self):
+        for choice in ("session", "persistent", "deny", "changed"):
+            with self.subTest(choice=choice), tempfile.TemporaryDirectory() as tmp:
+                fixture = ROOT / "eval/fixtures/mcp_skills_server.py"
+                user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {"fixture": {
+                    "command": sys.executable,
+                    "args": [str(fixture), "--scratch", tmp, "--scale-skills", "1"],
+                }}}))
+                with closing(Server(tmp, [{"role": "assistant", "content": "Observed."}],
+                                    ("--access", "full", "--extensions", "+mcp_servers,+skills"))) as server:
+                    server.api("/api/input", {"session": "main", "text": "/skill fixture:skill-0 Observe this skill."})
+                    ask = server.wait_for_ask()
+                    self.assertEqual(ask["subject_kind"], "mcp_skill")
+                    self.assertRegex(ask["binding_sha256"], r"^[a-f0-9]{64}$")
+                    fields = dict(ask["summary"]["fields"])
+                    self.assertEqual(fields["サーバー"], "fixture")
+                    self.assertRegex(fields["SKILL.md"], r"^\d+ bytes · SHA-256 [a-f0-9]{64}$")
+                    log = Path(tmp) / "requests.jsonl"
+                    self.assertNotIn('"resources/read"', log.read_text())
+                    if choice == "changed":
+                        (Path(tmp) / "mutate-version").touch()
+                        response = {"number": ask["number"], "binding_sha256": ask["binding_sha256"],
+                                    "choice": "persistent"}
+                        self.assertNotEqual(server.request("/api/ask", response)[0], 200)
+                    else:
+                        server.answer_approval(ask, choice)
+                    server.done()
+                    grants = server.api("/api/approvals?session=main")["records"]
+                    allowed = choice in ("session", "persistent")
+                    self.assertEqual([row["scope"]["kind"] for row in grants], [choice] if allowed else [])
+                    self.assertEqual('"resources/read"' in log.read_text(), allowed)
+
+    def test_mcp_skill_can_be_inspected_and_preapproved_in_web(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = ROOT / "eval/fixtures/mcp_skills_server.py"
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {"fixture": {
+                "command": sys.executable,
+                "args": [str(fixture), "--scratch", tmp],
+            }}}))
+            with closing(Server(tmp, [], ("--access", "full", "--extensions", "+mcp_servers,+skills"))) as server:
+                def command(text):
+                    effect, = server.api("/api/input", {"session": "main", "text": text})["effects"]
+                    return effect
+
+                data = command("/skills browse fixture skill://hidden/audit")["view"]["data"]
+                self.assertIn(["skill://hidden/audit/SKILL.md", False], data["directory"]["entries"])
+                name = "fixture:skill://hidden/audit/SKILL.md"
+                details = command("/skills inspect " + name)["view"]["data"]["inspection"]
+                command("/skills approve " + name)
+                ask = server.wait_for_ask()
+                self.assertEqual(details["binding_sha256"], ask["binding_sha256"])
+                server.answer_approval(ask, "session")
+                record, = server.api("/api/approvals?session=main")["records"]
+                self.assertEqual(record["binding_sha256"], ask["binding_sha256"])
+                command("/skills revoke " + record["record_id"])
+                self.assertEqual(server.api("/api/approvals?session=main")["records"], [])
+                self.assertNotIn('"resources/read"', (Path(tmp) / "requests.jsonl").read_text())
+
+    def test_mcp_skill_answer_is_stale_after_switching_web_sessions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = ROOT / "eval/fixtures/mcp_skills_server.py"
+            user_mcp_config(tmp).write_text(json.dumps({"mcpServers": {"fixture": {
+                "command": sys.executable,
+                "args": [str(fixture), "--scratch", tmp, "--scale-skills", "1"],
+            }}}))
+            with closing(Server(tmp, [], ("--access", "full", "--extensions", "+mcp_servers,+skills"))) as server:
+                for activate in (True, False):
+                    with self.subTest(activate=activate):
+                        command = "/skill" if activate else "/skills approve"
+                        server.api("/api/input", {"session": "main", "text": command + " fixture:skill-0"})
+                        ask = server.wait_for_ask()
+                        for session in ("other", "main"):
+                            server.api("/api/session/select", {"session": session})
+                        self.assertNotEqual(server.request("/api/ask", {
+                            "number": ask["number"], "binding_sha256": ask["binding_sha256"],
+                            "choice": "persistent",
+                        })[0], 200)
+                        for session in ("main", "other"):
+                            self.assertEqual(server.api(f"/api/approvals?session={session}")["records"], [])
+                        self.assertNotIn('"resources/read"', (Path(tmp) / "requests.jsonl").read_text())
+                        state = server.root / ".hrns" / "main.json"
+                        if state.exists():
+                            snapshot = json.loads(state.read_text())
+                            self.assertEqual(snapshot["skills"]["pins"], [])
+                            self.assertNotIn("Fixture body.", json.dumps(snapshot["messages"]))
+
     def test_concurrent_workspace_approvals_and_session_switch(self):
         with tempfile.TemporaryDirectory() as tmp:
             server = Server(tmp, [{"role": "assistant", "content": "Ready."}],

@@ -74,6 +74,9 @@ local function prepare(state, request, allow_compaction, allowed, conversation)
     request.messages=state.messages
     if tooling then request.tools=h.schemas(allowed) end
   end
+  if conversation and h.project_mcp_skill_history then
+    request.messages = h.project_mcp_skill_history(request.messages, state)
+  end
   local bytes = #h.encode(request.messages)
   local limit = context_limit(state, conversation)
   h.context_status = { bytes = bytes, limit = limit }
@@ -90,6 +93,9 @@ local function prepare(state, request, allow_compaction, allowed, conversation)
   if conversation and not h.policy.guidance then
     request.messages=state.messages
     if tooling then request.tools=h.schemas(allowed) end
+  end
+  if conversation and h.project_mcp_skill_history then
+    request.messages = h.project_mcp_skill_history(request.messages, state)
   end
   bytes = #h.encode(request.messages)
   limit = context_limit(state, conversation)
@@ -112,7 +118,7 @@ end
 local function request_ready(state, request, conversation)
   local hooks=h.hooks.request_ready
   if not hooks or #hooks==0 then return end
-  local stable_messages = conversation and state.messages or request.messages
+  local stable_messages = request.messages
   local stable_tools=request.tools
   for _,fn in ipairs(hooks) do fn(request,state) end
   if not h.policy.guidance then

@@ -152,11 +152,53 @@ fn skill_proposal(root: &Path, manifest: &McpSkillManifest) -> Result<Proposal> 
     })
 }
 
+pub(crate) fn inspect(
+    root: &Path,
+    context: Option<super::interactive::ContextKey>,
+    server: &str,
+    selector: &str,
+) -> Result<Proposal> {
+    let mut scope = crate::mcp_security::dispatcher::Scope::catalogue(root)?;
+    scope.approval = context;
+    let manager = crate::mcp_client::McpConnectionManager::default();
+    let skill = manager.resource(&scope, server, |connection| connection.select_skill(&scope, selector))?;
+    proposal_for_skill(root, &skill)
+}
+
+pub(crate) fn proposal_for_skill(root: &Path, skill: &crate::skills::mcp::RemoteSkill) -> Result<Proposal> {
+    let mut proposal = skill_proposal(root, &skill.manifest)?;
+    let entry = skill.manifest.entry_uri();
+    let prefix = entry.strip_suffix("SKILL.md").unwrap();
+    proposal.summary = Summary {
+        title: "MCP スキルの承認".into(),
+        fields: vec![
+            ("サーバー".into(), skill.origin.server_id.clone()),
+            ("スキル".into(), entry.escape_default().to_string()),
+            ("権限".into(), "未信頼のスキル。allowed-tools は権限を付与しません。入れ子のスキルは個別に承認します。".into()),
+        ],
+    };
+    proposal.summary.fields.extend(skill.manifest.files().iter().map(|file| (
+        file.uri().strip_prefix(prefix).unwrap().escape_default().to_string(),
+        format!("{} bytes · SHA-256 {}", file.bytes(), file.sha256()),
+    )));
+    Ok(proposal)
+}
+
 pub(crate) fn verify_mcp_skill(
     root: &Path,
     manifest: McpSkillManifest,
     selected_body_sha256: Option<String>,
     context: ApprovalContext<'_>,
+) -> Result<Option<ApprovedMcpSkill>> {
+    verify_generation(root, manifest, selected_body_sha256, context, None)
+}
+
+pub(crate) fn verify_generation(
+    root: &Path,
+    manifest: McpSkillManifest,
+    selected_body_sha256: Option<String>,
+    context: ApprovalContext<'_>,
+    generation: Option<u64>,
 ) -> Result<Option<ApprovedMcpSkill>> {
     let proposal = skill_proposal(root, &manifest)?;
     let Some(store) = Store::open(false)? else {
@@ -166,7 +208,7 @@ pub(crate) fn verify_mcp_skill(
     match_record(
         &store,
         context,
-        rows.records.iter(),
+        rows.records.iter().filter(|row| generation.is_none_or(|generation| generation == row.approval_generation)),
         &proposal,
         manifest,
         selected_body_sha256,

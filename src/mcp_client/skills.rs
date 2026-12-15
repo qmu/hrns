@@ -163,7 +163,22 @@ impl Server {
         Ok(listing)
     }
 
-    #[allow(dead_code)] // P4-3 and P4-4 consume live metadata.
+    pub(crate) fn select_skill(&mut self, scope: &Scope, selector: &str) -> Result<RemoteSkill> {
+        if selector.starts_with("skill://") {
+            return self.skill_get(scope, selector);
+        }
+        let mut matches = self.skills_list(scope)?.skills.into_iter().filter(|row| {
+            let path = row.manifest.skill_name();
+            path == selector || path.rsplit('/').next() == Some(selector)
+                || selector.strip_prefix('~').is_some_and(|digest| super::dispatcher::digest(path.as_bytes()) == digest)
+        });
+        let skill = matches.next().context("MCP skill unavailable; use hrns approvals or specify the entry URI")?;
+        if matches.next().is_some() {
+            bail!("ambiguous MCP skill; specify its full entry URI");
+        }
+        self.skill_get(scope, skill.manifest.entry_uri())
+    }
+
     pub(crate) fn skill_get(&mut self, scope: &Scope, uri: &str) -> Result<RemoteSkill> {
         mcp::entry_path(uri)?;
         let page = self.skill_request(scope, Operation::SkillGet, params(Some(uri), None))?;
@@ -174,7 +189,6 @@ impl Server {
         Ok(skill)
     }
 
-    #[allow(dead_code)] // P4-4 presents browse results.
     pub(crate) fn skill_directory(
         &mut self,
         scope: &Scope,
@@ -245,17 +259,20 @@ fn next_cursor(page: &Value) -> Result<Option<String>> {
 }
 
 impl McpConnectionManager {
-    #[allow(dead_code)] // P4-3 checks this before activation.
-    pub(crate) fn skill_disclosure_matches(
+    pub(crate) fn disclosed_skill(
         &self,
         scope: &Scope,
         expected: &RemoteSkill,
-    ) -> Result<()> {
-        let bindings = crate::mcp_security::dispatcher::tool_bindings(scope)?;
+    ) -> Result<RemoteSkill> {
+        let bindings = super::dispatcher::tool_bindings(scope)?;
         let key = &expected.manifest.skill_id().0;
-        let change = || err!("MCP skill binding changed since disclosure");
-        if bindings.get(key) != Some(&expected.exposure_digest()) {
-            return Err(change());
+        let digest = expected.exposure_digest();
+        let changed = || super::dispatcher::refuse(
+            scope, &expected.origin, Operation::SkillGet, expected.manifest.entry_uri(),
+            err!("MCP skill binding changed since disclosure; start a new session to rediscover it"),
+        );
+        if bindings.get(key) != Some(&digest) {
+            return changed();
         }
         let current = self.with(
             scope,
@@ -264,11 +281,12 @@ impl McpConnectionManager {
             true,
             |server| server.skill_get(scope, expected.manifest.entry_uri()),
         )?;
-        if current.exposure_digest() != expected.exposure_digest() {
-            return Err(change());
+        if current.exposure_digest() != digest {
+            return changed();
         }
-        Ok(())
+        Ok(current)
     }
+
 }
 
 pub(super) struct ApprovedRead<'a> {
@@ -321,7 +339,7 @@ pub(crate) fn require_eager_approvals<'a>(
     {
         // A headless resume must preserve the frozen request prefix or stop
         // before the prefix discloses an unapproved skill.
-        bail!("MCP skill catalogue approval unavailable");
+        bail!("MCP skill catalogue approval unavailable; review current content with hrns approvals");
     }
     Ok(())
 }
@@ -353,7 +371,7 @@ pub(crate) fn require_search_history_approvals<R: AsRef<[mcp::CatalogSkill]>>(
                 || super::verify_scope_origin(scope, &skill.origin).is_err()
         })
     }) {
-        bail!("MCP skill catalogue approval unavailable for saved search results");
+        bail!("MCP skill catalogue approval unavailable for saved search results; review current content with hrns approvals");
     }
     Ok(())
 }
@@ -377,10 +395,22 @@ impl ApprovedRead<'_> {
     }
 }
 
-#[allow(dead_code)] // Activation will read the bounded ranges in P4-3.
 pub(crate) struct VerifiedFiles {
     spool: std::sync::Arc<std::fs::File>,
     files: Vec<VerifiedFile>,
+}
+
+impl VerifiedFiles {
+    pub(crate) fn entry_text(&self, uri: &str) -> Result<String> {
+        use std::io::{Read, Seek, SeekFrom};
+        let file = self.files.iter().find(|file| file.binding.uri() == uri)
+            .context("entry absent from verified skill batch")?;
+        let mut source = self.spool.as_ref();
+        source.seek(SeekFrom::Start(file.offset))?;
+        let mut text = String::new();
+        source.take(file.binding.bytes()).read_to_string(&mut text)?;
+        Ok(text)
+    }
 }
 
 struct VerifiedFile {
@@ -389,9 +419,41 @@ struct VerifiedFile {
 }
 
 impl Server {
+    pub(crate) fn read_skill_file(
+        &mut self, scope: &Scope, approval: &crate::approvals::skill_ref::ApprovedMcpSkill,
+        uri: &str, exposure: &str,
+    ) -> Result<String> {
+        use std::io::{Read, Seek, SeekFrom};
+        self.skills_capability().context("MCP Skills extension unavailable")?;
+        let manifest = approval.manifest();
+        if uri == manifest.entry_uri() || !mcp::manifest_owns(manifest, uri) {
+            return super::dispatcher::refuse(scope, &self.origin, Operation::SkillResourceRead, uri,
+                err!("undeclared or nested MCP skill resource; refresh the manifest and approval"));
+        }
+        let binding = manifest.files().iter().find(|file| file.uri() == uri)
+            .context("missing approved skill file")?;
+        let cache = crate::confined::Confined::private_state(&scope.root)?
+            .private_subdirectory("mcp-skill-cache", false)?;
+        let output = std::sync::Arc::new(cache.private_scratch()?);
+        let read = ApprovedRead { approval, binding, output: output.clone(), offset: 0 };
+        let mut cached = cache.private_file(&self.name, libc::O_RDONLY | libc::O_NONBLOCK)
+            .ok().filter(|file| cached_header(file, exposure, manifest));
+        if let Some(file) = &mut cached {
+            let offset = manifest.files().iter().take_while(|file| file.uri() != uri)
+                .map(|file| file.bytes()).sum::<u64>();
+            file.seek(SeekFrom::Start(64 + offset))?;
+        }
+        self.verify_skill_file(scope, read, cached.as_mut())?;
+        approval.revalidate(&scope.root, approval_context(scope), false)?;
+        let mut file = output.as_ref();
+        file.seek(SeekFrom::Start(0))?;
+        let mut text = String::new();
+        file.take(binding.bytes()).read_to_string(&mut text)?;
+        Ok(text)
+    }
+
     /// Return a private spool even on a cache hit so later same-UID cache
     /// modification cannot change the bytes handed to the caller.
-    #[allow(dead_code)] // Activation in P4-3 consumes this verified batch.
     pub(crate) fn verify_skill_files(
         &mut self,
         scope: &Scope,
@@ -423,39 +485,7 @@ impl Server {
                 output: spool.clone(),
                 offset,
             };
-            if let Some(stored) = &mut stored {
-                let exchange = super::Exchange {
-                    scope,
-                    origin: &self.origin,
-                    operation: Operation::SkillResourceRead,
-                    target: Some(binding.uri()),
-                    deadline: std::time::Instant::now() + self.timeout,
-                };
-                super::dispatcher::dispatch_skill_read(
-                    &exchange,
-                    None,
-                    approval,
-                    || {
-                        super::verify_scope_origin(scope, &self.origin)?;
-                        read.verify(&self.origin)
-                    },
-                    |guard| {
-                        drop(guard);
-                        output.seek(SeekFrom::Start(offset))?;
-                        super::skills_stream::verify_bytes(stored, &mut output, binding)
-                    },
-                    |_| "cache_verified",
-                )?;
-            } else {
-                self.exchange_inner(
-                    scope,
-                    Operation::SkillResourceRead,
-                    json!({"uri":binding.uri()}),
-                    self.timeout,
-                    Some(read),
-                )?
-                .map_err(|error| self.rpc_error(&error))?;
-            }
+            self.verify_skill_file(scope, read, stored.as_mut())?;
             if binding.uri() == skill.manifest.entry_uri() {
                 output.seek(SeekFrom::Start(offset))?;
                 let mut body = String::new();
@@ -478,6 +508,48 @@ impl Server {
         }
         Ok(VerifiedFiles { spool, files })
     }
+
+    fn verify_skill_file(
+        &mut self,
+        scope: &Scope,
+        read: ApprovedRead<'_>,
+        cached: Option<&mut std::fs::File>,
+    ) -> Result<()> {
+        use std::io::{Seek, SeekFrom};
+        let Some(cached) = cached else {
+            let params = json!({"uri":read.binding.uri()});
+            self.exchange_inner(scope, Operation::SkillResourceRead, params, self.timeout, Some(read))?
+                .map_err(|error| self.rpc_error(&error))?;
+            return Ok(());
+        };
+        let exchange = super::Exchange {
+            scope,
+            origin: &self.origin,
+            operation: Operation::SkillResourceRead,
+            target: Some(read.binding.uri()),
+            deadline: std::time::Instant::now() + self.timeout,
+        };
+        let verify = || {
+            super::verify_scope_origin(scope, &self.origin)?;
+            read.verify(&self.origin)
+        };
+        let ingress = super::dispatcher::approve_input(&exchange, verify)?;
+        let exchange = super::Exchange {
+            deadline: std::time::Instant::now() + self.timeout,
+            ..exchange
+        };
+        super::dispatcher::dispatch_skill_read(
+            &exchange, ingress.as_ref(), read.approval, verify,
+            |guard| {
+                drop(guard);
+                let mut output = read.output.as_ref();
+                output.seek(SeekFrom::Start(read.offset))?;
+                super::skills_stream::verify_bytes(cached, &mut output, read.binding)
+            },
+            |_| "cache_verified",
+        )
+    }
+
 }
 
 fn cached_header(
@@ -524,57 +596,63 @@ pub(crate) fn prune_verified_cache(root: &std::path::Path) {
 
 const SKILL_CACHE: &str = "tools-v4.json";
 
+type SkillCatalogue = (Vec<RemoteSkill>, Vec<String>);
+
+fn skill_origins(servers: &[super::ServerOffers]) -> Vec<&super::Origin> {
+    servers.iter().filter(|server| server.offers_skills).map(|server| &server.origin).collect()
+}
+
+pub(crate) fn cached_skills(root: &std::path::Path, servers: &[super::ServerOffers]) -> Result<SkillCatalogue> {
+    use std::io::Read;
+    let origins = skill_origins(servers);
+    let binding = super::dispatcher::digest(&serde_json::to_vec(&origins)?);
+    let mut bytes = Vec::new();
+    super::tool_cache(root)?
+        .private_file(SKILL_CACHE, libc::O_RDONLY | libc::O_NONBLOCK)?
+        .take(mcp::MAX_CATALOG_BYTES as u64 + 65537)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > mcp::MAX_CATALOG_BYTES + 65536 {
+        bail!("MCP skills cache exceeds limit");
+    }
+    let saved: Value = serde_json::from_slice(&bytes)?;
+    if saved["version"] != 4
+        || saved["binding"] != binding
+        || saved["expires"].as_u64().unwrap_or_default() <= unix_ms()
+    {
+        bail!("MCP skills cache expired");
+    }
+    let rows = saved["skills"]
+        .as_array()
+        .context("invalid MCP skills cache")?;
+    if rows.len() > mcp::MAX_TOTAL {
+        bail!("MCP skills cache exceeds limit");
+    }
+    let skills = rows
+        .iter()
+        .map(RemoteSkill::from_snapshot)
+        .collect::<Result<Vec<_>>>()?;
+    if skills.iter().any(|skill| !origins.contains(&&skill.origin)) {
+        bail!("MCP skills cache origin changed");
+    }
+    Ok((skills, serde_json::from_value(saved["warnings"].clone())?))
+}
+
 impl McpConnectionManager {
     pub(crate) fn skill_catalogue(
         &self,
         scope: &Scope,
         servers: &[super::ServerOffers],
     ) -> Result<(Vec<RemoteSkill>, Vec<String>)> {
-        use std::{io::Read, sync::mpsc};
-        let origins: Vec<_> = servers
-            .iter()
-            .filter(|server| server.offers_skills)
-            .map(|server| &server.origin)
-            .collect();
+        use std::sync::mpsc;
+        let origins = skill_origins(servers);
         if origins.is_empty() {
             return Ok((Vec::new(), Vec::new()));
         }
-        let binding = super::dispatcher::digest(&serde_json::to_vec(&origins)?);
-        let cache = || super::tool_cache(&scope.root);
-        let read_cache = || -> Result<(Vec<RemoteSkill>, Vec<String>)> {
-            let mut bytes = Vec::new();
-            cache()?
-                .private_file(SKILL_CACHE, libc::O_RDONLY | libc::O_NONBLOCK)?
-                .take(mcp::MAX_CATALOG_BYTES as u64 + 65537)
-                .read_to_end(&mut bytes)?;
-            if bytes.len() > mcp::MAX_CATALOG_BYTES + 65536 {
-                bail!("MCP skills cache exceeds limit");
-            }
-            let saved: Value = serde_json::from_slice(&bytes)?;
-            if saved["version"] != 4
-                || saved["binding"] != binding
-                || saved["expires"].as_u64().unwrap_or_default() <= unix_ms()
-            {
-                bail!("MCP skills cache expired");
-            }
-            let rows = saved["skills"]
-                .as_array()
-                .context("invalid MCP skills cache")?;
-            if rows.len() > mcp::MAX_TOTAL {
-                bail!("MCP skills cache exceeds limit");
-            }
-            let skills = rows
-                .iter()
-                .map(RemoteSkill::from_snapshot)
-                .collect::<Result<Vec<_>>>()?;
-            if skills.iter().any(|skill| !origins.contains(&&skill.origin)) {
-                bail!("MCP skills cache origin changed");
-            }
-            Ok((skills, serde_json::from_value(saved["warnings"].clone())?))
-        };
-        if let Ok(cached) = read_cache() {
+        if let Ok(cached) = cached_skills(&scope.root, servers) {
             return Ok(cached);
         }
+        let binding = super::dispatcher::digest(&serde_json::to_vec(&origins)?);
+        let cache = || super::tool_cache(&scope.root);
 
         let mut all = Vec::new();
         let mut warnings = Vec::new();

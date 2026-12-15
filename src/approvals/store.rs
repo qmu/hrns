@@ -409,6 +409,12 @@ impl Store {
         rows.next_generation = generation
             .checked_add(1)
             .context("approval generation exhausted")?;
+        let mut summary = proposal.summary;
+        if proposal.subject_kind == crate::forms::ApprovalSubjectKind::McpSkill {
+            // The digest binds the full manifest. Keep the approval record small
+            // even when the review dialog contains hundreds of file rows.
+            summary.fields.truncate(3);
+        }
         let record = Record {
             record_id: format!("apr_{generation:016x}_{}", nonce()?),
             approval_generation: generation,
@@ -420,7 +426,7 @@ impl Store {
             expires_unix: now.checked_add(ttl).context("approval expiry overflow")?,
             revoked_unix: None,
             revoked_reason: None,
-            summary: proposal.summary,
+            summary,
         };
         if !record.valid(rows.next_generation) {
             bail!("invalid approval binding");

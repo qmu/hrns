@@ -14,7 +14,7 @@ mod store;
 mod tests;
 mod workspace;
 pub(crate) use workspace::{
-    Launch, is_unavailable, proposal, require, require_in, snapshot as workspace_snapshot,
+    Launch, Unavailable, is_unavailable, proposal, require, require_in, snapshot as workspace_snapshot,
     status_in as workspace_status, unavailable,
 };
 
