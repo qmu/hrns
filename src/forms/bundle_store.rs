@@ -131,6 +131,7 @@ impl Bundle {
                             | "plugins"
                             | "surfaces"
                             | "policies"
+                            | "modules"
                             | "ceilings"
                             | "disclosure"
                     )
@@ -180,6 +181,7 @@ impl Bundle {
                 }
             }
             p.selectors.clear();
+            p.module_selectors.clear();
             p.conditional_defaults.clear();
             for key in ["policies", "ceilings", "disclosure"] {
                 let Some(items) = layer.get(key) else {
@@ -214,83 +216,16 @@ impl Bundle {
                                 }),
                             );
                         }
-                        _ => match k.as_str() {
-                            "plain_reply_status" => {
-                                p.policies.plain_reply_status = match v.as_str() {
-                                    Some("answered") => PlainReplyStatus::Answered,
-                                    Some("completed") => PlainReplyStatus::Completed,
-                                    _ => bail!("invalid reply status"),
-                                }
-                            }
-                            "pace_context" | "rich_compaction" => {
-                                let scope = match v.as_str() {
-                                    Some("none") => PolicyScope::None,
-                                    Some("root") => PolicyScope::Root,
-                                    Some("all") => PolicyScope::All,
-                                    _ => bail!("invalid policy scope"),
-                                };
-                                if k == "pace_context" {
-                                    p.policies.pace_context = scope
-                                } else {
-                                    p.policies.rich_compaction = scope
-                                }
-                            }
-                            "iteration_yield" => {
-                                p.policies.iteration_yield =
-                                    v.as_bool().context("expected boolean")?
-                            }
-                            "exec_middle_clip" => {
-                                p.policies.exec_middle_clip =
-                                    v.as_bool().context("expected boolean")?
-                            }
-                            "coding_budget_guidance" => {
-                                p.policies.coding_budget_guidance =
-                                    v.as_bool().context("expected boolean")?
-                            }
-                            "coding_search" => {
-                                p.policies.coding_search =
-                                    v.as_bool().context("expected boolean")?
-                            }
-                            "final_response_reserve" => {
-                                p.policies.final_response_reserve =
-                                    v.as_bool().context("expected boolean")?
-                            }
-                            "partial_nudge" => {
-                                p.policies.partial_nudge =
-                                    v.as_bool().context("expected boolean")?
-                            }
-                            "work_progress" => {
-                                p.policies.work_progress =
-                                    v.as_bool().context("expected boolean")?
-                            }
-                            "workflow_parent_tools" => {
-                                p.policies.workflow_parent_tools =
-                                    v.as_bool().context("expected boolean")?
-                            }
-                            "tool_routing" => {
-                                p.policies.tool_routing = v.as_bool().context("expected boolean")?
-                            }
-                            "full_delegation" => {
-                                p.policies.full_delegation =
-                                    v.as_bool().context("expected boolean")?
-                            }
-                            "live_model_tools" => {
-                                p.policies.live_model_tools =
-                                    v.as_bool().context("expected boolean")?
-                            }
-                            "patch_tools" => {
-                                p.policies.patch_tools = v.as_bool().context("expected boolean")?
-                            }
-                            "task_sleep_limit" => {
-                                if !v.as_bool().context("expected boolean")? {
-                                    bail!("bundle cannot disable task_sleep_limit");
-                                }
-                                p.policies.task_sleep_limit = true;
-                            }
-
-                            _ => bail!("unknown bundle policy {k}"),
-                        },
+                        _ => policy_modules::legacy(k, v, &mut p.module_selectors)?,
                     }
+                }
+            }
+            if let Some(items) = layer.get("modules") {
+                for item in items.as_array().context("expected module array")? {
+                    p.module_selectors
+                        .push(policy_modules::ModuleSelector::parse(
+                            item.as_str().context("expected module selector")?,
+                        )?);
                 }
             }
             profiles.push(p);
@@ -329,6 +264,7 @@ fn resolve_current(args: &Args, config: &Config) -> Result<SessionPlan> {
 pub(crate) fn describe(args: &Args, config: &Config) -> Result<Value> {
     let plan = resolve_current(args, config)?;
     let mut value = snapshot(&plan);
+    value["enabled_modules"] = json!(plan.enabled_modules);
     // Keep edition metadata out of persisted plans, worker grants and Lua load order.
     let profiles = args.bundle.profiles()?;
     let chain = resolver::profile_chain(&plan.profile_name, &profiles)?;
@@ -474,14 +410,25 @@ pub(crate) fn cli() -> Result<()> {
         let plan = describe(&args, &Config::load(&args)?)?;
         if action == "list" {
             println!(
-                "{name} {} {} plugins available={} surface={}",
+                "{name} {} {} plugins available={} surface={} modules={}",
                 args.preset,
                 plan["plugins"].as_array().unwrap().len(),
                 plan["available_plugins"].as_array().unwrap().len(),
                 match plan["surfaces"].as_array().unwrap().as_slice() {
                     [] => "none".to_owned(),
-                    ids => ids.iter().map(|id| id.as_str().unwrap()).collect::<Vec<_>>().join(","),
-                }
+                    ids => ids
+                        .iter()
+                        .map(|id| id.as_str().unwrap())
+                        .collect::<Vec<_>>()
+                        .join(","),
+                },
+                plan["enabled_modules"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|m| m.as_str().unwrap())
+                    .collect::<Vec<_>>()
+                    .join(",")
             )
         } else {
             println!("{plan}")
@@ -493,6 +440,63 @@ pub(crate) fn cli() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolved_modules_preserve_turn_policies() {
+        for name in BUILTINS {
+            if (name == "standard" && !cfg!(feature = "standard"))
+                || (matches!(name, "full" | "web") && !cfg!(feature = "full"))
+            {
+                continue;
+            }
+            let mut expected = if name == "minimum" {
+                TurnPolicies::default()
+            } else {
+                let scope = if matches!(name, "full" | "web") {
+                    PolicyScope::All
+                } else {
+                    PolicyScope::Root
+                };
+                TurnPolicies {
+                    plain_reply_status: PlainReplyStatus::Answered,
+                    pace_context: scope,
+                    rich_compaction: scope,
+                    exec_middle_clip: true,
+                    iteration_yield: true,
+                    coding_budget_guidance: true,
+                    coding_search: true,
+                    final_response_reserve: true,
+                    partial_nudge: true,
+                    work_progress: true,
+                    workflow_parent_tools: true,
+                    tool_routing: true,
+                    full_delegation: matches!(name, "full" | "web"),
+                    live_model_tools: name == "standard",
+                    patch_tools: true,
+                    task_sleep_limit: true,
+                }
+            };
+            for flags in [&[][..], &["--read-only"], &["--no-exec"]] {
+                for task in [false, true] {
+                    let mut argv = vec!["--bundle", name];
+                    argv.extend_from_slice(flags);
+                    if task {
+                        argv.extend(["--access", "hermetic", "--task", "task.json"]);
+                    }
+                    let args = Args::parse_from(argv.into_iter().map(str::to_owned))
+                        .unwrap()
+                        .unwrap();
+                    expected.task_sleep_limit = name != "minimum" || task;
+                    let plan = resolve_current(&args, &Config::default()).unwrap();
+                    assert_eq!(
+                        plan.enabled_modules.contains(&"tools.task_sleep_limit"),
+                        expected.task_sleep_limit
+                    );
+                    assert_eq!(plan.policies, expected, "{name} {flags:?} task={task}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn config_exports_nondefault_bundle_only() {

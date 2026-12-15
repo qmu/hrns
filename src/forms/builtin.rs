@@ -11,7 +11,7 @@ use super::{
     LoadCondition, ModuleRef, ModuleSource,
     Origin, Plugin, PluginBudgetLimit,
     PluginKind::{self, Adds, Policy as PolicyPlugin},
-    PlainReplyStatus, PluginSelector, PolicyScope, Profile, RequestCeiling, TurnPolicies,
+    PluginSelector, Profile, RequestCeiling,
 };
 #[cfg(test)]
 use super::AuxiliaryVm;
@@ -586,28 +586,16 @@ pub fn builtin_profiles() -> Vec<Profile> {
                     ],
                 )
             };
-            let policies = if name == "minimum" {
-                TurnPolicies::default()
-            } else {
-                let scope = if matches!(name,"full"|"web") { PolicyScope::All } else { PolicyScope::Root };
-                TurnPolicies {
-                    plain_reply_status: PlainReplyStatus::Answered,
-                    pace_context: scope,
-                    rich_compaction: scope,
-                    exec_middle_clip: true,
-                    iteration_yield: true,
-                    coding_budget_guidance: true,
-                    coding_search: true,
-                    final_response_reserve: true,
-                    partial_nudge: true,
-                    work_progress: true,
-                    workflow_parent_tools: true,
-                    tool_routing: true,
-                    full_delegation: matches!(name,"full"|"web"),
-                    live_model_tools: name == "standard",
-                    patch_tools: true,
-                    task_sleep_limit: true,
-                }
+            use super::policy_modules::{ModuleSelector::{Add, Remove}, PolicyModule::*};
+            let module_selectors = match name {
+                "standard" => vec![
+                    Add(Answered), Add(PaceRoot), Add(RichRoot), Add(ExecMiddleClip),
+                    Add(IterationYield), Add(CodingBudget), Add(CodingSearch),
+                    Add(FinalReserve), Add(PartialNudge), Add(WorkProgress), Add(ParentTools),
+                    Add(ToolRouting), Add(LiveTools), Add(PatchTools), Add(TaskSleepLimit),
+                ],
+                "full" => vec![Add(PaceAll), Add(RichAll), Add(FullDelegation), Remove(LiveTools)],
+                _ => Vec::new(),
             };
             Profile {
                 surfaces: match name {
@@ -620,7 +608,7 @@ pub fn builtin_profiles() -> Vec<Profile> {
                     "standard" => Some(Feature::Standard),
                     _ => Some(Feature::Full),
                 },
-                policies,
+                module_selectors,
                 name: name.into(),
                 extends: parent.map(str::to_owned),
                 selectors,

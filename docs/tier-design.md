@@ -208,8 +208,20 @@ symlinks and checks ownership and write permissions. Workspace files are never a
 
 Apply signed additions/removals in order, or replace the selection with bare IDs. Use
 `["none","+compaction"]` to reset before adding. CLI extension choices apply last. The fixed
-kernel remains. Optional `policies` controls turn settings such as `iteration_yield` and
-`plain_reply_status`. Optional `disclosure` maps plugin IDs to `eager` or `deferred`.
+kernel remains. The `modules` array applies signed policy selectors in order after the same
+layer’s legacy `policies` entries. For example, extending Standard with
+`"modules":["+compaction.pace_all","-core.iteration_yield"]` changes pacing for tasks and
+disables iteration yield. Selecting a scope replaces the other scope. Removing the active
+scope leaves that policy off. Plugin resets only affect Lua extension selection.
+
+The resolver folds inherited selectors into `enabled_modules` (shown as `modules` in the list)
+and derives the read-only Lua `hrns.policy` view. A policy module can be selected even when
+its Lua chunk is conditional. It cannot load that chunk, grant operations or relax task limits.
+Tasks always get `tools.task_sleep_limit`, including Minimum. Full replaces Standard’s
+`compaction.pace_root` and `compaction.rich_root` with their `_all` variants, enables
+`subagent.full` and removes `live.model_tools`. Web inherits those modules.
+
+Optional `disclosure` maps plugin IDs to `eager` or `deferred`.
 Explicit `ceilings` keys are `max_eager_tools`, `max_eager_tool_bytes` and
 `max_system_prompt_bytes`, capped at 24, 16384 and 12288. Task bookkeeping and automatic
 list/search disclosure retain their allowances unless the bundle sets that particular ceiling.

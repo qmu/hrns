@@ -151,18 +151,16 @@ pub fn resolve(
     }
 
     let ordered = load_order(&closed)?;
-    let leaf = profiles
-        .last()
-        .expect("profile_chain includes the requested profile");
-    build_plan(leaf, &disclosure, ordered, input)
+    build_plan(&profiles, &disclosure, ordered, input)
 }
 
 fn build_plan(
-    profile: &Profile,
+    chain: &[&Profile],
     disclosure: &BTreeMap<&str, DisclosurePolicy>,
     ordered: Vec<&Plugin>,
     input: &ResolutionInput,
 ) -> ResolutionResult<(SessionPlan, Catalogue)> {
+    let profile = chain.last().expect("profile_chain includes the requested profile");
     let mut ceilings = profile.ceilings;
     ceilings.max_eager_tools = ceilings
         .max_eager_tools
@@ -192,12 +190,12 @@ fn build_plan(
     ceilings.max_eager_tools = limits.tools.unwrap_or(ceilings.max_eager_tools);
     ceilings.max_eager_tool_bytes = limits.bytes.unwrap_or(ceilings.max_eager_tool_bytes);
     ceilings.max_system_prompt_bytes = limits.system.unwrap_or(ceilings.max_system_prompt_bytes);
-    let mut policies = profile.policies;
-    policies.task_sleep_limit |= input.task_mode;
+    let (policies, enabled_modules) = super::policy_modules::resolve(chain, input.task_mode);
     let mut plan = SessionPlan {
         profile_name: profile.name.clone(),
         execution_steps: Vec::new(),
         policies,
+        enabled_modules,
         ordered_modules: Vec::new(),
         plugins: Vec::new(),
         tool_modes: BTreeMap::new(),
@@ -291,7 +289,7 @@ fn build_plan(
                 if policy.is_none() {
                     match plugin.id.as_str() {
                         "standard" if input.standard_tools_explicit => contribution.disclosure = DisclosureMode::Eager,
-                        "builder" | "pipeline" | "fleet" if !input.task_mode && workflow && profile.policies.tool_routing => contribution.disclosure = DisclosureMode::Deferred,
+                        "builder" | "pipeline" | "fleet" if !input.task_mode && workflow && policies.tool_routing => contribution.disclosure = DisclosureMode::Deferred,
                         "tool_routing" => contribution.disclosure = DisclosureMode::Eager,
                         _ => {}
                     }
@@ -316,7 +314,7 @@ fn build_plan(
     Ok((plan, catalogue))
 }
 
-pub(super) fn profile_chain<'a>(
+pub(crate) fn profile_chain<'a>(
     mut name: &'a str,
     profiles: &'a [Profile],
 ) -> ResolutionResult<Vec<&'a Profile>> {
@@ -733,7 +731,7 @@ mod tests {
         Profile {
             surfaces: Vec::new(),
             extension_tier: None,
-            policies: Default::default(),
+            module_selectors: Default::default(),
             name: name.into(),
             extends: None,
             selectors: Vec::new(),

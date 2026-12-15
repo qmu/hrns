@@ -58,6 +58,12 @@ Minimum と Standard は既定で UI なし、Full は `tui`、Web は `web` で
 対話時の追記や条件を満たすスキルの有無が分かります。`available_plugins` は選択可能な拡張、
 `conditional_plugins` は条件付きの既定値です。既定の Web ではワークフローを変更すると `flow` が有効になります。
 
+一覧の `modules` と JSON の `enabled_modules` に、有効なポリシーモジュールが表示されます。
+Standard を継承して `"modules":["+compaction.pace_all","-core.iteration_yield"]` を指定すると、
+子タスクにもペース調整を適用し、反復の途中で制御を返す機能を無効にします。
+指定は左から順に適用されます。モジュールの追加で実行権限は増えません。
+`tools.task_sleep_limit` は解除できません。
+
 Full ビルドでは `"surfaces":["web"]` や `"surfaces":["tui","web"]` で継承した UI 宣言を置き換え、
 空配列で解除できます。宣言だけで UI が起動したり権限が増えたりすることはありません。
 Web の起動には `--web` を使い、独自バンドルでワークフローを使う場合は `"plugins":["+flow"]` を指定します。

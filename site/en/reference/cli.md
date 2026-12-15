@@ -59,6 +59,11 @@ UI separately. Minimum and Standard are headless by default. Full declares `tui`
 opt-ins. `conditional_plugins` shows when defaults apply, including Web’s automatic `flow`
 for a changed workflow.
 
+The list shows active policy modules under `modules`. JSON calls this field `enabled_modules`.
+Extend Standard with `"modules":["+compaction.pace_all","-core.iteration_yield"]` to apply
+context pacing to tasks and disable iteration yield. Selectors apply from left to right.
+Modules cannot grant permissions or remove `tools.task_sleep_limit`.
+
 On a Full build, use `"surfaces":["web"]` or `"surfaces":["tui","web"]` to replace inherited UI
 declarations. An empty array clears them. Start Web with `--web` and add `"plugins":["+flow"]`
 to use workflows in a custom bundle. Declaring a UI does not start it or grant permissions.

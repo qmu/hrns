@@ -4,6 +4,7 @@ pub mod builtin;
 pub mod bundle_store;
 pub mod legacy;
 pub mod resolver;
+pub(crate) mod policy_modules;
 mod types;
 
 pub use types::*;
