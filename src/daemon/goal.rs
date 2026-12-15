@@ -1,7 +1,5 @@
 //! Native queue admission and settlement for one continuing goal.
 use super::*;
-const POLICY: &str = include_str!("../../examples/goal.lua");
-pub(crate) fn policy_source() -> &'static str { POLICY }
 fn n(value:&Value,key:&str)->Result<u64> {value[key].as_u64().context("invalid native goal counter")}
 fn spec(value:&Value)->Result<()> {
     let object=value.as_object().context("goal limits must be an object")?;

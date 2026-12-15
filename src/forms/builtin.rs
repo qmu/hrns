@@ -1,25 +1,26 @@
-//! Inventory of embedded sources and isolated Lua states for shadow resolution.
-//! The runtime loader remains the authority on per-session Lua registrations.
-#![allow(dead_code)]
+//! Inventory of embedded turn-harness sources and isolated Lua states.
 
 use super::{
     Activation::{self, *},
-    AdaptiveThreshold, AuxiliaryVm, CanonicalId, DisclosurePolicy,
+    AdaptiveThreshold, CanonicalId, DisclosurePolicy,
     Condition::{PolicyEnabled, ReadOnlyOrNoExec},
     Contribution,
     ContributionKind::{self, *},
     DisclosureMode::{Deferred, Eager, ManualOnly},
-    Feature::{self, Full, Standard},
-    ModuleRef, ModuleSource,
-    OperationKind::{self, *},
+    Feature,
+    LoadCondition, ModuleRef, ModuleSource,
     Origin, Plugin, PluginBudgetLimit,
     PluginKind::{self, Adds, Policy as PolicyPlugin},
     PluginSelector, Profile, RequestCeiling,
 };
+#[cfg(test)]
+use super::AuxiliaryVm;
 
 const ANY_BUILD: &[Feature] = &[];
-const STANDARD_BUILD: &[Feature] = &[Standard];
-const FULL_BUILD: &[Feature] = &[Standard, Full];
+#[cfg(any(feature = "standard", test))]
+const STANDARD_BUILD: &[Feature] = &[Feature::Standard];
+#[cfg(any(feature = "full", test))]
+const FULL_BUILD: &[Feature] = &[Feature::Standard, Feature::Full];
 
 pub(crate) const MCP_DISCLOSURE: DisclosurePolicy = DisclosurePolicy::Adaptive(AdaptiveThreshold {
     max_eager_tools: 10,
@@ -34,6 +35,7 @@ pub(crate) const MCP_BUDGET: PluginBudgetLimit = PluginBudgetLimit {
     max_pin_bytes: 2_048,
 };
 
+#[cfg(feature = "full")]
 pub(crate) fn mcp_disclosure_policy(mode: Option<&str>) -> DisclosurePolicy {
     match mode {
         Some("eager") => DisclosurePolicy::Mode(Eager),
@@ -122,6 +124,7 @@ fn inventory_entry(
     }
 }
 
+#[cfg(any(feature = "standard", test))]
 fn selected(
     module: ModuleRef,
     features: &[Feature],
@@ -133,7 +136,7 @@ fn selected(
 
 pub fn builtin_plugins() -> Vec<Plugin> {
     let mut plugins = vec![
-        // The loader handles this prefix before walking the selected extensions.
+        // Fixed harness prefix before the selected extensions.
         plugin(
             lua!("core"),
             ANY_BUILD,
@@ -151,10 +154,11 @@ pub fn builtin_plugins() -> Vec<Plugin> {
         plugin(
             lua!("budget_guidance"),
             ANY_BUILD,
-            WhenPolicy("guidance".into()),
+            WhenRegistered(LoadCondition::GuidanceEnabled),
             PolicyPlugin,
             &[(Policy, &["with_budget"])],
         ),
+        #[cfg(any(feature = "standard", test))]
         selected(
             lua!("verify"),
             STANDARD_BUILD,
@@ -186,6 +190,8 @@ pub fn builtin_plugins() -> Vec<Plugin> {
                 (Hook, &["tool_end", "before_finish", "before_request"]),
             ],
         ),
+        plugin(lua!("mcp_skill_history"), ANY_BUILD, Always, PolicyPlugin, &[]),
+        #[cfg(any(feature = "standard", test))]
         selected(
             lua!("memory"),
             STANDARD_BUILD,
@@ -197,7 +203,9 @@ pub fn builtin_plugins() -> Vec<Plugin> {
                 (View, &["memory"]),
             ],
         ),
+        #[cfg(any(feature = "standard", test))]
         selected(lua!("compaction"), STANDARD_BUILD, PolicyPlugin, &[(Policy, &["auto_compact", "compact"])]),
+        #[cfg(any(feature = "standard", test))]
         selected(
             lua!("subagent"),
             STANDARD_BUILD,
@@ -207,6 +215,7 @@ pub fn builtin_plugins() -> Vec<Plugin> {
                 (Prompt, &["subagent"]),
             ],
         ),
+        #[cfg(any(feature = "standard", test))]
         selected(
             lua!("standard"),
             STANDARD_BUILD,
@@ -230,6 +239,7 @@ pub fn builtin_plugins() -> Vec<Plugin> {
         ),
         // Selection here is effective selection: runtime additionally screens
         // skills via Args::skills_enabled before it loads the source.
+        #[cfg(any(feature = "standard", test))]
         selected(
             lua!("skills"),
             STANDARD_BUILD,
@@ -242,6 +252,7 @@ pub fn builtin_plugins() -> Vec<Plugin> {
                 (Policy, &["skills"]),
             ],
         ),
+        #[cfg(any(feature = "standard", test))]
         selected(
             lua!("workflow"),
             STANDARD_BUILD,
@@ -257,7 +268,9 @@ pub fn builtin_plugins() -> Vec<Plugin> {
                 (Policy, &["return_tools", "work_progress_feedback", "inspection_feedback"]),
             ],
         ),
+        #[cfg(any(feature = "standard", test))]
         selected(lua!("parent_artifacts"), STANDARD_BUILD, Adds, &[(Tool, &["artifact_read"])]),
+        #[cfg(any(feature = "standard", test))]
         selected(
             lua!("project"),
             STANDARD_BUILD,
@@ -268,20 +281,25 @@ pub fn builtin_plugins() -> Vec<Plugin> {
                 (Policy, &["project_instructions"]),
             ],
         ),
+        #[cfg(any(feature = "standard", test))]
         selected(lua!("patch"), STANDARD_BUILD, Adds, &[(Tool, &["apply_patch"]), (Prompt, &["patch"])]),
+        #[cfg(any(feature = "standard", test))]
         selected(
             lua!("tool_routing"),
             STANDARD_BUILD,
             Adds,
             &[(Tool, &["tool_lookup", "tool_call"]), (Policy, &["register_tool_router"])],
         ),
+        #[cfg(any(feature = "full", test))]
         selected(
             lua!("resources"),
             FULL_BUILD,
             PolicyPlugin,
             &[(Hook, &["before_request", "after_response", "on_length"]), (Policy, &["resources"])],
         ),
+        #[cfg(any(feature = "full", test))]
         selected(lua!("decide"), FULL_BUILD, Adds, &[(Policy, &["decide", "clef"])]),
+        #[cfg(any(feature = "full", test))]
         selected(
             lua!("flow"),
             FULL_BUILD,
@@ -292,8 +310,10 @@ pub fn builtin_plugins() -> Vec<Plugin> {
                 (Policy, &["flow"]),
             ],
         ),
+        #[cfg(any(feature = "full", test))]
         selected(lua!("fleet"), FULL_BUILD, Adds, &[(Tool, &["deploy_harness"])]),
         // A service gate on a selected extension, unlike automatic steer/browser.
+        #[cfg(any(feature = "full", test))]
         plugin(
             embedded("broker", include_str!("../../recipes/broker_http.lua")),
             FULL_BUILD,
@@ -301,6 +321,7 @@ pub fn builtin_plugins() -> Vec<Plugin> {
             Adds,
             &[(Tool, &["broker_authenticate", "broker_actions", "broker_http"])],
         ),
+        #[cfg(any(feature = "full", test))]
         selected(
             lua!("builder"),
             FULL_BUILD,
@@ -329,6 +350,7 @@ pub fn builtin_plugins() -> Vec<Plugin> {
                 (View, &["harness_round", "harness_deployment"]),
             ],
         ),
+        #[cfg(any(feature = "full", test))]
         selected(
             lua!("pipeline"),
             FULL_BUILD,
@@ -351,14 +373,16 @@ pub fn builtin_plugins() -> Vec<Plugin> {
                 (View, &["pipeline_report"]),
             ],
         ),
+        #[cfg(any(feature = "full", test))]
         selected(
             lua!("computer_use"),
             FULL_BUILD,
             Adds,
             &[(Tool, &["operate_browser"]), (Hook, &["before_request"])],
         ),
-        // Standard parses +todo today, but this source is Full-only at load time.
+        #[cfg(any(feature = "full", test))]
         selected(lua!("todo"), FULL_BUILD, Adds, &[(Tool, &["todo"]), (View, &["todo"])]),
+        #[cfg(any(feature = "full", test))]
         selected(
             lua!("orchestrate"),
             FULL_BUILD,
@@ -368,6 +392,7 @@ pub fn builtin_plugins() -> Vec<Plugin> {
                 (Command, &["orchestrate", "team"]),
             ],
         ),
+        #[cfg(any(feature = "full", test))]
         selected(
             lua!("external_agents"),
             FULL_BUILD,
@@ -375,11 +400,13 @@ pub fn builtin_plugins() -> Vec<Plugin> {
             &[(Tool, &["consult_agents"]), (Command, &["consult"])],
         ),
         // host.mcp_tools supplies per-server names and schemas at runtime.
+        #[cfg(any(feature = "full", test))]
         selected(lua!("mcp_servers"), FULL_BUILD, Adds, &[
             (Tool, &["mcp_search", "mcp_call", "mcp_resources", "mcp_read_resource"]),
             (Prompt, &["mcp_servers"]),
             (View, &["mcp"]),
         ]),
+        #[cfg(any(feature = "full", test))]
         selected(lua!("web_fetch"), FULL_BUILD, Adds, &[(Tool, &["web_fetch"])]),
         plugin(
             lua!("boost"),
@@ -388,10 +415,11 @@ pub fn builtin_plugins() -> Vec<Plugin> {
             PolicyPlugin,
             &[(Hook, &["tool_end", "assistant", "before_request"]), (Policy, &["completion_review"])],
         ),
+        #[cfg(any(feature = "full", test))]
         plugin(
             lua!("steer"),
             FULL_BUILD,
-            WhenHostService("steer".into()),
+            WhenRegistered(LoadCondition::TakeNotesRegistered),
             Adds,
             &[(Hook, &["before_request"]), (View, &["user_note"])],
         ),
@@ -403,6 +431,14 @@ pub fn builtin_plugins() -> Vec<Plugin> {
             PolicyPlugin,
             &[(Prompt, &["~append_system_prompt"])],
         ),
+        inventory_entry(
+            "begin_explicit_plugins".into(),
+            Vec::new(),
+            ANY_BUILD,
+            Always,
+            PolicyPlugin,
+            &[],
+        ),
         plugin(
             embedded("recipe:ask_when_needed", include_str!("../../recipes/ask_when_needed.lua")),
             ANY_BUILD,
@@ -410,10 +446,11 @@ pub fn builtin_plugins() -> Vec<Plugin> {
             PolicyPlugin,
             &[(Hook, &["before_tool"]), (Policy, &["exec_access", "write_scope"])],
         ),
+        #[cfg(any(feature = "full", test))]
         plugin(
             embedded("recipe:browser", include_str!("../../recipes/browser.lua")),
             FULL_BUILD,
-            WhenHostService("browser".into()),
+            WhenRegistered(LoadCondition::BrowserToolAbsent),
             Adds,
             &[(Tool, &["browser_run"])],
         ),
@@ -435,15 +472,13 @@ pub fn builtin_plugins() -> Vec<Plugin> {
                 (Policy, &["live_module"]),
             ],
         ),
+        #[cfg(any(feature = "full", test))]
         native_goal(),
     ];
 
     for plugin in &mut plugins {
         if plugin.id == "mcp_servers" {
             plugin.budget = MCP_BUDGET;
-        }
-        if plugin.id == "ask_when_needed" {
-            plugin.required_ops.insert(ExecHost);
         }
         for item in &mut plugin.contributions {
             item.disclosure = match (plugin.id.as_str(), item.kind, item.public_name.as_str()) {
@@ -460,11 +495,31 @@ pub fn builtin_plugins() -> Vec<Plugin> {
     plugins
 }
 
+pub(crate) fn runtime_plugins() -> Vec<Plugin> {
+    let plugins = builtin_plugins();
+    #[cfg(all(feature = "standard", not(feature = "full")))]
+    let plugins = plugins
+        .into_iter()
+        .filter(|plugin| plugin.id != "todo")
+        // Standard accepts the selector, then rejects it at its position in the load order.
+        .chain([inventory_entry(
+            "todo".into(),
+            Vec::new(),
+            STANDARD_BUILD,
+            WhenSelected,
+            Adds,
+            &[],
+        )])
+        .collect();
+    plugins
+}
+
+#[cfg(any(feature = "full", test))]
 fn native_goal() -> Plugin {
     let mut goal = plugin(
         embedded("goal", include_str!("../../examples/goal.lua")),
         FULL_BUILD,
-        AfterHarness,
+        WhenRegistered(LoadCondition::NativeGoalEnvelope),
         PolicyPlugin,
         &[
             (Tool, &["goal"]),
@@ -525,12 +580,13 @@ pub fn builtin_profiles() -> Vec<Profile> {
         .collect()
 }
 
+#[cfg(test)]
 fn vm(
     site: &'static str,
     purpose: &'static str,
     memory_mib: Option<usize>,
     instruction_limit: Option<u64>,
-    operations: &[OperationKind],
+    operations: &[super::OperationKind],
 ) -> AuxiliaryVm {
     AuxiliaryVm {
         site,
@@ -541,7 +597,9 @@ fn vm(
     }
 }
 
+#[cfg(test)]
 pub fn auxiliary_vms() -> Vec<AuxiliaryVm> {
+    use super::OperationKind::*;
     vec![
         vm(
             "src/plugin_manager.rs",
@@ -699,7 +757,7 @@ mod tests {
                 .iter()
                 .flat_map(|module| match module.source {
                     ModuleSource::Builtin(source) => registered_tools(source),
-                    ModuleSource::File(_) => panic!("unexpected file source in {}", plugin.id),
+                    _ => panic!("unexpected external source in {}", plugin.id),
                 })
                 .collect();
             let declared: BTreeSet<_> = plugin

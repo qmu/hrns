@@ -1,7 +1,6 @@
 #[cfg(feature = "full")]
 mod mcp_skills_host;
 use crate::error::Result;
-#[cfg(feature = "full")]
 use crate::error::Context;
 mod children;
 #[cfg(feature = "standard")]
@@ -22,6 +21,8 @@ use full::*;
 pub(crate) use full::check_dispatch_claim;
 use crate::{
     config::{Args, Config},
+    forms::{self, HostServices, LoadAction, LoadCondition, ModuleRef, ModuleSource, Origin,
+        ResolutionError, SessionPlan},
     provider::Provider,
     storage::{Storage, read_bounded},
     workspace::Workspace,
@@ -58,6 +59,8 @@ pub struct Runtime {
     mcp: std::sync::Arc<crate::mcp_client::McpConnectionManager>,
     #[cfg(feature = "full")]
     goal_storage: Rc<Storage>,
+    #[cfg(feature = "full")]
+    goal_modules: Vec<ModuleRef>,
     #[cfg(feature = "full")]
     goal_session: String,
     #[cfg(feature = "full")]
@@ -1986,188 +1989,138 @@ fn load_builtin(lua: &Lua, args: &Args, revision: u64, name: &str, embedded: &st
     Ok(revision)
 }
 
-/// Evaluate the Lua harness in its fixed order and return the revision fingerprint.
-fn load_harness(lua: &Lua, args: &Args, config: &Config, flow: Option<String>,
-    #[cfg(feature = "standard")] locked_plugins: Vec<(String, String)>,
-    #[cfg(feature = "full")] mut verified_plugins: Option<std::vec::IntoIter<String>>,
-    #[cfg(feature = "full")] has_secret_broker: bool) -> Result<u64> {
-    let mut revision = 0xcbf29ce484222325_u64;
-    for (name, source) in [
-        ("core", CORE_LUA),
-        ("model", include_str!("../lua/model.lua")),
-        ("budget_guidance", include_str!("../lua/budget_guidance.lua")),
-        #[cfg(feature = "standard")]
-        ("verify", include_str!("../lua/verify.lua")),
-        ("tools", include_str!("../lua/tools.lua")),
-    ] {
-        if name == "budget_guidance" && !lua.globals().get::<Table>("hrns")
+fn load_condition_matches(lua: &Lua, condition: LoadCondition) -> Result<bool> {
+    let globals = lua.globals();
+    match condition {
+        LoadCondition::GuidanceEnabled => Ok(globals.get::<Table>("hrns")
             .and_then(|hrns| hrns.get::<Table>("policy"))
-            .and_then(|policy| policy.get::<bool>("guidance")).map_err(external)? {
+            .and_then(|policy| policy.get("guidance")).map_err(external)?),
+        LoadCondition::TakeNotesRegistered => Ok(globals.get::<Table>("host")
+            .and_then(|host| host.get::<mlua::Value>("take_notes"))
+            .map(|notes| notes.is_function()).map_err(external)?),
+        LoadCondition::BrowserToolAbsent => {
+            let hrns: Table = globals.get("hrns")?;
+            let tools: Table = hrns.get("tools")?;
+            Ok(tools.get::<mlua::Value>("browser_run")?.is_nil())
+        }
+        // The daemon can attach a validated envelope after building the Runtime.
+        LoadCondition::NativeGoalEnvelope => Ok(false),
+    }
+}
+
+fn embedded_source(module: &ModuleRef) -> Result<&'static str> {
+    match module.source {
+        ModuleSource::Builtin(source) => Ok(source),
+        _ => bail!("expected embedded harness module: {}", module.name),
+    }
+}
+
+fn attach_operator_flow(lua: &Lua, text: &str) -> Result<bool> {
+    let hrns: Table = lua.globals().get("hrns")?;
+    let flow: Table = hrns.get("flow")
+        .map_err(|_| crate::err!("--flow requires the flow extension"))?;
+    let plugin_defined = !flow.get::<mlua::Value>("definition")?.is_nil();
+    #[cfg(feature = "full")]
+    if plugin_defined && serde_json::from_str::<Value>(text).ok() == Some(crate::web::initial_flow()) {
+        return Ok(false);
+    }
+    #[cfg(not(feature = "full"))]
+    let _ = plugin_defined;
+    let load: mlua::Function = flow.get("load")?;
+    load.call::<()>(text).map_err(external)?;
+    Ok(true)
+}
+
+fn load_recipe(lua: &Lua, revision: u64, module: &ModuleRef, label: &str) -> Result<u64> {
+    let source = embedded_source(module)?;
+    lua.load(source).set_name(label).set_mode(mlua::chunk::ChunkMode::Text)
+        .exec().map_err(external)?;
+    record_load(lua, &module.name);
+    Ok(fingerprint(revision, label, source))
+}
+
+fn load_declared_step(lua: &Lua, revision: u64, module: &ModuleRef) -> Result<u64> {
+    use std::borrow::Cow;
+
+    let (label, text): (Cow<'_, str>, Cow<'_, str>) = match &module.source {
+        ModuleSource::Verified { label, code } => (label.as_str().into(), code.as_ref().into()),
+        ModuleSource::File(path) => (path.to_string_lossy(), read_bounded(path, 256 * 1024)?.into()),
+        ModuleSource::Builtin(_) => bail!("expected external harness module: {}", module.name),
+    };
+    let result = load_declared_plugin(lua, &text, &label);
+    if let Some(name) = module.name.strip_prefix("locked:") {
+        result.map_err(|error| crate::err!("locked plugin '{name}' failed to load: {error}; `hrns plugin rollback` or `hrns plugin remove` repairs this"))?;
+    } else {
+        result?;
+    }
+    record_load(lua, &module.name);
+    Ok(fingerprint(revision, &label, &text))
+}
+
+/// Execute the resolved order and fingerprint only the steps that actually run.
+fn load_harness(lua: &Lua, args: &Args, config: &Config, flow: Option<&str>,
+    plan: &SessionPlan) -> Result<u64> {
+    let mut revision = 0xcbf29ce484222325_u64;
+    for step in &plan.execution_steps {
+        if let Some(condition) = step.condition
+            && !load_condition_matches(lua, condition)? {
             continue;
         }
-        #[cfg(feature = "standard")]
-        if name == "verify" && (args.preset == "minimum" || !args.selected_extensions().contains(&"verify")) {
-            continue;
-        }
-        revision = load_builtin(lua, args, revision, name, source)?;
-    }
-    lua.load(include_str!("../lua/mcp_skill_history.lua"))
-        .set_name("mcp_skill_history")
-        .exec()
-        .map_err(external)?;
-    #[cfg(feature = "standard")]
-    {
-        let modules = [
-            ("memory", include_str!("../lua/memory.lua")),
-            ("compaction", include_str!("../lua/compaction.lua")),
-            ("subagent", include_str!("../lua/subagent.lua")),
-            ("standard", include_str!("../lua/standard.lua")),
-            ("skills", include_str!("../lua/skills.lua")),
-            ("workflow", include_str!("../lua/workflow.lua")),
-            (
-                "parent_artifacts",
-                include_str!("../lua/parent_artifacts.lua"),
-            ),
-            ("project", include_str!("../lua/project.lua")),
-            ("patch", include_str!("../lua/patch.lua")),
-            ("tool_routing", include_str!("../lua/tool_routing.lua")),
-            #[cfg(feature = "full")]
-            ("resources", include_str!("../lua/resources.lua")),
-            #[cfg(feature = "full")]
-            ("decide", include_str!("../lua/decide.lua")),
-            #[cfg(feature = "full")]
-            ("flow", include_str!("../lua/flow.lua")),
-            #[cfg(feature = "full")]
-            ("fleet", include_str!("../lua/fleet.lua")),
-            #[cfg(feature = "full")]
-            ("broker", include_str!("../recipes/broker_http.lua")),
-            #[cfg(feature = "full")]
-            ("builder", include_str!("../lua/builder.lua")),
-            #[cfg(feature = "full")]
-            ("pipeline", include_str!("../lua/pipeline.lua")),
-            #[cfg(feature = "full")]
-            ("computer_use", include_str!("../lua/computer_use.lua")),
-            #[cfg(feature = "full")]
-            ("todo", include_str!("../lua/todo.lua")),
-            #[cfg(feature = "full")]
-            ("orchestrate", include_str!("../lua/orchestrate.lua")),
-            #[cfg(feature = "full")]
-            ("external_agents", include_str!("../lua/external_agents.lua")),
-            #[cfg(feature = "full")]
-            ("mcp_servers", include_str!("../lua/mcp_servers.lua")),
-            #[cfg(feature = "full")]
-            ("web_fetch", include_str!("../lua/web_fetch.lua")),
-        ];
-        for name in args.selected_extensions() {
-            if name == "verify" || (name == "skills" && !args.skills_enabled(config)) {
-                continue;
+        match &step.action {
+            LoadAction::Builtin(module) => {
+                revision = load_builtin(lua, args, revision, &module.name, embedded_source(module)?)?;
             }
-            #[cfg(feature = "full")]
-            if name == "broker" && !has_secret_broker {
-                continue;
+            LoadAction::UnknownBuiltinExtension => bail!("unknown built-in extension"),
+            LoadAction::SkillHistory(module) => lua.load(embedded_source(module)?)
+                .set_name(&module.name).exec().map_err(external)?,
+            LoadAction::BeginExplicitPlugins => {
+                // Core shows tools explicitly selected from this point onward.
+                lua.globals().get::<Table>("hrns").and_then(|hrns| hrns.set("plugins_loading", true))
+                    .map_err(external)?;
             }
-            let source = modules
-                .iter()
-                .find(|(module, _)| *module == name)
-                .ok_or_else(|| crate::err!("unknown built-in extension"))?
-                .1;
-            revision = load_builtin(lua, args, revision, name, source)?;
-        }
-    }
-    if config.effective_level() >= 1 {
-        revision = load_builtin(lua, args, revision, "boost", include_str!("../lua/boost.lua"))?;
-    }
-    // Only a worker of the person's own Full TUI or Web takes notes added while it runs.
-    #[cfg(feature = "full")]
-    if lua.globals().get::<Table>("host").and_then(|host| host.get::<mlua::Value>("take_notes"))
-        .map_err(external)?.is_function() {
-        revision = load_builtin(lua, args, revision, "steer", include_str!("../lua/steer.lua"))?;
-    }
-    // --append-system-prompt adds the user's own text through the prompt-module path; nothing changes without it.
-    if let Some(text) = args.append_system_prompt.as_deref() {
-        revision = fingerprint(revision, "append_system_prompt", text);
-        let hrns: Table = lua.globals().get("hrns").map_err(external)?;
-        let prompt: mlua::Function = hrns.get("prompt").map_err(external)?;
-        let spec = lua.create_table().map_err(external)?;
-        spec.set("id", "~append_system_prompt").map_err(external)?;
-        spec.set("text", text).map_err(external)?;
-        prompt.call::<()>(spec).map_err(external)?;
-        record_load(lua, "append_system_prompt");
-    }
-    // Tools registered from here on were selected explicitly; core shows them.
-    lua.globals().get::<Table>("hrns").and_then(|hrns|hrns.set("plugins_loading",true)).map_err(external)?;
-    if let Some(policy)=config.policy.as_deref() {
-        if policy!="ask_when_needed" {bail!("unknown policy");}
-        if args.access!=crate::config::Access::Full {
-            bail!("ask_when_needed requires --access full");
-        }
-        let source=include_str!("../recipes/ask_when_needed.lua");
-        revision=fingerprint(revision,"policy:ask_when_needed",source);
-        lua.load(source).set_name("policy:ask_when_needed")
-            .set_mode(mlua::chunk::ChunkMode::Text).exec().map_err(external)?;
-        record_load(lua, "recipe:ask_when_needed");
-    }
-    // Locked first: an explicit --plugin stays the last word for this invocation.
-    #[cfg(feature = "standard")]
-    for (name, text) in locked_plugins {
-        let label = format!("plugin:{name}");
-        revision = fingerprint(revision, &label, &text);
-        load_declared_plugin(lua, &text, &label)
-            .map_err(|error| crate::err!("locked plugin '{name}' failed to load: {error}; `hrns plugin rollback` or `hrns plugin remove` repairs this"))?;
-        record_load(lua, &format!("locked:{name}"));
-    }
-    for plugin in &args.plugin {
-        #[cfg(feature = "full")]
-        let text=match verified_plugins.as_mut() {
-            Some(sources)=>sources.next().context("verified plugin inventory exhausted")?,
-            None=>read_bounded(plugin,256*1024)?,
-        };
-        #[cfg(not(feature = "full"))]
-        let text = read_bounded(plugin, 256 * 1024)?;
-        revision = fingerprint(revision, &plugin.to_string_lossy(), &text);
-        load_declared_plugin(lua, &text, &plugin.to_string_lossy())?;
-        record_load(lua, &format!("plugin:{}", plugin.display()));
-    }
-    #[cfg(feature = "full")]
-    if args.preset == "full"
-        && args.task.is_none()
-        && has_secret_broker
-        && config.docker.get("browser").is_some_and(serde_json::Value::is_object)
-    {
-        let hrns: Table = lua.globals().get("hrns")?;
-        let tools: Table = hrns.get("tools")?;
-        if tools.get::<mlua::Value>("browser_run")?.is_nil() {
-            let source = include_str!("../recipes/browser.lua");
-            revision = fingerprint(revision, "browser", source);
-            lua.load(source)
-                .set_name("browser")
-                .set_mode(mlua::chunk::ChunkMode::Text)
-                .exec()
-                .map_err(external)?;
-            record_load(lua, "recipe:browser");
-        }
-    }
-    if let Some(text) = flow {
-        let hrns: Table = lua.globals().get("hrns")?;
-        let flow: Table = hrns.get("flow")
-            .map_err(|_| crate::err!("--flow requires the flow extension"))?;
-        let plugin_defined = !flow.get::<mlua::Value>("definition")?.is_nil();
-        #[cfg(feature = "full")]
-        let untouched_web_default = plugin_defined
-            && serde_json::from_str::<Value>(&text).ok()
-                == Some(crate::web::initial_flow());
-        #[cfg(not(feature = "full"))]
-        let untouched_web_default = false;
-        #[cfg(not(feature = "full"))]
-        let _ = plugin_defined;
-        if !untouched_web_default {
-            let load: mlua::Function = flow.get("load")?;
-            load.call::<()>(text.clone()).map_err(external)?;
-            revision = fingerprint(revision, "operator-flow", &text);
-            record_load(lua, "operator-flow");
+            LoadAction::AppendSystemPrompt => {
+                let text = args.append_system_prompt.as_deref().context("missing append system prompt")?;
+                let hrns: Table = lua.globals().get("hrns").map_err(external)?;
+                let prompt: mlua::Function = hrns.get("prompt").map_err(external)?;
+                let spec = lua.create_table().map_err(external)?;
+                spec.set("id", "~append_system_prompt").map_err(external)?;
+                spec.set("text", text).map_err(external)?;
+                prompt.call::<()>(spec).map_err(external)?;
+                revision = fingerprint(revision, "append_system_prompt", text);
+                record_load(lua, "append_system_prompt");
+            }
+            LoadAction::AskPolicy(module) => {
+                if config.policy.as_deref() != Some("ask_when_needed") {
+                    bail!("unknown policy");
+                }
+                if args.access != crate::config::Access::Full {
+                    bail!("ask_when_needed requires --access full");
+                }
+                revision = load_recipe(lua, revision, module, "policy:ask_when_needed")?;
+            }
+            LoadAction::Declared(module) => revision = load_declared_step(lua, revision, module)?,
+            LoadAction::BrowserRecipe(module) => revision = load_recipe(lua, revision, module, "browser")?,
+            LoadAction::OperatorFlow => {
+                let text = flow.context("missing operator flow")?;
+                if attach_operator_flow(lua, text)? {
+                    revision = fingerprint(revision, "operator-flow", text);
+                    record_load(lua, "operator-flow");
+                }
+            }
+            LoadAction::Live(_) | LoadAction::NativeGoal(_) => {}
         }
     }
     Ok(revision)
+}
+
+fn resolve_harness(input: &forms::ResolutionInput, registry: &[forms::Plugin]) -> Result<SessionPlan> {
+    match forms::resolver::resolve(input, registry, &forms::builtin::builtin_profiles()) {
+        Ok((plan, _)) => Ok(plan),
+        Err(ResolutionError::UnknownPlugin(_) | ResolutionError::FeaturesUnavailable { .. }) => {
+            bail!("unknown built-in extension");
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2226,7 +2179,7 @@ fn load_declared_plugin(lua: &Lua, text: &str, name: &str) -> Result<()> {
     Ok(())
 }
 
-fn install_live_plugin(ctx: &HostContext<'_>, path: &str, mut revision: u64, candidate_gate: Option<Rc<RefCell<crate::candidate::CandidateGate>>>,
+fn install_live_plugin(ctx: &HostContext<'_>, path: &str, controller: &str, mut revision: u64, candidate_gate: Option<Rc<RefCell<crate::candidate::CandidateGate>>>,
     instructions: Rc<Cell<u64>>, initialization_ceiling: Rc<Cell<Option<u64>>>) -> Result<()> {
     let HostContext { lua, config, workspace, effects, provider, .. } = *ctx;
     let host: Table = lua.globals().get("host")?;
@@ -2236,7 +2189,7 @@ fn install_live_plugin(ctx: &HostContext<'_>, path: &str, mut revision: u64, can
     let source = workspace
         .confined
         .read(path, config.file_bytes.min(crate::candidate::SOURCE_LIMIT))?;
-    revision = fingerprint(revision, "live-controller", include_str!("../lua/live.lua"));
+    revision = fingerprint(revision, "live-controller", controller);
     revision = fingerprint(revision, path, &source);
     host.set("harness_revision", format!("{revision:016x}"))?;
     let evidence = effects.clone();
@@ -2252,6 +2205,7 @@ fn install_live_plugin(ctx: &HostContext<'_>, path: &str, mut revision: u64, can
     })?;
     crate::live::install(
         lua,
+        controller,
         candidate_gate.unwrap(),
         &source,
         stamp,
@@ -2580,17 +2534,63 @@ impl Runtime {
             let pinned = false;
             if pinned { vec![] } else { crate::plugin_lock::load_verified(cancelled)? }
         } else { vec![] };
-        let revision = load_harness(&lua, args, &config, flow,
-            #[cfg(feature = "standard")]
-            locked_plugins,
+        let mut services = HostServices::new();
+        if flow.is_some() {
+            services.insert("operator-flow".into());
+        }
+        #[cfg(feature = "full")]
+        if has_secret_broker {
+            services.insert("secret".into());
+        }
+        let mut input = forms::legacy::resolution_input(args, &config, &services);
+        #[cfg(feature = "standard")]
+        for (entry, text) in locked_plugins {
+            let record = format!("locked:{}", entry.name);
+            input.verified_external_plugins.push(forms::legacy::external_plugin(
+                record.clone(),
+                Origin::LockedGitPlugin { repo: entry.repository.clone(), commit: entry.commit.clone() },
+                ModuleRef {
+                    name: record,
+                    source: ModuleSource::Verified {
+                        label: format!("plugin:{}", entry.name),
+                        code: text.into(),
+                    },
+                },
+            ));
+        }
+        for (index, path) in args.plugin.iter().enumerate() {
+            let source = ModuleSource::File(path.clone());
             #[cfg(feature = "full")]
-            verified_plugins.take(),
-            #[cfg(feature = "full")]
-            has_secret_broker)?;
+            let source = match &mut verified_plugins {
+                Some(sources) => ModuleSource::Verified {
+                    label: path.to_string_lossy().into_owned(),
+                    code: sources.next().context("verified plugin inventory exhausted")?.into(),
+                },
+                None => source,
+            };
+            input.verified_external_plugins.push(forms::legacy::external_plugin(
+                format!("explicit-plugin:{index}"),
+                Origin::ExplicitCliPlugin { path: path.display().to_string() },
+                ModuleRef { name: format!("plugin:{}", path.display()), source },
+            ));
+        }
+        let plan = resolve_harness(&input, &forms::builtin::runtime_plugins())?;
+        let revision = load_harness(&lua, args, &config, flow.as_deref(), &plan)?;
         let host: Table = lua.globals().get("host")?;
         host.set("harness_revision", format!("{revision:016x}"))?;
-        if let Some(path) = &args.live_plugin {
-            install_live_plugin(&ctx, path, revision, candidate_gate, instructions, initialization_ceiling)?;
+        #[cfg(feature = "full")]
+        let mut goal_modules = Vec::new();
+        for step in plan.execution_steps {
+            match step.action {
+                LoadAction::Live(module) => {
+                    let path = args.live_plugin.as_deref().context("missing live plugin path")?;
+                    install_live_plugin(&ctx, path, embedded_source(&module)?, revision,
+                        candidate_gate.clone(), instructions.clone(), initialization_ceiling.clone())?;
+                }
+                #[cfg(feature = "full")]
+                LoadAction::NativeGoal(module) => goal_modules.push(module),
+                _ => {}
+            }
         }
         drop(ctx);
         let runtime=Self {
@@ -2598,6 +2598,8 @@ impl Runtime {
             mcp:startup.mcp,
             #[cfg(feature = "full")]
             goal_storage:storage,
+            #[cfg(feature = "full")]
+            goal_modules,
             #[cfg(feature = "full")]
             goal_session:args.session.clone(),
             #[cfg(feature = "full")]
@@ -2735,13 +2737,14 @@ impl Runtime {
         let host:Table=self.lua.globals().get("host")?;
         let revision:String=host.get("harness_revision")?;
         let mut hash=std::collections::hash_map::DefaultHasher::new();
-        const QUANTUM:&str=include_str!("../lua/goal_quantum.lua");
-        revision.hash(&mut hash);crate::daemon::goal_policy_source().hash(&mut hash);QUANTUM.hash(&mut hash);
+        revision.hash(&mut hash);
         self.lua.load("assert(hrns.tools.goal==nil,'native goal mode cannot duplicate a supplied goal tool')").exec()?;
-        self.lua.load(crate::daemon::goal_policy_source()).set_name("@builtin/goal.lua").exec()?;
-        record_load(&self.lua, "goal");
-        self.lua.load(QUANTUM).set_name("@builtin/goal_quantum.lua").exec()?;
-        record_load(&self.lua, "goal_quantum");
+        for module in &self.goal_modules {
+            let source = embedded_source(module)?;
+            source.hash(&mut hash);
+            self.lua.load(source).set_name(format!("@builtin/{}.lua", module.name)).exec()?;
+            record_load(&self.lua, &module.name);
+        }
         host.set("harness_revision",format!("{:016x}",hash.finish()))?;
         host.set("native_goal_budget",self.lua.create_function(move |lua,()| {
             let now=std::time::Instant::now();

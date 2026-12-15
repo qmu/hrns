@@ -1,11 +1,11 @@
-// These contracts are consumed by the resolver, registry and legacy adapter in later steps.
-#![allow(dead_code)]
+//! Contracts shared by the resolver, registry and runtime loader.
 
 use crate::config::Access;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
     path::PathBuf,
+    sync::Arc,
 };
 
 pub type PluginId = String;
@@ -54,6 +54,7 @@ pub struct ModuleRef {
 pub enum ModuleSource {
     Builtin(&'static str),
     File(PathBuf),
+    Verified { label: String, code: Arc<str> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,6 +65,36 @@ pub enum Activation {
     WhenHostService(String),
     WhenLevelAtLeast(u8),
     AfterHarness,
+    WhenRegistered(LoadCondition),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadCondition {
+    GuidanceEnabled,
+    TakeNotesRegistered,
+    BrowserToolAbsent,
+    NativeGoalEnvelope,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoadAction {
+    Builtin(ModuleRef),
+    UnknownBuiltinExtension,
+    SkillHistory(ModuleRef),
+    BeginExplicitPlugins,
+    AppendSystemPrompt,
+    AskPolicy(ModuleRef),
+    Declared(ModuleRef),
+    BrowserRecipe(ModuleRef),
+    OperatorFlow,
+    Live(ModuleRef),
+    NativeGoal(ModuleRef),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoadStep {
+    pub condition: Option<LoadCondition>,
+    pub action: LoadAction,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -284,6 +315,8 @@ pub struct ResolutionInput {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionPlan {
     pub profile_name: String,
+    pub execution_steps: Vec<LoadStep>,
+    /// Projection using the registration facts supplied to the resolver.
     pub ordered_modules: Vec<String>,
     pub plugins: Vec<PluginId>,
     pub eager_tools: Vec<CanonicalId>,

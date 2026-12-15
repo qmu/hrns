@@ -1,7 +1,7 @@
 use super::{
     Activation, BudgetLedger, BudgetMetric, Catalogue, Condition, ContributionKind, DisclosureMode, DisclosurePolicy, McpDisclosure, PluginBudgetLimit,
-    MeasuredBudgets, Origin, Plugin, PluginKind, PluginSelector, Profile, ResolutionError,
-    ResolutionInput, SessionPlan,
+    LoadAction, LoadCondition, LoadStep, MeasuredBudgets, Origin, Plugin, PluginKind,
+    PluginSelector, Profile, ResolutionError, ResolutionInput, SessionPlan,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -10,7 +10,6 @@ use std::{
 
 type ResolutionResult<T> = Result<T, ResolutionError>;
 
-#[allow(dead_code)]
 pub fn resolve(
     input: &ResolutionInput,
     registry: &[Plugin],
@@ -147,16 +146,18 @@ pub fn resolve(
     let leaf = profiles
         .last()
         .expect("profile_chain includes the requested profile");
-    build_plan(leaf, &disclosure, ordered)
+    build_plan(leaf, &disclosure, ordered, input)
 }
 
 fn build_plan(
     profile: &Profile,
     disclosure: &BTreeMap<&str, DisclosurePolicy>,
     ordered: Vec<&Plugin>,
+    input: &ResolutionInput,
 ) -> ResolutionResult<(SessionPlan, Catalogue)> {
     let mut plan = SessionPlan {
         profile_name: profile.name.clone(),
+        execution_steps: Vec::new(),
         ordered_modules: Vec::new(),
         plugins: Vec::new(),
         eager_tools: Vec::new(),
@@ -170,6 +171,14 @@ fn build_plan(
     let mut catalogue = Catalogue::default();
     let mut public_names = BTreeMap::new();
     for plugin in ordered {
+        let condition = match plugin.activation {
+            Activation::WhenRegistered(condition) => Some(condition),
+            _ => None,
+        };
+        plan.execution_steps.extend(load_actions(plugin).map(|action| LoadStep { condition, action }));
+        if condition.is_some_and(|condition| !projected_active(condition, input)) {
+            continue;
+        }
         plan.ordered_modules.extend(load_records(plugin).map(str::to_owned));
         plan.plugins.push(plugin.id.clone());
         let policy = disclosure.get(plugin.id.as_str());
@@ -329,6 +338,17 @@ fn active(plugin: &Plugin, input: &ResolutionInput) -> bool {
         Activation::WhenPolicy(key) => input.active_policies.contains(key),
         Activation::WhenHostService(service) => input.services.contains(service),
         Activation::WhenLevelAtLeast(level) => input.effective_level >= *level,
+        Activation::WhenRegistered(LoadCondition::BrowserToolAbsent) => input.services.contains("browser"),
+        Activation::WhenRegistered(_) => true,
+    }
+}
+
+fn projected_active(condition: LoadCondition, input: &ResolutionInput) -> bool {
+    match condition {
+        LoadCondition::GuidanceEnabled => input.active_policies.contains("guidance"),
+        LoadCondition::TakeNotesRegistered => input.services.contains("steer"),
+        LoadCondition::BrowserToolAbsent => input.services.contains("browser_run_unregistered"),
+        LoadCondition::NativeGoalEnvelope => input.services.contains("goal"),
     }
 }
 
@@ -384,10 +404,12 @@ enum LoadStage {
     BudgetGuidance,
     Verify,
     Tools,
+    SkillHistory,
     Extension,
     Boost,
     Steer,
     AppendSystemPrompt,
+    BeginExplicitPlugins,
     AskPolicy,
     Locked,
     External,
@@ -403,7 +425,38 @@ fn load_records(plugin: &Plugin) -> impl Iterator<Item = &str> {
         && plugin.modules.is_empty()
         && matches!(plugin.id.as_str(), "append_system_prompt" | "operator-flow"))
         .then_some(plugin.id.as_str());
-    plugin.modules.iter().map(|module| module.name.as_str()).chain(record)
+    plugin.modules.iter()
+        .filter(|module| plugin.origin != Origin::Builtin || module.name != "mcp_skill_history")
+        .map(|module| module.name.as_str()).chain(record)
+}
+
+fn load_actions(plugin: &Plugin) -> impl Iterator<Item = LoadAction> {
+    let overlay = if plugin.origin == Origin::Builtin && plugin.modules.is_empty() {
+        match plugin.id.as_str() {
+            "append_system_prompt" => Some(LoadAction::AppendSystemPrompt),
+            "begin_explicit_plugins" => Some(LoadAction::BeginExplicitPlugins),
+            "operator-flow" => Some(LoadAction::OperatorFlow),
+            "todo" => Some(LoadAction::UnknownBuiltinExtension),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    plugin.modules.iter().cloned().map(|module| {
+        if plugin.origin != Origin::Builtin {
+            return LoadAction::Declared(module);
+        }
+        if plugin.activation == Activation::WhenRegistered(LoadCondition::NativeGoalEnvelope) {
+            return LoadAction::NativeGoal(module);
+        }
+        match module.name.as_str() {
+            "mcp_skill_history" => LoadAction::SkillHistory(module),
+            "recipe:ask_when_needed" => LoadAction::AskPolicy(module),
+            "recipe:browser" => LoadAction::BrowserRecipe(module),
+            "live" => LoadAction::Live(module),
+            _ => LoadAction::Builtin(module),
+        }
+    }).chain(overlay)
 }
 
 fn load_stage(plugin: &Plugin) -> LoadStage {
@@ -413,12 +466,20 @@ fn load_stage(plugin: &Plugin) -> LoadStage {
         Origin::LockedGitPlugin { .. } => return Locked,
         _ => return External,
     }
+    if plugin.activation == Activation::WhenRegistered(LoadCondition::NativeGoalEnvelope) {
+        return AfterHarness;
+    }
     if plugin.activation == Activation::AfterHarness {
         return if plugin.modules.iter().any(|module| module.name == "live") {
             Live
         } else {
             AfterHarness
         };
+    }
+    match plugin.id.as_str() {
+        "mcp_skill_history" => return SkillHistory,
+        "begin_explicit_plugins" => return BeginExplicitPlugins,
+        _ => {}
     }
 
     // Module names use the loader's recorded labels. Ordinary extension modules

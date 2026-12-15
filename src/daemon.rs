@@ -29,7 +29,6 @@ mod validation;
 mod goal;
 mod goal_notes;
 mod goal_receipt;
-pub(crate) use goal::policy_source as goal_policy_source;
 use budget::*;
 use decision::*;
 pub(crate) use queue_store::*;

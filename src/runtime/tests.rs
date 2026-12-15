@@ -1,5 +1,80 @@
 use super::*;
 
+#[test]
+fn live_loader_executes_registry_modules_in_plan_order() {
+    use crate::forms::{Activation, ModuleRef, ModuleSource, builtin};
+
+    let mut registry = builtin::builtin_plugins();
+    let mut marker = registry.iter().find(|plugin| plugin.id == "model").unwrap().clone();
+    marker.id = "test_marker".into();
+    marker.modules = vec![ModuleRef {
+        name: "test_marker".into(),
+        source: ModuleSource::Builtin("assert(hrns.tools.read)"),
+    }];
+    marker.activation = Activation::Always;
+    marker.contributions.clear();
+    marker.after = vec!["tools".into()];
+
+    registry.push(marker);
+    let lua = Lua::new();
+    lua.load("host = {config = {}, array = function(value) return value end}").exec().unwrap();
+    let args = Args::parse_from(["--preset", "minimum"].into_iter().map(str::to_owned))
+        .unwrap().unwrap();
+    let config = Config::default();
+    let input = forms::legacy::resolution_input(&args, &config, &HostServices::new());
+    let plan = resolve_harness(&input, &registry).unwrap();
+    load_harness(&lua, &args, &config, None, &plan).unwrap();
+    let record: Vec<String> = lua.load("return hrns._load_record").eval().unwrap();
+    assert_eq!(record, ["core", "model", "tools", "test_marker"]);
+}
+
+#[cfg(feature = "full")]
+#[test]
+fn live_loader_checks_registration_after_verified_plugins() {
+    let directory = crate::supervisor::scoped::Directory::new().unwrap();
+    let path = directory.0.join("verified.lua");
+    let args = Args::parse_from([
+        "--preset", "full", "--extensions", "broker", "--append-system-prompt", "Capture.",
+    ].into_iter().map(str::to_owned)).unwrap().unwrap();
+    let config = Config { docker: json!({"browser": {}}), ..Config::default() };
+    let services = HostServices::from(["secret".into(), "operator-flow".into()]);
+    let mut input = forms::legacy::resolution_input(&args, &config, &services);
+    let flow = serde_json::to_string(&crate::web::initial_flow()).unwrap();
+    let lua = Lua::new();
+    lua.load(r#"host = {allow_exec = true,
+        take_notes = function() return {} end, array = function(value) return value end}"#)
+        .exec().unwrap();
+    let host: Table = lua.globals().get("host").unwrap();
+    host.set("config", lua.to_value(&config.to_json()).unwrap()).unwrap();
+    let label = path.display().to_string();
+    std::fs::write(&path, r#"-- hrns-plugin: adds
+        assert(hrns.tools.broker_http)
+        assert(hrns.plugins_loading and hrns.prompts["~append_system_prompt"] == "Capture.")
+        hrns.tools.browser_run = { verified = true }
+        hrns.flow = { definition = {}, load = function() error("flow was overwritten") end }"#).unwrap();
+    let code = read_bounded(&path, 256 * 1024).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    input.verified_external_plugins.push(forms::legacy::external_plugin(
+        "verified-test".into(),
+        Origin::ExplicitCliPlugin { path: label.clone() },
+        ModuleRef {
+            name: format!("plugin:{label}"),
+            source: ModuleSource::Verified { label: label.clone(), code: code.into() },
+        },
+    ));
+    let plan = resolve_harness(&input, &forms::builtin::builtin_plugins()).unwrap();
+    assert!(plan.execution_steps.iter().any(|step| {
+        matches!(step.action, LoadAction::BrowserRecipe(_))
+            && step.condition == Some(LoadCondition::BrowserToolAbsent)
+    }));
+    load_harness(&lua, &args, &config, Some(&flow), &plan).unwrap();
+    let record: Vec<String> = lua.load("return hrns._load_record").eval().unwrap();
+    assert_eq!(record, [
+        "core", "model", "tools", "broker", "steer", "append_system_prompt", &format!("plugin:{label}"),
+    ]);
+    assert!(lua.load("return hrns.tools.browser_run.verified").eval::<bool>().unwrap());
+}
+
 /// The `h.argv_name` and `h.shell_script` text of core.lua, for fixtures with a stub `hrns`.
 fn command_helpers() -> String {
     let core = include_str!("../../lua/core.lua");

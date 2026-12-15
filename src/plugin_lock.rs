@@ -257,13 +257,13 @@ pub(crate) fn verified_source(store: &Path, entry: &Entry, cancelled: &AtomicBoo
 }
 
 /// Load each pinned plugin whose bytes verify. A failure skips only that plugin and says why.
-pub(crate) fn load_verified(cancelled: &AtomicBool) -> Result<Vec<(String, String)>> {
+pub(crate) fn load_verified(cancelled: &AtomicBool) -> Result<Vec<(&'static Entry, String)>> {
     let entries = pinned()?;
     let Some(store) = store_root() else { return Ok(vec![]) };
     let mut sources = Vec::with_capacity(entries.len());
     for entry in entries {
         match verified_source(&store, entry, cancelled) {
-            Ok(source) => sources.push((entry.name.clone(), source)),
+            Ok(source) => sources.push((entry, source)),
             Err(error) => eprintln!("hrns: locked plugin '{}' was NOT loaded: {error}. Check it with `hrns plugin list`; \
                 `hrns plugin rollback` or a reinstall repairs it.", entry.name),
         }

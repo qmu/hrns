@@ -1,13 +1,15 @@
-use super::{Feature, GrantSummary, HostServices, OperationKind, PluginSelector, ResolutionInput};
+use super::{
+    Activation, Feature, GrantSummary, HostServices, ModuleRef, OperationKind, Origin, Plugin,
+    PluginKind, PluginSelector, ResolutionInput,
+};
 use crate::config::{Access, Args, Config};
 use std::collections::BTreeSet;
 
 /// Translate effective arguments after entrypoint overrides and task narrowing.
 /// Host facts include `secret` for a loaded broker, `steer` for an installed
-/// `take_notes` callback, and `browser_run_unregistered` when the tool table has
-/// been checked after external plugins. `operator-flow` and `goal` denote
+/// `take_notes` callback, and `browser_run_unregistered` for shadow projections
+/// of the tool table after external plugins. `operator-flow` and `goal` denote
 /// an applied flow and an attached native goal envelope.
-#[allow(dead_code)]
 pub fn resolution_input(args: &Args, config: &Config, services: &HostServices) -> ResolutionInput {
     let features = [
         (Feature::Http, cfg!(feature = "http")),
@@ -66,17 +68,16 @@ pub fn resolution_input(args: &Args, config: &Config, services: &HostServices) -
     if task_mode || verify {
         active_policies.insert("guidance".into());
     }
-    if config.policy.as_deref() == Some("ask_when_needed") && args.access == Access::Full {
+    if config.policy.is_some() {
         active_policies.insert("ask_when_needed".into());
     }
 
     let mut services = services.clone();
-    if allowed_ops.contains(&OperationKind::SecretBroker) {
+    if services.contains("secret") {
         services.insert("broker".into());
         if args.preset == "full"
             && !task_mode
             && config.docker.get("browser").is_some_and(serde_json::Value::is_object)
-            && services.contains("browser_run_unregistered")
         {
             services.insert("browser".into());
         }
@@ -112,6 +113,24 @@ pub fn resolution_input(args: &Args, config: &Config, services: &HostServices) -
         // Args contains requested paths. Verification results belong to runtime startup.
         verified_external_plugins: Vec::new(),
         approvals: Vec::new(),
+    }
+}
+
+pub fn external_plugin(id: String, origin: Origin, module: ModuleRef) -> Plugin {
+    Plugin {
+        id,
+        version: String::new(),
+        kind: PluginKind::Adds,
+        origin,
+        modules: vec![module],
+        requires_features: Default::default(),
+        required_ops: Default::default(),
+        dependencies: Vec::new(),
+        after: Vec::new(),
+        conflicts: Vec::new(),
+        contributions: Vec::new(),
+        budget: Default::default(),
+        activation: Activation::WhenSelected,
     }
 }
 
@@ -369,6 +388,21 @@ mod tests {
     #[cfg(not(feature = "full"))]
     #[test]
     fn standard_todo_parses_then_fails_during_load() {
+        assert_eq!(standard_todo_load_error(None), "unknown built-in extension");
+    }
+
+    #[cfg(all(feature = "standard", not(feature = "full")))]
+    #[test]
+    fn standard_todo_reports_earlier_custom_core_error() {
+        let error = standard_todo_load_error(Some("local ="));
+        assert!(
+            error.contains("syntax error") && error.contains("[string \"core\"]"),
+            "{error}"
+        );
+    }
+
+    #[cfg(not(feature = "full"))]
+    fn standard_todo_load_error(core_source: Option<&str>) -> String {
         use std::{
             fs, os::unix::fs::DirBuilderExt, path::PathBuf, sync::atomic::AtomicBool,
             time::SystemTime,
@@ -395,7 +429,7 @@ mod tests {
             .unwrap();
 
         // Task mode prevents Runtime::new from consulting the user's locked-plugin inventory.
-        let args = parse(&[
+        let mut argv = vec![
             "--root",
             workspace.0.to_str().unwrap(),
             "--preset",
@@ -404,12 +438,16 @@ mod tests {
             "task.json",
             "--extensions",
             "+todo",
-        ]);
+        ];
+        if let Some(source) = core_source {
+            fs::write(workspace.0.join("core.lua"), source).unwrap();
+            argv.extend(["--lua-dir", workspace.0.to_str().unwrap()]);
+        }
+        let args = parse(&argv);
         assert_eq!(args.selected_extensions(), ["compaction", "todo"]);
-        let error = match crate::runtime::Runtime::new(&args, Config::default(), &CANCELLED) {
+        match crate::runtime::Runtime::new(&args, Config::default(), &CANCELLED) {
             Ok(_) => panic!("Standard unexpectedly loaded +todo"),
-            Err(error) => error,
-        };
-        assert_eq!(error.to_string(), "unknown built-in extension");
+            Err(error) => error.to_string(),
+        }
     }
 }

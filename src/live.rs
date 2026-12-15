@@ -130,6 +130,7 @@ fn data(lua: &Lua, value: LValue, limit: usize) -> mlua::Result<LValue> {
 
 pub fn install(
     lua: &Lua,
+    controller_source: &str,
     gate: Rc<RefCell<CandidateGate>>,
     initial: &str,
     stamp: Function,
@@ -158,7 +159,7 @@ pub fn install(
         result
     })?;
     let controller: Table = lua
-        .load(include_str!("../lua/live.lua"))
+        .load(controller_source)
         .set_name("live-controller")
         .call((host.clone(), api.clone(), copy, compile, limited, stamp))?;
     let pending = Rc::new(RefCell::new(None::<Value>));
