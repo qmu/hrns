@@ -316,7 +316,7 @@ fn build_plan(
     Ok((plan, catalogue))
 }
 
-fn profile_chain<'a>(
+pub(super) fn profile_chain<'a>(
     mut name: &'a str,
     profiles: &'a [Profile],
 ) -> ResolutionResult<Vec<&'a Profile>> {
@@ -731,6 +731,8 @@ mod tests {
 
     fn profile(name: &str) -> Profile {
         Profile {
+            surfaces: Vec::new(),
+            extension_tier: None,
             policies: Default::default(),
             name: name.into(),
             extends: None,

@@ -173,6 +173,26 @@ Full defaults to `web` under `--web`, `full` in the interactive terminal and `st
 prompts. An explicit bundle takes precedence over `HRNS_BUNDLE` and the config key `bundle`.
 
 Use `hrns bundle list`, `hrns bundle show NAME --json` or `hrns bundle validate --file PATH`.
+The count before `plugins` is the headless plan. `available` counts selectable Lua extensions
+in the edition, including defaults. `surface` names the declared native UI. In JSON, `plugins`
+and `ordered_modules` describe the headless plan, while `ui_plugins` projects the interactive
+worker, including steering and eligible skills. `available_plugins` follows the edition's feature
+requirements plus explicitly selected extensions. The installed build and service gates still apply.
+
+| Bundle | Default selectable Lua extensions loaded by writable `-p` with exec | Surface | Other defaults |
+| --- | --- | --- | --- |
+| minimum | None | None | Core policies |
+| standard | source_gate, coding_tools, compaction | None | Root pacing and rich compaction, live model tools |
+| full | Same as Standard | tui | Full-only opt-ins including todo and broker, all-depth pacing and rich compaction, Full delegation |
+| web | Same as Standard | web | Full policies and opt-ins, conditional flow |
+
+`conditional_plugins` shows the defaults before explicit selectors. The Standard family adds
+`standard` for read-only or no-exec requests unless the exec schema is preserved for no-exec.
+Only the default Web selection automatically adds `flow` for a changed Web workflow.
+Custom bundles replace inherited surface declarations with `"surfaces":["tui","web"]` or
+`"surfaces":[]`. These declarations neither start nor restrict an interface. Use `--web` to start
+Web and select `+flow` explicitly for a custom bundle that needs workflows.
+
 Save this example as `~/.config/hrns/bundles/edge-verify.json` on a Standard or Full build.
 
 ```json

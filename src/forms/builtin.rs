@@ -610,6 +610,16 @@ pub fn builtin_profiles() -> Vec<Profile> {
                 }
             };
             Profile {
+                surfaces: match name {
+                    "full" => vec!["tui".into()],
+                    "web" => vec!["web".into()],
+                    _ => Vec::new(),
+                },
+                extension_tier: match name {
+                    "minimum" => None,
+                    "standard" => Some(Feature::Standard),
+                    _ => Some(Feature::Full),
+                },
                 policies,
                 name: name.into(),
                 extends: parent.map(str::to_owned),

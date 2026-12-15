@@ -455,7 +455,7 @@ class NativeTuiComposerTests(unittest.TestCase):
             finally:
                 terminal.close()
 
-    def test_ctrl_o_opens_the_tool_history(self):
+    def test_ctrl_o_toggles_output_and_tools_opens_history(self):
         with tempfile.TemporaryDirectory(prefix="hrns-tui-ctrl-o-", dir="/tmp") as tmp:
             root = Path(tmp) / "workspace"
             root.mkdir()
@@ -465,6 +465,10 @@ class NativeTuiComposerTests(unittest.TestCase):
             try:
                 terminal.wait("| C:")
                 terminal.send("\x0f")
+                terminal.wait("ツールの出力を表示中")
+                terminal.send("\x0f")
+                terminal.wait("ツールの出力を閉じました")
+                terminal.send("/tools\r")
                 terminal.wait("ツール履歴")
                 terminal.send("\x1b")
                 terminal.send("/quit\r")

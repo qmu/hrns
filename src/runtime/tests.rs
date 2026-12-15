@@ -2694,6 +2694,27 @@ fn turn_provenance_skill_pin_recall_and_rewind_keep_only_the_typed_input() {
 #[cfg(feature = "full")]
 #[test]
 fn turn_provenance_steering_is_rewound_with_its_request_after_reload() {
+    // Reopen the workspace twice without concurrent test forks inheriting file
+    // descriptors or process-wide configuration changes from other tests.
+    const ISOLATED: &str = "HRNS_TEST_STEERING_ISOLATED";
+    if std::env::var_os(ISOLATED).is_none() {
+        let home = crate::supervisor::scoped::Directory::new().unwrap();
+        let thread = std::thread::current();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", thread.name().unwrap(), "--nocapture"])
+            .env_clear()
+            .env("HOME", &home.0)
+            .env("TMPDIR", std::env::temp_dir())
+            .env(ISOLATED, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains("steering rewind verified"),
+            "{output:?}"
+        );
+        return;
+    }
     static STOP: AtomicBool = AtomicBool::new(false);
     let directory = crate::supervisor::scoped::Directory::new().unwrap();
     let root = &directory.0;
@@ -2708,6 +2729,7 @@ fn turn_provenance_steering_is_rewound_with_its_request_after_reload() {
     runtime.run("first request").unwrap();
     crate::steer::append(root, "main", "note on the second request").unwrap();
     runtime.run("second request").unwrap();
+    assert!(crate::steer::take(root, "main").unwrap().is_empty());
     drop(runtime);
     let events = || crate::interactive::views::journal_tail(root, "main").unwrap().unwrap();
     assert!(events().iter().any(|row| row["type"] == "user_note"));
@@ -2716,4 +2738,5 @@ fn turn_provenance_steering_is_rewound_with_its_request_after_reload() {
     assert_eq!(crate::interactive::views::recall(root, "main", None).unwrap(), ["first request"]);
     assert_eq!(crate::rewind::rewind(root, "main").unwrap(), "first request");
     assert!(crate::interactive::views::recall(root, "main", None).unwrap().is_empty());
+    println!("steering rewind verified");
 }
