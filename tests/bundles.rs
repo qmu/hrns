@@ -29,6 +29,22 @@ fn custom_bundle_inheritance_selectors_and_validation_errors() {
         "edge-verify"
     );
     if cfg!(feature = "standard") {
+        let select = |modules: &[&str]| {
+            fs::write(&file,serde_json::json!({"schema_version":1,"name":"edge-verify",
+                "extends":"standard","modules":modules}).to_string()).unwrap();
+            show()
+        };
+        let out = select(&["-core.iteration_yield","+compaction.pace_all"]);
+        assert!(out.status.success(), "{out:?}");
+        let plan: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(plan["policies"]["iteration_yield"], false);
+        assert_eq!(plan["policies"]["pace_context"], "all");
+        let modules = plan["enabled_modules"].as_array().unwrap();
+        assert!(modules.iter().any(|m| m == "compaction.pace_all"));
+        assert!(!modules.iter().any(|m| m == "compaction.pace_root"));
+        for id in ["-tools.task_sleep_limit","+unknown.module"] {
+            assert!(!select(&[id]).status.success());
+        }
         write("minimum", &["+compaction", "+source_gate", "+verify"]);
         assert!(String::from_utf8_lossy(&show().stdout).contains("source_gate"));
         write("standard", &["none", "+memory"]);
@@ -238,6 +254,16 @@ fn edition_declarations_keep_surfaces_and_opt_ins_out_of_headless_loads() {
     assert_eq!(standard["surfaces"], serde_json::json!([]));
     assert_eq!(full["surfaces"], serde_json::json!(["tui"]));
     assert_eq!(web["surfaces"], serde_json::json!(["web"]));
+    assert_eq!(minimum["enabled_modules"], serde_json::json!([]));
+    assert_eq!(web["enabled_modules"], full["enabled_modules"]);
+    for (plan, present, absent) in [
+        (&standard, "live.model_tools", "subagent.full"),
+        (&full, "subagent.full", "live.model_tools"),
+    ] {
+        let modules = plan["enabled_modules"].as_array().unwrap();
+        assert!(modules.iter().any(|m| m == present));
+        assert!(!modules.iter().any(|m| m == absent));
+    }
     assert_eq!(web["ordered_modules"], full["ordered_modules"]);
     for id in ["skills", "steer"] {
         let id = serde_json::json!(id);
@@ -252,6 +278,8 @@ fn edition_declarations_keep_surfaces_and_opt_ins_out_of_headless_loads() {
         assert!(!web["plugins"].as_array().unwrap().contains(&id));
     }
     let list = run(&["bundle", "list"]);
+    assert!(list.lines().any(|line| line.starts_with("standard ") && line.contains("live.model_tools")));
+    assert!(list.lines().any(|line| line.starts_with("full ") && line.contains("subagent.full")));
     for (name, surface) in [("full", "tui"), ("web", "web")] {
         assert!(list.lines().any(|line| line.starts_with(name) && line.contains(&format!("surface={surface}"))));
     }

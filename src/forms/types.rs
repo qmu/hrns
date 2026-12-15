@@ -239,7 +239,7 @@ pub struct Profile {
     pub disclosure: BTreeMap<PluginId, DisclosurePolicy>,
     pub overrides: CeilingOverrides,
     pub ceilings: RequestCeiling,
-    pub policies: TurnPolicies,
+    pub module_selectors: Vec<super::policy_modules::ModuleSelector>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -375,6 +375,7 @@ pub struct SessionPlan {
     pub profile_name: String,
     pub execution_steps: Vec<LoadStep>,
     pub policies: TurnPolicies,
+    pub enabled_modules: Vec<&'static str>,
     /// Projection using the registration facts supplied to the resolver.
     pub ordered_modules: Vec<String>,
     pub plugins: Vec<PluginId>,

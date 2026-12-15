@@ -228,9 +228,10 @@ fn live_loader_checks_registration_after_verified_plugins() {
 }
 
 fn load_test_policy(lua: &Lua, preset: &str) {
-    let profile = forms::builtin::builtin_profiles().into_iter()
-        .find(|profile| profile.name == preset).unwrap();
-    install_turn_policy(lua, profile.policies).unwrap();
+    let profiles = forms::builtin::builtin_profiles();
+    let chain = forms::resolver::profile_chain(preset, &profiles).unwrap();
+    let (policies, _) = forms::policy_modules::resolve(&chain, false);
+    install_turn_policy(lua, policies).unwrap();
     lua.load("if hrns then hrns.policy = host.policy end").exec().unwrap();
 }
 
