@@ -149,7 +149,7 @@ static void reply(char c) {
         _ink = [[Ink alloc] initWithFrame:_glass.contentView.bounds];
         _ink.origin = NSMakePoint(NSMinX(f),top-NSMaxY(f));
         _app = msg[@"app"];
-        _ink.route = [NSString stringWithFormat:@"hrns   %@   •   %@   |   Screen → %@ (Clef-2) + %@",
+        _ink.route = [NSString stringWithFormat:@"hrns   %@   •   %@   |   Screen → %@   |   Actor → %@",
             msg[@"mode"],_app,msg[@"decision"],msg[@"actor"]];
         _glass.contentView = _ink;
         [_glass orderFrontRegardless];
@@ -188,4 +188,21 @@ void desktop_overlay(pid_t parent) {
         });
         [NSApp run];
     }
+}
+
+// The voice helper has its own main loop and never needs a desktop target.
+void desktop_listening(NSString *partial) {
+    static NSPanel *bar;
+    static Ink *ink;
+    if (!partial) { [bar orderOut:nil]; return; }
+    if (!bar) {
+        NSRect screen = NSScreen.screens.firstObject.visibleFrame;
+        bar = panel(NSMakeRect(NSMinX(screen),NSMinY(screen),screen.size.width,210), YES);
+        ink = [[Ink alloc] initWithFrame:bar.contentView.bounds];
+        bar.contentView = ink;
+    }
+    ink.route = [@"hrns   ●   Listening    " stringByAppendingString:partial];
+    [ink setNeedsDisplay:YES];
+    [bar orderFrontRegardless];
+    [bar displayIfNeeded];
 }

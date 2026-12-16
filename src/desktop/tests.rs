@@ -163,8 +163,18 @@ struct Fake {
     note: Option<String>,
     takeover: bool,
     deny: bool,
+    chat: bool,
+    stale_prefetch: bool,
 }
 impl Backend for Fake {
+    fn first(&mut self) -> Option<View> {
+        if !self.stale_prefetch {
+            return None;
+        }
+        let mut frame = self.observe().ok()?;
+        frame.jpeg.push(1);
+        Some(frame)
+    }
     fn cancelled(&self) -> bool {
         self.cancelled
     }
@@ -267,7 +277,12 @@ fn simulate(
     let fixture = root.join("replies.json");
     fs::write(&fixture, serde_json::to_vec(&replies).unwrap()).unwrap();
     let mut config = Config::default();
-    config.elastic = json!({"decision":{"max_calls":allowance,"models":{"clef-2":"cloudflare"}}});
+    if backend.chat {
+        config.max_requests = allowance as usize;
+    } else {
+        config.elastic =
+            json!({"decision":{"max_calls":allowance,"models":{"clef-2":"cloudflare"}}});
+    }
     let mut provider = Provider::new(
         config.clone(),
         Some(&fixture),
@@ -830,4 +845,139 @@ fn low_risk_confidence_requires_exactly_one_interactive_decision() {
     assert_eq!(r["status"], "answered");
     assert_eq!(b.prompts, 1);
     assert_eq!(b.actions, [Command::Press(1)]);
+}
+
+#[test]
+fn changed_voice_prefetch_discards_the_pick_before_dispatch() {
+    let mut fake = Fake {
+        stale_prefetch: true,
+        ..Default::default()
+    };
+    let (result, rows) = simulate(&mut fake, false, vec![decision()], 1, 2);
+    assert_eq!(result["status"], "step_limit");
+    assert_eq!(rows[0]["voice_prefetch"], true);
+    assert_eq!(rows[0]["prefetch_changed"], true);
+    assert!(fake.actions.is_empty());
+}
+
+#[test]
+fn desktop_selection_and_nondefault_config() {
+    let tmp = crate::supervisor::scoped::Directory::new().unwrap();
+    let path = tmp.0.join("config.json");
+    let args = Args::parse_from(
+        ["--preset", "full", "--config", path.to_str().unwrap()]
+            .into_iter()
+            .map(str::to_owned),
+    )
+    .unwrap()
+    .unwrap();
+    let load = |v: Value| {
+        fs::write(&path, v.to_string()).unwrap();
+        Config::load(&args)
+    };
+    let default = load(json!({"desktop_decider":"chat","voice_mode":"push-to-talk"})).unwrap();
+    assert_eq!(default.desktop_decider(), "chat");
+    for key in [
+        "desktop_decider",
+        "desktop_decider_model",
+        "voice_mode",
+        "voice_locale",
+    ] {
+        assert!(default.to_json().get(key).is_none());
+    }
+    let grant = json!({"decision":{"max_calls":3,"models":{"clef-2":"cloudflare"}}});
+    let auto = load(json!({"elastic":grant})).unwrap();
+    assert_eq!(auto.desktop_decider(), "clef-2");
+    assert!(auto.to_json().get("desktop_decider").is_none());
+    for name in ["clef", "clef-flash", "chat"] {
+        let c = load(
+            json!({"desktop_decider":name,"desktop_decider_model":"fast","elastic":grant,
+            "voice_locale":"ja-JP","voice_mode":"open"}),
+        )
+        .unwrap();
+        assert_eq!(c.desktop_decider(), name);
+        let v = c.to_json();
+        assert_eq!(v["desktop_decider"], name);
+        assert_eq!(v["desktop_decider_model"], "fast");
+        assert_eq!(v["voice_mode"], "open");
+        assert_eq!(v["voice_locale"], "ja-JP");
+        let budget = json!({"requests_remaining":2,"decision_calls_remaining":1});
+        assert!(!decider::available(&c, &budget));
+        let mut allowed = c;
+        allowed.elastic["models"] = json!(["fast"]);
+        assert_eq!(decider::available(&allowed, &budget), name == "chat");
+    }
+    for bad in [
+        json!({"desktop_decider":"unknown"}),
+        json!({"voice_locale":false}),
+        json!({"voice_mode":"auto"}),
+    ] {
+        assert!(load(bad).is_err());
+    }
+}
+
+#[test]
+fn chat_is_strict_and_charges_normal_requests() {
+    let a = json!({"goal_done":{"noul":0.1},"plan_stale":{"noul":0.1},
+        "pick_action":{"choice":"c1","confidence":0.8,"probabilities":{"c1":0.9,"c2":0.05,"ask_actor":0.05}},
+        "risk_level":{"confidence":0.9,"score":0.2,"probabilities":[0.85,0.1,0.05]}});
+    let b = json!({"goal_done":{"noul":0.9},"effect_landed":{"noul":0.8},
+        "recovery":{"choice":"continue","confidence":0.8,"probabilities":{
+            "continue":1,"reground_visual":0,"replan_actor":0,"blocked_external":0}}});
+    let mut fake = Fake {
+        chat: true,
+        ..Default::default()
+    };
+    let (r, rows) = simulate(
+        &mut fake,
+        false,
+        vec![actor(&a.to_string()), actor(&b.to_string())],
+        1,
+        2,
+    );
+    assert_eq!(r["status"], "answered", "{r}");
+    assert_eq!(fake.actions, [Command::Press(1)]);
+    assert_eq!(r["chat_decider_calls"], 2);
+    assert_eq!(r["actor_calls"], 0);
+    assert_eq!(r["decision_calls"], 0);
+    assert_eq!(r["usage"]["tokens"], 20);
+    for item in [&r, &rows[0]] {
+        assert_eq!(item["self_reported"], true);
+        assert_eq!(item["decider"], "chat");
+    }
+    assert_eq!(rows[0]["image_counts"], json!({"A":1,"B":2}));
+    let mut bad = vec![
+        "not JSON".into(),
+        format!("{} trailing", a),
+        a.to_string().replace("\"noul\":", "\"noul\":0,\"noul\":"),
+    ];
+    for (path, value) in [
+        ("/goal_done/noul", json!(1.1)),
+        ("/plan_stale", Value::Null),
+        ("/pick_action/choice", json!("c3")),
+        ("/pick_action/probabilities/c2", json!(0.3)),
+        ("/risk_level/score", json!(0.1)),
+        ("/risk_level/probabilities", json!([1, 0])),
+        ("/risk_level/confidence", json!("1")),
+    ] {
+        let mut v = a.clone();
+        *v.pointer_mut(path).unwrap() = value;
+        bad.push(v.to_string());
+    }
+    for text in bad {
+        let mut fake = Fake {
+            chat: true,
+            ..Default::default()
+        };
+        let (r, _) = simulate(&mut fake, false, vec![actor(&text)], 1, 2);
+        assert_eq!(r["stop_reason"], "decision_failed");
+        assert!(fake.actions.is_empty());
+    }
+    let mut fake = Fake {
+        chat: true,
+        ..Default::default()
+    };
+    let (r, _) = simulate(&mut fake, false, vec![actor(&a.to_string())], 1, 1);
+    assert_eq!(r["stop_reason"], "verification_budget_exhausted");
+    assert!(fake.actions.is_empty());
 }

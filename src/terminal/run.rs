@@ -3,6 +3,9 @@ use super::*;
 use crate::interactive::{Conversation, Effect, View};
 #[path="connections.rs"]
 mod connections;
+#[cfg(target_os="macos")]
+#[path="voice.rs"]
+mod voice;
 use connections::*;
 #[path="models.rs"]
 mod models;
@@ -63,6 +66,8 @@ enum McpRefresh {
 /// Everything the event loop shares. Fields are listed in the order the former
 /// locals were dropped on an early error return, so that order is unchanged.
 struct Tui {
+    #[cfg(target_os="macos")]
+    voice: voice::Voice,
     dirty: bool,
     status_connection: Option<(connections::StatusRoute, String)>,
     frame: usize,
@@ -257,6 +262,8 @@ impl Tui {
         conversation.queue = queue;
         let mut tui = Self::new(conversation, input, status, log, screen, recall, initial_submit);
         if tui.conversation.queue.is_some() {restore_auto_watches(&tui.conversation.args,&mut tui.watched_jobs,&mut tui.auto_jobs,&mut tui.auto_ready,&mut tui.log);}
+        #[cfg(target_os="macos")]
+        if tui.conversation.args.voice { tui.toggle_voice(); }
         Ok(tui)
     }
 
@@ -266,6 +273,8 @@ impl Tui {
     ) -> Self {
         let now = Instant::now();
         Self {
+            #[cfg(target_os="macos")]
+            voice: voice::Voice::default(),
             dirty: true, frame: 0, status_connection: None,
             detail_view: None, tools_view: None,
             job_result_errors: BTreeSet::new(), watch_error_reported: false, watched_checked: now,
@@ -303,6 +312,8 @@ impl Tui {
             }
             self.poll_queue_recovery();
             self.poll_worker()?;
+            #[cfg(target_os="macos")]
+            self.poll_voice();
             self.retry_queue_watches();
             self.poll_watched_jobs();
             if let Some(line) = crate::update_check::take_notice() { push(&mut self.log, line); self.dirty = true; }
@@ -352,8 +363,17 @@ impl Tui {
         if let Some((process, rx)) = &mut self.worker {
             let drained = loop {
                 match rx.try_recv() {
+                    #[cfg(target_os="macos")]
+                    Ok(WorkerMessage::Desktop(msg)) => {
+                        self.voice.event(msg,&mut self.log,&mut self.recall);
+                        self.dirty=true;
+                    }
                     Ok(WorkerMessage::Activity(phase)) => {self.activity=phase; self.dirty=true;}
                     Ok(WorkerMessage::Line(line) | WorkerMessage::Tool(_, line)) => {
+                        #[cfg(target_os="macos")]
+                        if let Some(text)=line.strip_prefix("◆ hrns  ") && let Some(s)=&mut self.voice.source {
+                            s.say(text);
+                        }
                         // A stop the user asked for is not an error: its "cancelled" line is not shown.
                         if !(process.stopping.is_some() && line.trim() == "エラー: cancelled") {push_event(&mut self.log, line);}
                         self.dirty = true;
@@ -398,6 +418,8 @@ impl Tui {
                             }
                             Err(error) => return Err(error),
                         }
+                        #[cfg(target_os="macos")]
+                        if let Some(s)=&mut self.voice.source {s.say("承認の質問を確認してください。");}
                         self.status="承認の回答待ち".into();
                         self.dirty=true;
                         overflow_denial=drained==1024;
@@ -420,6 +442,16 @@ impl Tui {
             // Child exit can precede the reader threads' final messages.
             // Keep receiving until both pipes have reached EOF.
             if let Some(code) = process.poll()?.filter(|_| drained) {
+                #[cfg(target_os="macos")]
+                {
+                    self.voice.desktop=false;
+                    if std::mem::take(&mut self.voice.ignored) && code.success() {
+                        self.worker=None;
+                        self.status="音声入力待ち".into();
+                        self.dirty=true;
+                        return Ok(());
+                    }
+                }
                 let refresh = std::mem::take(&mut self.mcp_refresh);
                 if !matches!(refresh, McpRefresh::Idle) {
                     if let McpRefresh::Ready(view) = refresh && code.success() {
@@ -768,6 +800,8 @@ impl Tui {
 
     /// Overlays take the event in this order; otherwise it goes to the composer.
     fn handle_event(&mut self, next_event: Event) -> Result<Flow> {
+        #[cfg(target_os="macos")]
+        if let Event::Key(key)=&next_event && self.voice_key(key) {return Ok(Flow::Next);}
         if self.ask.is_some() {self.ask_event(next_event)?;return Ok(Flow::Next);}
         let overlay=self.detail_view.is_some()||self.connection_view.is_some()
             ||self.usage_view.is_some()||self.effort_view.is_some()||self.model_view.is_some()
@@ -1235,6 +1269,13 @@ impl Tui {
                         .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
                 {
                     self.input.insert(&c.to_string());
+                }
+                KeyCode::Enter if self.input.text.trim()=="/voice" => {
+                    self.input.take();
+                    #[cfg(target_os="macos")]
+                    self.toggle_voice();
+                    #[cfg(not(target_os="macos"))]
+                    push(&mut self.log,"音声入力には macOS の Full TUI が必要です。");
                 }
                 KeyCode::Enter if exits_tui(&self.input.text) => return Ok(Flow::Quit),
                 KeyCode::Enter if self.worker.is_some() => return self.busy_command(),
@@ -1716,6 +1757,7 @@ impl Tui {
 
     fn push_help(&mut self) {
         push(&mut self.log, "操作");
+        push(&mut self.log, "  /voice 音声入力オン・オフ（macOS） · Ctrl+T 録音開始・終了 · Esc 2回で停止");
         push(&mut self.log, "  Enter 送信 · Ctrl+J / Shift+Enter 改行 · ↑↓ または Ctrl+P/N 入力履歴 · Tab コマンド補完・@ファイル補完");
         push(&mut self.log, "  Ctrl+A/E 行頭/行末 · Ctrl+W 単語削除 · Ctrl+U/K 行頭/行末まで削除 · Ctrl+Y 貼り戻し · Ctrl+G エディタで書く");
         push(&mut self.log, "  PgUp/PgDn・ホイール セッションをスクロール · Shift ドラッグ（iTerm2/ターミナルは Option）で選択・コピー");
@@ -1896,6 +1938,8 @@ impl Tui {
 
     /// Leave the screen, then write the transcript to the normal scrollback.
     fn finish(mut self) {
+        #[cfg(target_os="macos")]
+        {self.voice.source=None;}
         self.worker = None;
         self.conversation.controller = None;
         self.screen = None;

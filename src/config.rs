@@ -66,6 +66,12 @@ pub struct Args {
     pub plugin: Vec<PathBuf>,
     pub policy: Option<String>,
     pub flow: Option<PathBuf>,
+    #[cfg(feature = "full")]
+    pub voice: bool,
+    #[cfg(all(feature = "full", target_os = "macos"))]
+    pub voice_turn: bool,
+    #[cfg(all(feature = "full", target_os = "macos"))]
+    pub voice_frame: Option<std::sync::Arc<Vec<u8>>>,
     pub web: bool,
     pub web_port: u16,
     /// One HTTPS origin a reverse proxy presents for the loopback Web UI.
@@ -167,6 +173,12 @@ impl Args {
             plugin: vec![],
             policy: None,
             flow: None,
+            #[cfg(feature = "full")]
+            voice: false,
+            #[cfg(all(feature = "full", target_os = "macos"))]
+            voice_turn: false,
+            #[cfg(all(feature = "full", target_os = "macos"))]
+            voice_frame: None,
             web: false,
             web_port: 0,
             web_origin: None,
@@ -243,6 +255,10 @@ impl Args {
                     if text.len() > 16 * 1024 { bail!("--append-system-prompt is limited to 16 KiB"); }
                     a.append_system_prompt = Some(text);
                 }
+                #[cfg(all(feature = "full", target_os = "macos"))]
+                "--voice" => a.voice = true,
+                #[cfg(not(all(feature = "full", target_os = "macos")))]
+                "--voice" => bail!("--voice requires the macOS Full parent TUI"),
                 "--web" => a.web = true,
                 "--web-queue" | "--queue" => a.web_queue = Some(value()?.into()),
                 "--queue-workspace-id" => {
@@ -849,6 +865,14 @@ pub struct Config {
     pub lua_instructions: u64,
     #[cfg(feature = "full")]
     pub desktop_allow_drive: bool,
+    #[cfg(feature = "full")]
+    pub desktop_decider: Option<String>,
+    #[cfg(feature = "full")]
+    pub desktop_decider_model: Option<String>,
+    #[cfg(feature = "full")]
+    pub voice_locale: Option<String>,
+    #[cfg(feature = "full")]
+    pub voice_open: bool,
     pub computer_model: String,
     pub computer_max_steps: u64,
     pub computer_timeout_secs: u64,
@@ -950,6 +974,14 @@ impl Default for Config {
             computer_model: "gpt-6.2-sol".into(),
             #[cfg(feature = "full")]
             desktop_allow_drive: false,
+            #[cfg(feature = "full")]
+            desktop_decider: None,
+            #[cfg(feature = "full")]
+            desktop_decider_model: None,
+            #[cfg(feature = "full")]
+            voice_locale: None,
+            #[cfg(feature = "full")]
+            voice_open: false,
             computer_max_steps: 30,
             computer_timeout_secs: 300,
             computer_max_requests: 120,
@@ -1321,6 +1353,24 @@ impl Config {
                     "computer_model" => c.computer_model = value.as_str().context("computer_model must be a string")?.into(),
                     #[cfg(feature = "full")]
                     "desktop_allow_drive" => c.desktop_allow_drive = value.as_bool().context("desktop_allow_drive must be boolean")?,
+                    #[cfg(feature = "full")]
+                    "desktop_decider" => c.desktop_decider = Some(value.as_str()
+                        .filter(|s| *s == "chat" || crate::decision::clef(s))
+                        .context("desktop_decider must be clef-2, clef, clef-flash or chat")?.into()),
+                    #[cfg(feature = "full")]
+                    "desktop_decider_model" => c.desktop_decider_model = Some(value.as_str()
+                        .filter(|s| !s.trim().is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
+                        .context("invalid desktop_decider_model")?.into()),
+                    #[cfg(feature = "full")]
+                    "voice_locale" => c.voice_locale = Some(value.as_str()
+                        .filter(|s| s.len() <= 64 && s.split(['-', '_']).all(|part| !part.is_empty() && part.bytes().all(|c| c.is_ascii_alphanumeric())))
+                        .context("voice_locale must be a locale such as ja-JP")?.into()),
+                    #[cfg(feature = "full")]
+                    "voice_mode" => c.voice_open = match value.as_str() {
+                        Some("push-to-talk") => false,
+                        Some("open") => true,
+                        _ => bail!("voice_mode must be push-to-talk or open"),
+                    },
                     "computer_max_steps" => number!(computer_max_steps),
                     "computer_timeout_secs" => number!(computer_timeout_secs),
                     "computer_max_requests" => number!(computer_max_requests),
@@ -1487,6 +1537,17 @@ impl Config {
         if self.computer_timeout_secs != 300 {value["computer_timeout_secs"]=json!(self.computer_timeout_secs);}
         #[cfg(feature = "full")]
         if self.desktop_allow_drive { value["desktop_allow_drive"] = json!(true); }
+        #[cfg(feature = "full")]
+        {
+            if let Some(name) = &self.desktop_decider && name != self.default_desktop_decider() {
+                value["desktop_decider"] = json!(name);
+            }
+            if let Some(model) = &self.desktop_decider_model && model != &self.model {
+                value["desktop_decider_model"] = json!(model);
+            }
+            if let Some(locale) = &self.voice_locale { value["voice_locale"] = json!(locale); }
+            if self.voice_open { value["voice_mode"] = json!("open"); }
+        }
         if self.computer_max_steps != 30 {value["computer_max_steps"]=json!(self.computer_max_steps);}
         if self.computer_max_requests != 120 {value["computer_max_requests"]=json!(self.computer_max_requests);}
         if self.computer_viewport != "1024x768" {value["computer_viewport"]=json!(self.computer_viewport);}
@@ -1587,6 +1648,18 @@ impl Config {
 
     fn brokered(&self) -> bool {
         self.broker_stdio || self.broker_socket.is_some() || self.parent_stdio
+    }
+
+    #[cfg(feature = "full")]
+    fn default_desktop_decider(&self) -> &'static str {
+        if self.elastic["decision"]["models"]["clef-2"].is_string()
+            && self.elastic["decision"]["max_calls"].as_u64().unwrap_or(0) > 0
+            && self.decision_route("clef-2") { "clef-2" } else { "chat" }
+    }
+
+    #[cfg(feature = "full")]
+    pub(crate) fn desktop_decider(&self) -> &str {
+        self.desktop_decider.as_deref().unwrap_or_else(|| self.default_desktop_decider())
     }
 
     pub(crate) fn decision_route(&self, model: &str) -> bool {

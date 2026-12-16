@@ -207,6 +207,17 @@ pub(crate) fn user_image_paths(body: &Value) -> Vec<Vec<String>> {
     }).collect()
 }
 
+pub(crate) fn image_part(chat:bool,url:String)->Value {
+    if chat {json!({"type":"image_url","image_url":{"url":url}})}
+    else {json!({"type":"input_image","image_url":url})}
+}
+
+pub(crate) fn user_parts(chat:bool,text:Value,images:impl IntoIterator<Item=Value>)->Value {
+    let mut parts=vec![if chat {json!({"type":"text","text":text})} else {json!({"type":"input_text","text":text})}];
+    parts.extend(images);
+    Value::Array(parts)
+}
+
 pub(crate) fn attach(body: &mut Value, root: &Path, chat: bool, paths: Vec<Vec<String>>) {
     let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else { return };
     let Ok(workspace) = crate::confined::Confined::open(root) else { return };
@@ -245,16 +256,13 @@ pub(crate) fn attach(body: &mut Value, root: &Path, chat: bool, paths: Vec<Vec<S
             let url = if is_pasted(&path) { state_image_url(root, &path, &mut spent) } else { data_url(&workspace, &path, &mut spent) };
             match url {
                 Ok(url) => {
-                    images.push(if chat { json!({"type":"image_url","image_url":{"url":url}}) }
-                        else { json!({"type":"input_image","image_url":url}) });
+                    images.push(image_part(chat,url));
                 }
                 Err(error) => notes.push(format!("[image {path} not attached: {error}]")),
             }
         }
         let text = if notes.is_empty() { text } else { format!("{text}\n{}", notes.join("\n")) };
-        let mut content = vec![if chat { json!({"type":"text","text":text}) } else { json!({"type":"input_text","text":text}) }];
-        content.extend(images);
-        message["content"] = Value::Array(content);
+        message["content"] = user_parts(chat,Value::String(text),images);
     }
 }
 

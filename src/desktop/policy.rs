@@ -111,7 +111,7 @@ pub(super) fn denied(name: &str) -> bool {
         )
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub(super) struct Element {
     pub id: String,
     pub role: String,

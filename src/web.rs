@@ -635,6 +635,8 @@ impl Runner {
                         lines.push(line);
                     }
                     // The Web opens a tool's output from its own operation list.
+                    #[cfg(target_os = "macos")]
+                    Ok(WorkerMessage::Desktop(_)) => {}
                     Ok(WorkerMessage::Detail(_) | WorkerMessage::Agents) => {}
                     Ok(WorkerMessage::Tool(kind, line)) => {
                         self.live.push(&session, kind, json!(line));

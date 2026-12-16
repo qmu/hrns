@@ -14,6 +14,12 @@ ROOT = Path(__file__).resolve().parents[1]
 BIN = Path(os.environ.get("HRNS_DESKTOP_BIN", ROOT / "target/debug/hrns"))
 
 
+
+def screen_locked():
+    """A locked login session hides every window, so fixture windows cannot be seen or pressed."""
+    out = subprocess.run(["/usr/sbin/ioreg", "-n", "Root", "-d1", "-a"], capture_output=True).stdout
+    return b"<key>CGSSessionScreenIsLocked</key><true/>" in b"".join(out.split())
+
 class Desktop(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -40,7 +46,10 @@ class Desktop(unittest.TestCase):
             return dict(role="assistant", tool_calls=[dict(id=target, type="function", function=fn)])
         fixture.write_text(json.dumps([call("Terminal"), call("Fixture"),
                                        dict(role="assistant", content="Finished")]))
-        proc = subprocess.run(self.args + ["--access", "full", "--fixture", fixture, "-p", "Preview"],
+        # Explicit ungranted Clef must never silently fall back to chat.
+        config = self.base / "ungranted.json"
+        config.write_text(json.dumps({"desktop_decider": "clef-2"}))
+        proc = subprocess.run(self.args + ["--access", "full", "--config", config, "--fixture", fixture, "-p", "Preview"],
                               env=self.env, capture_output=True, timeout=20)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         lines = (self.work / ".hrns/main.jsonl").read_text().splitlines()
@@ -59,6 +68,8 @@ class Desktop(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS required")
     def test_dry_run(self):
+        if screen_locked():
+            self.skipTest("screen is locked")
         frameworks = "/System/Library/Frameworks/"
         ax = ctypes.CDLL(frameworks + "ApplicationServices.framework/ApplicationServices")
         ax.AXIsProcessTrusted.restype = ctypes.c_bool

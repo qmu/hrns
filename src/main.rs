@@ -99,7 +99,7 @@ mod mcp_client;
 mod mcp_security;
 #[cfg(feature = "full")]
 mod mcp_oauth;
-#[cfg(all(feature = "full", feature = "http"))]
+#[cfg(feature = "full")]
 mod prompt_images;
 #[cfg(all(feature = "full", feature = "http"))]
 mod web_fetch;
@@ -152,6 +152,11 @@ extern "C" fn on_signal(_: libc::c_int) {
 }
 
 fn main() {
+    #[cfg(all(feature = "full", target_os = "macos"))]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--desktop-voice")) {
+        desktop::voice::helper_main();
+        return;
+    }
     #[cfg(all(feature = "full", target_os = "macos"))]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--desktop-overlay")) {
         desktop::overlay_main();
@@ -213,6 +218,12 @@ fn entry() -> Result<()> {
     let Some(mut args) = Args::parse()? else {
         return Ok(());
     };
+    #[cfg(feature = "full")]
+    if args.voice && (!interactive_request(&args) || args.web || args.daemon.is_some() || args.rpc
+        || args.parent_stdio || args.launched_by_hrns || args.parent_pid_marker
+        || std::env::var_os("HRNS_IN_COMMAND").is_some()) {
+        bail!("--voice requires the local macOS Full parent TUI");
+    }
     crate::task_roots::check(&args.root)?;
     #[cfg(feature = "full")]
     if args.daemon.is_some() {
@@ -223,6 +234,8 @@ fn entry() -> Result<()> {
     }
     #[cfg(feature = "full")]
     choose_full_preset(&mut args);
+    #[cfg(feature = "full")]
+    if args.voice && args.preset != "full" { bail!("--voice requires the Full preset"); }
     if !storage::valid_session(&args.session) {
         bail!("session must be 1–48 letters, digits, hyphens or underscores and cannot use a reserved name");
     }
@@ -281,6 +294,15 @@ fn entry() -> Result<()> {
             std::process::exit(1);
         }
         return Ok(());
+    }
+    #[cfg(all(feature="full",target_os="macos"))]
+    if args.voice_turn {
+        let text=&input.as_ref().context("missing voice input")?.user;
+        if !runtime.voice_addressed(&result_config,text)? {
+            println!("{}",serde_json::json!({"type":"tui_desktop","ignored":true}));
+            return Ok(());
+        }
+        println!("{}",serde_json::json!({"type":"tui_desktop","accepted":text}));
     }
     run_headless(&runtime, &args, &result_config, input.as_ref())
 }
@@ -621,6 +643,9 @@ fn prepare_prompt(args: &mut Args, config: &Config, has_task: bool,
         turn_input::TurnInput::typed(prompt.clone())
     };
     input.attachments.extend(stdin_attachment);
+    #[cfg(feature = "full")]
+    #[cfg(target_os = "macos")]
+    if args.voice_turn { return Ok(Some(input)); }
     #[cfg(feature = "full")]
     if !has_task { args.mcp_mentions = expand_turn_mentions(mcp, args, &mut input)?; }
     Ok(Some(input))

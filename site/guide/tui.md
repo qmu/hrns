@@ -91,11 +91,15 @@ hrns --preset full --access full --config /operator/hrns.json --extensions +comp
 
 ### macOS アプリの操作をプレビューする
 
-macOS 14.2 以降で、起動中のアプリを名前かバンドル ID で指定します。アクセシビリティと画面収録の権限を付与し、[設定手順](https://github.com/qmu/hrns/blob/main/docs/desktop-use.md)に沿って親の設定で Clef-2 と呼び出し回数を許可します。
+macOS 14.2 以降で、起動中のアプリを名前かバンドル ID で指定します。アクセシビリティと画面収録の権限を付与します。Clef-2 の利用枠がなければ、画像を扱えるセッションのチャットモデルが判定します。Cloudflare のキーは不要です。モデルの切り替えと利用枠は[設定手順](https://github.com/qmu/hrns/blob/main/docs/desktop-use.md)を参照してください。
 
 ```sh
 hrns --preset full --access full --config /operator/hrns.json --extensions +desktop_use
 ```
+
+起動時に `--voice` を追加するか、TUI で `/voice` を入力すると音声入力が有効になります。マイクと音声認識を許可し、Ctrl+T で録音を開始、もう一度押すと終了します。`/voice` でオフにできます。Mac 上で音声を文字に変換し、確定した発話をモデルに送ります。短い返答は読み上げます。「止めて、止めて」または Esc 2 回で停止できます。
+
+言語は既定でシステムに従います。設定ファイルの `"voice_locale": "ja-JP"` で日本語を指定できます。`"voice_mode": "open"` にすると連続で聞き取り、周囲の会話も含めて確定した発話を判定モデルに送ります。自分への依頼と判断する確率が 0.70 以上の発話だけを受け付けます。音声で操作を承認することはできません。
 
 「`operate_desktop` で TextEdit の本文にフォーカスする操作をプレビューして」と頼むと、既定の `dry-run` では入力せずに候補を返します。対象ウィンドウの画像と操作項目は判断モデルに送られ、必要に応じて主モデルにも項目名が送られます。`guide` は画面上にヒントを表示し、入力は送りません。
 

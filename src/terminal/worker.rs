@@ -84,7 +84,10 @@ pub(super) fn classify_worker_error(detail: &str) -> Option<&'static str> {
     }
 }
 
-pub(crate) enum WorkerMessage { Activity(Option<(String, Instant)>), Line(String), Tool(&'static str, String), TurnStats(String), Preview(String), PreviewDone, QueuedJob(String,bool), Ask(Value), McpRefreshed(crate::interactive::views::McpRefresh),
+pub(crate) enum WorkerMessage {
+    #[cfg(target_os = "macos")]
+    Desktop(Value),
+    Activity(Option<(String, Instant)>), Line(String), Tool(&'static str, String), TurnStats(String), Preview(String), PreviewDone, QueuedJob(String,bool), Ask(Value), McpRefreshed(crate::interactive::views::McpRefresh),
     /// A finished tool's output, shown in the conversation only while Ctrl+O expands it.
     Detail(String),
     /// A team member's state changed; the live board needs a redraw.
@@ -111,6 +114,11 @@ pub(super) fn output(reader: impl Read + Send + 'static, tx: mpsc::SyncSender<Wo
             }
             let parsed = (!stderr).then(|| crate::json_bounds::parse(&bytes).ok()).flatten();
             match parsed.as_ref().and_then(|value| value["type"].as_str()) {
+                #[cfg(target_os = "macos")]
+                Some("tui_desktop") => {
+                    if tx.send(WorkerMessage::Desktop(parsed.unwrap())).is_err() { break; }
+                    continue;
+                }
                 Some("tui_queue_start") => {
                     if let Some(start) = &mut queue_start && let Err(error) = start() {
                         let _ = tx.send(WorkerMessage::Line(format!("常駐ジョブキューを起動できませんでした: {error}")));
@@ -377,6 +385,10 @@ pub(super) fn start_with_queue_delivery(args:&Args,parent_config:&Config,config:
         cmd.arg("--live-plugin").arg(p);
     }
     if let Some(policy)=&args.policy {cmd.arg("--policy").arg(policy);}
+    #[cfg(target_os="macos")]
+    let voice = args.voice_turn.then(||(prompt.to_owned(),args.voice_frame.as_ref().map_or(0,|v|v.len())));
+    #[cfg(target_os="macos")]
+    let prompt = if voice.is_some() {"[voice]"} else {prompt};
     let handoff = deferred.map(|turn| Handoff::create(&args.root, &args.session, turn)).transpose()?;
     if let Some(handoff) = &handoff {
         cmd.arg("--mcp-turn-input").arg(&handoff.nonce);
@@ -398,6 +410,11 @@ pub(super) fn start_with_queue_delivery(args:&Args,parent_config:&Config,config:
     let plan=crate::forms::bundle_store::interactive_plan(args,parent_config)?;
     let extensions=plan.plugins.iter().filter(|name|Args::known_extension(name)).cloned().collect();
     let context=crate::mcp_security::turn_handoff::WorkerContext{
+        #[cfg(target_os="macos")]
+        voice,
+        #[cfg(target_os="macos")]
+        voice_key: (args.preset=="full" && !args.web && !compact && plan.plugins.iter().any(|s|s=="desktop_use"))
+            .then(crate::desktop::voice::spool::start).transpose()?,
         session:args.session.clone(),operation:match mode{TurnMode::Prompt=>"prompt",TurnMode::Resume=>"resume",TurnMode::Compact=>"compact",TurnMode::McpRefresh=>"refresh"}.into(),
         surface:if args.web{"web"}else{"tui"}.into(),nonce:handoff.as_ref().map(|h|h.nonce.clone()),
         approval_session: if compact { None } else { args.tui_approval_session.clone() },
@@ -407,6 +424,13 @@ pub(super) fn start_with_queue_delivery(args:&Args,parent_config:&Config,config:
     };
     let bytes=serde_json::to_vec(&context)?;
     if bytes.len()>128*1024{bail!("worker plan too large")}
+    let plan_size=bytes.len() as u32;
+    #[cfg(target_os="macos")]
+    let bytes = {
+        let mut bytes=bytes;
+        if context.voice.is_some() && let Some(data)=&args.voice_frame {bytes.extend_from_slice(data);}
+        bytes
+    };
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -416,7 +440,7 @@ pub(super) fn start_with_queue_delivery(args:&Args,parent_config:&Config,config:
     let (tx, rx) = mpsc::sync_channel(128);
     let failure_reason = Arc::new(Mutex::new(None));
     let mut pipe=child.stdin.take().context("missing worker input")?;
-    if let Err(error)=pipe.write_all(&(bytes.len() as u32).to_be_bytes()).and_then(|_|pipe.write_all(&bytes)){
+    if let Err(error)=pipe.write_all(&plan_size.to_be_bytes()).and_then(|_|pipe.write_all(&bytes)){
         let _=child.kill();let _=child.wait();return Err(error.into())
     }
     let ask_input=Arc::new(Mutex::new(pipe));

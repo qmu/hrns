@@ -32,14 +32,24 @@ impl Locked {
         }
         Ok(Self(file))
     }
-    fn notes(&mut self) -> Result<Vec<String>> {
+    fn notes(&mut self, session:&str,take:bool) -> Result<Vec<String>> {
+        Ok(self.entries()?.into_iter().filter_map(|entry|{
+            #[cfg(any(target_os="macos",test))]
+            if let Some(data)=entry["voice"].as_str() {
+                return crate::desktop::voice::spool::read(session,data,take);
+            }
+            let _=(session,take);
+            entry["text"].as_str().map(str::to_owned)
+        }).collect())
+    }
+    fn entries(&mut self) -> Result<Vec<Value>> {
         self.0.seek(SeekFrom::Start(0))?;
         let mut bytes = Vec::new();
         (&self.0).take(SPOOL_BYTES + 1).read_to_end(&mut bytes)?;
         Ok(bytes
             .split(|b| *b == b'\n')
             .filter_map(|line| crate::json_bounds::parse(line).ok())
-            .filter_map(|value: Value| value["text"].as_str().map(str::to_owned))
+            .filter(|v| v["text"].is_string() || v["voice"].is_string())
             .take(MAX_NOTES)
             .collect())
     }
@@ -60,7 +70,7 @@ pub(crate) fn check(root: &Path, session: &str, text: &str) -> std::result::Resu
     if text.len() > NOTE_BYTES {
         return Err(format!("追記は {} KiB までです。", NOTE_BYTES / 1024));
     }
-    if Locked::open(root, session).and_then(|mut spool| spool.notes()).is_ok_and(|notes| notes.len() >= MAX_NOTES) {
+    if Locked::open(root, session).and_then(|mut spool| spool.entries()).is_ok_and(|notes| notes.len() >= MAX_NOTES) {
         return Err(format!("追記は一度に {MAX_NOTES} 件までです。作業が次に区切るのを待つか、Esc で止めてください。"));
     }
     Ok(())
@@ -68,17 +78,34 @@ pub(crate) fn check(root: &Path, session: &str, text: &str) -> std::result::Resu
 
 /// Queue one note for the running worker. Returns how many notes now wait.
 pub(crate) fn append(root: &Path, session: &str, text: &str) -> Result<usize> {
+    enqueue(root,session,text,false)
+}
+
+/// An unclassified microphone note is visible only to Call C. Even on
+/// cancellation or malformed model output it cannot escape as a user turn.
+#[cfg(any(target_os="macos",test))]
+pub(crate) fn voice(root:&Path,session:&str,text:&str)->Result<usize> {
+    enqueue(root,session,text,true)
+}
+
+fn enqueue(root:&Path,session:&str,text:&str,voice:bool)->Result<usize> {
     let text = text.trim();
     if text.is_empty() || text.len() > NOTE_BYTES {
         crate::bail!("note out of bounds");
     }
     let mut spool = Locked::open(root, session)?;
-    let waiting = spool.notes()?.len();
+    let waiting = spool.entries()?.len();
     if waiting >= MAX_NOTES {
         crate::bail!("too many notes");
     }
     spool.0.seek(SeekFrom::End(0))?;
-    let mut line = serde_json::to_vec(&json!({ "text": text }))?;
+    let entry=if voice {
+        #[cfg(any(target_os="macos",test))]
+        { json!({"voice":crate::desktop::voice::spool::seal(session,text)?}) }
+        #[cfg(not(any(target_os="macos",test)))]
+        bail!("macOS required")
+    } else {json!({"text":text})};
+    let mut line = serde_json::to_vec(&entry)?;
     line.push(b'\n');
     spool.0.write_all(&line)?;
     spool.0.sync_data()?;
@@ -92,13 +119,29 @@ pub(crate) fn waiting(root: &Path, session: &str) -> usize {
 
 /// Inspect a running desktop turn without consuming the outer conversation's notes.
 pub(crate) fn snapshot(root: &Path, session: &str) -> Result<Vec<String>> {
-    Locked::open(root, session)?.notes()
+    Locked::open(root, session)?.notes(session,false)
+}
+
+/// Promote only a validated redirection. Preserve ordering and notes that
+/// arrived while the decision was in flight.
+#[cfg(any(target_os="macos",test))]
+pub(crate) fn accept_redirect(root:&Path,session:&str,index:usize,text:&str)->Result<()> {
+    use crate::desktop::voice::spool;
+    let entries=Locked::open(root,session)?.entries()?;
+    let entry=entries.iter().filter(|entry| entry["text"].is_string() ||
+        entry["voice"].as_str().is_some_and(|v|spool::read(session,v,false).is_some()))
+        .nth(index).context("missing steer note")?;
+    if let Some(data)=entry["voice"].as_str() {
+        if spool::read(session,data,false).as_deref()!=Some(text) {bail!("steer note changed")}
+        spool::accept(data.into())?;
+    }
+    Ok(())
 }
 
 /// Take every waiting note and leave the spool empty.
 pub(crate) fn take(root: &Path, session: &str) -> Result<Vec<String>> {
     let mut spool = Locked::open(root, session).context("note spool unavailable")?;
-    let notes = spool.notes()?;
+    let notes = spool.notes(session,true)?;
     if spool.0.metadata()?.len() > 0 {
         spool.0.set_len(0)?;
         spool.0.sync_data()?;
@@ -124,6 +167,20 @@ mod tests {
         assert_eq!(take(root.0.as_path(), "main").unwrap(), ["first", "second\nline"]);
         assert!(take(root.0.as_path(), "main").unwrap().is_empty());
         assert_eq!(take(root.0.as_path(), "other").unwrap(), ["elsewhere"]);
+    }
+
+    #[test]
+    fn background_speech_never_reaches_history_or_the_next_prompt() {
+        let root = crate::supervisor::scoped::Directory::new().unwrap();
+        crate::desktop::voice::spool::start().unwrap();
+        voice(&root.0,"main","background").unwrap();
+        voice(&root.0,"main","redirect").unwrap();
+        append(&root.0,"main","typed").unwrap();
+        let raw=std::fs::read_to_string(root.0.join(".hrns").join(spool_name("main"))).unwrap();
+        assert!(!raw.contains("background") && !raw.contains("redirect"));
+        assert_eq!(snapshot(&root.0,"main").unwrap().len(),3);
+        accept_redirect(&root.0,"main",1,"redirect").unwrap();
+        assert_eq!(take(&root.0,"main").unwrap(),["redirect","typed"]);
     }
 
     #[test]

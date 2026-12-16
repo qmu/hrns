@@ -96,7 +96,7 @@ extern "C" fn event(_: Ref, kind: u32, event: Ref, info: *mut c_void) -> Ref {
     event
 }
 
-pub(super) struct Tap {
+pub(in crate::desktop) struct Tap {
     pub interrupted: Arc<AtomicBool>,
     pub delay_ns: Arc<AtomicU64>,
     pub prompting: Arc<AtomicBool>,

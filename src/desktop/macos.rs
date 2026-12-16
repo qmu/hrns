@@ -10,7 +10,9 @@ use std::{
     time::{Duration, Instant},
 };
 mod drive;
-mod escape;
+pub(super) mod escape;
+mod warm;
+pub(crate) use warm::{prefetch, receive_frame};
 #[cfg(test)]
 mod native;
 mod overlay;
@@ -501,6 +503,10 @@ impl Mac {
 }
 
 impl Backend for Mac {
+    fn first(&mut self)->Option<View> {
+        if self.interactive {warm::first(self)} else {None}
+    }
+
     fn cancelled(&self) -> bool {
         self.tap.as_ref().is_some_and(|tap| tap.cancelled())
             || self.overlay.as_ref().is_some_and(|o| !o.alive())
@@ -555,7 +561,10 @@ impl Backend for Mac {
             }
             Command::Arrow(p, q) => json!({"point":p,"end":q}),
             Command::Label(p, text) => json!({"point":p,"text":text}),
-            Command::Say(text) => json!({"text":text}),
+            Command::Say(text) => {
+                if self.interactive {println!("{}",json!({"type":"tui_desktop","say":text}));}
+                json!({"text":text})
+            }
             _ => bail!("invalid_actor_command"),
         };
         self.overlay
@@ -604,6 +613,7 @@ impl Backend for Mac {
         }
         let tap = self.tap.as_ref().context("cancelled")?;
         let overlay = self.overlay.as_mut().context("overlay_unavailable")?;
+        println!("{}",json!({"type":"tui_desktop","confirm":true}));
         tap.prompting.store(true, Ordering::Release);
         let result = overlay.confirm(cmd, e, &|| !tap.cancelled() && active());
         tap.prompting.store(false, Ordering::Release);

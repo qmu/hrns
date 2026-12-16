@@ -1,15 +1,43 @@
 # macOS desktop use
 
-**Phase 2 · 2026-12-16**
+**Phase V · 2026-12-16**
 
 Full can inspect one visible window of a running app on macOS 14.2 or later. Give the
 launching program Accessibility and Screen Recording access. For background and drive actions
 it also needs Input Monitoring and a working Esc listener. The tool never requests
 permissions or launches the target. Other operating systems return `unavailable`.
 
-For the Cloudflare broker, store the credential with `hrns control login-cloudflare`.
-Add the following decision grant to the parent configuration, alongside the usual
-main model settings.
+## Choose a decider
+
+Without a Clef-2 grant, start with a vision-capable chat model on the session's
+usual connection. No Cloudflare key is needed.
+
+```sh
+hrns --preset full --access full --extensions +desktop_use --voice
+```
+
+The optional top-level `desktop_decider` setting accepts `chat`, `clef-2`,
+`clef` or `clef-flash`. A Clef-2 grant with a positive call limit selects
+`clef-2` by default. Otherwise the default is `chat`. A failed or exhausted
+route stops the step. It never switches providers mid-run.
+
+Chat uses the session model unless you specify `desktop_decider_model`. Grant
+that model separately through the usual `elastic.models` policy and connection.
+For example, replace `fast-model` with an available vision model and merge these
+fields into your parent config.
+
+```json
+{"desktop_decider":"chat","desktop_decider_model":"fast-model","elastic":{"models":["fast-model"]}}
+```
+
+Each chat decision sends one isolated request with the same typed questions
+and any window images. Invalid or incomplete JSON stops the step before input.
+The log and result mark `decider: "chat"` and `self_reported: true`. The model
+estimates its own probabilities. These values have no calibration guarantee.
+Thresholds and the human confirmation rules apply equally to all routes.
+
+To use Cloudflare, store the credential with `hrns control login-cloudflare`
+and grant the selected decision model in the parent configuration.
 
 ```json
 {"elastic":{"decision":{"models":{"clef-2":"cloudflare"},"max_calls":20}}}
@@ -25,6 +53,41 @@ For example, open a test document in TextEdit and request a preview.
 ```json
 {"target_app":"com.apple.TextEdit","goal":"Focus the document text area","mode":"dry-run","max_steps":1}
 ```
+
+## Speak in the Full TUI
+
+Start with `--voice` or type `/voice` to enable voice for this session.
+Press **Ctrl+T** once to start recording, then again to finish. Wait for the
+listening badge before speaking. Try “Use operate desktop to preview focusing
+the document in TextEdit.” Type `/voice` again to turn off the microphone.
+Voice alone grants no desktop access.
+
+- Allow Microphone and Speech Recognition in macOS Privacy & Security.
+  The system locale is used unless you set `"voice_locale": "ja-JP"` or
+  `"voice_locale": "en-US"`, for example. If the device lacks permission or
+  local recognition for that language, continue by typing.
+- Audio stays in memory on the Mac. The overlay shows partial text. Once it
+  stays stable for about 600 ms, the desktop extension can read controls and
+  capture one window of a uniquely named running app. The launch pipe can
+  carry that observation to the first decision for the same app and window.
+  It expires after five seconds. A fresh observation must match before use.
+  Partial speech never starts a model turn or injects input.
+- A final utterance starts a user turn, queued if a non-desktop turn is busy.
+  During desktop operation it enters the private steer spool encrypted with
+  a per-worker key. Only an accepted redirection joins conversation history.
+  The human must still click **Allow once** to confirm an action.
+- The default `voice_mode` is `push-to-talk`. With `"voice_mode": "open"`,
+  listening resumes after each utterance. **All final transcripts, including
+  possible background speech, go to the selected decider** for filtering.
+  A `for_agent` score of at least 0.70 is required. Outside a desktop run
+  this check uses text alone. Accepted text also goes to the main model.
+- Say “stop stop” or “止めて、止めて” while listening, or press Esc twice within
+  a second to stop the worker and voice locally. Global Esc requires Input
+  Monitoring. In drive, pressing Ctrl+T also counts as physical takeover.
+- Short replies, questions, confirmation notices and guide commands such as
+  `say "ここです"` use the Mac's speech synthesizer. Use headphones in open
+  mode to avoid picking up spoken replies. Leaving or switching sessions
+  turns listening off.
 
 ## Modes
 
@@ -57,15 +120,15 @@ There is no session approval. Headless calls such as `-p` and RPC return
 `blocked` with `confirmation_required` when approval is needed.
 
 Between steps, the tool checks the session's TUI/Web note spool. Each new note
-costs a Clef-2 decision with the current frame. A note addressed to the agent
+costs one decision with the current frame. A note addressed to the agent
 with a score of at least 0.70 can stop the run or replace the goal within the
 same app and mode. In drive, a score from 0.40 up to 0.70 pauses movement for
-1.5 seconds. Notes cannot authorize input. They remain available to the parent
+1.5 seconds. Notes cannot authorize input. Typed notes remain available to the parent
 conversation. The Web worker retains its existing restriction on desktop tools.
 
 ## Data and budgets
 
-- Clef-2 receives the goal, window JPEG, control labels, proposed actions and steer notes. The
+- The selected decider receives the goal, window JPEG, control labels, proposed actions and steer notes. The
   overlay is excluded from the window capture. The main model may receive text and control labels to propose one command. Only use
   windows you are willing to share with these providers. Secure controls are
   excluded from AX actions, but visible personal information can appear in images.
@@ -73,6 +136,10 @@ conversation. The Web worker retains its existing restriction on desktop tools.
   decision to check risk and one main-model request. The existing `computer_max_steps`
   and `computer_timeout_secs` limits apply (defaults 30 steps and 300 seconds).
   Use `max_steps` to lower the step limit. No call can increase the parent grant.
+- Chat decisions count against normal requests and tokens. The result separates
+  `chat_decider_calls` from `actor_calls`. Clef routes consume `decision_calls`
+  and share the worker token threshold. Open listening can spend calls even
+  on speech that is filtered out.
 - Read `status`, `stop_reason`, `answer`, call counts and `usage`. Model judgments
   remain `verified: false`. Each run keeps timing and numeric evidence in
   `.hrns/desktop-use/<run>/steps.jsonl` without screenshots or typed values.

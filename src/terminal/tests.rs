@@ -542,6 +542,8 @@ fn long_streamed_tool_output_keeps_conversation_preview_bounded() {
     let shown: Vec<String> = rx.iter().filter_map(|message|match message {
         WorkerMessage::Line(line)|WorkerMessage::Tool(_,line)=>Some(line),WorkerMessage::TurnStats(_)|WorkerMessage::Preview(_)|WorkerMessage::PreviewDone
             |WorkerMessage::Activity(_)|WorkerMessage::QueuedJob(_,_)|WorkerMessage::Ask(_)|WorkerMessage::McpRefreshed(_)|WorkerMessage::Agents=>None,
+        #[cfg(target_os="macos")]
+        WorkerMessage::Desktop(_)=>panic!("unexpected desktop event"),
         WorkerMessage::Detail(text)=>{details.push(text);None}}).collect();
     // The finished tool's output waits, hidden, for Ctrl+O.
     assert_eq!(details.len(), 1);

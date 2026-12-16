@@ -2595,10 +2595,14 @@ impl Runtime {
             let session = args.tui_ask_worker.then(|| args.session.clone());
             host.set("operate_desktop", lua.create_function(move |lua, (input, prompt): (String, String)| {
                 let secrets = broker.as_ref().map(|b| b.borrow());
+                #[cfg(target_os="macos")]
+                if session.is_some() { println!("{}", json!({"type":"tui_desktop","active":true})); }
                 let result = crate::desktop::operate(&root, &config, &mut model.borrow_mut(),
                     &input, crate::desktop::Interaction { session: session.as_deref(), prompt: &prompt }, secrets.as_deref(), &|| {
                         !cancelled.load(Ordering::Relaxed) && claim.check().is_ok() && claim.check_ready().is_ok()
                     });
+                #[cfg(target_os="macos")]
+                if session.is_some() { println!("{}", json!({"type":"tui_desktop","active":false})); }
                 lua.to_value(&result)
             })?)?;
         }
@@ -2825,6 +2829,13 @@ impl Runtime {
     pub fn print_usage_line(&self) {
         if unsafe { libc::isatty(2) } != 1 { return; }
         if let Some(line) = usage_line(&self.provider.borrow().usage()) { eprintln!("{line}"); }
+    }
+
+    #[cfg(all(feature="full",target_os="macos"))]
+    pub(crate) fn voice_addressed(&self,config:&Config,text:&str)->Result<bool> {
+        check_dispatch_context(&self.dispatch_claim)?;
+        check_deployment_ready(&self.deployment_ready)?;
+        crate::desktop::voice::accept(config,&mut self.provider.borrow_mut(),text)
     }
 
     pub fn usage_snapshot(&self)->Value {self.provider.borrow().usage()}

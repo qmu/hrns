@@ -14,6 +14,12 @@ BIN = Path(os.environ.get("HRNS_DESKTOP_BIN", ROOT / "target/debug/hrns")).resol
 
 
 @unittest.skipUnless(sys.platform == "darwin", "macOS required")
+
+def screen_locked():
+    """A locked login session hides every window, so fixture windows cannot be seen or pressed."""
+    out = subprocess.run(["/usr/sbin/ioreg", "-n", "Root", "-d1", "-a"], capture_output=True).stdout
+    return b"<key>CGSSessionScreenIsLocked</key><true/>" in b"".join(out.split())
+
 class DesktopSafety(unittest.TestCase):
     def setUp(self):
         self.env = dict(os.environ, HRNS_DESKTOP_BIN=str(BIN), CARGO_NET_OFFLINE="true")
@@ -36,6 +42,8 @@ class DesktopSafety(unittest.TestCase):
             self.skipTest(proc.stdout.split("SKIP:", 1)[1].splitlines()[0])
 
     def fixture(self, probe):
+        if screen_locked():
+            self.skipTest("screen is locked")
         self.permission("CoreGraphics", "CGPreflightScreenCaptureAccess", "Screen Recording")
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)

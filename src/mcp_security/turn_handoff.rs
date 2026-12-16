@@ -221,6 +221,12 @@ mod tests {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WorkerContext {
+    #[cfg(target_os="macos")]
+    #[serde(default)]
+    pub voice: Option<(String,usize)>,
+    #[cfg(target_os="macos")]
+    #[serde(default)]
+    pub voice_key: Option<[u8;32]>,
     pub session: String,
     pub operation: String,
     pub surface: String,
@@ -309,6 +315,28 @@ impl WorkerContext {
             || (!ctx.followup_ids.is_empty() && operation != "prompt")
         {
             bail!("worker plan mismatch")
+        }
+        #[cfg(target_os="macos")]
+        if let Some(key) = ctx.voice_key {
+            if ctx.surface!="tui" || ctx.preset!="full" || !ctx.extensions.iter().any(|s|s=="desktop_use") {
+                bail!("invalid voice channel")
+            }
+            crate::desktop::voice::spool::receive(&key)?;
+        }
+        #[cfg(target_os="macos")]
+        if let Some((text,size)) = ctx.voice {
+            if ctx.surface != "tui" || ctx.preset != "full" || operation != "prompt"
+                || a.prompt.as_deref() != Some("[voice]") || !ctx.followup_ids.is_empty()
+                || text.trim().is_empty() || text.len()>4096 || size>512*1024 {
+                bail!("invalid voice turn")
+            }
+            a.voice_turn=true;
+            a.prompt=Some(text);
+            if size>0 {
+                let mut data=vec![0;size];
+                pipe.read_exact(&mut data)?;
+                crate::desktop::receive_frame(&data)?;
+            }
         }
         a.web_worker = ctx.surface == "web";
         a.tui_ask_worker = !a.compact;

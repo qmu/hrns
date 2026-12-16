@@ -90,11 +90,15 @@ Ask the parent to use `operate_browser` with the configured action and start URL
 
 ### Preview a macOS app action
 
-On macOS 14.2 or later, grant Accessibility and Screen Recording access. Follow the [configuration steps](https://github.com/qmu/hrns/blob/main/docs/desktop-use.md) to grant Clef-2 and a call limit in the parent configuration.
+On macOS 14.2 or later, grant Accessibility and Screen Recording access. Without a Clef-2 grant, the session chat model handles decisions. Choose a vision-capable model. No Cloudflare key is needed. See [configuration and budgets](https://github.com/qmu/hrns/blob/main/docs/desktop-use.md).
 
 ```sh
 hrns --preset full --access full --config /operator/hrns.json --extensions +desktop_use
 ```
+
+Add `--voice` or type `/voice` in the TUI. Allow Microphone and Speech Recognition. Press Ctrl+T to start recording and again to finish. Type `/voice` to disable it. Recognition runs on the Mac and sends final transcripts to the model. The Mac speaks short replies. Say “stop stop” or press Esc twice to stop.
+
+The system locale is the default. Set `"voice_locale": "en-US"` to choose US English. With `"voice_mode": "open"`, continuous listening sends every final transcript, including background speech, to the decider. Only speech with a `for_agent` probability of at least 0.70 is accepted. Speech cannot approve actions.
 
 Ask the parent to use `operate_desktop` to preview focusing the document in TextEdit. The default `dry-run` returns a proposed action without sending input. The decision model receives the target window image and control labels. The main model may also receive labels. Use `guide` for an on-screen hint without input.
 

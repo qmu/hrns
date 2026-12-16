@@ -1,12 +1,26 @@
 # Skydive-Style Desktop Computer Use for `hrns` (with Cloudflare Clef-2)
 
-**Status, 2026-12-16** — Phases 0–2 are implemented for the [Full macOS extension](desktop-use.md). The remaining sections describe design targets. Live tasks, cost, latency and physical takeover timing remain unmeasured.
+**Status, 2026-12-16** — Phases 0–2 and V are implemented for the [Full macOS extension](desktop-use.md). The remaining sections describe design targets. Live tasks, cost, latency and physical takeover timing remain unmeasured.
 
 The Full parent owns AX, the listen-only tap, CGEvent dispatch and single-window ScreenCaptureKit capture on macOS 14.2+. It compares JPEGs in memory and keeps numeric evidence. The separate AppKit helper receives drawing commands over an inherited socket pair. Its click-through surface and interactive confirmation panel both disable sharing. Capture selects only the pinned app window. No display capture is used.
 
 Phase 2 adds one-step visual guidance, operator-enabled drive, and a three-second, one-use confirmation for interactive input. Both the retained AX handle and a digest of the complete command, role, label, rectangle and JPEG must still match. A changed observation discards the approval and spends another step replanning within the original scope. Drive uses tagged pointer motion and PID-directed input pairs. Clef-2 Call C reads notes from the shared TUI/Web spool. Only a local parent with the existing desktop grant can act. A classified note cannot grant approval.
 
-Continuous capture and luma thresholds, streaming and vendor actors, visual grounding without AX, voice, Linux, Web viewing and live evaluations remain deferred.
+Phase V adds a tool-free chat decider and voice in the local macOS Full TUI.
+A positive Clef-2 grant keeps the Clef-2 default. Otherwise the session chat
+model answers the same batches, with self-reported probabilities, strict
+JSON validation and ordinary request accounting. An optional fast model
+must already be granted. The original design below records earlier targets.
+
+The voice helper runs Apple's on-device recognizer, microphone engine,
+listening overlay and synthesizer on a private channel. Stable partials
+can prefetch one named app locally. The worker rechecks the pinned process,
+window and observation before acting. Final transcripts enter the normal
+turn pipe or the encrypted steer spool. Open mode uses Call C before
+accepting speech. Voice cannot approve input. Local double stop bypasses
+model routing. See [voice controls and data handling](desktop-use.md#speak-in-the-full-tui).
+
+Continuous capture and luma thresholds, streaming and vendor actors, visual grounding without AX, Linux, Web viewing and live evaluations remain deferred.
 
 Original design by Gemini 4 Carbon (high), 2026-12-16. Sources include OpenAI "Meet Skydive" (2026-12-14), the six open-source clones (freefall, opensky, altitude, localdive, opendive, OpenSkydive), Cloudflare Clef blog and `@cf/cloudflare/clef-2` model page.
 
@@ -144,8 +158,9 @@ Run after settle when pixel diff or AX diff is non-zero (skipped if 0 pixels/AX 
 - **Phase 0 — Brokered decisions.** Shipped `login-cloudflare`, brokered `Provider::decide` and up to four images within 512 KiB. Alternate decision backends and the registered live probe remain open.
 - **Phase 1 — App-scoped macOS.** Shipped the opt-in in-process [desktop module](../src/desktop/mod.rs) described above. [Rust tests](../src/desktop/tests.rs) use a fake backend and offline Provider fixtures. The [macOS test](../eval/test_native_desktop.py) checks the CLI and previews a Swift fixture with a button, draft and secure field when permissions permit. Live actions, window swaps, physical cancellation and the ten-task model evaluation remain unmeasured.
 - **Phase 2 — Overlay, confirmation, drive and steer.** Implemented in the Full parent and [AppKit helper](../src/desktop/overlay.m). [Native safety tests](../eval/test_native_desktop_safety.py) check capture exclusion, modal invalidation and synthetic takeover below 50 ms when permissions permit. The 15-task live comparison remains open.
+- **Phase V — On-device voice and chat decisions.** Implemented in [voice](../src/desktop/voice.rs), the [native bridge](../src/desktop/voice.m) and [decider](../src/desktop/decider.rs). [WAV replay](../eval/test_native_voice.py) requires local recognition and permission. Latency, real microphone recognition and live model performance remain unmeasured.
 - **Phase 3 — Linux (Wayland Portals, X11, Rust AT-SPI2), Web View & Pi Verification:** Add Linux backends (0 Python), read-only Web UI step viewer (extending [src/computer_evidence.rs](../src/computer_evidence.rs)), and SSH check on `rpi-zero2-01`. *Check:* Xvfb/portal CI tests + Linux OSWorld subset logged once; `rpi-zero2-01` confirms Minimum/Standard RSS unchanged (`2.5–4.0 MiB`) and clean headless refusal.
-- **Phase 4 (Optional, Later) — Loopback Whisper Push-to-Talk & Live WebSocket:** `127.0.0.1` `whisper-server` client into `steer` + Call C; optional Gemini Live / OpenAI Realtime routed through the same Clef-2 + Rust gate. *Check:* WAV replay end-of-speech-to-action latency + barge-in stop test.
+- **Phase 4 (original alternative, superseded by Phase V) — Loopback Whisper Push-to-Talk & Live WebSocket:** `127.0.0.1` `whisper-server` client into `steer` + Call C; optional Gemini Live / OpenAI Realtime routed through the same Clef-2 + Rust gate. *Check:* WAV replay end-of-speech-to-action latency + barge-in stop test.
 - **Explicitly Out of Scope:** Any change to `core` request bytes or Minimum/Standard builds; Python/Node/Electron/bundled STT weights in product runtime; Windows backend; automating `sudo`/TCC/password-manager UIs or CAPTCHAs; silent background app launches in `drive` mode; human confirmation waits in headless `-p`/daemon/children.
 
 ## 6. Original design questions (Phase 1 choices recorded above)
