@@ -19,7 +19,8 @@ pub(crate) fn clef(model: &str) -> bool {
 }
 
 /// Validate before decoding, then account for actual bytes including base64 padding.
-/// Workers AI receives bare base64 in the same order as the input frames.
+/// Workers AI receives embedded data URIs in the same order as the input frames: it
+/// refuses bare base64 with HTTP 422.
 pub(crate) fn validate(request: &mut Value, brokered: bool) -> Result<usize> {
     let fields = request.as_object_mut().context("invalid decision request")?;
     if brokered && (fields.keys().any(|k| !matches!(k.as_str(), "model" | "state" | "questions" | "images"))
@@ -56,7 +57,7 @@ pub(crate) fn validate(request: &mut Value, brokered: bool) -> Result<usize> {
                 _ => bail!("expected PNG, JPEG or WebP decision image"),
             };
             if declared.is_some_and(|d| d != mime) { bail!("decision image type mismatch"); }
-            if brokered && declared.is_some() { *image = Value::String(data.to_owned()); }
+            if brokered && declared.is_none() { *image = Value::String(format!("data:{mime};base64,{data}")); }
         }
         fields.insert("images".into(), Value::Array(images));
     }
