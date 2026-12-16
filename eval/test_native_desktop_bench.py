@@ -30,6 +30,12 @@ class DesktopBenchmark(unittest.TestCase):
                        dict(steps=[]), dict(steps=row["steps"] * 2), dict(stop="cancelled")]:
             self.assertFalse(bench.success(dict(row, **change)))
 
+    def test_target_glide_and_input_clocks_are_distinct(self):
+        row = dict(submitted_ns=1000000, clocks_ms=dict.fromkeys(bench.CLOCKS))
+        result = dict(clocks_ns=dict(feedback=4000000, pointer=604000000, action=720000000))
+        bench.record_result(row, None, result)
+        self.assertEqual([row[k + "_ms"] for k in ("feedback", "pointer", "action")], [3, 603, 719])
+
     def test_answer_timing_and_failed_trials_are_rendered_from_raw_json(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)

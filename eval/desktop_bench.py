@@ -165,6 +165,8 @@ def record_result(row, work, result):
     for name, stamp in result.get("clocks_ns", {}).items():
         if stamp is not None and name in CLOCKS:
             row["clocks_ms"][name] = round((stamp - row["submitted_ns"]) / 1e6, 3)
+    for name in ("feedback", "pointer", "action"):
+        row[name + "_ms"] = row["clocks_ms"][name]
     row.update(stop=result.get("stop_reason"), decision_calls=result.get("decision_calls", 0),
                chat_decider_calls=result.get("chat_decider_calls", 0), actor_calls=result.get("actor_calls"),
                frames_sent=result.get("frames_sent"), decider=result.get("decider"))
@@ -252,12 +254,14 @@ def render(directory, compare):
              "The last voiced 20 ms block has peak amplitude ≥256 in 16-bit PCM. "
              "File recognition processes the complete utterance after that point. "
              "There is no live microphone, streaming overlap or silence detector.",
-             "", "Feedback, pointer and answer measure AppKit draw acknowledgements, not physical refresh "
-             "or audible speech. Action is the first successful AX dispatch or posted key pair. "
+             "", "Feedback marks the first target ring and label, pointer the completed glide, "
+             "and answer the written reply. These are AppKit draw acknowledgements. "
+             "Physical refresh and audible speech are unmeasured. Action marks the first "
+             "successful AX dispatch or posted input (including the initial click for a drive edit). "
              "Done is the desktop loop return. Decisions include chat batches. "
              "Frames count images supplied to model calls. A dash means no measurement.",
              "", meta["models"], "",
-             "| Scenario | Locale | Final | Feedback | Target | Action | Answer | Done | Decisions | Actor | Frames | Result |",
+             "| Scenario | Locale | Final | Feedback | Pointer | Action | Answer | Done | Decisions | Actor | Frames | Result |",
              "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|"]
     for row in rows:
         clocks = row["clocks_ms"]
@@ -344,7 +348,8 @@ def main():
             for (locale, voice), phrase in zip(LOCALES, phrases):
                 index += 1
                 row = dict(scenario=scenario, locale=locale, voice=voice, phrase=phrase,
-                           clocks_ms=dict.fromkeys(CLOCKS), decision_calls=None, actor_calls=None,
+                           clocks_ms=dict.fromkeys(CLOCKS), feedback_ms=None, pointer_ms=None, action_ms=None,
+                           decision_calls=None, actor_calls=None,
                            frames_sent=None, success=None, status="skip")
                 skip = reason or screen_status()
                 if skip:

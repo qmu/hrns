@@ -98,13 +98,15 @@ hrns --preset full --access full --config /operator/hrns.json --extensions +desk
 
 Add `--voice` or type `/voice` in the TUI. Allow Microphone and Speech Recognition. Press Ctrl+T to start recording and again to finish. Type `/voice` to disable it. Recognition runs on the Mac. By default, final transcripts go to the parent model. The Mac speaks short replies. Say “stop stop” or press Esc twice to stop.
 
-The system locale is the default. Set `"voice_locale": "en-US"` to choose US English. With `"voice_mode": "open"`, continuous listening sends every final transcript, including background speech, to the decider. Only speech with a `for_agent` probability of at least 0.70 is accepted. Speech cannot approve actions.
+The system locale is the default. Set `"voice_locale": "en-US"` to choose US English. With `"voice_mode": "open"`, continuous listening sends final transcripts, including background speech, to the decider except for local controls. Only speech with a `for_agent` probability of at least 0.70 is accepted. Speech cannot approve actions.
 
 Set `"voice_target_app": "com.apple.TextEdit"` or another exact name or bundle ID to dedicate voice turns to one app and enable real actions. “Press Next” and “type Hello into Draft” skip model calls in push-to-talk mode when one control matches. Sending or deleting still requires on-screen approval. “What does this say?” sends no input. The session model may receive the window image and text to answer.
 
-“Scroll down”, “find” and “undo” require `"desktop_allow_drive": true` and a focused target in front. Back, forward, reload and new tab are restricted to supported browsers. Open listening always filters speech first.
+“Scroll down”, “find” and “undo” require `"desktop_allow_drive": true` and a focused target in front. Back, forward, reload and new tab are restricted to supported browsers. Open listening filters these commands first.
 
 Ask the parent to use `operate_desktop` to preview focusing the document in TextEdit. The default `dry-run` returns a proposed action without sending input. The decision model receives the target window image and control labels. The main model may also receive labels. Use `guide` for an on-screen hint without input.
+
+A yellow ring and label mark the target before a cyan pointer glides there and pulses. The system pointer also moves in `drive`. In your config, set `desktop_pointer_speed` to `slow`, `normal` (default), `fast` or `instant`. Set `desktop_feedback_ms` for the minimum highlight time (default 250 ms). During a desktop run, say “slower” or “faster” on its own. The next steer check changes speed one level for the rest of the run. These phrases stay local.
 
 Grant Input Monitoring for `background` Accessibility actions and for `drive`. Drive also requires `"desktop_allow_drive": true` in the parent configuration and sends pointer and keyboard input to the frontmost target. Press Esc twice within one second to stop. A key, click or mouse movement over 12 pixels interrupts active drive.
 

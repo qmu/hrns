@@ -74,6 +74,7 @@ fn label_tracks_the_actual_decision_transport() {
 pub(super) struct Overlay {
     io: UnixStream,
     child: Child,
+    pub cursor: Option<[f64; 2]>,
 }
 impl Drop for Overlay {
     fn drop(&mut self) {
@@ -107,7 +108,11 @@ impl Overlay {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?;
-        let mut overlay = Self { io, child };
+        let mut overlay = Self {
+            io,
+            child,
+            cursor: None,
+        };
         let actor = actor
             .chars()
             .filter(|c| !c.is_control())
@@ -129,7 +134,29 @@ impl Overlay {
         unsafe { libc::poll(&mut fd, 1, 0) == 0 }
     }
 
+    pub fn move_to(&mut self, point: [f64; 2], ripple: f64, arrived: bool) -> Result<()> {
+        self.draw_timeout(
+            json!({"cursor":point, "ripple":ripple, "arrived":arrived}),
+            Duration::from_millis(150),
+        )?;
+        self.cursor = Some(point);
+        Ok(())
+    }
+
+    pub fn fade(&mut self) {
+        if self.cursor.is_some() {
+            let _ = self.draw_timeout(json!({"fade":true}), Duration::from_millis(350));
+        }
+    }
+
     pub fn draw(&mut self, msg: Value) -> Result<()> {
+        self.draw_timeout(msg, Duration::from_secs(3))
+    }
+
+    fn draw_timeout(&mut self, msg: Value, timeout: Duration) -> Result<()> {
+        // Arrival requires a draw of the glyph inside the panel. A generic
+        // acknowledgement from an older helper cannot certify its pixels.
+        let ack = if msg["arrived"] == true { b'P' } else { b'+' };
         let mut bytes = serde_json::to_vec(&msg)?;
         if bytes.len() > 16384 {
             bail!("overlay_unavailable")
@@ -139,9 +166,9 @@ impl Overlay {
             .write_all(&bytes)
             .ok()
             .context("overlay_unavailable")?;
-        self.io.set_read_timeout(Some(Duration::from_secs(3)))?;
+        self.io.set_read_timeout(Some(timeout))?;
         let mut reply = [0];
-        if self.io.read_exact(&mut reply).is_err() || reply[0] != b'+' {
+        if self.io.read_exact(&mut reply).is_err() || reply[0] != ack {
             bail!("overlay_unavailable")
         }
         Ok(())

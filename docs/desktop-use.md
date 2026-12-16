@@ -1,6 +1,6 @@
 # macOS desktop use
 
-**Phase B · 2026-12-16**
+**Phase P · 2026-12-17**
 
 Full can inspect one visible window of a running app on macOS 14.2 or later. Give the
 launching program Accessibility and Screen Recording access. For background and drive actions
@@ -77,8 +77,9 @@ Voice alone grants no desktop access.
   a per-worker key. Only an accepted redirection joins conversation history.
   The human must still click **Allow once** to confirm an action.
 - The default `voice_mode` is `push-to-talk`. With `"voice_mode": "open"`,
-  listening resumes after each utterance. **All final transcripts, including
+  listening resumes after each utterance. **Final transcripts, including
   possible background speech, go to the selected decider** for filtering.
+  Double stop and in-run speed controls stay local.
   A `for_agent` score of at least 0.70 is required. Outside a desktop run
   this check uses text alone. Accepted text follows the same routing as push-to-talk.
 - Say “stop stop” or “止めて、止めて” while listening, or press Esc twice within
@@ -105,6 +106,7 @@ into the operator config and open a test document first.
 - Say “press Next”, “click ‘Next’”, “tap Next”, 「次へを押して」 or
   「『次へ』をクリック」. “Type Hello into Draft” and 「下書きに『Hello』と入力」
   replace the field value. Case and width folding apply to label matching.
+  For a button titled 「次へ」, 「次を押して」 also matches if unambiguous.
   The typed payload retains its recognized spelling. A single enabled
   nonsecure match can be pressed, focused or set directly. A missing or
   ambiguous match goes to the configured desktop decider.
@@ -122,8 +124,7 @@ into the operator config and open a test document first.
   one window image. Only an answer or refusal is accepted. No input is sent.
   The TUI speaks short answers through the existing Mac synthesizer.
 - The local paths skip planning and Call B. Open listening still incurs its
-  initial filtering call. Steer notes retain Call C. A target ring or status
-  is submitted immediately when the command is selected, before a separate
+  initial filtering call. The worker highlights the target before a separate
   actor safety decision or human approval. Consequential labels still require
   **Allow once**. Before dispatch the worker checks the pinned window, control,
   geometry and cancellation. An unchanged AX tree and image stop the command
@@ -145,12 +146,47 @@ into the operator config and open a test document first.
   The actor uses global screen coordinates in points from the upper left,
   with y increasing downward. A target must resolve to an enabled AX control
   in the pinned window. An unrecognized surface cannot receive input.
+  Drive also accepts `press #N`, `focus #N` and `set #N "text"` and can match
+  a unique spoken label. The control under its center must match the original
+  AX handle before motion and again at dispatch. A set clicks the field,
+  selects its contents and types, checking focus and identity before each
+  key pair. Clearing a field with an empty value requires confirmation in drive.
+  If interrupted, the click or part of the edit may already have landed.
+
+## Follow the pointer
+
+In both acting modes, a yellow ring and label mark the target first. A cyan
+pointer glides there, shows a short ripple and stays visible between steps.
+A key badge identifies shortcuts and a caret marks text entry. The pointer
+fades at the end. The system pointer stays put in `background` and follows
+the same motion in `drive`. The overlay and system cursor are excluded from
+the window image.
+
+Set these top-level fields in the operator config to slow down the pointer
+and give yourself longer to see the highlighted target.
+
+```json
+{"desktop_pointer_speed":"slow","desktop_feedback_ms":500}
+```
+
+The minimum highlight time defaults to 250 ms and accepts 0 through 5000 ms.
+Safety review can overlap this time. At 500 points, `slow`, `normal` (default),
+`fast` and `instant` take approximately 600, 350, 150 and 0 ms to glide.
+For a nonzero distance, the duration scales between half and 1.5 times
+these values. Even `instant` keeps the highlight and ripple.
+
+During a desktop run, say “slower” or “faster” (「ゆっくり」「速く」) as a
+standalone utterance. At the next steer check, the worker changes speed
+by one level for the rest of this run. These phrases are handled locally,
+skip Call C and leave the goal and approval requirements unchanged.
+In drive use open listening, since Ctrl+T interrupts drive.
 
 ## Stopping, changing the goal and confirming
 
 Press Esc twice within one second to cancel when the listener is attached.
 During active drive, a physical key or click, scrolling, or mouse movement over
-12 pixels interrupts dispatch with `interrupted_by_user`. An outstanding model
+12 pixels stops motion and dispatch with `interrupted_by_user`. The step log
+records the first `takeover_event` kind without key contents. An outstanding model
 request may finish before the tool reports the stop. Loss of the listener stops input.
 
 For consequential actions or uncertain risk in the TUI, check the app, control and
@@ -160,8 +196,9 @@ frame voids the decision and triggers replanning. A replaced window can end the 
 There is no session approval. Headless calls such as `-p` and RPC return
 `blocked` with `confirmation_required` when approval is needed.
 
-Between steps, the tool checks the session's TUI/Web note spool. Each new note
-costs one decision with the current frame. A note addressed to the agent
+Between steps, the tool checks the session's TUI/Web note spool. Apart from
+local speed controls, each new note costs one decision with the current frame.
+A note addressed to the agent
 with a score of at least 0.70 can stop the run or replace the goal within the
 same app and mode. In drive, a score from 0.40 up to 0.70 pauses movement for
 1.5 seconds. Notes cannot authorize input. Typed notes remain available to the parent
@@ -184,7 +221,12 @@ conversation. The Web worker retains its existing restriction on desktop tools.
 - Read `status`, `stop_reason`, `answer`, call counts and `usage`. Model judgments
   remain `verified: false`. Each run keeps timing and numeric evidence in
   `.hrns/desktop-use/<run>/steps.jsonl` without screenshots or typed values.
-  The workspace holds up to 64 runs. Preserve or archive logs before removing them.
+  Each step measures `feedback_ms` at the acknowledged target highlight,
+  `pointer_ms` at the end of the glide and `action_ms` at the first successful
+  AX action or posted input. These are elapsed milliseconds since step start.
+  A null value means the step never reached that point. `dispatch_ms` measures
+  the dispatch duration separately. The workspace holds up to 64 runs.
+  Preserve or archive logs before removing them.
 
 The extension requires a writable local parent with execution enabled. It is
 unavailable in child tasks, the daemon and the Web UI. Terminals, hrns itself,
@@ -214,9 +256,12 @@ option for a single on-device file recognition. File replay never opens the
 microphone or speaks aloud. The clock starts when the whole WAV, trimmed
 through its last voiced 20 ms block, is submitted. It includes recognition
 of the entire file, worker launch, observation and desktop processing.
-Feedback, target and answer mean AppKit drawing acknowledgements. Action
-means successful dispatch. Done ends at the desktop loop. Display refresh,
-audible speech and a microphone endpoint are unmeasured.
+The trial uses the same three milestones as the step log, measured from
+WAV submission to the first occurrence of each. Feedback is the target
+highlight, pointer is glide completion and action is the first successful
+dispatch. Feedback, pointer and answer use AppKit draw acknowledgements.
+Done ends at the desktop loop. Display refresh, audible speech and a
+microphone endpoint are unmeasured.
 
 Offline replies inject zero delay and use no network. For a separate live
 pass use `--live --config /operator/hrns.json --compare` in place of

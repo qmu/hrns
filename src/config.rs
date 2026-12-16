@@ -879,6 +879,10 @@ pub struct Config {
     #[cfg(feature = "full")]
     pub desktop_allow_drive: bool,
     #[cfg(feature = "full")]
+    pub desktop_pointer_speed: crate::desktop::pointer::PointerSpeed,
+    #[cfg(feature = "full")]
+    pub desktop_feedback_ms: u64,
+    #[cfg(feature = "full")]
     pub desktop_decider: Option<String>,
     #[cfg(feature = "full")]
     pub desktop_decider_model: Option<String>,
@@ -989,6 +993,10 @@ impl Default for Config {
             computer_model: "gpt-6.2-sol".into(),
             #[cfg(feature = "full")]
             desktop_allow_drive: false,
+            #[cfg(feature = "full")]
+            desktop_pointer_speed: Default::default(),
+            #[cfg(feature = "full")]
+            desktop_feedback_ms: crate::desktop::pointer::DEFAULT_FEEDBACK_MS,
             #[cfg(feature = "full")]
             desktop_decider: None,
             #[cfg(feature = "full")]
@@ -1371,6 +1379,12 @@ impl Config {
                     #[cfg(feature = "full")]
                     "desktop_allow_drive" => c.desktop_allow_drive = value.as_bool().context("desktop_allow_drive must be boolean")?,
                     #[cfg(feature = "full")]
+                    "desktop_pointer_speed" => c.desktop_pointer_speed = serde_json::from_value(value.clone())
+                        .context("desktop_pointer_speed must be slow, normal, fast or instant")?,
+                    #[cfg(feature = "full")]
+                    "desktop_feedback_ms" => c.desktop_feedback_ms = value.as_u64()
+                        .filter(|n| *n <= 5000).context("desktop_feedback_ms must be 0..5000")?,
+                    #[cfg(feature = "full")]
                     "desktop_decider" => c.desktop_decider = Some(value.as_str()
                         .filter(|s| *s == "chat" || crate::decision::clef(s))
                         .context("desktop_decider must be clef-2, clef, clef-flash or chat")?.into()),
@@ -1560,6 +1574,12 @@ impl Config {
         if self.desktop_allow_drive { value["desktop_allow_drive"] = json!(true); }
         #[cfg(feature = "full")]
         {
+            if self.desktop_pointer_speed != Default::default() {
+                value["desktop_pointer_speed"] = json!(self.desktop_pointer_speed);
+            }
+            if self.desktop_feedback_ms != crate::desktop::pointer::DEFAULT_FEEDBACK_MS {
+                value["desktop_feedback_ms"] = json!(self.desktop_feedback_ms);
+            }
             if let Some(name) = &self.desktop_decider && name != self.default_desktop_decider() {
                 value["desktop_decider"] = json!(name);
             }

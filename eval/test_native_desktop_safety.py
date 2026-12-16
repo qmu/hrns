@@ -13,15 +13,18 @@ ROOT = Path(__file__).resolve().parents[1]
 BIN = Path(os.environ.get("HRNS_DESKTOP_BIN", ROOT / "target/debug/hrns")).resolve()
 
 
+if __package__:
+    from .desktop_bench import screen_status
+else:
+    from desktop_bench import screen_status
+
+
 @unittest.skipUnless(sys.platform == "darwin", "macOS required")
-
-def screen_locked():
-    """A locked login session hides every window, so fixture windows cannot be seen or pressed."""
-    out = subprocess.run(["/usr/sbin/ioreg", "-n", "Root", "-d1", "-a"], capture_output=True).stdout
-    return b"<key>CGSSessionScreenIsLocked</key><true/>" in b"".join(out.split())
-
 class DesktopSafety(unittest.TestCase):
     def setUp(self):
+        reason = screen_status()
+        if reason:
+            self.skipTest(reason)
         self.env = dict(os.environ, HRNS_DESKTOP_BIN=str(BIN), CARGO_NET_OFFLINE="true")
 
     def permission(self, framework, function, label):
@@ -42,8 +45,6 @@ class DesktopSafety(unittest.TestCase):
             self.skipTest(proc.stdout.split("SKIP:", 1)[1].splitlines()[0])
 
     def fixture(self, probe):
-        if screen_locked():
-            self.skipTest("screen is locked")
         self.permission("CoreGraphics", "CGPreflightScreenCaptureAccess", "Screen Recording")
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)
@@ -58,7 +59,9 @@ class DesktopSafety(unittest.TestCase):
                            check=True, timeout=120)
             ready, pressed, swap = base / "ready", base / "pressed", base / "swap"
             self.env.update(HRNS_TEST_FIXTURE_APP=bundle, HRNS_TEST_FIXTURE_SWAP=str(swap))
-            app = subprocess.Popen([exe, pressed, ready, swap])
+            args = ([exe, "--bench", base, "search", "en-US"] if probe == "benchmark_targets"
+                    else [exe, pressed, ready, swap])
+            app = subprocess.Popen(args)
             try:
                 until = time.monotonic() + 10
                 while not ready.exists():
@@ -73,8 +76,15 @@ class DesktopSafety(unittest.TestCase):
                     app.terminate()
                 app.wait(timeout=10)
 
-    def test_overlay_excluded(self):
-        self.fixture("overlay_excluded")
+    def test_overlay_and_cursor_excluded(self):
+        self.fixture("overlay_and_cursor_excluded")
+
+    def test_benchmark_targets(self):
+        self.permission("ApplicationServices", "AXIsProcessTrusted", "Accessibility")
+        self.fixture("benchmark_targets")
+
+    def test_command_and_unicode_tags(self):
+        self.probe("drive::chord_including_flags_and_unicode_carries_nonce")
 
     def test_modal_invalidates(self):
         self.permission("ApplicationServices", "AXIsProcessTrusted", "Accessibility")

@@ -28,6 +28,9 @@ static void reply(char c) {
 @property(copy) NSString *route;
 @property(copy) NSDictionary *data;
 @property NSPoint origin;
+@property(copy) NSArray *cursor;
+@property CGFloat ripple;
+@property BOOL cursorDrawn;
 @end
 
 @implementation Ink
@@ -48,6 +51,34 @@ static void reply(char c) {
     [[NSColor colorWithWhite:0.08 alpha:0.94] setFill];
     [[NSBezierPath bezierPathWithRoundedRect:box xRadius:14 yRadius:14] fill];
     [text drawInRect:NSInsetRect(box,12,8) withAttributes:attrs];
+}
+- (NSRect)cursorBounds {
+    if (!_cursor) return NSZeroRect;
+    NSPoint p = [self point:_cursor];
+    return NSMakeRect(p.x-38,p.y-38,80,80);
+}
+- (void)drawCursor {
+    NSPoint p = [self point:_cursor];
+    NSColor *accent = [NSColor colorWithSRGBRed:0.10 green:0.85 blue:1 alpha:1];
+    if (_ripple > 0) {
+        CGFloat r = 7 + 26 * _ripple;
+        NSBezierPath *pulse = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(p.x-r,p.y-r,2*r,2*r)];
+        [[accent colorWithAlphaComponent:1-_ripple] setStroke];
+        pulse.lineWidth = 5;
+        [pulse stroke];
+    }
+    // Cyan, white-edged dart with the tip exactly at the Quartz point.
+    NSBezierPath *dart = NSBezierPath.bezierPath;
+    [dart moveToPoint:p];
+    [dart lineToPoint:NSMakePoint(p.x+29,p.y+14)];
+    [dart lineToPoint:NSMakePoint(p.x+15,p.y+17)];
+    [dart lineToPoint:NSMakePoint(p.x+10,p.y+30)];
+    [dart closePath];
+    dart.lineJoinStyle = NSLineJoinStyleRound;
+    [NSColor.blackColor setStroke]; dart.lineWidth = 6; [dart stroke];
+    [NSColor.whiteColor setStroke]; dart.lineWidth = 3; [dart stroke];
+    [accent setFill]; [dart fill];
+    _cursorDrawn = NSIntersectsRect(dart.bounds, self.bounds);
 }
 - (void)drawRect:(NSRect)dirty {
     NSRectFillUsingOperation(dirty,NSCompositingOperationClear);
@@ -77,6 +108,14 @@ static void reply(char c) {
     }
     [self badge:_route at:NSMakePoint(22,44)];
     if ([_data[@"text"] length]) [self badge:_data[@"text"] at:hint];
+    if (_data[@"key"]) {
+        NSString *key = [_data[@"key"] stringByReplacingOccurrencesOfString:@"cmd+" withString:@"⌘ "];
+        [self badge:[NSString stringWithFormat:@"⌨  %@",key.uppercaseString]
+                 at:NSMakePoint(hint.x,hint.y-54-[r[3] doubleValue])];
+    } else if ([_data[@"typing"] boolValue]) {
+        [self badge:@"Ⅰ  Type" at:NSMakePoint(hint.x,hint.y-54-[r[3] doubleValue])];
+    }
+    if (_cursor) [self drawCursor];
 }
 @end
 
@@ -136,27 +175,52 @@ static void reply(char c) {
     }];
 }
 - (void)update:(NSDictionary *)msg {
-    if (msg[@"mode"]) {
-        NSArray *r = msg[@"window"];
+    if (msg[@"mode"] || (msg[@"rect"] && !msg[@"confirm"])) {
+        NSArray *r = msg[@"window"] ?: msg[@"rect"];
         CGFloat top = NSMaxY(NSScreen.screens.firstObject.frame);
         NSPoint center = NSMakePoint([r[0] doubleValue]+[r[2] doubleValue]/2,
             top-[r[1] doubleValue]-[r[3] doubleValue]/2);
-        NSScreen *screen = NSScreen.screens.firstObject;
+        NSScreen *screen = nil;
         for (NSScreen *s in NSScreen.screens) if (NSPointInRect(center,s.frame)) screen = s;
-        if (!screen) _exit(1);
+        if (!screen && msg[@"mode"]) screen = NSScreen.screens.firstObject;
+        if (!screen) { reply('-'); return; }
         NSRect f = screen.frame;
-        _glass = panel(f,YES);
-        _ink = [[Ink alloc] initWithFrame:_glass.contentView.bounds];
+        if (msg[@"mode"]) {
+            _glass = panel(f,YES);
+            _ink = [[Ink alloc] initWithFrame:_glass.contentView.bounds];
+            _app = msg[@"app"];
+            _ink.route = [NSString stringWithFormat:@"hrns   %@   •   %@   |   Screen → %@   |   Actor → %@",
+                msg[@"mode"],_app,msg[@"decision"],msg[@"actor"]];
+            _glass.contentView = _ink;
+            [_glass orderFrontRegardless];
+        } else if (!NSEqualRects(f, _glass.frame)) {
+            [_glass setFrame:f display:NO];
+        }
         _ink.origin = NSMakePoint(NSMinX(f),top-NSMaxY(f));
-        _app = msg[@"app"];
-        _ink.route = [NSString stringWithFormat:@"hrns   %@   •   %@   |   Screen → %@   |   Actor → %@",
-            msg[@"mode"],_app,msg[@"decision"],msg[@"actor"]];
-        _glass.contentView = _ink;
-        [_glass orderFrontRegardless];
     }
-    _ink.data = msg;
-    [_ink setNeedsDisplay:YES];
+    if (msg[@"fade"]) {
+        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
+            context.duration = 0.18;
+            self.glass.animator.alphaValue = 0;
+        } completionHandler:^{ reply('+'); }];
+        return;
+    }
+    if (msg[@"cursor"]) {
+        _ink.cursorDrawn = NO;
+        NSRect old = _ink.cursorBounds;
+        _ink.cursor = msg[@"cursor"];
+        _ink.ripple = [msg[@"ripple"] doubleValue];
+        [_ink setNeedsDisplayInRect:old];
+        [_ink setNeedsDisplayInRect:_ink.cursorBounds];
+    } else if (!msg[@"confirm"]) {
+        _ink.data = msg;
+        [_ink setNeedsDisplay:YES];
+    }
     [_glass displayIfNeeded];
+    if (msg[@"cursor"] && [msg[@"arrived"] boolValue]) {
+        reply(_ink.cursorDrawn ? 'P' : '-');
+        return;
+    }
     if (msg[@"confirm"]) [self confirm:msg[@"confirm"]];
     reply('+');
 }

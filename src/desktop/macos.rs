@@ -1,5 +1,6 @@
 //! Pinned app, window and AX identity for both background AX and foreground drive.
 use super::{
+    pointer::{self, PointerSpeed},
     policy::*,
     run::{Backend, View},
     spoken,
@@ -325,7 +326,6 @@ pub(super) struct Mac {
     app: Owned,
     window: Option<Owned>,
     elements: Vec<Owned>,
-    feedback: Option<u64>,
     read: bool,
     lines: Vec<String>,
     complete: bool,
@@ -398,7 +398,6 @@ impl Mac {
         };
         Ok(Self {
             drive,
-            feedback: overlay.as_ref().map(|_| super::run::clock_ns()),
             read: spoken::question(&job.goal),
             lines: vec![],
             complete: false,
@@ -431,14 +430,22 @@ impl Mac {
             .context("target_changed")
     }
 
-    fn drive_target(&self, cmd: &Command) -> Result<Owned> {
+    fn drive_target(&self, cmd: &Command, expected: Option<&Element>) -> Result<Owned> {
         let window = self.window()?;
         if !self.app.flag("AXFrontmost") {
             bail!("target_changed")
         }
         let target = match cmd {
-            Command::Click(p) | Command::Scroll(p, ..) => {
-                if !contains(window.rect().context("target_changed")?, *p) {
+            Command::Press(_)
+            | Command::Focus(_)
+            | Command::Set(..)
+            | Command::Click(_)
+            | Command::Scroll(..) => {
+                let p = match cmd {
+                    Command::Click(p) | Command::Scroll(p, ..) => *p,
+                    _ => cmd.point(expected.context("invalid_target")?),
+                };
+                if !contains(window.rect().context("target_changed")?, p) {
                     bail!("invalid_target")
                 }
                 let system = Owned::new(unsafe { AXUIElementCreateSystemWide() })
@@ -484,7 +491,7 @@ impl Mac {
                 .attr("AXWindow")
                 .is_some_and(|owner| unsafe { CFEqual(owner.0, w.0) != 0 })
             && (self.drive.is_none()
-                || unsafe { CFEqual(self.drive_target(cmd)?.0, element.0) != 0 });
+                || unsafe { CFEqual(self.drive_target(cmd, Some(expected))?.0, element.0) != 0 });
         if !unchanged(
             expected,
             element.describe(expected.id.clone()).as_ref(),
@@ -526,9 +533,46 @@ impl Mac {
     }
 }
 
+impl Drop for Mac {
+    fn drop(&mut self) {
+        if !self.cancelled()
+            && let Some(overlay) = &mut self.overlay
+        {
+            overlay.fade();
+        }
+    }
+}
+
+// AppKit acknowledges every frame. Sample by elapsed time rather than
+// accumulating IPC and WindowServer latency into the configured duration.
+fn animate(
+    duration: Duration,
+    live: &dyn Fn() -> bool,
+    mut frame: impl FnMut(f64) -> Result<()>,
+) -> Result<()> {
+    let start = Instant::now();
+    loop {
+        if !live() {
+            bail!("cancelled")
+        }
+        let elapsed = start.elapsed();
+        let t = if elapsed >= duration {
+            1.
+        } else {
+            elapsed.as_secs_f64() / duration.as_secs_f64()
+        };
+        frame(t)?;
+        if t >= 1. {
+            return Ok(());
+        }
+        let next = (elapsed + Duration::from_millis(16)).min(duration);
+        std::thread::sleep(next.saturating_sub(start.elapsed()));
+    }
+}
+
 impl Backend for Mac {
-    fn feedback_ns(&self) -> Option<u64> {
-        self.feedback
+    fn takeover_kind(&self) -> Option<&'static str> {
+        self.tap.as_ref()?.takeover_kind()
     }
     fn browser(&self) -> bool {
         let bundle = unsafe { CStr::from_ptr(self.target.bundle.as_ptr()) };
@@ -541,31 +585,74 @@ impl Backend for Mac {
         self.complete
     }
 
-    // Use the observed rectangle immediately. A ring grants no dispatch authority.
-    fn preview(&mut self, cmd: &Command, view: &View) -> Result<bool> {
-        let Some(overlay) = &mut self.overlay else {
-            return Ok(false);
-        };
+    fn preview(&mut self, cmd: &Command, target: Option<&Element>) -> Result<()> {
+        let overlay = self.overlay.as_mut().context("overlay_unavailable")?;
+        if let Command::Say(text) = cmd {
+            return overlay.draw(json!({"text":text}));
+        }
+        let target = target.context("invalid_target")?;
         let rect = match cmd {
             Command::Click([x, y]) | Command::Scroll([x, y], ..) => {
-                Some([*x as f64 - 8., *y as f64 - 8., 16., 16.])
+                [*x as f64 - 8., *y as f64 - 8., 16., 16.]
             }
-            Command::Key(_) | Command::Type(_) => {
-                view.ax.iter().find(|e| e.focused).map(|e| e.rect)
-            }
-            _ => cmd.target(&view.ax).map(|(_, e)| e.rect),
+            _ => target.rect,
         };
-        if let Some(r) = rect {
-            overlay.draw(json!({"rect":r}))?;
-            Ok(true)
+        let label = if target.label.is_empty() {
+            &target.role
         } else {
-            let text = match cmd {
-                Command::Say(text) => text.as_str(),
-                _ => "Checking target…",
-            };
-            overlay.draw(json!({"text":text}))?;
-            Ok(false)
+            &target.label
+        };
+        let mut msg = json!({"rect":rect, "text":label, "typing":matches!(cmd,Command::Type(_) | Command::Set(..))});
+        if let Command::Key(key) = cmd {
+            msg["key"] = json!(key);
         }
+        overlay.draw(msg)
+    }
+
+    fn glide(
+        &mut self,
+        cmd: &Command,
+        target: &Element,
+        approval: Option<[u8; 32]>,
+        speed: PointerSpeed,
+        active: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        let handle = self.prepared.as_ref().context("target_changed")?;
+        if self.drive.is_some() {
+            self.recheck(handle, cmd, target)?;
+            if let Some(binding) = approval {
+                self.validate_approval(handle, cmd, target, binding)?;
+            }
+        }
+        let tap = self.tap.as_ref().context("cancelled")?;
+        let live = || !tap.cancelled() && active();
+        let overlay = self.overlay.as_mut().context("overlay_unavailable")?;
+        let to = cmd.point(target).map(f64::from);
+        let from = match (&self.drive, overlay.cursor) {
+            (None, Some(last)) => last,
+            _ => drive::Drive::current()?,
+        };
+        animate(speed.duration(from, to), &live, |t| {
+            let point = pointer::interpolate(from, to, t);
+            if let Some(drive) = &self.drive {
+                drive.move_to(point, &live)?;
+            }
+            if !live() {
+                bail!("cancelled")
+            }
+            overlay.move_to(point, 0., t >= 1.)
+        })
+    }
+
+    fn ripple(&mut self, active: &dyn Fn() -> bool) -> Result<()> {
+        let tap = self.tap.as_ref().context("cancelled")?;
+        let overlay = self.overlay.as_mut().context("overlay_unavailable")?;
+        let point = overlay.cursor.context("overlay_unavailable")?;
+        animate(
+            Duration::from_millis(110),
+            &|| !tap.cancelled() && active(),
+            |t| overlay.move_to(point, t, true),
+        )
     }
 
     fn first(&mut self) -> Option<View> {
@@ -653,8 +740,12 @@ impl Backend for Mac {
     }
 
     fn prepare(&mut self, cmd: &Command, view: &View) -> Result<Element> {
-        let (handle, target) = if self.drive.is_some() {
-            let handle = self.drive_target(cmd)?;
+        let (handle, target) = if self.drive.is_some()
+            && !matches!(
+                cmd,
+                Command::Press(_) | Command::Focus(_) | Command::Set(..)
+            ) {
+            let handle = self.drive_target(cmd, None)?;
             let index = self
                 .elements
                 .iter()
@@ -679,6 +770,16 @@ impl Backend for Mac {
                 target.clone(),
             )
         };
+        // An AX id binds to the observed handle. Never retarget a click to
+        // whatever happens to cover that handle's center.
+        if self.drive.is_some() {
+            // Even keyboard actions now move the real pointer. A focused
+            // field may extend beyond the visible part of the pinned window.
+            if !contains(view.window, cmd.point(&target)) {
+                bail!("invalid_target")
+            }
+            self.recheck(&handle, cmd, &target)?;
+        }
         self.prepared = Some(handle);
         Ok(target)
     }
@@ -702,6 +803,7 @@ impl Backend for Mac {
         expected: &Element,
         approval: Option<[u8; 32]>,
         active: &dyn Fn() -> bool,
+        first_input: &mut Option<u64>,
     ) -> Result<()> {
         let element = self.prepared.take().context("target_changed")?;
         let live = || {
@@ -730,16 +832,56 @@ impl Backend for Mac {
                 bail!("cancelled")
             }
         }
-        if let Some(drive) = &self.drive
-            && let Command::Click(p) | Command::Scroll(p, ..) = cmd
-        {
-            drive.glide(*p, &live)?;
-            if let Some(binding) = approval {
-                self.validate_approval(&element, cmd, expected, binding)?;
-            }
-        }
         if let Some(drive) = &self.drive {
-            return drive.send(self.target.pid, cmd, &validate);
+            let pid = self.target.pid;
+            if matches!(
+                cmd,
+                Command::Press(_) | Command::Focus(_) | Command::Set(..)
+            ) {
+                drive.send(
+                    pid,
+                    &Command::Click(cmd.point(expected)),
+                    &validate,
+                    first_input,
+                )?;
+                if let Command::Set(_, text) = cmd {
+                    // Focus is the only expected AX change after the click.
+                    // Check both the hit and focused handle before every pair.
+                    let mut focused = expected.clone();
+                    focused.focused = true;
+                    let validate_field = || -> Result<()> {
+                        if !live() {
+                            bail!("cancelled")
+                        }
+                        self.recheck(&element, cmd, &focused)?;
+                        if !self
+                            .app
+                            .attr("AXFocusedUIElement")
+                            .is_some_and(|e| unsafe { CFEqual(e.0, element.0) != 0 })
+                        {
+                            bail!("target_changed")
+                        }
+                        if !live() {
+                            bail!("cancelled")
+                        }
+                        Ok(())
+                    };
+                    drive.send(
+                        pid,
+                        &Command::Key("cmd+a".into()),
+                        &validate_field,
+                        first_input,
+                    )?;
+                    let edit = if text.is_empty() {
+                        Command::Key("delete".into())
+                    } else {
+                        Command::Type(text.clone())
+                    };
+                    drive.send(pid, &edit, &validate_field, first_input)?;
+                }
+                return Ok(());
+            }
+            return drive.send(pid, cmd, &validate, first_input);
         }
         let result = unsafe {
             match cmd {
@@ -762,6 +904,7 @@ impl Backend for Mac {
         if result != 0 {
             bail!("action_failed")
         }
+        *first_input = Some(super::run::clock_ns());
         Ok(())
     }
 }
