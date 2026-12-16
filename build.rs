@@ -22,16 +22,20 @@ fn main() {
 fn desktop_capture() {
     use std::{env, path::PathBuf, process::Command};
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let obj = out.join("capture.o");
     let arch = match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
         "aarch64" => "arm64",
         "x86_64" => "x86_64",
         _ => panic!("unsupported macOS architecture"),
     };
-    assert!(Command::new("xcrun")
-        .args(["clang", "-arch", arch, "-mmacosx-version-min=11.0", "-fobjc-arc", "-Os", "-c", "src/desktop/capture.m", "-o"])
-        .arg(&obj).status().unwrap().success());
-    println!("cargo:rustc-link-arg-bin=hrns={}", obj.display());
+    for name in ["capture", "overlay"] {
+        let obj = out.join(format!("{name}.o"));
+        let source = format!("src/desktop/{name}.m");
+        assert!(Command::new("xcrun")
+            .args(["clang", "-arch", arch, "-mmacosx-version-min=11.0", "-fobjc-arc", "-Os", "-c", &source, "-o"])
+            .arg(&obj).status().unwrap().success());
+        println!("cargo:rustc-link-arg-bin=hrns={}", obj.display());
+        println!("cargo:rerun-if-changed={source}");
+    }
     // @available uses Clang's platform check. Rust's optimized link does
     // not necessarily pull in the compiler runtime that provides it.
     let runtime = Command::new("xcrun")
@@ -43,5 +47,4 @@ fn desktop_capture() {
     println!("cargo:rustc-link-arg-bin=hrns=-lobjc");
     println!("cargo:rustc-link-arg-bin=hrns=-Wl,-framework,Foundation,-framework,AppKit");
     println!("cargo:rustc-link-arg-bin=hrns=-Wl,-weak_framework,ScreenCaptureKit");
-    println!("cargo:rerun-if-changed=src/desktop/capture.m");
 }

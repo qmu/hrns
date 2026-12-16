@@ -1,4 +1,4 @@
-//! The only dispatch primitives are AXPress, AXFocused and AXValue on a retained AX handle.
+//! Pinned app, window and AX identity for both background AX and foreground drive.
 use super::{
     policy::*,
     run::{Backend, View},
@@ -9,7 +9,14 @@ use std::{
     ptr,
     time::{Duration, Instant},
 };
+mod drive;
 mod escape;
+#[cfg(test)]
+mod native;
+mod overlay;
+pub(crate) use overlay::overlay_main;
+use serde_json::json;
+use std::sync::atomic::Ordering;
 
 type Ref = *const c_void;
 #[repr(C)]
@@ -47,6 +54,8 @@ unsafe extern "C" {
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> u8;
+    fn AXUIElementCreateSystemWide() -> Ref;
+    fn AXUIElementCopyElementAtPosition(e: Ref, x: f32, y: f32, out: *mut Ref) -> i32;
     fn AXUIElementCreateApplication(pid: i32) -> Ref;
     fn AXUIElementSetMessagingTimeout(e: Ref, timeout: f32) -> i32;
     fn AXUIElementGetTypeID() -> usize;
@@ -105,6 +114,16 @@ fn ancestry(mut pid: i32) -> Result<Vec<i32>> {
 }
 
 impl Target {
+    fn capture(&self) -> Result<Vec<u8>> {
+        let mut jpeg = vec![0; 256 * 1024];
+        let size = unsafe { desktop_capture(self.pid, self.window, jpeg.as_mut_ptr(), jpeg.len()) };
+        if size == 0 || size > jpeg.len() {
+            bail!("window capture failed")
+        }
+        jpeg.truncate(size);
+        Ok(jpeg)
+    }
+
     fn find(name: &CString) -> Result<Self> {
         // The bridge initializes all fields, including terminated UTF-8 names.
         let mut t: Self = unsafe { std::mem::zeroed() };
@@ -257,7 +276,7 @@ impl Owned {
         let press = self.pressable();
         let focus = self.writable("AXFocused");
         let set = matches!(role.as_str(), "AXTextField" | "AXTextArea") && self.writable("AXValue");
-        if !press && !focus && !set {
+        if !press && !focus && !set && role != "AXScrollArea" {
             return None;
         }
         let label = self
@@ -289,13 +308,21 @@ pub(super) struct Mac {
     window: Option<Owned>,
     elements: Vec<Owned>,
     tap: Option<escape::Tap>,
+    drive: Option<drive::Drive>,
+    overlay: Option<overlay::Overlay>,
+    prepared: Option<Owned>,
+    interactive: bool,
 }
 
 impl Mac {
-    pub fn open(job: &Job) -> Result<Self> {
-        let tap = escape::Tap::start();
-        if job.mode == Mode::Background && tap.is_none() {
-            bail!("Input Monitoring permission and an active Esc-Esc listener are required")
+    pub fn open(
+        job: &Job,
+        config: &crate::config::Config,
+        provider: &str,
+        interactive: bool,
+    ) -> Result<Self> {
+        if job.mode == Mode::Drive && !config.desktop_allow_drive {
+            bail!("drive_disabled")
         }
         if unsafe { AXIsProcessTrusted() } == 0 {
             bail!("Accessibility permission required")
@@ -325,7 +352,33 @@ impl Mac {
         if unsafe { AXUIElementSetMessagingTimeout(app.0, 0.3) } != 0 {
             bail!("AX timeout unavailable")
         }
+        let drive = (job.mode == Mode::Drive)
+            .then(drive::Drive::new)
+            .transpose()?;
+        let tap = escape::Tap::start(drive.as_ref().map(|d| d.nonce));
+        if matches!(job.mode, Mode::Background | Mode::Drive) && tap.is_none() {
+            bail!("Input Monitoring permission and an active Esc-Esc listener are required")
+        }
+        let overlay = if job.mode != Mode::DryRun {
+            Some(
+                overlay::Overlay::start(
+                    job.mode,
+                    &job.target_app,
+                    &overlay::decision_label(config, provider),
+                    &config.model,
+                    target.bounds,
+                )
+                .ok()
+                .context("overlay_unavailable")?,
+            )
+        } else {
+            None
+        };
         Ok(Self {
+            drive,
+            overlay,
+            prepared: None,
+            interactive,
             name,
             target,
             birth: (p.pbi_start_tvsec, p.pbi_start_tvusec),
@@ -334,6 +387,86 @@ impl Mac {
             elements: vec![],
             tap,
         })
+    }
+
+    fn validate_approval(
+        &self,
+        element: &Owned,
+        cmd: &Command,
+        expected: &Element,
+        binding: [u8; 32],
+    ) -> Result<()> {
+        let jpeg = self.target.capture().ok().context("target_changed")?;
+        if binding != cmd.approval(expected, &jpeg) {
+            bail!("target_changed")
+        }
+        self.recheck(element, cmd, expected)
+            .ok()
+            .context("target_changed")
+    }
+
+    fn drive_target(&self, cmd: &Command) -> Result<Owned> {
+        let window = self.window()?;
+        if !self.app.flag("AXFrontmost") {
+            bail!("target_changed")
+        }
+        let target = match cmd {
+            Command::Click(p) | Command::Scroll(p, ..) => {
+                if !contains(window.rect().context("target_changed")?, *p) {
+                    bail!("invalid_target")
+                }
+                let system = Owned::new(unsafe { AXUIElementCreateSystemWide() })
+                    .context("target_changed")?;
+                let mut item = ptr::null();
+                if unsafe {
+                    AXUIElementCopyElementAtPosition(system.0, p[0] as f32, p[1] as f32, &mut item)
+                } != 0
+                {
+                    bail!("target_changed")
+                }
+                Owned::new(item).context("target_changed")?
+            }
+            Command::Type(_) | Command::Key(_) => self
+                .app
+                .attr("AXFocusedUIElement")
+                .context("invalid_target")?,
+            _ => bail!("invalid_target"),
+        };
+        if !target.belongs(self.target.pid)
+            || !target
+                .attr("AXWindow")
+                .is_some_and(|w| unsafe { CFEqual(w.0, window.0) != 0 })
+        {
+            bail!("target_changed")
+        }
+        Ok(target)
+    }
+
+    fn recheck(&self, element: &Owned, cmd: &Command, expected: &Element) -> Result<()> {
+        let w = self.window()?;
+        // A sheet may obscure a retained button without changing its handle
+        // or the single-window capture (child windows are excluded).
+        if w.attr("AXSheets").is_some_and(|sheets| unsafe {
+            CFGetTypeID(sheets.0) != CFArrayGetTypeID() || CFArrayGetCount(sheets.0) > 0
+        }) || w.children(16).iter().any(|child| {
+            child.belongs(self.target.pid) && child.text("AXRole").as_deref() == Some("AXSheet")
+        }) {
+            bail!("target_changed")
+        }
+        let same = element.belongs(self.target.pid)
+            && element
+                .attr("AXWindow")
+                .is_some_and(|owner| unsafe { CFEqual(owner.0, w.0) != 0 })
+            && (self.drive.is_none()
+                || unsafe { CFEqual(self.drive_target(cmd)?.0, element.0) != 0 });
+        if !unchanged(
+            expected,
+            element.describe(expected.id.clone()).as_ref(),
+            same,
+        ) {
+            bail!("target_changed")
+        }
+        Ok(())
     }
 
     fn window(&self) -> Result<Owned> {
@@ -370,6 +503,7 @@ impl Mac {
 impl Backend for Mac {
     fn cancelled(&self) -> bool {
         self.tap.as_ref().is_some_and(|tap| tap.cancelled())
+            || self.overlay.as_ref().is_some_and(|o| !o.alive())
     }
 
     fn observe(&mut self) -> Result<View> {
@@ -397,47 +531,129 @@ impl Backend for Mac {
             }
             queue.extend(e.children(512 - visited - queue.len()));
         }
-        let mut jpeg = vec![0; 256 * 1024];
-        let size = unsafe {
-            desktop_capture(
-                self.target.pid,
-                self.target.window,
-                jpeg.as_mut_ptr(),
-                jpeg.len(),
+        let jpeg = self.target.capture()?;
+        self.window()?;
+        let window = self
+            .window
+            .as_ref()
+            .and_then(Owned::rect)
+            .context("target_changed")?;
+        Ok(View { ax, jpeg, window })
+    }
+
+    fn interrupted(&self) -> bool {
+        self.tap
+            .as_ref()
+            .is_some_and(|tap| tap.interrupted.load(Ordering::Acquire))
+    }
+
+    fn guide(&mut self, cmd: &Command, view: &View) -> Result<()> {
+        self.window()?;
+        let msg = match cmd {
+            Command::Circle(_, text) => {
+                json!({"rect":cmd.target(&view.ax).context("invalid_target")?.1.rect,"text":text})
+            }
+            Command::Arrow(p, q) => json!({"point":p,"end":q}),
+            Command::Label(p, text) => json!({"point":p,"text":text}),
+            Command::Say(text) => json!({"text":text}),
+            _ => bail!("invalid_actor_command"),
+        };
+        self.overlay
+            .as_mut()
+            .context("overlay_unavailable")?
+            .draw(msg)
+    }
+
+    fn prepare(&mut self, cmd: &Command, view: &View) -> Result<Element> {
+        let (handle, target) = if self.drive.is_some() {
+            let handle = self.drive_target(cmd)?;
+            let index = self
+                .elements
+                .iter()
+                .position(|e| unsafe { CFEqual(e.0, handle.0) != 0 })
+                .context("invalid_target")?;
+            let target = view.ax.get(index).context("invalid_target")?.clone();
+            if !unchanged(&target, handle.describe(target.id.clone()).as_ref(), true) {
+                bail!("target_changed")
+            }
+            if !target.enabled
+                || (matches!(cmd, Command::Type(_))
+                    && !matches!(target.role.as_str(), "AXTextField" | "AXTextArea"))
+            {
+                bail!("invalid_target")
+            }
+            (handle, target)
+        } else {
+            let (i, target) = cmd.target(&view.ax).context("invalid_target")?;
+            let handle = self.elements.get(i).context("invalid_target")?;
+            (
+                Owned::new(unsafe { CFRetain(handle.0) }).unwrap(),
+                target.clone(),
             )
         };
-        if size == 0 || size > jpeg.len() {
-            bail!("window capture failed")
+        self.prepared = Some(handle);
+        if let Some(overlay) = &mut self.overlay {
+            overlay.draw(json!({"rect":target.rect}))?;
         }
-        jpeg.truncate(size);
-        self.window()?;
-        Ok(View { ax, jpeg })
+        Ok(target)
+    }
+
+    fn confirm(&mut self, cmd: &Command, e: &Element, active: &dyn Fn() -> bool) -> Result<()> {
+        if !self.interactive {
+            bail!("confirmation_required")
+        }
+        let tap = self.tap.as_ref().context("cancelled")?;
+        let overlay = self.overlay.as_mut().context("overlay_unavailable")?;
+        tap.prompting.store(true, Ordering::Release);
+        let result = overlay.confirm(cmd, e, &|| !tap.cancelled() && active());
+        tap.prompting.store(false, Ordering::Release);
+        result
     }
 
     fn dispatch(
         &mut self,
         cmd: &Command,
-        before: &[Element],
+        expected: &Element,
+        approval: Option<[u8; 32]>,
         active: &dyn Fn() -> bool,
     ) -> Result<()> {
-        let (i, expected) = cmd.target(before).context("target_changed")?;
-        let element = self.elements.get(i).context("target_changed")?;
-        let w = self.window().ok().context("target_changed")?;
-        if !element.belongs(self.target.pid) {
-            bail!("target_changed")
+        let element = self.prepared.take().context("target_changed")?;
+        let live = || {
+            self.tap
+                .as_ref()
+                .is_some_and(|t| !t.prompting.load(Ordering::Acquire))
+                && !self.cancelled()
+                && active()
+        };
+        let validate = || -> Result<()> {
+            if !live() {
+                bail!("cancelled")
+            }
+            self.recheck(&element, cmd, expected)
+                .ok()
+                .context("target_changed")?;
+            if !live() {
+                bail!("cancelled")
+            }
+            Ok(())
+        };
+        validate()?;
+        if let Some(binding) = approval {
+            self.validate_approval(&element, cmd, expected, binding)?;
+            if !live() {
+                bail!("cancelled")
+            }
         }
-        let same = element
-            .attr("AXWindow")
-            .is_some_and(|owner| unsafe { CFEqual(owner.0, w.0) != 0 });
-        if !unchanged(
-            expected,
-            element.describe(expected.id.clone()).as_ref(),
-            same,
-        ) {
-            bail!("target_changed")
+        if let Some(drive) = &self.drive
+            && let Command::Click(p) | Command::Scroll(p, ..) = cmd
+        {
+            drive.glide(*p, &live)?;
+            if let Some(binding) = approval {
+                self.validate_approval(&element, cmd, expected, binding)?;
+            }
         }
-        if self.tap.is_none() || !active() || self.cancelled() {
-            bail!("cancelled")
+        if let Some(drive) = &self.drive {
+            return drive.send(self.target.pid, cmd, &validate);
         }
         let result = unsafe {
             match cmd {

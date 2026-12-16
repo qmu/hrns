@@ -847,6 +847,8 @@ pub struct Config {
     pub file_bytes: usize,
     pub lua_memory_bytes: usize,
     pub lua_instructions: u64,
+    #[cfg(feature = "full")]
+    pub desktop_allow_drive: bool,
     pub computer_model: String,
     pub computer_max_steps: u64,
     pub computer_timeout_secs: u64,
@@ -946,6 +948,8 @@ impl Default for Config {
             lua_memory_bytes: 32 * 1024 * 1024,
             lua_instructions: 100_000_000,
             computer_model: "gpt-6.2-sol".into(),
+            #[cfg(feature = "full")]
+            desktop_allow_drive: false,
             computer_max_steps: 30,
             computer_timeout_secs: 300,
             computer_max_requests: 120,
@@ -1315,6 +1319,8 @@ impl Config {
                     "lua_memory_bytes" => number!(lua_memory_bytes),
                     "lua_instructions" => number!(lua_instructions),
                     "computer_model" => c.computer_model = value.as_str().context("computer_model must be a string")?.into(),
+                    #[cfg(feature = "full")]
+                    "desktop_allow_drive" => c.desktop_allow_drive = value.as_bool().context("desktop_allow_drive must be boolean")?,
                     "computer_max_steps" => number!(computer_max_steps),
                     "computer_timeout_secs" => number!(computer_timeout_secs),
                     "computer_max_requests" => number!(computer_max_requests),
@@ -1479,6 +1485,8 @@ impl Config {
         if !self.environment_command.is_empty() {value["environment_command"]=json!(self.environment_command);}
         if self.computer_model != "gpt-6.2-sol" {value["computer_model"]=json!(self.computer_model);}
         if self.computer_timeout_secs != 300 {value["computer_timeout_secs"]=json!(self.computer_timeout_secs);}
+        #[cfg(feature = "full")]
+        if self.desktop_allow_drive { value["desktop_allow_drive"] = json!(true); }
         if self.computer_max_steps != 30 {value["computer_max_steps"]=json!(self.computer_max_steps);}
         if self.computer_max_requests != 120 {value["computer_max_requests"]=json!(self.computer_max_requests);}
         if self.computer_viewport != "1024x768" {value["computer_viewport"]=json!(self.computer_viewport);}

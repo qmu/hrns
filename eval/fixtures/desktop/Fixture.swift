@@ -17,6 +17,20 @@ final class Fixture: NSObject, NSApplicationDelegate {
         let secure = NSSecureTextField(frame: NSRect(x: 20, y: 40, width: 200, height: 28))
         secure.stringValue = "fixture-redaction-sentinel"
         for control in [button, draft, secure] { window.contentView?.addSubview(control) }
+        if CommandLine.arguments.count == 4 {
+            let swap = CommandLine.arguments[3]
+            // Keep the capture comparison independent of the insertion caret.
+            window.initialFirstResponder = button
+            Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { timer in
+                guard FileManager.default.fileExists(atPath: swap) else { return }
+                timer.invalidate()
+                let alert = NSAlert()
+                alert.messageText = "Replacement modal"
+                alert.addButton(withTitle: "Cancel")
+                alert.beginSheetModal(for: self.window)
+                FileManager.default.createFile(atPath: swap + ".ready", contents: nil)
+            }
+        }
         window.center()
         window.makeKeyAndOrderFront(nil)
         window.makeMain()

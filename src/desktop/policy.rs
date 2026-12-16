@@ -4,6 +4,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -15,12 +16,14 @@ pub(super) struct Job {
     pub max_steps: Option<u64>,
 }
 
-#[derive(Default, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 pub(super) enum Mode {
     #[default]
     DryRun,
     Background,
+    Guide,
+    Drive,
 }
 
 impl Job {
@@ -29,6 +32,9 @@ impl Job {
             bail!("input too large")
         }
         let job: Self = serde_json::from_str(input)?;
+        if job.mode == Mode::Drive && !config.desktop_allow_drive {
+            bail!("drive_disabled")
+        }
         if job.goal.trim().is_empty()
             || job.goal.len() > 4096
             || job.goal.contains("{{")
@@ -123,8 +129,39 @@ pub(super) enum Command {
     Press(usize),
     Focus(usize),
     Set(usize, String),
+    Circle(usize, String),
+    Label(Point, String),
+    Arrow(Point, Point),
+    Say(String),
+    Click(Point),
+    Type(String),
+    Key(String),
+    Scroll(Point, i32, i32),
     Done(String),
     Fail(String),
+}
+
+pub(super) type Point = [i32; 2];
+
+pub(super) fn contains([x, y, w, h]: [f64; 4], [px, py]: Point) -> bool {
+    let (px, py) = (px as f64, py as f64);
+    px >= x && px < x + w && py >= y && py < y + h
+}
+
+// Only bounded, in-app shortcuts. No shell, app switching, paste or global hotkeys.
+pub(super) fn key_code(key: &str) -> Option<(u16, u64)> {
+    Some(match key {
+        "cmd+s" => (1, 1 << 20),
+        "cmd+a" => (0, 1 << 20),
+        "tab" => (48, 0),
+        "return" => (36, 0),
+        "delete" => (51, 0),
+        "left" => (123, 0),
+        "right" => (124, 0),
+        "down" => (125, 0),
+        "up" => (126, 0),
+        _ => return None,
+    })
 }
 
 impl Command {
@@ -153,7 +190,51 @@ impl Command {
             }
             Ok(text)
         };
+        let pair = |s: &str| -> Result<Point> {
+            let (x, y) = s.split_once(' ').context("missing pair")?;
+            let p = [x.parse::<i32>()?, y.parse::<i32>()?];
+            if s != format!("{} {}", p[0], p[1]) {
+                bail!("invalid pair")
+            }
+            Ok(p)
+        };
+        let nonempty = |s: &str| -> Result<String> {
+            let t = quoted(s)?;
+            if t.trim().is_empty() {
+                bail!("empty argument")
+            }
+            Ok(t)
+        };
         Ok(match verb {
+            "circle" => {
+                let (n, text) = rest.split_once(' ').context("missing hint")?;
+                Self::Circle(id(n)?, nonempty(text)?)
+            }
+            "label" | "arrow" | "scroll" => {
+                let mut fields = rest.splitn(3, ' ');
+                let x = fields.next().unwrap();
+                let y = fields.next().context("missing y")?;
+                let p = pair(&format!("{x} {y}"))?;
+                let arg = fields.next().context("missing argument")?;
+                match verb {
+                    "label" => Self::Label(p, nonempty(arg)?),
+                    "arrow" => Self::Arrow(p, pair(arg)?),
+                    _ => {
+                        let [dx, dy] = pair(arg)?;
+                        if (dx == 0 && dy == 0)
+                            || dx.unsigned_abs() > 2048
+                            || dy.unsigned_abs() > 2048
+                        {
+                            bail!("invalid scroll")
+                        }
+                        Self::Scroll(p, dx, dy)
+                    }
+                }
+            }
+            "say" => Self::Say(nonempty(rest)?),
+            "click" => Self::Click(pair(rest)?),
+            "type" => Self::Type(nonempty(rest)?),
+            "key" if key_code(rest).is_some() => Self::Key(rest.into()),
             "press" => Self::Press(id(rest)?),
             "focus" => Self::Focus(id(rest)?),
             "set" => {
@@ -180,18 +261,72 @@ impl Command {
             Self::Press(n) => format!("press #{n}"),
             Self::Focus(n) => format!("focus #{n}"),
             Self::Set(n, _) => format!("set #{n}"),
+            Self::Circle(n, _) => format!("circle #{n}"),
+            Self::Label([x, y], _) => format!("label {x} {y}"),
+            Self::Arrow([x, y], [a, b]) => format!("arrow {x} {y} {a} {b}"),
+            Self::Say(_) => "say".into(),
+            Self::Click([x, y]) => format!("click {x} {y}"),
+            Self::Scroll([x, y], dx, dy) => format!("scroll {x} {y} {dx} {dy}"),
+            Self::Type(_) => "type".into(),
+            Self::Key(key) => format!("key {key}"),
             Self::Done(_) => "done".into(),
             Self::Fail(_) => "fail".into(),
         }
     }
 
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            Self::Circle(_, t)
+            | Self::Label(_, t)
+            | Self::Say(t)
+            | Self::Set(_, t)
+            | Self::Type(t)
+            | Self::Done(t)
+            | Self::Fail(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    pub fn line(&self) -> String {
+        match self.text() {
+            Some(t) => format!("{} {}", self.action(), json!(t)),
+            None => self.action(),
+        }
+    }
+
+    pub fn permitted(&self, mode: Mode, window: [f64; 4]) -> bool {
+        match self {
+            Self::Press(_) | Self::Focus(_) | Self::Set(..) => {
+                matches!(mode, Mode::DryRun | Mode::Background)
+            }
+            Self::Circle(..) | Self::Say(_) => mode == Mode::Guide,
+            Self::Label(p, _) => mode == Mode::Guide && contains(window, *p),
+            Self::Arrow(p, q) => {
+                mode == Mode::Guide && p != q && contains(window, *p) && contains(window, *q)
+            }
+            Self::Click(p) | Self::Scroll(p, ..) => mode == Mode::Drive && contains(window, *p),
+            Self::Key(_) | Self::Type(_) => mode == Mode::Drive,
+            Self::Done(_) | Self::Fail(_) => true,
+        }
+    }
+
+    pub fn approval(&self, target: &Element, jpeg: &[u8]) -> [u8; 32] {
+        let binding = json!([self.line(), target.role, target.label, target.rect]);
+        Sha256::new()
+            .chain_update(binding.to_string())
+            .chain_update(Sha256::digest(jpeg))
+            .finalize()
+            .into()
+    }
+
     pub fn target<'a>(&self, elements: &'a [Element]) -> Option<(usize, &'a Element)> {
         let n = match self {
-            Self::Press(n) | Self::Focus(n) | Self::Set(n, _) => *n,
+            Self::Press(n) | Self::Focus(n) | Self::Set(n, _) | Self::Circle(n, _) => *n,
             _ => return None,
         };
         let e = elements.get(n.checked_sub(1)?)?;
         let permitted = match self {
+            Self::Circle(..) => true,
             Self::Press(_) => e.press,
             Self::Focus(_) => e.focus,
             Self::Set(..) => e.set && matches!(e.role.as_str(), "AXTextField" | "AXTextArea"),
@@ -256,7 +391,7 @@ pub(super) fn consequential(label: &str) -> bool {
     .any(|word| lower.contains(word))
 }
 
-pub(super) fn candidates(ax: &[Element]) -> (Value, Vec<Command>) {
+pub(super) fn candidates(ax: &[Element], mode: Mode) -> (Value, Vec<Command>) {
     let mut choices =
         json!({"ask_actor":"None suffices, need text, an answer or a different control"});
     let mut actions = vec![];
@@ -264,7 +399,12 @@ pub(super) fn candidates(ax: &[Element]) -> (Value, Vec<Command>) {
         if !e.enabled || e.role.contains("Secure") {
             continue;
         }
-        let cmd = if e.press {
+        let cmd = if mode == Mode::Guide {
+            Command::Circle(i + 1, e.label.clone())
+        } else if mode == Mode::Drive && (e.press || e.focus) {
+            let [x, y, w, h] = e.rect;
+            Command::Click([(x + w / 2.).floor() as i32, (y + h / 2.).floor() as i32])
+        } else if e.press {
             Command::Press(i + 1)
         } else if e.focus && !e.focused {
             Command::Focus(i + 1)
@@ -318,4 +458,25 @@ pub(super) fn safe(risk: &Value) -> bool {
         .is_some_and(|s| (0.0..1.15).contains(&s))
         && probability(consequential).is_some_and(|p| p < 0.25)
         && probability(&risk["confidence"]).is_some_and(|p| p >= 0.50)
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) enum Steer {
+    Stop,
+    Redirect,
+    Pause,
+    Ignore,
+}
+
+pub(super) fn route(answers: &Value, mode: Mode) -> Steer {
+    match probability(&answers["for_agent"]["noul"]) {
+        Some(n) if n >= 0.70 => match answers["intent"]["choice"].as_str() {
+            Some("stop_now") => Steer::Stop,
+            Some("redirect_goal") => Steer::Redirect,
+            // A classification is never a human click on a bound, pending pill.
+            _ => Steer::Ignore,
+        },
+        Some(n) if n >= 0.40 && mode == Mode::Drive => Steer::Pause,
+        _ => Steer::Ignore,
+    }
 }

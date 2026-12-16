@@ -152,6 +152,11 @@ extern "C" fn on_signal(_: libc::c_int) {
 }
 
 fn main() {
+    #[cfg(all(feature = "full", target_os = "macos"))]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--desktop-overlay")) {
+        desktop::overlay_main();
+        return;
+    }
     #[cfg(all(feature = "full", not(test)))]
     let result = if mcp_client::process::is_invocation() {
         mcp_client::process::supervise()

@@ -1,0 +1,191 @@
+// Only the helper process enters AppKit's main loop. Coordinates from AX and
+// Quartz are global, with y increasing down from the top of the main display.
+#import <AppKit/AppKit.h>
+#import <sys/socket.h>
+#import <unistd.h>
+
+static NSPanel *panel(NSRect frame, BOOL passthrough) {
+    NSPanel *p = [[NSPanel alloc] initWithContentRect:frame
+        styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+        backing:NSBackingStoreBuffered defer:NO];
+    p.sharingType = NSWindowSharingNone;
+    p.opaque = NO;
+    p.backgroundColor = NSColor.clearColor;
+    p.hasShadow = NO;
+    p.ignoresMouseEvents = passthrough;
+    p.hidesOnDeactivate = NO;
+    p.level = NSScreenSaverWindowLevel;
+    p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+        NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorStationary;
+    return p;
+}
+
+static void reply(char c) {
+    if (write(STDIN_FILENO, &c, 1) != 1) _exit(1);
+}
+
+@interface Ink : NSView
+@property(copy) NSString *route;
+@property(copy) NSDictionary *data;
+@property NSPoint origin;
+@end
+
+@implementation Ink
+- (BOOL)isFlipped { return YES; }
+- (NSPoint)point:(NSArray *)a {
+    return NSMakePoint([a[0] doubleValue]-_origin.x, [a[1] doubleValue]-_origin.y);
+}
+- (void)badge:(NSString *)text at:(NSPoint)p {
+    NSDictionary *attrs = @{NSFontAttributeName:[NSFont systemFontOfSize:15 weight:NSFontWeightSemibold],
+        NSForegroundColorAttributeName:NSColor.whiteColor};
+    NSSize limit = NSMakeSize(MIN(720, self.bounds.size.width-48), 140);
+    NSRect box = [text boundingRectWithSize:limit options:NSStringDrawingUsesLineFragmentOrigin
+        attributes:attrs context:nil];
+    box.size.width = ceil(box.size.width)+28;
+    box.size.height = ceil(box.size.height)+18;
+    box.origin.x = MAX(8,MIN(p.x,self.bounds.size.width-box.size.width-8));
+    box.origin.y = MAX(8,MIN(p.y,self.bounds.size.height-box.size.height-8));
+    [[NSColor colorWithWhite:0.08 alpha:0.94] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:box xRadius:14 yRadius:14] fill];
+    [text drawInRect:NSInsetRect(box,12,8) withAttributes:attrs];
+}
+- (void)drawRect:(NSRect)dirty {
+    NSRectFillUsingOperation(dirty,NSCompositingOperationClear);
+    NSPoint hint = NSMakePoint(22,90);
+    NSArray *r = _data[@"rect"];
+    NSBezierPath *path = nil;
+    if (r) {
+        NSPoint p = [self point:r];
+        NSRect rect = NSMakeRect(p.x,p.y,[r[2] doubleValue],[r[3] doubleValue]);
+        path = [NSBezierPath bezierPathWithOvalInRect:NSInsetRect(rect,-7,-7)];
+        hint = NSMakePoint(p.x,NSMaxY(rect)+12);
+    }
+    if (_data[@"point"]) hint = [self point:_data[@"point"]];
+    if (_data[@"end"]) {
+        NSPoint tip = [self point:_data[@"end"]];
+        CGFloat a = atan2(tip.y-hint.y,tip.x-hint.x);
+        path = NSBezierPath.bezierPath;
+        [path moveToPoint:hint]; [path lineToPoint:tip];
+        for (int i=-1;i<=1;i+=2) {
+            [path moveToPoint:tip];
+            [path lineToPoint:NSMakePoint(tip.x-18*cos(a+i*.5),tip.y-18*sin(a+i*.5))];
+        }
+    }
+    if (path) {
+        [NSColor.blackColor setStroke]; path.lineWidth = 7; [path stroke];
+        [NSColor.systemYellowColor setStroke]; path.lineWidth = 4; [path stroke];
+    }
+    [self badge:_route at:NSMakePoint(22,44)];
+    if ([_data[@"text"] length]) [self badge:_data[@"text"] at:hint];
+}
+@end
+
+@interface Overlay : NSObject
+@property(strong) NSPanel *glass, *pill;
+@property(strong) Ink *ink;
+@property(strong) NSButton *allow;
+@property NSTimeInterval earliest;
+@property(copy) NSString *app;
+@end
+
+@implementation Overlay
+- (void)choose:(NSButton *)sender {
+    if (!_pill || (sender == _allow && NSProcessInfo.processInfo.systemUptime < _earliest)) return;
+    [_pill orderOut:nil];
+    _pill = nil;
+    reply(sender == _allow ? 'Y' : 'N');
+}
+- (void)confirm:(NSString *)text {
+    NSRect f = _glass.frame;
+    _pill = panel(NSMakeRect(NSMidX(f)-280,NSMidY(f)-100,560,200),NO);
+    NSView *v = _pill.contentView;
+    v.wantsLayer = YES;
+    v.layer.cornerRadius = 20;
+    v.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
+    NSTextField *title = [NSTextField labelWithString:@"hrns  •  Consequential or uncertain action"];
+    title.font = [NSFont boldSystemFontOfSize:15];
+    title.frame = NSMakeRect(20,156,520,26);
+    [v addSubview:title];
+    NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(20,62,520,92)];
+    scroll.hasVerticalScroller = YES;
+    NSTextView *details = [[NSTextView alloc] initWithFrame:scroll.contentView.bounds];
+    details.editable = NO;
+    details.string = [NSString stringWithFormat:@"%@\n%@",_app,text];
+    details.font = [NSFont monospacedSystemFontOfSize:14 weight:NSFontWeightRegular];
+    scroll.documentView = details;
+    [v addSubview:scroll];
+    NSButton *deny = [NSButton buttonWithTitle:@"Deny" target:self action:@selector(choose:)];
+    deny.frame = NSMakeRect(236,12,126,38);
+    [v addSubview:deny];
+    _allow = [NSButton buttonWithTitle:@"Allow once (3)" target:self action:@selector(choose:)];
+    _allow.frame = NSMakeRect(366,12,172,38);
+    _allow.enabled = NO;
+    [v addSubview:_allow];
+    [_pill orderFrontRegardless];
+    [_pill displayIfNeeded];
+    _earliest = NSProcessInfo.processInfo.systemUptime+3;
+    NSButton *button = _allow;
+    [NSTimer scheduledTimerWithTimeInterval:.1 repeats:YES block:^(NSTimer *timer) {
+        double remaining = self.earliest-NSProcessInfo.processInfo.systemUptime;
+        if (!self.pill || button != self.allow) { [timer invalidate]; return; }
+        if (remaining > 0) {
+            button.title = [NSString stringWithFormat:@"Allow once (%d)",(int)ceil(remaining)];
+        } else {
+            button.title = @"Allow once"; button.enabled = YES; [timer invalidate];
+        }
+    }];
+}
+- (void)update:(NSDictionary *)msg {
+    if (msg[@"mode"]) {
+        NSArray *r = msg[@"window"];
+        CGFloat top = NSMaxY(NSScreen.screens.firstObject.frame);
+        NSPoint center = NSMakePoint([r[0] doubleValue]+[r[2] doubleValue]/2,
+            top-[r[1] doubleValue]-[r[3] doubleValue]/2);
+        NSScreen *screen = NSScreen.screens.firstObject;
+        for (NSScreen *s in NSScreen.screens) if (NSPointInRect(center,s.frame)) screen = s;
+        if (!screen) _exit(1);
+        NSRect f = screen.frame;
+        _glass = panel(f,YES);
+        _ink = [[Ink alloc] initWithFrame:_glass.contentView.bounds];
+        _ink.origin = NSMakePoint(NSMinX(f),top-NSMaxY(f));
+        _app = msg[@"app"];
+        _ink.route = [NSString stringWithFormat:@"hrns   %@   •   %@   |   Screen → %@ (Clef-2) + %@",
+            msg[@"mode"],_app,msg[@"decision"],msg[@"actor"]];
+        _glass.contentView = _ink;
+        [_glass orderFrontRegardless];
+    }
+    _ink.data = msg;
+    [_ink setNeedsDisplay:YES];
+    [_glass displayIfNeeded];
+    if (msg[@"confirm"]) [self confirm:msg[@"confirm"]];
+    reply('+');
+}
+@end
+
+void desktop_overlay(pid_t parent) {
+    @autoreleasepool {
+        struct sockaddr_storage addr;
+        socklen_t len = sizeof(addr);
+        if (getpeername(0,(struct sockaddr *)&addr,&len) || addr.ss_family != AF_UNIX) return;
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        Overlay *ui = [Overlay new];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+            char buf[16386];
+            while (fgets(buf,sizeof(buf),stdin)) {
+                @autoreleasepool {
+                    NSData *line = [NSData dataWithBytes:buf length:strlen(buf)];
+                    NSDictionary *msg = [NSJSONSerialization JSONObjectWithData:line options:0 error:nil];
+                    if (![msg isKindOfClass:NSDictionary.class]) _exit(1);
+                    dispatch_sync(dispatch_get_main_queue(), ^{[ui update:msg];});
+                }
+            }
+            _exit(0);
+        });
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{
+            while (getppid()==parent) usleep(100000);
+            _exit(0);
+        });
+        [NSApp run];
+    }
+}
