@@ -53,6 +53,7 @@ unsafe extern "C" {
     ) -> Ref;
     fn CFStringGetCString(v: Ref, p: *mut c_char, n: isize, encoding: u32) -> u8;
     static kCFBooleanTrue: Ref;
+    static kCFBooleanFalse: Ref;
 }
 
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -582,6 +583,32 @@ impl Backend for Mac {
         let bundle = unsafe { CStr::from_ptr(self.target.bundle.as_ptr()) };
         bundle.to_str().is_ok_and(spoken::browser)
     }
+    fn other_standard_window(&self) -> bool {
+        // Only inspect role metadata when a second window appeared. Dialogs,
+        // system dialogs and unknown subroles all need verification.
+        let (Some(pinned), Some(windows)) = (&self.window, self.app.attr("AXWindows")) else {
+            return false;
+        };
+        let other = unsafe {
+            if CFGetTypeID(windows.0) != CFArrayGetTypeID() || CFArrayGetCount(windows.0) != 2 {
+                return false;
+            }
+            let a = CFArrayGetValueAtIndex(windows.0, 0);
+            let b = CFArrayGetValueAtIndex(windows.0, 1);
+            match (CFEqual(a, pinned.0) != 0, CFEqual(b, pinned.0) != 0) {
+                (true, false) => Owned::new(CFRetain(b)),
+                (false, true) => Owned::new(CFRetain(a)),
+                _ => None,
+            }
+        };
+        other.is_some_and(|w| {
+            w.belongs(self.target.pid)
+                && w.text("AXRole").as_deref() == Some("AXWindow")
+                && w.text("AXSubrole").as_deref() == Some("AXStandardWindow")
+                && w.attr("AXModal")
+                    .is_some_and(|v| unsafe { CFEqual(v.0, kCFBooleanFalse) != 0 })
+        })
+    }
     fn value_matches(&self, cmd: &Command, target: &Element) -> bool {
         let Command::Set(n, text) = cmd else {
             return false;
@@ -589,7 +616,7 @@ impl Backend for Mac {
         let Some(handle) = self.elements.get(n - 1) else {
             return false;
         };
-        // Compare only this just-written nonsecure field locally. No AXValue
+        // Compare only a nonsecure field written by this plan locally. No AXValue
         // string is exported to the model, observations, or evidence.
         let Some(current) = handle.describe(target.id.clone()) else {
             return false;

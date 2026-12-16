@@ -173,11 +173,11 @@ pub(super) fn effect(
     target: &Element,
     before: &View,
     after: &View,
-    value_matches: bool,
+    backend: &dyn super::run::Backend,
 ) -> Option<&'static str> {
     let same = before.surface.generation == after.surface.generation;
     match cmd {
-        Command::Set(..) if same && value_matches => Some("value"),
+        Command::Set(..) if same && backend.value_matches(cmd, target) => Some("value"),
         Command::Focus(_)
             if same
                 && !target.focused
@@ -186,18 +186,22 @@ pub(super) fn effect(
             Some("focus")
         }
         Command::Press(_) | Command::Click(_) if target.press => {
-            if !before.surface.sheet && after.surface.sheet {
-                Some("sheet")
-            } else if matches!((before.surface.windows,after.surface.windows),(Some(a), Some(b)) if b > a)
-            {
-                Some("window")
+            // AXSheet also hosts alerts. A count alone cannot distinguish a
+            // new document window from an error dialog that disables its parent.
+            if after.surface.sheet || after.surface.windows.is_none() {
+                None
+            } else if before.surface.windows != after.surface.windows {
+                (before.surface.windows == Some(1)
+                    && after.surface.windows == Some(2)
+                    && backend.other_standard_window())
+                .then_some("window")
             } else if before.jpeg != after.jpeg
-                && (before.surface.content != after.surface.content
-                    || same
-                        && after
-                            .ax
-                            .iter()
-                            .any(|e| e.id == target.id && e.role == target.role && !e.enabled))
+                && same
+                && target.enabled
+                && after
+                    .ax
+                    .iter()
+                    .any(|e| e.id == target.id && e.role == target.role && !e.enabled)
             {
                 Some("button")
             } else {

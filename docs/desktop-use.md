@@ -35,8 +35,9 @@ request. Each of up to four lines carries its own probabilities and one DSL
 command. The worker checks each complete line before dispatch, including
 during streaming. An invalid line stops further input. Previous actions
 cannot be rolled back. The worker checks Accessibility (AX) again between
-lines and discards the rest of the plan on unexpected changes to controls,
-focus, windows or sheets. Each command consumes a step.
+lines, including a local check of every value set earlier in the plan.
+An unexpected change to a value, control, focus, window or sheet discards
+the remaining commands and triggers replanning. Each command consumes a step.
 
 Chat planning and typed chat judgments have a 256-token output cap, subject
 to the parent's lower limit. The worker requests minimal or low reasoning
@@ -229,14 +230,17 @@ conversation. The Web worker retains its existing restriction on desktop tools.
 
 - The decider receives the goal, control labels and relevant actions or notes.
   The planner includes a changed window JPEG when AX is incomplete or the
-  goal needs visual information. If pixels change without a corresponding
+  goal needs visual information. Replanning includes the current frame even
+  if unchanged when the previous request had images or the task still needs
+  a visual check. If pixels change without a corresponding
   AX explanation, verification can send both frames. The overlay stays out
   of captures. Only use windows you are willing to share with these providers.
   Secure controls are excluded from AX actions, but images can show personal data.
-- The worker compares a set value locally, checks focus, and looks for
-  button effects such as a new sheet or window, or changed static text
-  accompanied by a changed frame. Clear effects skip Call B. Ambiguous
-  changes require a separate judgment. A landed action alone does not
+- The worker compares a set value locally and checks focus. A button becoming
+  disabled with a changed frame or a single new non-modal standard window
+  alongside the pinned window can establish a button effect. Sheets, dialogs
+  and unidentified new windows require verification or replanning. Changes
+  to static text and pixels alone cannot skip Call B. A landed action alone does not
   verify the user's goal. The worker reserves room for verification before
   input. Clef retains separate action selection and actor review.
 - The existing `computer_max_steps` and `computer_timeout_secs` limits apply

@@ -65,6 +65,9 @@ pub(super) trait Backend {
     fn value_matches(&self, _cmd: &Command, _target: &Element) -> bool {
         false
     }
+    fn other_standard_window(&self) -> bool {
+        false
+    }
     fn static_text(&self) -> &[String] {
         &[]
     }
@@ -269,13 +272,8 @@ impl Runner<'_> {
         state["steps_remaining"] = json!((self.limit() - first + 1).min(plan::MAX_LINES as u64));
         state["replan"] = json!(self.replan);
         state["sheet"] = json!(view.surface.sheet);
+        let frames = encode(self.planning_frame(&view, self.last_sent != view.jpeg));
         self.replan = false;
-        let frames = encode(
-            (self.visual(&view) && self.last_sent != view.jpeg).then_some(view.jpeg.as_slice()),
-        );
-        if !frames.is_empty() {
-            self.last_sent.clone_from(&view.jpeg);
-        }
         self.last_image.clone_from(&view.jpeg);
         self.row["lane"] = json!("planner");
         self.row["image_counts"]["A"] = json!(frames.len());
@@ -288,6 +286,7 @@ impl Runner<'_> {
             && grant["requests_remaining"].as_u64().unwrap_or(0) > 1;
         let mut stream = plan::Stream::default();
         let mut prior = None;
+        let mut sets = Vec::new();
         let mut outcome = Ok("next_line");
         let start = Instant::now();
         let mut consume = |delta: &str, end: bool, can_verify: bool| {
@@ -309,10 +308,16 @@ impl Runner<'_> {
                     self.row["lane"] = json!("planner");
                     self.row["controls"] = json!(current.ax.len());
                     self.row["frame_changed"] = json!(self.last_image != current.jpeg);
-                    if !self.backend.complete_tree()
-                        || !plan::stable(&old, &current, &cmd, &target)
-                        || matches!(cmd, Command::Set(..))
-                            && !self.backend.value_matches(&cmd, &target)
+                    let stable =
+                        self.backend.complete_tree() && plan::stable(&old, &current, &cmd, &target);
+                    if matches!(cmd, Command::Set(..)) {
+                        sets.push((cmd, target));
+                    }
+                    // A later edit can silently rewrite any earlier field.
+                    if !stable
+                        || sets
+                            .iter()
+                            .any(|(set, field)| !self.backend.value_matches(set, field))
                         || self.steer()?
                     {
                         self.row["plan_invalidated"] = json!(true);
@@ -678,6 +683,19 @@ impl Runner<'_> {
         )
     }
 
+    fn planning_frame<'a>(&mut self, view: &'a View, changed: bool) -> Option<&'a [u8]> {
+        // A replan has no message history, even when the pixels are identical.
+        if (self.replan && !self.last_sent.is_empty())
+            || ((self.replan || changed) && self.visual(view))
+        {
+            self.last_sent.clone_from(&view.jpeg);
+            Some(&view.jpeg)
+        } else {
+            self.last_sent.clear();
+            None
+        }
+    }
+
     fn step(&mut self, step: u64) -> Result<&'static str> {
         let step_ns = clock_ns();
         let start = Instant::now();
@@ -756,8 +774,8 @@ impl Runner<'_> {
             self.ui.voice = false; // Never pick up an exact label midway through a model plan.
             self.row["lane"] = json!("decider");
             let (criteria, actions) = candidates(&view.ax, self.job.mode);
-            let images = (changed && self.visual(&view))
-                .then_some(view.jpeg.as_slice())
+            let images = self
+                .planning_frame(&view, changed)
                 .into_iter()
                 .collect::<Vec<_>>();
             let a = self.decide(
@@ -998,13 +1016,7 @@ impl Runner<'_> {
             }
             return Ok("answered");
         }
-        let proof = plan::effect(
-            &cmd,
-            &target,
-            &view,
-            &after,
-            self.backend.value_matches(&cmd, &target),
-        );
+        let proof = plan::effect(&cmd, &target, &view, &after, self.backend);
         if let Some(proof) = proof {
             self.row["effect"] = json!(proof);
             self.recent["effect"] = json!(proof);
@@ -1071,6 +1083,8 @@ impl Runner<'_> {
         let b = self.decide("B", &state, verification(), &images)?;
         if visual {
             self.last_sent.clone_from(&after);
+        } else {
+            self.last_sent.clear();
         }
         self.last_image = after;
         let recovery = b["recovery"]["choice"]

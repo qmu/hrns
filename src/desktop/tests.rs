@@ -179,6 +179,9 @@ struct Fake {
 }
 impl Backend for Fake {
     fn prepare(&mut self, cmd: &Command, view: &View) -> Result<Element> {
+        if matches!(cmd, Command::Click([25, 40])) {
+            return Ok(view.ax[0].clone());
+        }
         if matches!(cmd, Command::Key(_)) {
             return Ok(view.ax[1].clone());
         }
@@ -240,8 +243,21 @@ impl Backend for Fake {
     fn complete_tree(&self) -> bool {
         !self.incomplete
     }
+    fn other_standard_window(&self) -> bool {
+        self.change == Some("window")
+    }
     fn value_matches(&self, cmd: &Command, _: &Element) -> bool {
-        self.effects && matches!(cmd, Command::Set(..)) && self.actions.last() == Some(cmd)
+        let Command::Set(n, _) = cmd else {
+            return false;
+        };
+        self.effects
+            && !(self.change == Some("drift") && *n == 2 && self.actions.len() >= 2)
+            && self
+                .actions
+                .iter()
+                .rev()
+                .find(|a| matches!(a, Command::Set(i, _) if i == n))
+                == Some(cmd)
     }
     fn observe(&mut self) -> Result<View> {
         self.observations += 1;
@@ -267,25 +283,42 @@ impl Backend for Fake {
             ..Default::default()
         };
         if self.effects && matches!(self.actions.last(), Some(Command::Press(_))) {
-            surface.content[0] = version;
+            button.enabled = false;
         }
         if self.change == Some("lost_focus") {
             text.focused = self.actions.is_empty();
         }
         if !self.actions.is_empty() {
             match self.change {
-                Some("sheet") => surface.sheet = true,
-                Some("window") => surface.windows = Some(2),
+                Some("sheet" | "alert_sheet") => {
+                    surface.sheet = true;
+                    button.enabled = self.change != Some("alert_sheet");
+                }
+                Some("window" | "error_window" | "unknown_window") => {
+                    surface.windows = Some(2);
+                    if self.change == Some("error_window") {
+                        button.enabled = false;
+                    }
+                }
+                Some("notification") => surface.content[0] = version,
                 Some("app") => surface.frontmost = false,
                 Some("replaced") => surface.generation = 1,
                 Some("label") => button.label = "Other".into(),
                 _ => {}
             }
         }
+        let mut ax = vec![button, text];
+        if matches!(self.change, Some("drift" | "two_fields")) {
+            ax.push(Element {
+                id: "#3".into(),
+                label: "Subject".into(),
+                ..ax[1].clone()
+            });
+        }
         Ok(View {
             surface,
             window: [0., 0., 800., 600.],
-            ax: vec![button, text],
+            ax,
             jpeg: vec![255, 216, 255, version],
         })
     }
@@ -1489,6 +1522,120 @@ const SEARCH: &str = r#"["more",0,0,1,1,1,0,1,0] set #2 "typed data"
 ["last",0,0,1,1,1,1,0,0] press #1"#;
 
 #[test]
+fn regression_recheck_all_set_values_before_press() {
+    let plan = r#"["more",0,0,1,1,1,0,1,0] set #2 "typed data"
+["more",0,0,1,1,1,0,1,0] set #3 "second"
+["last",0,0,1,1,1,1,0,0] press #1"#;
+    for change in ["drift", "two_fields"] {
+        let mut b = Fake {
+            chat: true,
+            effects: true,
+            change: Some(change),
+            ..Default::default()
+        };
+        let stop = actor(r#"["last",0,0,1,1,1,1,0,0] fail "changed""#);
+        let (r, rows) = simulate(&mut b, false, vec![actor(plan), stop], 4, 3);
+        if change == "drift" {
+            assert_eq!(b.actions.len(), 2, "{:?}", b.actions);
+            assert_eq!(b.previews.len(), 2);
+            assert_eq!(rows[2]["plan_invalidated"], true);
+            assert_eq!(r["stop_reason"], "actor_stopped");
+        } else {
+            assert_eq!(b.actions.last(), Some(&Command::Press(1)));
+            assert_eq!(r["status"], "answered");
+        }
+    }
+}
+
+fn check_ambiguous_press(change: &'static str) {
+    for chat in [true, false] {
+        let mut b = Fake {
+            chat,
+            mode: chat.then_some(Mode::Drive),
+            change: Some(change),
+            ..Default::default()
+        };
+        let replies = if chat {
+            vec![
+                actor(r#"["last",0,0,1,1,1,1,0,0] click 25 40"#),
+                actor(
+                    r#"{"goal_done":{"noul":0},"effect_landed":{"noul":0},
+                    "recovery":{"choice":"blocked_external","confidence":1,"probabilities":{
+                    "continue":0,"reground_visual":0,"replan_actor":0,"blocked_external":1}}}"#,
+                ),
+            ]
+        } else {
+            let mut blocked = landed();
+            blocked["answers"]["recovery"]["choice"] = json!("blocked_external");
+            vec![decision(), blocked]
+        };
+        let (r, rows) = simulate(&mut b, false, replies, 1, 2);
+        assert_eq!(r["stop_reason"], "blocked_external", "{change}: {rows:?}");
+        assert!(rows[0]["effect"].is_null());
+        assert!(rows[0]["model_calls"]["B"].is_object());
+    }
+}
+
+#[test]
+fn regression_alert_sheet_requires_verification() {
+    check_ambiguous_press("alert_sheet");
+    check_ambiguous_press("sheet");
+}
+
+#[test]
+fn regression_error_window_requires_verification() {
+    check_ambiguous_press("error_window");
+    check_ambiguous_press("unknown_window");
+}
+
+#[test]
+fn regression_unrelated_notification_requires_verification() {
+    check_ambiguous_press("notification");
+}
+
+#[test]
+fn regression_stale_visual_plan_resends_unchanged_frame() {
+    for chat in [true, false] {
+        let mut b = Fake {
+            chat,
+            voice_goal: Some("choose the red icon"),
+            ..Default::default()
+        };
+        let stale = if chat {
+            actor(r#"["last",0,1,1,1,1,1,0,0] press #1"#)
+        } else {
+            let mut a = decision();
+            a["answers"]["plan_stale"]["noul"] = json!(1);
+            a
+        };
+        let (r, rows) = simulate(&mut b, false, vec![stale.clone(), stale], 2, 2);
+        assert!(b.actions.is_empty());
+        assert_eq!(rows[0]["image_counts"]["A"], 1);
+        assert_eq!(rows[1]["frame_changed"], false);
+        assert_eq!(rows[1]["image_counts"]["A"], 1);
+        assert_eq!(r["frames_sent"], 2);
+    }
+}
+
+#[test]
+fn regression_replan_keeps_verification_frame_for_nonvisual_goal() {
+    let mut b = Fake::default();
+    let mut missed = landed();
+    missed["answers"]["effect_landed"]["noul"] = json!(0);
+    let (r, rows) = simulate(
+        &mut b,
+        false,
+        vec![decision(), missed, decision(), actor(r#"fail "stop""#)],
+        2,
+        4,
+    );
+    assert_eq!(r["stop_reason"], "actor_stopped");
+    assert_eq!(rows[0]["image_counts"]["B"], 2);
+    assert_eq!(rows[1]["frame_changed"], false);
+    assert_eq!(rows[1]["image_counts"]["A"], 1);
+}
+
+#[test]
 fn chat_plan_checks_each_line_and_charges_one_call() {
     let mut b = Fake {
         chat: true,
@@ -1616,23 +1763,21 @@ fn plan_cannot_carry_consent_or_skip_uncertainty() {
 
 #[test]
 fn only_observed_effects_can_skip_verification() {
-    for change in ["sheet", "window"] {
-        let mut b = Fake {
-            chat: true,
-            change: Some(change),
-            ..Fake::default()
-        };
-        let (r, rows) = simulate(
-            &mut b,
-            false,
-            vec![actor(SEARCH.lines().last().unwrap())],
-            1,
-            2,
-        );
-        assert_eq!(r["status"], "answered");
-        assert_eq!(rows[0]["effect"], change);
-        assert_eq!(r["chat_decider_calls"], 1);
-    }
+    let mut b = Fake {
+        chat: true,
+        change: Some("window"),
+        ..Fake::default()
+    };
+    let (r, rows) = simulate(
+        &mut b,
+        false,
+        vec![actor(SEARCH.lines().last().unwrap())],
+        1,
+        2,
+    );
+    assert_eq!(r["status"], "answered");
+    assert_eq!(rows[0]["effect"], "window");
+    assert_eq!(r["chat_decider_calls"], 1);
     let mut b = Fake {
         chat: true,
         ..Fake::default()
