@@ -175,6 +175,8 @@ struct Fake {
     sequence: Vec<&'static str>,
     speeds: Vec<pointer::PointerSpeed>,
     interrupt_glide: bool,
+    root: Option<std::path::PathBuf>,
+    awaiting: Option<Value>,
     dwell: u64,
 }
 impl Backend for Fake {
@@ -331,6 +333,12 @@ impl Backend for Fake {
         assert!(self.interactive && active());
         assert_eq!(self.previews.last(), Some(_action));
         self.prompts += 1;
+        if let Some(root) = &self.root {
+            // The step row must already say what the run is waiting for.
+            let run = fs::read_dir(root.join(".hrns/desktop-use")).unwrap().next().unwrap().unwrap();
+            let last = fs::read_to_string(run.path().join("steps.jsonl")).unwrap();
+            self.awaiting = serde_json::from_str(last.lines().last().unwrap()).ok();
+        }
         if self.deny {
             bail!("confirmation_denied")
         }
@@ -396,6 +404,7 @@ fn simulate(
     getrandom::getrandom(&mut id).unwrap();
     let root = std::env::temp_dir().join(format!("hrns-desktop-{:x}", u128::from_ne_bytes(id)));
     fs::create_dir(&root).unwrap();
+    backend.root = Some(root.clone());
     let fixture = root.join("replies.json");
     fs::write(&fixture, serde_json::to_vec(&replies).unwrap()).unwrap();
     let mut config = Config::default();
@@ -2012,4 +2021,17 @@ fn stalled_clef_or_unfinished_chat_plan_never_dispatches() {
         assert_eq!(rows[0]["outcome"], "decision_timeout");
         assert!(rows[0]["model_calls"]["A"]["total_ms"].as_u64().unwrap() >= 180);
     }
+}
+
+#[test]
+fn approval_wait_is_journaled_with_the_decisions() {
+    let mut a = decision();
+    a["answers"]["risk_level"]["confidence"] = json!(0.49);
+    let mut b = Fake { interactive: true, ..Default::default() };
+    let (r, _) = simulate(&mut b, false, vec![a, landed()], 1, 2);
+    assert_eq!(r["status"], "answered");
+    let row = b.awaiting.expect("journal row during approval");
+    assert_eq!(row["outcome"], "awaiting_approval");
+    assert!(row["decisions"]["A"]["risk_level"].is_object());
+    assert!(row["feedback_ms"].is_u64());
 }

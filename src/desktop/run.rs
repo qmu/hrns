@@ -939,6 +939,9 @@ impl Runner<'_> {
         let approval = if needs_confirmation {
             let binding = cmd.approval(&target, &view.jpeg);
             self.check()?;
+            // A human wait has no bound but the run deadline: say so in the journal first.
+            self.row["outcome"] = json!("awaiting_approval");
+            self.publish(false)?;
             self.backend.confirm(&cmd, &target, &|| {
                 (self.active)() && Instant::now() < self.deadline
             })?;
