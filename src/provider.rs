@@ -329,12 +329,18 @@ impl Provider {
 
     /// Every request sent is recorded once, including failed ones (with nulls).
     pub fn complete(&mut self, body: Value) -> Result<Value> {
-        self.complete_with_preview(body,&mut |_| {},false)
+        self.complete_with_preview(body,&mut |_| {},false,&[])
     }
 
-    fn complete_with_preview(&mut self, body:Value, preview:&mut dyn FnMut(&str),enabled:bool) -> Result<Value> {
+    // Only internal desktop decisions may provide validated in-memory frames.
+    #[cfg(all(feature = "full", any(target_os = "macos", test)))]
+    pub(crate) fn desktop_chat(&mut self, body: Value, frames: &[Value]) -> Result<Value> {
+        self.complete_with_preview(body, &mut |_| {}, false, frames)
+    }
+
+    fn complete_with_preview(&mut self, body:Value, preview:&mut dyn FnMut(&str),enabled:bool, frames: &[Value]) -> Result<Value> {
         let before = self.requests;
-        let mut result = self.complete_request(body,preview,enabled);
+        let mut result = self.complete_request(body,preview,enabled,frames);
         if self.requests > before {
             let usage = result.as_ref().ok().and_then(|value| value.get("usage")).unwrap_or(&Value::Null);
             let mut row = telemetry::normalize(usage);
@@ -368,7 +374,7 @@ impl Provider {
 
     pub(crate) fn complete_observed_with_preview(&mut self,body:Value,preview:&mut dyn FnMut(&str))->(Result<Value>,Option<Value>) {
         let before=self.requests;
-        let result=self.complete_with_preview(body,preview,true);
+        let result=self.complete_with_preview(body,preview,true,&[]);
         let row=if self.requests>before {self.telemetry.last()} else {None};
         (result,row)
     }
@@ -382,7 +388,7 @@ impl Provider {
         provider_from_url(&self.config.base_url)
     }
 
-    fn complete_request(&mut self, mut body: Value, preview:&mut dyn FnMut(&str),preview_enabled:bool) -> Result<Value> {
+    fn complete_request(&mut self, mut body: Value, preview:&mut dyn FnMut(&str),preview_enabled:bool, frames: &[Value]) -> Result<Value> {
         self.token_budget_refused = false;
         *self.broker_budget.get_mut()=None;
         #[cfg(feature = "full")]
@@ -436,6 +442,18 @@ impl Provider {
         if let Some(images) = images {
             let brokered = self.config.parent_stdio || self.config.broker_stdio || self.config.broker_socket.is_some();
             crate::prompt_images::attach(&mut body, &self.workspace_root, !brokered, images);
+        }
+        #[cfg(feature = "full")]
+        if !frames.is_empty() {
+            let chat = !config.broker_stdio && config.broker_socket.is_none() && !config.parent_stdio;
+            let content = &mut body["messages"][1]["content"];
+            let text = content.take();
+            let mut parts = Vec::new();
+            for frame in frames {
+                let url = format!("data:image/jpeg;base64,{}",frame.as_str().context("invalid desktop frame")?);
+                parts.push(crate::prompt_images::image_part(chat,url));
+            }
+            *content = crate::prompt_images::user_parts(chat,text,parts);
         }
         self.requests += 1;
         self.last_model.clone_from(&config.model);
@@ -548,7 +566,7 @@ impl Provider {
         }
         #[cfg(feature = "full")]
         if let Some(exposure) = mcp_exposure { exposure.confirm()?; }
-        let estimated = request_size + serde_json::to_vec(message)?.len();
+        let estimated = request_size + frames.iter().filter_map(Value::as_str).map(str::len).sum::<usize>() + serde_json::to_vec(message)?.len();
         let (used,estimated_usage,input)=completion_usage(&result["usage"],estimated,
             result["_hrns_estimated_usage"]==true);
         self.last_measured_input_tokens=input;

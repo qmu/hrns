@@ -10,7 +10,13 @@ use std::path::Path;
 #[cfg(all(feature = "full", target_os = "macos"))]
 mod macos;
 #[cfg(target_os = "macos")]
+pub(crate) use macos::receive_frame;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod voice;
+#[cfg(target_os = "macos")]
 pub(crate) use macos::overlay_main;
+#[cfg(any(target_os = "macos", test))]
+mod decider;
 #[cfg(any(target_os = "macos", test))]
 mod policy;
 #[cfg(any(target_os = "macos", test))]
@@ -80,14 +86,8 @@ pub(crate) fn operate(
         if !active() {
             return stopped("cancelled", "cancelled");
         }
-        if !config.elastic["decision"]["models"]["clef-2"].is_string()
-            || !config.decision_route("clef-2")
-            || provider.budget_status()["decision_calls_remaining"]
-                .as_u64()
-                .unwrap_or(0)
-                == 0
-        {
-            return stopped("blocked", "clef-2 decision grant unavailable or exhausted");
+        if !decider::available(config, &provider.budget_status()) {
+            return stopped("blocked", "desktop decider grant unavailable or exhausted");
         }
         let mut backend = match macos::Mac::open(
             &job,

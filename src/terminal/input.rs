@@ -221,6 +221,7 @@ pub(super) fn slash_candidates(
     }
     (if running { RUNNING_COMMANDS } else { IDLE_COMMANDS })
         .iter().map(|name| (*name).to_owned())
+        .chain(std::iter::once("/voice".to_owned()))
         .chain(conversation.lua_commands().iter().filter(|_| !running).map(|item| item.0.clone()))
         .filter(|name| name.starts_with(prefix)).collect()
 }

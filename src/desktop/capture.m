@@ -84,3 +84,22 @@ size_t desktop_capture(pid_t pid, CGWindowID number, uint8_t *dst, size_t size) 
         return 0;
     }
 }
+
+// Resolve only an explicitly named, unambiguous running app. No frontmost
+// fallback: a partial spoken in the terminal must never capture the terminal.
+bool desktop_mentioned(const char *text, char *name, size_t size) {
+    @autoreleasepool {
+        NSString *words = [NSString stringWithUTF8String:text];
+        NSString *match = nil;
+        for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+            if (app.activationPolicy != NSApplicationActivationPolicyRegular) continue;
+            for (NSString *label in @[app.localizedName ?: @"", app.bundleIdentifier ?: @""]) {
+                if (label.length < 2 || [words rangeOfString:label options:NSCaseInsensitiveSearch].location == NSNotFound) continue;
+                if (match) return false;
+                match = label;
+                break;
+            }
+        }
+        return match && [match getCString:name maxLength:size encoding:NSUTF8StringEncoding];
+    }
+}

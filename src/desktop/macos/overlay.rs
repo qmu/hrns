@@ -26,11 +26,26 @@ pub(super) fn decision_label(config: &crate::config::Config, provider: &str) -> 
     if provider == "fixture" {
         return "fixture".into();
     }
-    let endpoint = config.elastic["decision"]["models"]["clef-2"]
+    let name = config.desktop_decider();
+    if name == "chat" {
+        let model = config
+            .desktop_decider_model
+            .as_ref()
+            .unwrap_or(&config.model);
+        return format!(
+            "chat ({})",
+            model
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(96)
+                .collect::<String>()
+        );
+    }
+    let endpoint = config.elastic["decision"]["models"][name]
         .as_str()
         .unwrap_or_default();
     if config.broker_stdio || config.broker_socket.is_some() || endpoint == "cloudflare" {
-        return "Cloudflare".into();
+        return format!("Cloudflare ({name})");
     }
     let label = crate::provider::provider_from_url(endpoint);
     if label.len() <= 96
@@ -48,11 +63,12 @@ pub(super) fn decision_label(config: &crate::config::Config, provider: &str) -> 
 #[test]
 fn label_tracks_the_actual_decision_transport() {
     let mut config = crate::config::Config::default();
-    config.elastic = json!({"decision":{"models":{"clef-2":"https://example.org/private"}}});
+    config.elastic =
+        json!({"decision":{"max_calls":1,"models":{"clef-2":"https://example.org/private"}}});
     assert_eq!(decision_label(&config, "fixture"), "fixture");
     assert_eq!(decision_label(&config, "direct"), "example.org");
     config.broker_stdio = true;
-    assert_eq!(decision_label(&config, "broker"), "Cloudflare");
+    assert_eq!(decision_label(&config, "broker"), "Cloudflare (clef-2)");
 }
 
 pub(super) struct Overlay {
