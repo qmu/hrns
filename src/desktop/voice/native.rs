@@ -44,6 +44,7 @@ pub(crate) struct Session {
     state: State,
     tap: Option<Tap>,
     file: bool,
+    pub times: Option<[u64; 2]>,
     warm: Option<mpsc::Receiver<Vec<u8>>>,
     last_esc: Option<Instant>,
 }
@@ -74,9 +75,16 @@ impl Session {
         io.set_nonblocking(true)?;
         let mut hello =
             json!({"locale":config.voice_locale.as_deref().unwrap_or(""),"open":config.voice_open});
-        // Fixture-only playback cannot fall through to live recording.
-        let file = args.fixture.is_some() && std::env::var_os("HRNS_TEST_VOICE_WAV").is_some();
-        if file {
+        // Only an explicit CLI option can enable replay outside a fixture.
+        let file = args.voice_file.is_some()
+            || args.fixture.is_some() && std::env::var_os("HRNS_TEST_VOICE_WAV").is_some();
+        if let Some(path) = &args.voice_file {
+            let path = path.canonicalize()?;
+            if !path.is_file() || path.metadata()?.len() > 8 * 1024 * 1024 {
+                bail!("expected a local voice file of at most 8 MiB")
+            }
+            hello["file"] = json!(path.to_str().context("invalid voice path")?);
+        } else if file {
             hello["file"] = json!(std::env::var("HRNS_TEST_VOICE_WAV")?);
         }
         let child = crate::spawn::control()?
@@ -100,6 +108,7 @@ impl Session {
             },
             tap: if file { None } else { Tap::start(None) },
             file,
+            times: None,
             warm: None,
             last_esc: None,
         };
@@ -169,6 +178,12 @@ impl Session {
                     }
                     Some("partial" | "final") => {
                         let done = msg["kind"] == "final";
+                        if done && self.file {
+                            self.times = msg["submitted"]
+                                .as_u64()
+                                .zip(msg["at"].as_u64())
+                                .map(|(start, end)| [start, end]);
+                        }
                         let action = self.state.transcript(text, done, desktop, Instant::now());
                         if done && self.state.open && action != Some(Action::Stop) {
                             self.press()?;

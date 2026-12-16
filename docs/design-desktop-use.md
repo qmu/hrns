@@ -1,6 +1,6 @@
 # Skydive-Style Desktop Computer Use for `hrns` (with Cloudflare Clef-2)
 
-**Status, 2026-12-16** — Phases 0–2 and V are implemented for the [Full macOS extension](desktop-use.md). The remaining sections describe design targets. Live tasks, cost, latency and physical takeover timing remain unmeasured.
+**Status, 2026-12-16** — Phases 0–2, V and B are implemented for the [Full macOS extension](desktop-use.md). The remaining sections describe design targets. Live tasks, cost, latency and physical takeover timing remain unmeasured.
 
 The Full parent owns AX, the listen-only tap, CGEvent dispatch and single-window ScreenCaptureKit capture on macOS 14.2+. It compares JPEGs in memory and keeps numeric evidence. The separate AppKit helper receives drawing commands over an inherited socket pair. Its click-through surface and interactive confirmation panel both disable sharing. Capture selects only the pinned app window. No display capture is used.
 
@@ -19,6 +19,12 @@ window and observation before acting. Final transcripts enter the normal
 turn pipe or the encrypted steer spool. Open mode uses Call C before
 accepting speech. Voice cannot approve input. Local double stop bypasses
 model routing. See [voice controls and data handling](desktop-use.md#speak-in-the-full-tui).
+
+Phase B routes final voice commands for an explicitly configured app through
+the desktop tool policy. Exact labels and bounded shortcuts skip model
+planning. Questions have a separate read-only path. The
+[voice benchmark](../eval/desktop_bench.py) measures replay against a Swift
+fixture and distinguishes unavailable trials from failures and successes.
 
 Continuous capture and luma thresholds, streaming and vendor actors, visual grounding without AX, Linux, Web viewing and live evaluations remain deferred.
 

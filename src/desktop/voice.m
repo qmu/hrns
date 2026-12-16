@@ -8,8 +8,11 @@
 
 extern void desktop_listening(NSString *partial);
 
+// Replay starts when the complete, endpoint-trimmed recording is submitted.
+static uint64_t submitted;
 static void emit(NSString *kind, NSString *text) {
-    NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"kind":kind,@"text":text ?: @""}
+    NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"kind":kind,@"text":text ?: @"",
+        @"submitted":@(submitted),@"at":@(clock_gettime_nsec_np(CLOCK_MONOTONIC))}
         options:0 error:NULL];
     if (!data || data.length > 16384) _exit(1);
     for (NSUInteger n = 0; n < data.length;) {
@@ -77,6 +80,7 @@ static void emit(NSString *kind, NSString *text) {
         [self fail:@"On-device Speech Recognition required."]; return;
     }
     NSUInteger generation = ++_generation;
+    if (_file) submitted = clock_gettime_nsec_np(CLOCK_MONOTONIC);
     _task = [_recognizer recognitionTaskWithRequest:input resultHandler:^(SFSpeechRecognitionResult *result, NSError *error) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (generation != self.generation) return;

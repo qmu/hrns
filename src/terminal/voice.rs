@@ -162,9 +162,11 @@ impl Tui {
         };
         // Bypass slash commands, shell escapes, prompt history expansion and
         // argv. The verified worker pipe carries only a final utterance.
+        self.conversation.args.voice_times = source.times.take();
         self.conversation.args.voice_turn = true;
         self.conversation.args.voice_frame = frame.map(Arc::new);
         let started = self.conversation.start(&text, false, None);
+        self.conversation.args.voice_times = None;
         self.conversation.args.voice_turn = false;
         self.conversation.args.voice_frame = None;
         self.accept_prompt(started, "");

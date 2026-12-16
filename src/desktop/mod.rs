@@ -22,6 +22,10 @@ mod policy;
 #[cfg(any(target_os = "macos", test))]
 mod run;
 #[cfg(any(target_os = "macos", test))]
+mod spoken;
+#[cfg(target_os = "macos")]
+pub(crate) use spoken::request as voice_request;
+#[cfg(any(target_os = "macos", test))]
 mod takeover;
 #[cfg(test)]
 mod tests;
@@ -53,6 +57,7 @@ fn stopped(status: &str, reason: &str) -> Value {
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) struct Interaction<'a> {
+    pub voice: bool,
     pub session: Option<&'a str>,
     pub prompt: &'a str,
 }

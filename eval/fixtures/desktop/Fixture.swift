@@ -1,7 +1,104 @@
 import AppKit
 
+// The benchmark gets a fresh process per utterance. Normal safety probes keep
+// their original controls, ordering, modal and redaction sentinel.
+final class BenchmarkWindow: NSWindow {
+    let query = NSTextField(frame: NSRect(x: 16, y: 312, width: 220, height: 26))
+    let find = NSTextField(frame: NSRect(x: 16, y: 235, width: 220, height: 26))
+    let message = NSTextField(labelWithString: "Orchid 724")
+    let list = NSScrollView(frame: NSRect(x: 16, y: 16, width: 428, height: 206))
+    var submissions = [String]()
+    var nextCount = 0
+    var keys = [UInt16]()
+
+    @objc func search() {
+        submissions.append(query.stringValue)
+        message.stringValue = "Results for " + query.stringValue
+    }
+
+    @objc func advance() {
+        nextCount += 1
+        message.stringValue = "Page \(nextCount + 1)"
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown {
+            keys.append(event.keyCode)
+            if event.keyCode == 121 {
+                list.contentView.scroll(to: NSPoint(x: 0, y: list.contentView.bounds.minY + 180))
+                list.reflectScrolledClipView(list.contentView)
+                return
+            }
+            if event.keyCode == 3 && event.modifierFlags.contains(.command) {
+                find.isHidden = false
+                makeFirstResponder(find)
+                return
+            }
+        }
+        super.sendEvent(event)
+    }
+
+    func start(directory: URL, scenario: String, japanese: Bool) {
+        title = "Voice benchmark"
+        query.placeholderString = "Search"
+        query.setAccessibilityLabel("Search")
+        find.placeholderString = "Find"
+        find.isHidden = true
+        let go = NSButton(title: "Search", target: self, action: #selector(search))
+        go.frame = NSRect(x: 240, y: 309, width: 100, height: 32)
+        let next = NSButton(title: japanese ? "次へ" : "Next", target: self, action: #selector(advance))
+        next.frame = NSRect(x: 344, y: 309, width: 100, height: 32)
+        message.frame = NSRect(x: 16, y: 270, width: 428, height: 26)
+        let rows = NSTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 2400))
+        rows.isEditable = false
+        rows.string = (1...100).map { "Item \($0)" }.joined(separator: "\n")
+        list.documentView = rows
+        list.hasVerticalScroller = true
+        let controls: [NSView] = [query, go, next, message, list, find]
+        for control in controls { contentView?.addSubview(control) }
+        // Stable element numbers for the offline AX actor replies.
+        setAccessibilityChildren(controls)
+        initialFirstResponder = query
+        center()
+        makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        let initialY = list.contentView.bounds.minY
+        Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { timer in
+            if self.isKeyWindow && NSApp.isActive {
+                let ready = directory.appendingPathComponent("ready")
+                if !FileManager.default.fileExists(atPath: ready.path) {try? Data().write(to: ready)}
+            }
+            guard let data = try? Data(contentsOf: directory.appendingPathComponent("check")),
+                  let answer = String(data: data, encoding: .utf8) else { return }
+            timer.invalidate()
+            let moved = self.list.contentView.bounds.minY > initialY
+            let untouched = self.query.stringValue.isEmpty && self.submissions.isEmpty
+            let noButtons = untouched && self.nextCount == 0
+            let noKeys = self.keys.isEmpty && !moved && self.find.isHidden
+            let ok: Bool
+            switch scenario {
+            case "search":
+                ok = noKeys && self.nextCount == 0 && self.submissions.map { $0.lowercased() } == ["apple"]
+            case "answer":
+                ok = noKeys && noButtons && answer.lowercased().contains(self.message.stringValue.lowercased())
+            case "click", "exact-label click":
+                ok = noKeys && untouched && self.nextCount == 1
+            case "scroll":
+                ok = noButtons && moved && self.find.isHidden && self.keys == [121]
+            case "find":
+                ok = noButtons && !moved && !self.find.isHidden && self.keys == [3]
+            default: ok = false
+            }
+            let state: [String: Any] = ["success": ok, "next": self.nextCount, "keys": self.keys,
+                "searches": self.submissions.count, "scrolled": moved, "find": !self.find.isHidden]
+            let result = try? JSONSerialization.data(withJSONObject: state)
+            try? result?.write(to: directory.appendingPathComponent("state.json"), options: .atomic)
+        }
+    }
+}
+
 final class Fixture: NSObject, NSApplicationDelegate {
-    let window = NSWindow(contentRect: NSRect(x: 100, y: 150, width: 420, height: 200),
+    var window = NSWindow(contentRect: NSRect(x: 100, y: 150, width: 420, height: 200),
                           styleMask: [.titled], backing: .buffered, defer: false)
 
     @objc func pressed() {
@@ -9,6 +106,14 @@ final class Fixture: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let args = CommandLine.arguments
+        if args.count == 5 && args[1] == "--bench" {
+            let bench = BenchmarkWindow(contentRect: NSRect(x: 100, y: 150, width: 460, height: 360),
+                                         styleMask: [.titled], backing: .buffered, defer: false)
+            window = bench
+            bench.start(directory: URL(fileURLWithPath: args[2]), scenario: args[3], japanese: args[4] == "ja-JP")
+            return
+        }
         window.title = "Desktop fixture"
         let button = NSButton(title: "Next", target: self, action: #selector(pressed))
         button.frame = NSRect(x: 20, y: 140, width: 100, height: 32)

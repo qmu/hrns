@@ -1,6 +1,6 @@
 # macOS desktop use
 
-**Phase V · 2026-12-16**
+**Phase B · 2026-12-16**
 
 Full can inspect one visible window of a running app on macOS 14.2 or later. Give the
 launching program Accessibility and Screen Recording access. For background and drive actions
@@ -68,7 +68,7 @@ Voice alone grants no desktop access.
   local recognition for that language, continue by typing.
 - Audio stays in memory on the Mac. The overlay shows partial text. Once it
   stays stable for about 600 ms, the desktop extension can read controls and
-  capture one window of a uniquely named running app. The launch pipe can
+  capture one window of a uniquely named running app or the configured voice target. The launch pipe can
   carry that observation to the first decision for the same app and window.
   It expires after five seconds. A fresh observation must match before use.
   Partial speech never starts a model turn or injects input.
@@ -80,7 +80,7 @@ Voice alone grants no desktop access.
   listening resumes after each utterance. **All final transcripts, including
   possible background speech, go to the selected decider** for filtering.
   A `for_agent` score of at least 0.70 is required. Outside a desktop run
-  this check uses text alone. Accepted text also goes to the main model.
+  this check uses text alone. Accepted text follows the same routing as push-to-talk.
 - Say “stop stop” or “止めて、止めて” while listening, or press Esc twice within
   a second to stop the worker and voice locally. Global Esc requires Input
   Monitoring. In drive, pressing Ctrl+T also counts as physical takeover.
@@ -88,6 +88,47 @@ Voice alone grants no desktop access.
   `say "ここです"` use the Mac's speech synthesizer. Use headphones in open
   mode to avoid picking up spoken replies. Leaving or switching sessions
   turns listening off.
+
+### Direct voice commands
+
+Set `voice_target_app` to the exact name or bundle ID of a running app to
+dedicate voice turns to that app. This opts into **real background actions**
+for spoken changes. Typed prompts and the tool's default mode are unchanged.
+Omit this setting to send speech to normal parent chat. Keep the TUI open
+with `--voice` and `+desktop_use`. For example, merge the following setting
+into the operator config and open a test document first.
+
+```json
+{"voice_target_app":"com.apple.TextEdit","voice_locale":"en-US"}
+```
+
+- Say “press Next”, “click ‘Next’”, “tap Next”, 「次へを押して」 or
+  「『次へ』をクリック」. “Type Hello into Draft” and 「下書きに『Hello』と入力」
+  replace the field value. Case and width folding apply to label matching.
+  The typed payload retains its recognized spelling. A single enabled
+  nonsecure match can be pressed, focused or set directly. A missing or
+  ambiguous match goes to the configured desktop decider.
+- “Scroll down”, 「上にスクロール」, “find”, 「検索バーを開いて」, “undo” and
+  「元に戻して」 use Page Down/Up, Cmd+F or Cmd+Z. “Go back”, “forward”,
+  “reload” and “new tab” (「戻って」「進んで」「再読み込み」「新しいタブ」)
+  require Safari, Chrome, Chromium, Firefox, Edge or Brave, checked by bundle ID.
+  Key commands require `"desktop_allow_drive": true`, the target in front and
+  a focused AX control. They never switch apps. The focused view decides what
+  the key does. Ctrl+T belongs to the TUI, so for a foreground target use
+  open listening with its mandatory speech filter.
+- “What does this say?” or 「画面を読んで」 reads one short static text item
+  directly when unambiguous. For specific questions like 「画面のコードは何？」,
+  or if more context is needed, the session actor receives bounded AX text and
+  one window image. Only an answer or refusal is accepted. No input is sent.
+  The TUI speaks short answers through the existing Mac synthesizer.
+- The local paths skip planning and Call B. Open listening still incurs its
+  initial filtering call. Steer notes retain Call C. A target ring or status
+  is submitted immediately when the command is selected, before a separate
+  actor safety decision or human approval. Consequential labels still require
+  **Allow once**. Before dispatch the worker checks the pinned window, control,
+  geometry and cancellation. An unchanged AX tree and image stop the command
+  with `effect_not_observed`, without retry. A change alone does not establish
+  that the goal was met. The result remains `verified: false`.
 
 ## Modes
 
@@ -148,3 +189,39 @@ conversation. The Web worker retains its existing restriction on desktop tools.
 The extension requires a writable local parent with execution enabled. It is
 unavailable in child tasks, the daemon and the Web UI. Terminals, hrns itself,
 system authorization windows and known password managers are denied.
+
+
+## Voice benchmark
+
+Build Full on macOS and run the driver once per condition.
+
+```sh
+cargo build --release --all-features
+python3 eval/desktop_bench.py --offline --compare
+```
+
+Each pass creates a new `eval/evidence/desktop-bench-<timestamp>/` with
+conditions, one raw JSON file per trial and a Markdown table rendered from
+those files. The six scenarios are search, answer, scroll, find, a gated
+click and an exact-label click. English and Japanese use separate fresh
+Swift fixtures. The app checks its own submitted search, button presses,
+scroll position, find bar and the answer against its displayed code.
+The driver also checks the dispatched actions and the zero-call paths.
+Locked screens or missing permissions are skips, never passes.
+
+The driver uses `say -o` and the Full TUI's explicit `--voice-file PATH`
+option for a single on-device file recognition. File replay never opens the
+microphone or speaks aloud. The clock starts when the whole WAV, trimmed
+through its last voiced 20 ms block, is submitted. It includes recognition
+of the entire file, worker launch, observation and desktop processing.
+Feedback, target and answer mean AppKit drawing acknowledgements. Action
+means successful dispatch. Done ends at the desktop loop. Display refresh,
+audible speech and a microphone endpoint are unmeasured.
+
+Offline replies inject zero delay and use no network. For a separate live
+pass use `--live --config /operator/hrns.json --compare` in place of
+`--offline --compare`. This uses the configured models and may incur charges.
+Grant drive in that config for scroll and find. Only the voice target,
+language and push-to-talk mode are set for the trial. The comparison
+section lists different hardware, stubs and clock boundaries alongside the
+measurements. It does not establish a ranking.
