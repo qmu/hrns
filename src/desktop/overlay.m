@@ -218,7 +218,12 @@ static void reply(char c) {
     }
     [_glass displayIfNeeded];
     if (msg[@"cursor"] && [msg[@"arrived"] boolValue]) {
-        reply(_ink.cursorDrawn ? 'P' : '-');
+        // A layer-backed view can commit its drawing after this handler returns,
+        // and repeated ripple frames at one point may be coalesced. Arrival is
+        // certified by this helper: the glyph lies inside a visible, opaque panel.
+        BOOL inside = NSIntersectsRect(_ink.cursorBounds, _ink.bounds)
+            && _glass.isVisible && _glass.alphaValue > 0;
+        reply(inside || _ink.cursorDrawn ? 'P' : '-');
         return;
     }
     if (msg[@"confirm"]) [self confirm:msg[@"confirm"]];
