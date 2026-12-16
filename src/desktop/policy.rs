@@ -151,6 +151,20 @@ pub(super) fn contains([x, y, w, h]: [f64; 4], [px, py]: Point) -> bool {
 // Only bounded, in-app shortcuts. No shell, app switching, paste or global hotkeys.
 pub(super) fn key_code(key: &str) -> Option<(u16, u64)> {
     Some(match key {
+        "pagedown" => (121, 0),
+        "pageup" => (116, 0),
+        "cmd+f" => (3, 1 << 20),
+        "cmd+z" => (6, 1 << 20),
+        "cmd+[" => (33, 1 << 20),
+        "cmd+]" => (30, 1 << 20),
+        "cmd+r" => (15, 1 << 20),
+        "cmd+t" => (17, 1 << 20),
+        _ => return actor_key(key),
+    })
+}
+
+fn actor_key(key: &str) -> Option<(u16, u64)> {
+    Some(match key {
         "cmd+s" => (1, 1 << 20),
         "cmd+a" => (0, 1 << 20),
         "tab" => (48, 0),
@@ -234,7 +248,7 @@ impl Command {
             "say" => Self::Say(nonempty(rest)?),
             "click" => Self::Click(pair(rest)?),
             "type" => Self::Type(nonempty(rest)?),
-            "key" if key_code(rest).is_some() => Self::Key(rest.into()),
+            "key" if actor_key(rest).is_some() => Self::Key(rest.into()),
             "press" => Self::Press(id(rest)?),
             "focus" => Self::Focus(id(rest)?),
             "set" => {
@@ -342,9 +356,17 @@ pub(super) fn unchanged(expected: &Element, current: Option<&Element>, same_hand
 }
 
 pub(super) fn consequential(label: &str) -> bool {
-    let lower = label.to_lowercase();
+    let lower = super::spoken::normalized(label);
     [
         "send",
+        "post message",
+        "approve",
+        "upload",
+        "subscribe",
+        "sign up",
+        "place order",
+        "withdraw",
+        "discard",
         "delete",
         "remove",
         "erase",
@@ -371,6 +393,10 @@ pub(super) fn consequential(label: &str) -> bool {
         "confirm",
         "unlock",
         "送信",
+        "送る",
+        "登録",
+        "アップロード",
+        "破棄",
         "削除",
         "消去",
         "購入",

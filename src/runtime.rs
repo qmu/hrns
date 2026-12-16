@@ -2593,12 +2593,26 @@ impl Runtime {
             let config = config.clone();
             let root = workspace.root.clone();
             let session = args.tui_ask_worker.then(|| args.session.clone());
+            #[cfg(target_os="macos")]
+            let spoken = if args.voice_turn && session.is_some() {
+                args.prompt.as_deref().zip(config.voice_target_app.as_deref())
+                    .map(|(text,app)| crate::desktop::voice_request(text,app))
+            } else { None };
+            #[cfg(target_os="macos")]
+            if let Some(request) = &spoken {
+                host.set("desktop_voice_request", lua.to_value(request)?)?;
+                if let Some(times) = args.voice_times { host.set("desktop_voice_times", lua.to_value(&times)?)?; }
+            }
             host.set("operate_desktop", lua.create_function(move |lua, (input, prompt): (String, String)| {
                 let secrets = broker.as_ref().map(|b| b.borrow());
                 #[cfg(target_os="macos")]
                 if session.is_some() { println!("{}", json!({"type":"tui_desktop","active":true})); }
+                #[cfg(target_os="macos")]
+                let voice = spoken.as_ref().is_some_and(|request| serde_json::from_str::<Value>(&input).as_ref().ok() == Some(request));
+                #[cfg(not(target_os="macos"))]
+                let voice = false;
                 let result = crate::desktop::operate(&root, &config, &mut model.borrow_mut(),
-                    &input, crate::desktop::Interaction { session: session.as_deref(), prompt: &prompt }, secrets.as_deref(), &|| {
+                    &input, crate::desktop::Interaction { voice, session: session.as_deref(), prompt: &prompt }, secrets.as_deref(), &|| {
                         !cancelled.load(Ordering::Relaxed) && claim.check().is_ok() && claim.check_ready().is_ok()
                     });
                 #[cfg(target_os="macos")]

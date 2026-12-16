@@ -165,8 +165,27 @@ struct Fake {
     deny: bool,
     chat: bool,
     stale_prefetch: bool,
+    voice_goal: Option<&'static str>,
+    lines: Vec<String>,
+    previews: Vec<Command>,
 }
 impl Backend for Fake {
+    fn prepare(&mut self, cmd: &Command, view: &View) -> Result<Element> {
+        if matches!(cmd, Command::Key(_)) {
+            return Ok(view.ax[1].clone());
+        }
+        cmd.target(&view.ax)
+            .map(|(_, e)| e.clone())
+            .ok_or_else(|| err!("invalid_target"))
+    }
+    fn static_text(&self) -> &[String] {
+        &self.lines
+    }
+    fn preview(&mut self, cmd: &Command, _: &View) -> Result<bool> {
+        self.previews.push(cmd.clone());
+        Ok(true)
+    }
+
     fn first(&mut self) -> Option<View> {
         if !self.stale_prefetch {
             return None;
@@ -212,6 +231,7 @@ impl Backend for Fake {
         active: &dyn Fn() -> bool,
     ) -> Result<()> {
         assert!(self.interactive && active());
+        assert_eq!(self.previews.last(), Some(_action));
         self.prompts += 1;
         if self.deny {
             bail!("confirmation_denied")
@@ -230,6 +250,7 @@ impl Backend for Fake {
         active: &dyn Fn() -> bool,
     ) -> Result<()> {
         assert!(active());
+        assert_eq!(self.previews.last(), Some(action));
         if let Some(binding) = approval {
             let mut frame = self.observe()?.jpeg;
             if self.swapped {
@@ -290,17 +311,20 @@ fn simulate(
         &root,
     )
     .unwrap();
-    let mut input = json!({"goal":"Next","target_app":"Fixture","max_steps":max});
+    let mut input =
+        json!({"goal":backend.voice_goal.unwrap_or("Next"),"target_app":"Fixture","max_steps":max});
     if !dry {
         input["mode"] = json!("background")
     }
     if let Some(mode) = backend.mode {
+        config.desktop_allow_drive = mode == Mode::Drive;
         input["mode"] = json!(mode)
     }
     if let Some(note) = &backend.note {
         crate::steer::append(&root, "test", note).unwrap();
     }
     let ui = Interaction {
+        voice: backend.voice_goal.is_some(),
         session: backend.interactive.then_some("test"),
         prompt: "fixture",
     };
@@ -882,6 +906,7 @@ fn desktop_selection_and_nondefault_config() {
         "desktop_decider_model",
         "voice_mode",
         "voice_locale",
+        "voice_target_app",
     ] {
         assert!(default.to_json().get(key).is_none());
     }
@@ -892,7 +917,7 @@ fn desktop_selection_and_nondefault_config() {
     for name in ["clef", "clef-flash", "chat"] {
         let c = load(
             json!({"desktop_decider":name,"desktop_decider_model":"fast","elastic":grant,
-            "voice_locale":"ja-JP","voice_mode":"open"}),
+            "voice_locale":"ja-JP","voice_mode":"open","voice_target_app":"Fixture"}),
         )
         .unwrap();
         assert_eq!(c.desktop_decider(), name);
@@ -901,6 +926,7 @@ fn desktop_selection_and_nondefault_config() {
         assert_eq!(v["desktop_decider_model"], "fast");
         assert_eq!(v["voice_mode"], "open");
         assert_eq!(v["voice_locale"], "ja-JP");
+        assert_eq!(v["voice_target_app"], "Fixture");
         let budget = json!({"requests_remaining":2,"decision_calls_remaining":1});
         assert!(!decider::available(&c, &budget));
         let mut allowed = c;
@@ -910,6 +936,7 @@ fn desktop_selection_and_nondefault_config() {
     for bad in [
         json!({"desktop_decider":"unknown"}),
         json!({"voice_locale":false}),
+        json!({"voice_target_app":" "}),
         json!({"voice_mode":"auto"}),
     ] {
         assert!(load(bad).is_err());
@@ -980,4 +1007,245 @@ fn chat_is_strict_and_charges_normal_requests() {
     let (r, _) = simulate(&mut fake, false, vec![actor(&a.to_string())], 1, 1);
     assert_eq!(r["stop_reason"], "verification_budget_exhausted");
     assert!(fake.actions.is_empty());
+}
+
+#[test]
+fn exact_spoken_label_requires_one_actionable_match() {
+    use spoken::exact;
+    let mut ax = vec![element(1)];
+    for goal in [
+        "press Next",
+        "Click “ｎＥＸＴ”!",
+        "tap 'Next'",
+        "「Next」をクリックして",
+    ] {
+        assert_eq!(exact(goal, &ax), Some(Command::Press(1)), "{goal}");
+    }
+    for bad in [
+        "Next",
+        "don't press Next",
+        "press Next and click Next",
+        "click 「Next",
+        "press Nex",
+    ] {
+        assert_eq!(exact(bad, &ax), None);
+    }
+    ax.push(element(2));
+    assert_eq!(exact("press Next", &ax), None);
+    ax[0].enabled = false;
+    assert_eq!(exact("press Next", &ax), Some(Command::Press(2)));
+    ax[1].label = "次へ".into();
+    assert_eq!(exact("次へを押して。", &ax), Some(Command::Press(2)));
+    ax[1].role = "AXSecureTextField".into();
+    assert_eq!(exact("次へをクリック", &ax), None);
+    assert_eq!(spoken::normalized("ｶﾞｲﾄﾞ"), "ガイド");
+    assert!(consequential("ﾊﾟｽﾜｰﾄﾞ"));
+    assert!(consequential("Ｓｅｎｄ"));
+    assert!(consequential("削除"));
+}
+
+#[test]
+fn spoken_edit_preserves_the_literal_and_rejects_secrets() {
+    let field = Element {
+        role: "AXTextField".into(),
+        set: true,
+        label: "宛先".into(),
+        ..element(1)
+    };
+    for goal in [
+        "Type \"Ａb  C\" into 宛先",
+        "「宛先」に「Ａb  C」と入力して",
+    ] {
+        assert_eq!(
+            spoken::exact(goal, std::slice::from_ref(&field)),
+            Some(Command::Set(1, "Ａb  C".into()))
+        );
+    }
+    for goal in [
+        "宛先に{{key}}と入力",
+        "type \n into 宛先",
+        "type a into b into 宛先",
+    ] {
+        assert_eq!(spoken::exact(goal, std::slice::from_ref(&field)), None);
+    }
+}
+
+#[test]
+fn spoken_shortcuts_are_one_key_and_browser_scoped() {
+    for (en, ja, key, browser_only) in [
+        ("Scroll down.", "下にスクロールして", "pagedown", false),
+        ("scroll up", "上にスクロール", "pageup", false),
+        ("Open the find bar", "検索バーを開いて", "cmd+f", false),
+        ("Undo", "元に戻して", "cmd+z", false),
+        ("go back", "戻って", "cmd+[", true),
+        ("forward", "進む", "cmd+]", true),
+        ("reload", "再読み込み", "cmd+r", true),
+        ("new tab", "新しいタブを開いて", "cmd+t", true),
+    ] {
+        for phrase in [en, ja] {
+            assert_eq!(spoken::request(phrase, "Fixture")["mode"], "drive");
+            assert_eq!(
+                spoken::shortcut(phrase, true),
+                Some(Command::Key(key.into()))
+            );
+            assert_eq!(spoken::shortcut(phrase, false).is_none(), browser_only);
+        }
+        assert!(key_code(key).is_some());
+        assert!(Command::parse(&format!("key {key}")).is_err());
+    }
+    assert!(spoken::shortcut("scroll down then delete", true).is_none());
+    assert!(spoken::browser("com.apple.Safari"));
+    assert!(!spoken::browser("com.apple.Safari.fake"));
+}
+
+#[test]
+fn local_voice_action_requires_change_and_never_repeats() {
+    for (goal, cmd) in [
+        ("press Next", Command::Press(1)),
+        ("type Hello into Draft", Command::Set(2, "Hello".into())),
+    ] {
+        for (unchanged, moved, reason) in [
+            (false, false, "answered"),
+            (true, false, "effect_not_observed"),
+            (false, true, "target_changed"),
+        ] {
+            let mut b = Fake {
+                voice_goal: Some(goal),
+                unchanged,
+                moved,
+                ..Default::default()
+            };
+            let (r, rows) = simulate(&mut b, false, vec![], 3, 1);
+            assert_eq!(r["stop_reason"], reason, "{r}");
+            assert_eq!(b.previews, [cmd.clone()]);
+            assert_eq!(b.actions.len(), usize::from(!moved));
+            assert_eq!(r["frames_sent"], 0);
+            assert_eq!(r["actor_calls"], 0);
+            assert_eq!(r["decision_calls"], 0);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["lane"], "exact");
+        }
+    }
+}
+
+#[test]
+fn local_consequential_confirmation_is_bound_and_cannot_be_spoken() {
+    for (interactive, swapped, reason) in [
+        (false, false, "confirmation_required"),
+        (true, true, "target_changed"),
+        (true, false, "answered"),
+    ] {
+        let mut b = Fake {
+            interactive,
+            swapped,
+            dangerous: true,
+            voice_goal: Some("click Send"),
+            ..Default::default()
+        };
+        let (r, _) = simulate(&mut b, false, vec![], 2, 1);
+        assert_eq!(r["stop_reason"], reason);
+        assert_eq!(r["decision_calls"], 0);
+        assert_eq!(b.prompts, usize::from(interactive));
+        assert_eq!(b.actions.len(), usize::from(reason == "answered"));
+    }
+}
+
+#[test]
+fn absent_label_returns_to_decider() {
+    let mut b = Fake {
+        voice_goal: Some("click Continue"),
+        ..Default::default()
+    };
+    let (r, rows) = simulate(&mut b, false, vec![decision(), landed()], 1, 2);
+    assert_eq!(rows[0]["lane"], "decider");
+    assert_eq!(r["decision_calls"], 2);
+    assert_eq!(r["frames_sent"], 3);
+}
+
+#[test]
+fn screen_questions_have_no_input_capability() {
+    let mut b = Fake {
+        voice_goal: Some("What does this say?"),
+        lines: vec!["Hello".into()],
+        ..Default::default()
+    };
+    let (r, _) = simulate(&mut b, false, vec![], 1, 1);
+    assert_eq!(r["answer"], "Hello");
+    assert_eq!(r["frames_sent"], 0);
+    assert!(b.actions.is_empty());
+    assert_eq!(b.previews, [Command::Say("Hello".into())]);
+    for (reply, expected) in [("done \"青\"", "answered"), ("press #1", "invalid_answer")] {
+        let mut b = Fake {
+            voice_goal: Some("画面の色は何？"),
+            ..Default::default()
+        };
+        let (r, _) = simulate(&mut b, false, vec![actor(reply)], 1, 1);
+        assert_eq!(r["stop_reason"], expected, "{r}");
+        assert_eq!(r["frames_sent"], 1);
+        assert_eq!(r["actor_calls"], 1);
+        assert!(b.actions.is_empty());
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn voice_worker_routes_final_before_any_parent_model_call() {
+    static CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let dir = crate::supervisor::scoped::Directory::new().unwrap();
+    let fixture = dir.0.join("fixture.json");
+    fs::write(&fixture, "[]").unwrap();
+    let mut args = Args::parse_from(
+        [
+            "--preset",
+            "full",
+            "--root",
+            dir.0.to_str().unwrap(),
+            "--access",
+            "full",
+            "--extensions",
+            "+desktop_use",
+            "--fixture",
+            fixture.to_str().unwrap(),
+            "-p",
+            "Press Next",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    )
+    .unwrap()
+    .unwrap();
+    args.voice_turn = true;
+    args.voice_times = Some([100, 200]);
+    args.tui_ask_worker = true;
+    args.parent_pid_marker = false;
+    let mut config = Config::default();
+    config.voice_target_app = Some("Terminal".into());
+    let r = crate::runtime::Runtime::new(&args, config, &CANCEL).unwrap();
+    let result = r.run("Press Next").unwrap();
+    assert!(result.contains("target_denied"), "{result}");
+    let journal = fs::read_to_string(dir.0.join(".hrns/main.jsonl")).unwrap();
+    assert!(journal.contains("desktop_voice_result"));
+    assert!(journal.contains("[100,200]"));
+}
+
+#[test]
+fn shortcut_dispatches_once_and_browser_keys_stay_scoped() {
+    for goal in ["scroll down", "検索バーを開いて", "new tab"] {
+        let mut b = Fake {
+            voice_goal: Some(goal),
+            mode: Some(Mode::Drive),
+            ..Default::default()
+        };
+        let (r, _) = simulate(&mut b, false, vec![], 2, 1);
+        assert_eq!(r["decision_calls"], 0);
+        assert_eq!(r["actor_calls"], 0);
+        assert_eq!(r["frames_sent"], 0);
+        if goal == "new tab" {
+            assert_eq!(r["stop_reason"], "browser_required");
+            assert!(b.actions.is_empty());
+        } else {
+            assert_eq!(b.actions, [spoken::shortcut(goal, false).unwrap()]);
+            assert_eq!(r["status"], "answered");
+        }
+    }
 }

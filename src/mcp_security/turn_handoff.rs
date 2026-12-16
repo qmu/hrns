@@ -223,7 +223,7 @@ mod tests {
 pub(crate) struct WorkerContext {
     #[cfg(target_os="macos")]
     #[serde(default)]
-    pub voice: Option<(String,usize)>,
+    pub voice: Option<(String,usize,Option<[u64;2]>)>,
     #[cfg(target_os="macos")]
     #[serde(default)]
     pub voice_key: Option<[u8;32]>,
@@ -324,13 +324,14 @@ impl WorkerContext {
             crate::desktop::voice::spool::receive(&key)?;
         }
         #[cfg(target_os="macos")]
-        if let Some((text,size)) = ctx.voice {
+        if let Some((text,size,times)) = ctx.voice {
             if ctx.surface != "tui" || ctx.preset != "full" || operation != "prompt"
                 || a.prompt.as_deref() != Some("[voice]") || !ctx.followup_ids.is_empty()
                 || text.trim().is_empty() || text.len()>4096 || size>512*1024 {
                 bail!("invalid voice turn")
             }
             a.voice_turn=true;
+            a.voice_times=times;
             a.prompt=Some(text);
             if size>0 {
                 let mut data=vec![0;size];

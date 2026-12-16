@@ -69,6 +69,10 @@ pub struct Args {
     #[cfg(feature = "full")]
     pub voice: bool,
     #[cfg(all(feature = "full", target_os = "macos"))]
+    pub voice_file: Option<PathBuf>,
+    #[cfg(all(feature = "full", target_os = "macos"))]
+    pub voice_times: Option<[u64; 2]>,
+    #[cfg(all(feature = "full", target_os = "macos"))]
     pub voice_turn: bool,
     #[cfg(all(feature = "full", target_os = "macos"))]
     pub voice_frame: Option<std::sync::Arc<Vec<u8>>>,
@@ -176,6 +180,10 @@ impl Args {
             #[cfg(feature = "full")]
             voice: false,
             #[cfg(all(feature = "full", target_os = "macos"))]
+            voice_file: None,
+            #[cfg(all(feature = "full", target_os = "macos"))]
+            voice_times: None,
+            #[cfg(all(feature = "full", target_os = "macos"))]
             voice_turn: false,
             #[cfg(all(feature = "full", target_os = "macos"))]
             voice_frame: None,
@@ -254,6 +262,11 @@ impl Args {
                     let text: String = value()?;
                     if text.len() > 16 * 1024 { bail!("--append-system-prompt is limited to 16 KiB"); }
                     a.append_system_prompt = Some(text);
+                }
+                #[cfg(all(feature = "full", target_os = "macos"))]
+                "--voice-file" => {
+                    a.voice_file = Some(value()?.into());
+                    a.voice = true;
                 }
                 #[cfg(all(feature = "full", target_os = "macos"))]
                 "--voice" => a.voice = true,
@@ -870,6 +883,8 @@ pub struct Config {
     #[cfg(feature = "full")]
     pub desktop_decider_model: Option<String>,
     #[cfg(feature = "full")]
+    pub voice_target_app: Option<String>,
+    #[cfg(feature = "full")]
     pub voice_locale: Option<String>,
     #[cfg(feature = "full")]
     pub voice_open: bool,
@@ -978,6 +993,8 @@ impl Default for Config {
             desktop_decider: None,
             #[cfg(feature = "full")]
             desktop_decider_model: None,
+            #[cfg(feature = "full")]
+            voice_target_app: None,
             #[cfg(feature = "full")]
             voice_locale: None,
             #[cfg(feature = "full")]
@@ -1362,6 +1379,10 @@ impl Config {
                         .filter(|s| !s.trim().is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
                         .context("invalid desktop_decider_model")?.into()),
                     #[cfg(feature = "full")]
+                    "voice_target_app" => c.voice_target_app = Some(value.as_str()
+                        .filter(|s| !s.trim().is_empty() && s.len() <= 256 && !s.chars().any(char::is_control))
+                        .context("invalid voice_target_app")?.into()),
+                    #[cfg(feature = "full")]
                     "voice_locale" => c.voice_locale = Some(value.as_str()
                         .filter(|s| s.len() <= 64 && s.split(['-', '_']).all(|part| !part.is_empty() && part.bytes().all(|c| c.is_ascii_alphanumeric())))
                         .context("voice_locale must be a locale such as ja-JP")?.into()),
@@ -1545,6 +1566,7 @@ impl Config {
             if let Some(model) = &self.desktop_decider_model && model != &self.model {
                 value["desktop_decider_model"] = json!(model);
             }
+            if let Some(app) = &self.voice_target_app { value["voice_target_app"] = json!(app); }
             if let Some(locale) = &self.voice_locale { value["voice_locale"] = json!(locale); }
             if self.voice_open { value["voice_mode"] = json!("open"); }
         }

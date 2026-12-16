@@ -386,7 +386,7 @@ pub(super) fn start_with_queue_delivery(args:&Args,parent_config:&Config,config:
     }
     if let Some(policy)=&args.policy {cmd.arg("--policy").arg(policy);}
     #[cfg(target_os="macos")]
-    let voice = args.voice_turn.then(||(prompt.to_owned(),args.voice_frame.as_ref().map_or(0,|v|v.len())));
+    let voice = args.voice_turn.then(||(prompt.to_owned(),args.voice_frame.as_ref().map_or(0,|v|v.len()),args.voice_times));
     #[cfg(target_os="macos")]
     let prompt = if voice.is_some() {"[voice]"} else {prompt};
     let handoff = deferred.map(|turn| Handoff::create(&args.root, &args.session, turn)).transpose()?;

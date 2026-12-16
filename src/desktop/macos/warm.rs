@@ -44,10 +44,14 @@ pub(crate) fn prefetch(text: &str, config: &crate::config::Config) -> Option<Vec
     let _busy = Busy;
     let mut buf = [0; 257];
     let text = CString::new(text).ok()?;
-    if !unsafe { desktop_mentioned(text.as_ptr(), buf.as_mut_ptr(), buf.len()) } {
-        return None;
-    }
-    let name = unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().ok()?;
+    let name = if let Some(app) = config.voice_target_app.as_deref() {
+        app
+    } else {
+        if !unsafe { desktop_mentioned(text.as_ptr(), buf.as_mut_ptr(), buf.len()) } {
+            return None;
+        }
+        unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().ok()?
+    };
     if denied(name) {
         return None;
     }

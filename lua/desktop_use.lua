@@ -33,3 +33,33 @@ h.tool {
     return host.operate_desktop(h.encode(a), prompt)
   end,
 }
+
+-- Only the authenticated voice worker receives this binding. Use the normal
+-- tool policy and finish/history lifecycle without a model round trip to
+-- copy the transcript into a tool call, or another to paraphrase its result.
+if host.desktop_voice_request then
+  local request, model = host.desktop_voice_request, h.model
+  function h.model(state, body, conversation, allowed, ...)
+    if not conversation or (state.depth or 0) ~= 0 then
+      return model(state, body, conversation, allowed, ...)
+    end
+    assert(request, "voice operation already consumed")
+    local args = request
+    request = nil
+    local name = "operate_desktop"
+    local call = {id="voice", type="function", ["function"]={name=name,arguments=h.encode(args)}}
+    h.emit(state, {type="desktop_voice_start", times=host.desktop_voice_times})
+    local raw, failed = h.execute(call, state, allowed)
+    h.emit(state, {type="desktop_voice_result", result=raw, is_error=failed})
+    local ok, result = pcall(h.decode, raw)
+    local text = "Desktop operation failed"
+    if ok and type(result) == "table" then
+      if result.status == "answered" then
+        text = type(result.answer) == "string" and result.answer or "Check the result in " .. args.target_app .. "."
+      elseif type(result.stop_reason) == "string" then
+        text = "Desktop stopped (" .. result.stop_reason .. ")"
+      end
+    end
+    return {message={role="assistant",content=text},finish_reason="stop"}
+  end
+end

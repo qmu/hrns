@@ -2,6 +2,7 @@
 use super::{
     policy::*,
     run::{Backend, View},
+    spoken,
 };
 use crate::error::{Context, Result};
 use std::{
@@ -255,8 +256,11 @@ impl Owned {
     }
 
     fn describe(&self, id: String) -> Option<Element> {
+        self.describe_for_read(id, None)
+    }
+    fn describe_for_read(&self, id: String, lines: Option<&mut Vec<String>>) -> Option<Element> {
         let role = self.text("AXRole")?;
-        // Never copy AXValue. Secure fields have AXTextField role and
+        // Never copy editable AXValue. Secure fields have AXTextField role and
         // AXSecureTextField subrole. Fail closed on a failed subrole query.
         let mut sub = ptr::null();
         let code =
@@ -275,6 +279,18 @@ impl Owned {
         if role.contains("Secure") || role.len() > 48 {
             return None;
         }
+        if role == "AXStaticText" {
+            if let Some(lines) = lines
+                && lines.len() < 32
+                && let Some(line) = self.text("AXValue").or_else(|| self.text("AXTitle"))
+                && !line.trim().is_empty()
+                && !line.contains("{{")
+                && !line.chars().any(char::is_control)
+            {
+                lines.push(line);
+            }
+            return None;
+        }
         let press = self.pressable();
         let focus = self.writable("AXFocused");
         let set = matches!(role.as_str(), "AXTextField" | "AXTextArea") && self.writable("AXValue");
@@ -284,7 +300,7 @@ impl Owned {
         let label = self
             .text("AXTitle")
             .filter(|s| !s.is_empty())
-            .or_else(|| self.text("AXDescription"))
+            .or_else(|| self.text("AXDescription").filter(|s| !s.is_empty()))
             .or_else(|| self.text("AXPlaceholderValue"))
             .unwrap_or_default();
         let label = label.chars().filter(|c| !c.is_control()).take(48).collect();
@@ -309,6 +325,10 @@ pub(super) struct Mac {
     app: Owned,
     window: Option<Owned>,
     elements: Vec<Owned>,
+    feedback: Option<u64>,
+    read: bool,
+    lines: Vec<String>,
+    complete: bool,
     tap: Option<escape::Tap>,
     drive: Option<drive::Drive>,
     overlay: Option<overlay::Overlay>,
@@ -378,6 +398,10 @@ impl Mac {
         };
         Ok(Self {
             drive,
+            feedback: overlay.as_ref().map(|_| super::run::clock_ns()),
+            read: spoken::question(&job.goal),
+            lines: vec![],
+            complete: false,
             overlay,
             prepared: None,
             interactive,
@@ -503,8 +527,53 @@ impl Mac {
 }
 
 impl Backend for Mac {
-    fn first(&mut self)->Option<View> {
-        if self.interactive {warm::first(self)} else {None}
+    fn feedback_ns(&self) -> Option<u64> {
+        self.feedback
+    }
+    fn browser(&self) -> bool {
+        let bundle = unsafe { CStr::from_ptr(self.target.bundle.as_ptr()) };
+        bundle.to_str().is_ok_and(spoken::browser)
+    }
+    fn static_text(&self) -> &[String] {
+        &self.lines
+    }
+    fn complete_tree(&self) -> bool {
+        self.complete
+    }
+
+    // Use the observed rectangle immediately. A ring grants no dispatch authority.
+    fn preview(&mut self, cmd: &Command, view: &View) -> Result<bool> {
+        let Some(overlay) = &mut self.overlay else {
+            return Ok(false);
+        };
+        let rect = match cmd {
+            Command::Click([x, y]) | Command::Scroll([x, y], ..) => {
+                Some([*x as f64 - 8., *y as f64 - 8., 16., 16.])
+            }
+            Command::Key(_) | Command::Type(_) => {
+                view.ax.iter().find(|e| e.focused).map(|e| e.rect)
+            }
+            _ => cmd.target(&view.ax).map(|(_, e)| e.rect),
+        };
+        if let Some(r) = rect {
+            overlay.draw(json!({"rect":r}))?;
+            Ok(true)
+        } else {
+            let text = match cmd {
+                Command::Say(text) => text.as_str(),
+                _ => "Checking target…",
+            };
+            overlay.draw(json!({"text":text}))?;
+            Ok(false)
+        }
+    }
+
+    fn first(&mut self) -> Option<View> {
+        if self.interactive {
+            warm::first(self)
+        } else {
+            None
+        }
     }
 
     fn cancelled(&self) -> bool {
@@ -517,17 +586,25 @@ impl Backend for Mac {
         let mut queue = std::collections::VecDeque::from(w.children(512));
         self.window = Some(w);
         self.elements.clear();
+        self.lines.clear();
+        self.complete = false;
         let mut ax = Vec::new();
         let start = Instant::now();
         for visited in 1..=512 {
-            let Some(e) = queue.pop_front() else { break };
+            let Some(e) = queue.pop_front() else {
+                self.complete = self.lines.len() < 32;
+                break;
+            };
             if self.cancelled() || start.elapsed() > Duration::from_secs(4) {
                 bail!("AX traversal interrupted")
             }
             if !e.belongs(self.target.pid) {
                 continue;
             }
-            if let Some(element) = e.describe(format!("#{}", ax.len() + 1)) {
+            if let Some(element) = e.describe_for_read(
+                format!("#{}", ax.len() + 1),
+                self.read.then_some(&mut self.lines),
+            ) {
                 self.elements
                     .push(Owned::new(unsafe { CFRetain(e.0) }).unwrap());
                 ax.push(element);
@@ -562,7 +639,9 @@ impl Backend for Mac {
             Command::Arrow(p, q) => json!({"point":p,"end":q}),
             Command::Label(p, text) => json!({"point":p,"text":text}),
             Command::Say(text) => {
-                if self.interactive {println!("{}",json!({"type":"tui_desktop","say":text}));}
+                if self.interactive {
+                    println!("{}", json!({"type":"tui_desktop","say":text}));
+                }
                 json!({"text":text})
             }
             _ => bail!("invalid_actor_command"),
@@ -601,9 +680,6 @@ impl Backend for Mac {
             )
         };
         self.prepared = Some(handle);
-        if let Some(overlay) = &mut self.overlay {
-            overlay.draw(json!({"rect":target.rect}))?;
-        }
         Ok(target)
     }
 
@@ -613,7 +689,7 @@ impl Backend for Mac {
         }
         let tap = self.tap.as_ref().context("cancelled")?;
         let overlay = self.overlay.as_mut().context("overlay_unavailable")?;
-        println!("{}",json!({"type":"tui_desktop","confirm":true}));
+        println!("{}", json!({"type":"tui_desktop","confirm":true}));
         tap.prompting.store(true, Ordering::Release);
         let result = overlay.confirm(cmd, e, &|| !tap.cancelled() && active());
         tap.prompting.store(false, Ordering::Release);
