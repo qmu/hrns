@@ -32,9 +32,10 @@ fields into your parent config.
 
 Chat combines action selection and risk review in one isolated, tool-free
 request. Each of up to four lines carries its own probabilities and one DSL
-command. The worker checks each complete line before dispatch, including
-during streaming. An invalid line stops further input. Previous actions
-cannot be rolled back. The worker checks Accessibility (AX) again between
+command. The worker buffers streamed text, checks it against the final
+response, then reviews each complete line before dispatch. A stream that
+stalls after a valid line cannot trigger input. An invalid line stops
+further input. Previous actions cannot be rolled back. The worker checks Accessibility (AX) again between
 lines, including a local check of every value set earlier in the plan.
 An unexpected change to a value, control, focus, window or sheet discards
 the remaining commands and triggers replanning. Each command consumes a step.
@@ -246,6 +247,15 @@ conversation. The Web worker retains its existing restriction on desktop tools.
 - The existing `computer_max_steps` and `computer_timeout_secs` limits apply
   (defaults 30 steps and 300 seconds). Use `max_steps` to lower the step
   limit. No call can increase the parent grant.
+- Set the top-level `desktop_call_timeout_ms` to limit each model call
+  independently (default 15000 ms, range 1–1800000). The deadline covers
+  the entire response, including streamed text. Earlier run and transport
+  limits still apply. On expiry the worker cancels the request without retry,
+  discards any partial command and returns `status: "timeout"`. The
+  `stop_reason` is `actor_timeout` for actions and screen answers, or
+  `decision_timeout` for chat and Clef judgments. A timeout during
+  verification stops further input and leaves the earlier action unverified.
+  An admitted request may still incur usage.
 - Chat decisions count against normal requests and tokens. The result separates
   `chat_decider_calls` from `actor_calls`. Clef routes consume `decision_calls`
   and share the worker token threshold. Open listening can spend calls even
@@ -253,11 +263,13 @@ conversation. The Web worker retains its existing restriction on desktop tools.
 - Read `status`, `stop_reason`, `answer`, call counts and `usage`. Model judgments
   remain `verified: false`. Each run keeps timing and numeric evidence in
   `.hrns/desktop-use/<run>/steps.jsonl` without screenshots or typed values.
+  The worker saves a row as each step ends, including on timeout. During
+  a step, an `in_progress` row preserves completed calls and names the
+  `pending_call` while waiting. The finished row replaces it.
   Each entry in `model_calls` records `ttfb_ms` (first response byte),
   `first_token_ms`, `total_ms` and worker-side `elapsed_ms`. Unavailable
   milestones are null. Total time falls back to worker elapsed time without
-  provider timing. A shared planner call appears on its first step. Streaming
-  and execution may overlap, so these durations are not additive.
+  provider timing. A shared planner call appears on its first step.
   Each step measures `feedback_ms` at the acknowledged target highlight,
   `pointer_ms` at the end of the glide and `action_ms` at the first successful
   AX action or posted input. These are elapsed milliseconds since step start.
@@ -287,6 +299,10 @@ Swift fixtures. The app checks its own submitted search, button presses,
 scroll position, find bar and the answer against its displayed code.
 The driver also checks the dispatched actions and the zero-call paths.
 Locked screens or missing permissions are skips, never passes.
+The driver waits up to 90 seconds for a voice turn. On a wait timeout it
+copies available journal rows into the trial JSON and includes step outcomes,
+call timings and any pending call in the README failure reason. The trial fails
+even if an earlier action landed.
 
 The driver uses `say -o` and the Full TUI's explicit `--voice-file PATH`
 option for a single on-device file recognition. File replay never opens the

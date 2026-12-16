@@ -7,6 +7,9 @@ pub(crate) const MAX_DOCKER_MEMORY_MIB: u64 = 2048;
 pub(crate) const MAX_DOCKER_WORKSPACE_MIB: u64 = 1024;
 pub(crate) const DEFAULT_MODEL: &str = "gpt-6.1-sol";
 
+#[cfg(feature = "full")]
+const DEFAULT_DESKTOP_CALL_TIMEOUT_MS: u64 = 15_000;
+
 const DEFAULT_PRESET: &str = if cfg!(feature = "standard") {
     "standard"
 } else {
@@ -881,6 +884,8 @@ pub struct Config {
     #[cfg(feature = "full")]
     pub desktop_pointer_speed: crate::desktop::pointer::PointerSpeed,
     #[cfg(feature = "full")]
+    pub desktop_call_timeout_ms: u64,
+    #[cfg(feature = "full")]
     pub desktop_feedback_ms: u64,
     #[cfg(feature = "full")]
     pub desktop_decider: Option<String>,
@@ -997,6 +1002,8 @@ impl Default for Config {
             desktop_allow_drive: false,
             #[cfg(feature = "full")]
             desktop_pointer_speed: Default::default(),
+            #[cfg(feature = "full")]
+            desktop_call_timeout_ms: DEFAULT_DESKTOP_CALL_TIMEOUT_MS,
             #[cfg(feature = "full")]
             desktop_feedback_ms: crate::desktop::pointer::DEFAULT_FEEDBACK_MS,
             #[cfg(feature = "full")]
@@ -1386,6 +1393,9 @@ impl Config {
                     "desktop_pointer_speed" => c.desktop_pointer_speed = serde_json::from_value(value.clone())
                         .context("desktop_pointer_speed must be slow, normal, fast or instant")?,
                     #[cfg(feature = "full")]
+                    "desktop_call_timeout_ms" => c.desktop_call_timeout_ms = value.as_u64()
+                        .filter(|n| (1..=1_800_000).contains(n)).context("desktop_call_timeout_ms must be 1..1800000")?,
+                    #[cfg(feature = "full")]
                     "desktop_feedback_ms" => c.desktop_feedback_ms = value.as_u64()
                         .filter(|n| *n <= 5000).context("desktop_feedback_ms must be 0..5000")?,
                     #[cfg(feature = "full")]
@@ -1583,6 +1593,9 @@ impl Config {
         {
             if self.desktop_pointer_speed != Default::default() {
                 value["desktop_pointer_speed"] = json!(self.desktop_pointer_speed);
+            }
+            if self.desktop_call_timeout_ms != DEFAULT_DESKTOP_CALL_TIMEOUT_MS {
+                value["desktop_call_timeout_ms"] = json!(self.desktop_call_timeout_ms);
             }
             if self.desktop_feedback_ms != crate::desktop::pointer::DEFAULT_FEEDBACK_MS {
                 value["desktop_feedback_ms"] = json!(self.desktop_feedback_ms);

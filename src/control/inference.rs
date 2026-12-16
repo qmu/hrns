@@ -297,6 +297,8 @@ fn weekly_used_percent(headers: &ureq::http::HeaderMap) -> Option<f64> {
 
 pub trait Provider {
     #[cfg(feature = "full")]
+    fn desktop_deadline(&mut self, _end: std::time::Instant) {}
+    #[cfg(feature = "full")]
     fn workers_ai(&self, _url: &str, _token: &str, _session: &str, _body: &Value) -> Result<Value> {
         bail!("Workers AI unavailable")
     }
@@ -346,6 +348,7 @@ pub struct HttpProvider {
     weekly_used: Option<f64>,
     timeout: u64,
     total_timeout: u64,
+    desktop_deadline: Option<std::time::Instant>,
 }
 impl HttpProvider {
     pub fn new(timeout: u64) -> Self {
@@ -366,14 +369,34 @@ impl HttpProvider {
             weekly_used: None,
             timeout,
             total_timeout,
+            desktop_deadline: None,
             agent,
         }
+    }
+
+    fn remaining(&self) -> Result<Duration> {
+        let total = Duration::from_secs(self.total_timeout);
+        match self.desktop_deadline {
+            Some(end) => end.checked_duration_since(std::time::Instant::now())
+                .map(|left| left.min(total)).context("desktop deadline exceeded"),
+            None => Ok(total),
+        }
+    }
+
+    fn post(&self, url: &str) -> Result<ureq::RequestBuilder<ureq::typestate::WithBody>> {
+        let request = self.agent.post(url);
+        if self.desktop_deadline.is_none() { return Ok(request); }
+        let left = self.remaining()?;
+        let cap = self.agent.config().timeouts().global.map_or(left, |limit| limit.min(left));
+        Ok(request.config().timeout_global(Some(cap)).build())
     }
 }
 impl Provider for HttpProvider {
     #[cfg(feature = "full")]
+    fn desktop_deadline(&mut self, end: std::time::Instant) { self.desktop_deadline = Some(end); }
+    #[cfg(feature = "full")]
     fn workers_ai(&self, url: &str, token: &str, session: &str, body: &Value) -> Result<Value> {
-        decision::post(&self.agent, url, token, session, body)
+        decision::post(self.post(url)?, token, session, body)
     }
     #[cfg(all(feature = "full", target_os = "macos"))]
     fn warm(&self, endpoint: &'static str) {
@@ -455,9 +478,7 @@ impl Provider for HttpProvider {
             let port=std::env::var("HRNS_EVAL_COMPUTER_LOOPBACK_PORT")?.parse::<u16>()?;
             format!("http://127.0.0.1:{port}/v1/responses")
         } else {endpoint};
-        let mut request = self
-            .agent
-            .post(endpoint)
+        let mut request = self.post(&endpoint)?
             .header("Authorization", &format!("Bearer {key}"))
             .header("Accept", "text/event-stream")
             .header("Content-Type", "application/json");
@@ -540,7 +561,7 @@ impl HttpProvider {
         if self.anthropic_key.is_none() {
             self.first_token.set(None);
             let sent_at = std::time::Instant::now();
-            let outcome = super::anthropic::cli_complete(body, Duration::from_secs(self.total_timeout));
+            let outcome = super::anthropic::cli_complete(body, self.remaining()?);
             let total = sent_at.elapsed().as_millis() as u64;
             self.timing = Some((total, total));
             return outcome;
@@ -555,7 +576,7 @@ impl HttpProvider {
         let sent_at=std::time::Instant::now();
         self.timing=None;
         self.first_token.set(None);
-        let mut response=self.agent.post(super::gemini_route::url(model)?)
+        let mut response=self.post(&super::gemini_route::url(model)?)?
             .header("x-goog-api-key",&key).header("Content-Type","application/json").send(encoded)?;
         let status=response.status().as_u16();
         self.first_byte=super::idle_transport::first_byte(sent_at);
@@ -596,7 +617,7 @@ impl HttpProvider {
         self.request_layout=Some(super::input_layout::measure(&sent,&encoded,"anthropic_messages",false)?);
         let sent_at = std::time::Instant::now();
         self.timing = None;
-        let mut response = self.agent.post(endpoint)
+        let mut response = self.post(endpoint)?
             .header("x-api-key", &key)
             .header("anthropic-version", super::anthropic::VERSION)
             .header("Accept", "text/event-stream")
@@ -3394,6 +3415,19 @@ mod tests {
         assert_eq!(calls.get(),2);
         assert!(broker.run.load("provider-error-1.json").unwrap().is_some());
         assert!(broker.run.load("provider-error-2.json").unwrap().is_some());
+    }
+
+    #[cfg(feature = "full")]
+    #[test]
+    fn desktop_deadline_only_shortens_one_provider_call() {
+        use std::time::Instant;
+        let mut provider = HttpProvider::with_agent(10, 5, super::super::idle_transport::agent(10));
+        provider.desktop_deadline(Instant::now() + Duration::from_secs(30));
+        assert_eq!(provider.remaining().unwrap(), Duration::from_secs(5));
+        provider.desktop_deadline(Instant::now() + Duration::from_millis(500));
+        assert!(provider.remaining().unwrap() <= Duration::from_millis(500));
+        provider.desktop_deadline(Instant::now() - Duration::from_secs(1));
+        assert!(provider.post(ENDPOINT).is_err());
     }
 
     #[test]

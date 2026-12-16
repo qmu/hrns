@@ -177,6 +177,37 @@ def record_result(row, work, result):
     return result.get("answer") or ""
 
 
+def record_timeout(row, work):
+    # Each trial owns a fresh workspace. The final receipt (and hence
+    # log_path) may never arrive. Only read complete, published step rows.
+    steps = []
+    for path in sorted((work / ".hrns/desktop-use").glob("*/steps.jsonl")):
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        for line in data.split(b"\n")[:-1]:
+            try:
+                step = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(step, dict):
+                steps.append(step)
+    if steps:
+        row["steps"] = steps
+    reason = "TimeoutError during voice or fixture wait"
+    if row.get("steps"):
+        details = []
+        for step in row["steps"]:
+            calls = [f"{name} ttfb_ms={json.dumps(call.get('ttfb_ms'))} total_ms={json.dumps(call.get('total_ms'))}"
+                     for name, call in step.get("model_calls", {}).items()]
+            if step.get("pending_call"):
+                calls.append("pending " + step["pending_call"])
+            details.append(" ".join([f"step {step.get('step')} {step.get('outcome')}", *calls]))
+        reason += f" ({row['scenario']} {row['locale']}) " + ", ".join(details)
+    row.update(status="fail", success=False, reason=reason)
+
+
 def trial(base, app_info, opts, row, voice):
     exe, bundle = app_info
     scenario = row["scenario"]
@@ -204,6 +235,10 @@ def trial(base, app_info, opts, row, voice):
                             extra_env={"HRNS_NO_UPDATE_CHECK": "1"})
         try:
             answer = collect(terminal, work, row)
+        except TimeoutError:
+            # Closing the terminal can cancel the pending call and change the journal.
+            record_timeout(row, work)
+            return
         finally:
             terminal.close()
         if row["status"] == "skip":
@@ -358,14 +393,15 @@ def main():
                     row.update(status="fail", success=False)
                     try:
                         with tempfile.TemporaryDirectory(dir=base) as run:
-                            trial(Path(run), app, opts, row, voice)
+                            try:
+                                trial(Path(run), app, opts, row, voice)
+                            except TimeoutError:
+                                record_timeout(row, Path(run) / "work")
                     except Exception as exc:
                         # Never copy terminal text, config, provider exceptions or paths into evidence.
                         row["reason"] = type(exc).__name__
                         if isinstance(exc, subprocess.CalledProcessError):
                             row["reason"] += " " + Path(exc.cmd[0]).name + " exit " + str(exc.returncode)
-                        if isinstance(exc, TimeoutError):
-                            row["reason"] += " during voice or fixture wait"
                 if row["status"] == "skip":
                     row["success"] = None
                 failed |= row["status"] == "fail"

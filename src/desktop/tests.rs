@@ -1020,6 +1020,21 @@ fn desktop_selection_and_nondefault_config() {
         "minimal"
     );
     assert!(load(json!({"desktop_decider_effort":"bad!"})).is_err());
+    assert_eq!(default.desktop_call_timeout_ms, 15_000);
+    assert!(default.to_json().get("desktop_call_timeout_ms").is_none());
+    assert!(
+        load(json!({"desktop_call_timeout_ms":15000}))
+            .unwrap()
+            .to_json()
+            .get("desktop_call_timeout_ms")
+            .is_none()
+    );
+    assert_eq!(
+        load(json!({"desktop_call_timeout_ms":37}))
+            .unwrap()
+            .to_json()["desktop_call_timeout_ms"],
+        37
+    );
     assert_eq!(default.desktop_feedback_ms, 250);
     assert_eq!(default.desktop_pointer_speed, pointer::PointerSpeed::Normal);
     for speed in ["slow", "normal", "fast", "instant"] {
@@ -1038,6 +1053,9 @@ fn desktop_selection_and_nondefault_config() {
     );
     for bad in [
         json!({"desktop_pointer_speed":"rapid"}),
+        json!({"desktop_call_timeout_ms":0}),
+        json!({"desktop_call_timeout_ms":1_800_001}),
+        json!({"desktop_call_timeout_ms":"15000"}),
         json!({"desktop_feedback_ms":5001}),
         json!({"desktop_feedback_ms":-1}),
     ] {
@@ -1845,5 +1863,153 @@ fn visual_or_missing_ax_gets_a_frame_and_text_questions_can_omit_it() {
         assert_eq!(r["frames_sent"], u64::from(incomplete));
         assert!(rows[0]["model_calls"]["answer"]["total_ms"].is_number());
         assert_eq!(r["answer"], "99");
+    }
+}
+
+// One connection per call, just like the native broker. Inspect the journal
+// while the worker still has no reply, then require it to close the socket.
+fn stalled_call(phase: &str) -> (Value, Vec<Value>, Vec<Value>) {
+    use std::{
+        io::{Read, Write},
+        sync::mpsc,
+        time::Duration,
+    };
+    let dir = crate::supervisor::scoped::Directory::new().unwrap();
+    let root = &dir.0;
+    let socket = root.join("b");
+    let (sender, listener) = mpsc::channel();
+    crate::responses::TEST_BROKER.replace(Some(sender));
+    let mut config = Config::default();
+    config.broker_socket = Some(socket);
+    config.model = "fixture".into();
+    config.desktop_call_timeout_ms = 180;
+    config.desktop_feedback_ms = 0;
+    if phase != "chat" {
+        config.elastic = json!({"decision":{"max_calls":4,"models":{"clef-2":"cloudflare"}}});
+    }
+    let mut provider = Provider::new(
+        config.clone(),
+        None,
+        #[cfg(feature = "http")]
+        root,
+    )
+    .unwrap();
+    let job = Job::parse(
+        r#"{"goal":"Next","target_app":"Fixture","mode":"background","max_steps":2}"#,
+        &config,
+    )
+    .unwrap();
+    let mut backend = Fake::default();
+    let read_rows = || -> Vec<Value> {
+        let run = fs::read_dir(root.join(".hrns/desktop-use"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        fs::read_to_string(run.path().join("steps.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect()
+    };
+    let (result, partial) = std::thread::scope(|scope| {
+        let server = scope.spawn(move || {
+            let mut decisions = 0;
+            loop {
+                let mut peer = listener.recv_timeout(Duration::from_secs(2)).unwrap();
+                peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut len = [0; 4];
+                peer.read_exact(&mut len).unwrap();
+                let mut bytes = vec![0; u32::from_be_bytes(len) as usize];
+                peer.read_exact(&mut bytes).unwrap();
+                let request: Value = serde_json::from_slice(&bytes).unwrap();
+                if request["hrns_control"] != "budget_status" {
+                    assert!((1..=180).contains(&request["_hrns_desktop_timeout_ms"].as_u64().unwrap()));
+                }
+                let mut reply = |value: Value| {
+                    let bytes = serde_json::to_vec(&value).unwrap();
+                    peer.write_all(&(bytes.len() as u32).to_be_bytes()).unwrap();
+                    peer.write_all(&bytes).unwrap();
+                };
+                match request["hrns_control"].as_str() {
+                    Some("budget_status") => reply(json!({"hrns_control":"budget_status",
+                        "requests_remaining":5,"token_threshold_remaining":10000})),
+                    Some("decide") if phase == "actor" => {
+                        decisions += 1;
+                        let mut a = decision();
+                        a["usage"]["latency_ms"] = json!({"first_byte":2,"total":4});
+                        if decisions == 1 {
+                            a["answers"]["plan_stale"]["noul"] = json!(1);
+                        } else {
+                            a["answers"]["pick_action"] = json!({"choice":"ask_actor","confidence":1,"probabilities":{"ask_actor":1}});
+                        }
+                        reply(a);
+                    }
+                    _ => {
+                        if phase == "chat" {
+                            assert_eq!(request["hrns_control"],"desktop_plan");
+                            reply(json!({"hrns_control":"desktop_delta","delta":"[\"last\",0,0,1,1,1,1,0,0] press #1\n"}));
+                        }
+                        let snapshot = read_rows();
+                        assert_eq!(peer.read(&mut [0]).unwrap(),0,"worker must cancel");
+                        return snapshot;
+                    }
+                }
+            }
+        });
+        let result = run::execute(
+            root,
+            &config,
+            &mut provider,
+            &job,
+            &mut backend,
+            Interaction {
+                voice: false,
+                session: None,
+                prompt: "fixture",
+            },
+            None,
+            &|| true,
+        )
+        .unwrap();
+        (result, server.join().unwrap())
+    });
+    crate::responses::TEST_BROKER.take();
+    assert!(backend.actions.is_empty() && backend.previews.is_empty());
+    (result, partial, read_rows())
+}
+
+#[test]
+fn stalled_actor_cancels_and_journals_before_and_at_timeout() {
+    let (result, partial, rows) = stalled_call("actor");
+    assert_eq!(result["stop_reason"], "actor_timeout");
+    assert_eq!(result["actor_calls"], 1);
+    assert_eq!(result["decision_calls"], 2);
+    assert_eq!(partial.len(), 2);
+    assert_eq!(partial[0]["outcome"], "continue");
+    assert_eq!(partial[1]["model_calls"]["A"]["ttfb_ms"], 2);
+    assert_eq!(partial[1]["pending_call"], "actor");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0], partial[0]);
+    assert_eq!(rows[1]["outcome"], "actor_timeout");
+    assert!(rows[1].get("pending_call").is_none());
+    assert!(rows[1]["model_calls"]["actor"]["ttfb_ms"].is_null());
+    assert!(
+        (180..1500).contains(
+            &rows[1]["model_calls"]["actor"]["total_ms"]
+                .as_u64()
+                .unwrap()
+        )
+    );
+}
+
+#[test]
+fn stalled_clef_or_unfinished_chat_plan_never_dispatches() {
+    for phase in ["clef", "chat"] {
+        let (result, _, rows) = stalled_call(phase);
+        assert_eq!(result["stop_reason"], "decision_timeout", "{result}");
+        assert_eq!(result["actor_calls"], 0);
+        assert_eq!(rows[0]["outcome"], "decision_timeout");
+        assert!(rows[0]["model_calls"]["A"]["total_ms"].as_u64().unwrap() >= 180);
     }
 }

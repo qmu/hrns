@@ -34,8 +34,8 @@ fn credentials(auth: &Path) -> Result<(String, String)> {
     bail!("Cloudflare credentials unavailable")
 }
 
-pub(super) fn post(agent: &ureq::Agent, url: &str, token: &str, session: &str, body: &Value) -> Result<Value> {
-    let mut response = agent.post(url)
+pub(super) fn post(request: ureq::RequestBuilder<ureq::typestate::WithBody>, token: &str, session: &str, body: &Value) -> Result<Value> {
+    let mut response = request
         .header("Content-Type", "application/json")
         .header("Authorization", format!("Bearer {token}"))
         .header("x-session-affinity", session)

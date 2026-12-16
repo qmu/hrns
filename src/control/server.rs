@@ -312,6 +312,16 @@ fn serve_one_with_provider<P:Provider>(mut client:UnixStream,ledger:&Mutex<Ledge
                 Err(reason) => Ok(json!({"status":"refused","reason":reason.to_string()})),
             };
         }
+        // A worker may shorten this one exchange only. Strip the transport
+        // hint before validating, persisting or forwarding the model body.
+        #[cfg(feature = "full")]
+        let mut request = request;
+        #[cfg(feature = "full")]
+        let desktop_deadline = request.as_object_mut()
+            .and_then(|obj| obj.remove("_hrns_desktop_timeout_ms"))
+            .map(|v| v.as_u64().filter(|ms| (1..=1_800_000).contains(ms))
+                .map(|ms| Instant::now() + Duration::from_millis(ms))
+                .context("invalid desktop timeout")).transpose()?;
         let computer = request["hrns_control"] == "computer";
         let desktop = cfg!(feature="full") && request["hrns_control"]=="desktop_plan";
         let preview = desktop || request["hrns_control"] == "preview";
@@ -329,6 +339,10 @@ fn serve_one_with_provider<P:Provider>(mut client:UnixStream,ledger:&Mutex<Ledge
             request["input"][0]["content"]=json!(format!("{}{}", include_str!("../../lua/desktop_plan.txt"), grammar));
         }
         let mut provider=provider(computer);
+        #[cfg(feature = "full")]
+        if let Some(end) = desktop_deadline {
+            provider.desktop_deadline(end);
+        }
         #[cfg(feature = "full")]
         if !preview && request["hrns_control"] == "decide" {
             return inference::decision::dispatch(ledger, &provider, request);

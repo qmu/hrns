@@ -79,6 +79,15 @@ pub(super) struct Stream {
     count: usize,
 }
 impl Stream {
+    // A streamed line is provisional until the entire model call succeeds.
+    pub fn buffer(&mut self, delta: &str) -> Result<()> {
+        if self.text.len() + delta.len() > 18 * 1024 {
+            bail!("decision_failed")
+        }
+        self.text.push_str(delta);
+        Ok(())
+    }
+
     pub fn agrees(&self, final_text: &str) -> bool {
         final_text.starts_with(&self.text)
     }
@@ -93,10 +102,7 @@ impl Stream {
         } else {
             delta
         };
-        if self.text.len() + delta.len() > 18 * 1024 {
-            bail!("decision_failed")
-        }
-        self.text.push_str(delta);
+        self.buffer(delta)?;
         while self.offset < self.text.len() {
             let rest = &self.text[self.offset..];
             let line = match rest.split_once('\n') {

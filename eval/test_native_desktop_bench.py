@@ -55,6 +55,50 @@ class DesktopBenchmark(unittest.TestCase):
         bench.record_result(row, None, result)
         self.assertEqual([row[k + "_ms"] for k in ("feedback", "pointer", "action")], [3, 603, 719])
 
+    @patch.object(bench, "await_file")
+    @patch.object(bench, "speech", return_value=(None, 0))
+    @patch.object(bench.subprocess, "Popen")
+    @patch.object(bench, "Terminal")
+    def test_voice_timeout_captures_pending_step_before_terminal_cleanup(self, terminal, *_):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            journal = base / "work/.hrns/desktop-use/run/steps.jsonl"
+            def stall(*_):
+                journal.parent.mkdir(parents=True)
+                journal.write_text('{"step":1,"outcome":"in_progress","pending_call":"actor"}\n')
+                raise TimeoutError("private exception")
+            terminal.return_value.close.side_effect = journal.unlink
+            opts = SimpleNamespace(offline=True, binary="unused")
+            row = dict(scenario="search", phrase="search", locale="en-US")
+            with patch.object(bench, "collect", side_effect=stall):
+                bench.trial(base, ("fixture", "app"), opts, row, None)
+            self.assertFalse(journal.exists())
+            self.assertEqual(row["status"], "fail")
+            self.assertEqual(row["steps"][0]["pending_call"], "actor")
+            self.assertNotIn("private exception", row["reason"])
+
+    def test_timeout_keeps_partial_journal_and_renders_call_times(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            journal = work / ".hrns/desktop-use/run/steps.jsonl"
+            journal.parent.mkdir(parents=True)
+            steps = [dict(step=1, outcome="continue"),
+                     dict(step=2, outcome="in_progress", pending_call="actor",
+                          model_calls=dict(A=dict(ttfb_ms=20, total_ms=35)))]
+            journal.write_text("".join(json.dumps(step) + "\n" for step in steps) + '{"step":')
+            row = dict(scenario="search", locale="ja-JP", clocks_ms=dict.fromkeys(bench.CLOCKS),
+                       decision_calls=None, actor_calls=None, frames_sent=None)
+            bench.record_timeout(row, work)
+            self.assertEqual(row["steps"], steps)
+            self.assertFalse(row["success"])
+            self.assertIsNone(row["actor_calls"])
+            meta = dict.fromkeys(("mode", "date", "revision", "hardware", "system", "models", "sha256"), "test")
+            (work / "conditions.json").write_text(json.dumps(meta))
+            (work / "run-01.json").write_text(json.dumps(row))
+            report = bench.render(work, False)
+            self.assertIn("step 1 continue", report)
+            self.assertIn("A ttfb_ms=20 total_ms=35 pending actor", report)
+
     def test_answer_timing_and_failed_trials_are_rendered_from_raw_json(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
