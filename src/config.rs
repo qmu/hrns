@@ -1549,6 +1549,10 @@ impl Config {
     pub(crate) fn broker_worker_json(&self)->Value {
         // Same trusted parent/worker policy, not model or delegated-child config.
         let mut value=self.to_json();value["elastic"]=self.elastic.clone();
+        if let Some(models) = value.pointer_mut("/elastic/decision/models").and_then(Value::as_object_mut) {
+            models.retain(|name, _| crate::decision::clef(name));
+            for endpoint in models.values_mut() { *endpoint = json!("cloudflare"); }
+        }
         if !self.ssh.is_null() {value["ssh"]=self.ssh.clone();}
         if let Some(path)=&self.secret_broker {value["secret_broker"]=json!(path);}
         if !self.plugin_bindings.is_null() {value["plugin_bindings"]=self.plugin_bindings.clone();}
@@ -1577,6 +1581,15 @@ impl Config {
         self.broker_stdio || self.broker_socket.is_some() || self.parent_stdio
     }
 
+    pub(crate) fn decision_route(&self, model: &str) -> bool {
+        if self.parent_stdio { return false; }
+        if !self.brokered() { return true; }
+        #[cfg(feature = "full")]
+        { crate::decision::clef(model) }
+        #[cfg(not(feature = "full"))]
+        { let _ = model; false }
+    }
+
     /// Socket brokers can grant models and efforts explicitly. Stdio stays pinned;
     /// output elasticity remains limited to direct transports.
     pub fn ceilings(&self) -> Value {
@@ -1596,10 +1609,9 @@ impl Config {
                 if !models.contains(m) { models.push(m.clone()); }
             }
         }
-        let decision_models: Vec<Value> = if self.brokered() { vec![] } else {
-            self.elastic.pointer("/decision/models").and_then(Value::as_object)
-                .map(|m| m.keys().map(|k| json!(k)).collect()).unwrap_or_default()
-        };
+        let decision_models: Vec<Value> = self.elastic.pointer("/decision/models")
+            .and_then(Value::as_object).into_iter().flat_map(|m| m.keys())
+            .filter(|name| self.decision_route(name)).map(|name| json!(name)).collect();
         json!({"max_output_tokens":output, "efforts":efforts, "models":models, "decision_models":decision_models,
             "default_effort":effort, "default_model":self.model, "brokered":self.brokered()})
     }
@@ -1796,7 +1808,8 @@ impl Config {
                             && value.get("max_calls").is_none_or(|n| n.as_u64().is_some_and(|n| n <= 256))
                             && models.len() <= 8
                             && models.iter().all(|(name, url)| !name.is_empty() && name.len() <= 64
-                                && url.as_str().is_some_and(|u| u.starts_with("https://") && u.len() <= 512))
+                                && url.as_str().is_some_and(|u| (u.starts_with("https://") && u.len() <= 512)
+                                    || (cfg!(feature = "full") && u == "cloudflare")))
                     }),
                     "efforts" => value.as_array().is_some_and(|items| {
                         items.len() <= 8 && items.iter().all(|i| i.as_str().is_some_and(|t| !t.is_empty() && t.len() <= 128))

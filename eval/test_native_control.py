@@ -38,7 +38,7 @@ class NativeControlTests(unittest.TestCase):
                 signed_in=bool(account and not account.get('reauthentication_required'))
                 expected=dict(signed_in=signed_in,reauthentication_required=bool(account and account.get('reauthentication_required')),
                     refresh_needed=bool(signed_in and account['expires_at']<=time.time()+120),
-                    inference_scope=signed_in,usage_paused=False)
+                    inference_scope=signed_in,usage_paused=False,cloudflare_configured=False)
                 self.assertEqual(json.loads(native.stdout),expected)
                 self.assertNotIn(b"canary", native.stdout + native.stderr)
                 if original is not None:

@@ -7,32 +7,7 @@ use std::{collections::VecDeque, path::Path};
 
 mod telemetry;
 
-// Usage receipts are provider assertions, not independent billing proof. Keep
-// the strongest reported lower bound and withhold measured refunds on conflicts.
-fn completion_usage(usage:&Value,fallback:usize,hint:bool)->(usize,bool,Option<usize>) {
-    let count=|key:&str|usage.get(key).and_then(Value::as_u64)
-        .map(|n|usize::try_from(n).unwrap_or(usize::MAX));
-    let total=count("total_tokens");
-    let input=count("input_tokens");let prompt=count("prompt_tokens");
-    let output=count("output_tokens");let completion=count("completion_tokens");
-    let incoming=input.into_iter().chain(prompt).max();
-    let outgoing=output.into_iter().chain(completion).max();
-    let sum=incoming.zip(outgoing).map(|(a,b)|a.saturating_add(b));
-    let malformed=["total_tokens","input_tokens","prompt_tokens","output_tokens","completion_tokens"]
-        .iter().any(|key|usage.get(key).is_some_and(|v|!v.is_null() &&
-            v.as_u64().is_none_or(|n|usize::try_from(n).is_err())));
-    let conflict=input.zip(prompt).is_some_and(|(a,b)|a!=b)
-        || output.zip(completion).is_some_and(|(a,b)|a!=b)
-        || total.zip(sum).is_some_and(|(a,b)|a!=b)
-        || total.zip(incoming).is_some_and(|(a,b)|a<b)
-        || total.zip(outgoing).is_some_and(|(a,b)|a<b)
-        || incoming.zip(outgoing).is_some_and(|(a,b)|a.checked_add(b).is_none());
-    let known=total.or(sum);
-    let used=known.unwrap_or(fallback).max(sum.unwrap_or(0))
-        .max(incoming.unwrap_or(0)).max(outgoing.unwrap_or(0));
-    let estimated=hint || known.is_none() || malformed || conflict;
-    (used,estimated,if estimated {None} else {incoming})
-}
+use crate::token_usage::{completion_usage, decision_usage};
 
 pub(crate) fn provider_from_url(url: &str) -> String {
     let host = url.split("://").nth(1).unwrap_or(url).split(['/', ':']).next().unwrap_or("").to_ascii_lowercase();
@@ -214,6 +189,9 @@ impl Provider {
             let tokens=broker["token_threshold_remaining"].as_u64().unwrap_or(0);
             status["requests_remaining"]=json!(status["requests_remaining"].as_u64().unwrap_or(0).min(requests));
             status["token_threshold_remaining"]=json!(status["token_threshold_remaining"].as_u64().unwrap_or(0).min(tokens));
+            if let Some(remaining) = broker["decision_calls_remaining"].as_u64() {
+                status["decision_calls_remaining"] = json!(remaining.min(self.decision_limit().saturating_sub(self.decision_calls) as u64));
+            }
             status["broker_requests_remaining"]=json!(requests);
             status["broker_token_threshold_remaining"]=json!(tokens);
             status["broker_estimated_total_tokens"]=broker["estimated_total_tokens"].clone();
@@ -257,14 +235,23 @@ impl Provider {
             if object.contains_key(key) {bail!("decision request cannot override {key}");}
         }
         let model = request.get("model").and_then(Value::as_str).context("decision request needs a model")?.to_owned();
+        let brokered = self.config.broker_stdio || self.config.broker_socket.is_some();
         let url = self.config.elastic.pointer("/decision/models").and_then(|m| m.get(&model)).and_then(Value::as_str)
-            .filter(|_| !self.config.broker_stdio && self.config.broker_socket.is_none() && !self.config.parent_stdio)
-            .ok_or_else(|| crate::err!("decision model not granted"))?
-            .to_owned();
-        let size = serde_json::to_vec(&request)?.len();
-        if size > 64 * 1024 {
-            bail!("decision request exceeds 64 KiB");
-        }
+            .filter(|_| self.config.decision_route(&model))
+            .context("decision model not granted")?;
+        #[cfg(feature = "full")]
+        let (request, size) = {
+            let mut request = request;
+            let size = crate::decision::validate(&mut request, brokered)?;
+            (request, size)
+        };
+        #[cfg(not(feature = "full"))]
+        let size = {
+            if request.get("images").is_some() { bail!("decision images require Full"); }
+            let size = serde_json::to_vec(&request)?.len();
+            if size > 64 * 1024 { bail!("decision request exceeds 64 KiB"); }
+            size
+        };
         // A separate parent-granted allowance: decisions never spend main-model requests.
         if self.decision_calls >= self.decision_limit() {
             bail!("decision allowance exhausted");
@@ -273,30 +260,37 @@ impl Provider {
             self.token_budget_refused = true;
             bail!("model token budget exhausted");
         }
-        self.decision_calls += 1;
-        #[cfg(feature = "http")]
         let result = if let Some(fixture) = &mut self.fixture {
             fixture.pop_front().context("offline fixture exhausted")
+        } else if brokered {
+            *self.broker_budget.get_mut() = None;
+            let mut frame = request;
+            frame["hrns_control"] = json!("decide");
+            let response = if self.config.broker_stdio {
+                crate::stdio_broker::complete(&frame, self.config.http_timeout_secs)
+            } else {
+                crate::responses::broker_complete(self.config.broker_socket.as_ref().unwrap(), &frame, self.config.http_timeout_secs)
+            };
+            // Only explicit pre-admission refusals are free. A lost reply may have incurred spend.
+            if let Ok(reply) = &response && reply["error"]["admitted"] == false {
+                self.token_budget_refused = reply["error"]["kind"] == "budget" && reply["error"]["code"] == "tokens";
+                bail!("{}", reply["error"]["message"].as_str().unwrap_or("decision refused"));
+            }
+            response
         } else {
-            crate::http_provider::decide(&mut self.agent, &self.config, &self.workspace_root, &url, &request)
-        };
-        #[cfg(not(feature = "http"))]
-        let result = {
-            let _ = url;
-            match &mut self.fixture {
-                Some(fixture) => fixture.pop_front().context("offline fixture exhausted"),
-                None => Err(crate::err!("decision models need the http build feature")),
+            if url == "cloudflare" { bail!("Cloudflare decisions require a broker"); }
+            #[cfg(feature = "http")]
+            { crate::http_provider::decide(&mut self.agent, &self.config, &self.workspace_root, url, &request) }
+            #[cfg(not(feature = "http"))]
+            {
+                let _ = url;
+                Err(crate::err!("decision models need the http build feature"))
             }
         };
+        self.decision_calls += 1;
         // The endpoint may have accepted a request before transport failed.
         // Retain an estimate and withhold queue-token refunds in that case.
-        let usage=result.as_ref().ok().and_then(|value|value.get("usage"));
-        // Preserve the existing decision input-only lower-bound estimate;
-        // complete and contradictory receipts share normal completion rules.
-        let fallback=usage.and_then(|u|u.get("input_tokens")).and_then(Value::as_u64)
-            .map(|n|usize::try_from(n).unwrap_or(usize::MAX)).unwrap_or(size.div_ceil(3).max(1));
-        let (used,estimated_usage,_)=completion_usage(usage.unwrap_or(&Value::Null),fallback,
-            result.as_ref().is_ok_and(|r|r["_hrns_estimated_usage"]==true));
+        let (used, estimated_usage) = decision_usage(result.as_ref().unwrap_or(&Value::Null), size);
         self.decision_tokens=match self.decision_tokens.checked_add(used) {
             Some(total)=>total,
             None=>{self.cumulative_token_overflow=true;usize::MAX},

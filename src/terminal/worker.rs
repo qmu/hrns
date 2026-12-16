@@ -485,6 +485,7 @@ pub(crate) fn start_tui_worker(args:&mut Args,config:&Config,broker_model:&str,c
         if let Some(efforts)=config.elastic.get("efforts").filter(|v|v.as_array().is_some_and(|v|!v.is_empty())) {
             policy["efforts"]=efforts.clone();
         }
+        if let Some(grant) = decision_grant(config) { policy["decision"] = grant; }
         config.add_native_broker_policy(&mut policy);
         policy["connection_id"]=json!(if config.fixed_native_broker_policy(){"legacy".to_owned()}else{connection_id(config,&home)?});
         if !config.fixed_native_broker_policy() && !broker_model.starts_with("claude-") {policy["usage_probe_once"]=json!(true);}
@@ -649,6 +650,16 @@ fn broker_total_timeout() -> Result<Option<u64>> {
     Ok(Some(seconds))
 }
 
+// Only names and allowance cross the control boundary. Direct endpoint URLs
+// must never appear in argv or the durable broker grant.
+fn decision_grant(config: &Config) -> Option<Value> {
+    let decision = config.elastic.get("decision")?;
+    let limit = decision["max_calls"].as_u64()?;
+    let models: Vec<_> = decision["models"].as_object()?.keys()
+        .filter(|name| crate::decision::clef(name)).collect();
+    (limit > 0 && !models.is_empty()).then(|| json!({"models":models,"max_calls":limit}))
+}
+
 /// `options` is the reasoning effort, the verbosity and the reasoning summary setting.
 fn broker_command(config: &Config, model: &str, budget: Option<&Path>, run: &Path,
     errors: fs::File, options: (&str, &str, Option<&Value>), auth: &Path) -> Result<Command> {
@@ -661,6 +672,9 @@ fn broker_command(config: &Config, model: &str, budget: Option<&Path>, run: &Pat
     if !config.fixed_native_broker_policy() {
         command.args(["--models", &serde_json::to_string(config.session_models.as_ref()
             .or(config.elastic.get("models")).unwrap_or(&json!([])))?]);
+    }
+    if let Some(grant) = decision_grant(config) {
+        command.args(["--decision", &serde_json::to_string(&grant)?]);
     }
     command.args(["--efforts", &serde_json::to_string(config.elastic.get("efforts").unwrap_or(&json!([])))?,
         "--effort", effort, "--verbosity", verbosity,
@@ -803,7 +817,8 @@ mod broker_route_tests {
         drop(index);
         let selected=home.join(".local/share/hrns-control/connections").join(id);
         drop(crate::controller::store::Store::open(&selected).unwrap());
-        let config=Config::default();
+        let config=Config { elastic:json!({"decision":{"models":{"clef-2":"https://example.invalid/private-route"},
+            "max_calls":3}}),..Config::default() };
         let auth=broker_auth_directory(&config,&home).unwrap();
         assert_eq!(auth,selected);
         let errors=fs::File::create(base.join("errors.log")).unwrap();
@@ -812,6 +827,10 @@ mod broker_route_tests {
         let args:Vec<_>=command.get_args().map(|arg|arg.to_string_lossy().into_owned()).collect();
         let position=args.iter().position(|arg|arg=="--auth-dir").expect("auth directory argument");
         assert_eq!(args.get(position+1).map(String::as_str),Some(auth.to_str().unwrap()));
+        let grant=args.iter().position(|arg|arg=="--decision").unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&args[grant+1]).unwrap(), json!({"models":["clef-2"],"max_calls":3}));
+        assert!(!args.join(" ").contains("private-route"));
+        assert_eq!(config.broker_worker_json()["elastic"]["decision"]["models"]["clef-2"], "cloudflare");
         fs::remove_dir_all(base).unwrap();
     }
 

@@ -1,5 +1,8 @@
 #[macro_use]
 mod error;
+#[cfg(feature = "full")]
+mod decision;
+mod token_usage;
 #[cfg(feature = "fan")]
 mod fan;
 mod candidate;
