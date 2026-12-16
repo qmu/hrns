@@ -26,6 +26,8 @@ mod tailnet;
 #[cfg(feature = "full")]
 mod computer_evidence;
 #[cfg(feature = "full")]
+mod desktop;
+#[cfg(feature = "full")]
 mod web_pipeline;
 #[cfg(feature = "full")]
 mod web_browser;

@@ -88,3 +88,13 @@ hrns --preset full --access full --config /operator/hrns.json --extensions +comp
 ```
 
 親に、登録したアクションと開始 URL を指定して `operate_browser` で作業するよう依頼します。目的と画面画像は OpenAI に送られます。最終回答と保存した画面を照合するには[Web UI](../ops/web)を使えます。許可するオリジン、イメージ、ログイン手順の例は[ブラウザー設定](https://github.com/qmu/hrns/blob/main/docs/native-browser.md#computer-use)にあります。
+
+### macOS アプリの操作をプレビューする
+
+macOS 14.2 以降で、起動中のアプリを名前かバンドル ID で指定します。アクセシビリティと画面収録の権限を付与し、[設定手順](https://github.com/qmu/hrns/blob/main/docs/desktop-use.md)に沿って親の設定で Clef-2 と呼び出し回数を許可します。
+
+```sh
+hrns --preset full --access full --config /operator/hrns.json --extensions +desktop_use
+```
+
+「`operate_desktop` で TextEdit の本文にフォーカスする操作をプレビューして」と頼むと、既定の `dry-run` では入力せずに候補を返します。対象ウィンドウの画像と操作項目は判断モデルに送られ、必要に応じて主モデルにも項目名が送られます。`background` で実行するには入力監視の権限も必要です。1 秒以内に Esc を 2 回押すと停止します。確認が必要な操作は `confirmation_required` で止まります。
