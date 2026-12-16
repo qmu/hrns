@@ -30,8 +30,30 @@ fields into your parent config.
 {"desktop_decider":"chat","desktop_decider_model":"fast-model","elastic":{"models":["fast-model"]}}
 ```
 
-Each chat decision sends one isolated request with the same typed questions
-and any window images. Invalid or incomplete JSON stops the step before input.
+Chat combines action selection and risk review in one isolated, tool-free
+request. Each of up to four lines carries its own probabilities and one DSL
+command. The worker buffers streamed text, checks it against the final
+response, then reviews each complete line before dispatch. A stream that
+stalls after a valid line cannot trigger input. An invalid line stops
+further input. Previous actions cannot be rolled back. The worker checks Accessibility (AX) again between
+lines, including a local check of every value set earlier in the plan.
+An unexpected change to a value, control, focus, window or sheet discards
+the remaining commands and triggers replanning. Each command consumes a step.
+
+Chat planning and typed chat judgments have a 256-token output cap, subject
+to the parent's lower limit. The worker requests minimal or low reasoning
+when granted (low first on Gemini and Claude). Set the optional top-level
+`desktop_decider_effort` to select a granted level. If no applicable level
+is granted, the existing session effort applies.
+
+During voice capture, the Full TUI can send the fixed planner instructions
+ahead to its own native broker, which attempts to warm the shared provider
+connection with an unauthenticated HEAD request. This sends no transcript
+or image and starts no model generation. The final request keeps the
+instructions first for automatic provider caching. Neither a cache hit nor
+connection reuse is guaranteed. Fixtures, external brokers and direct HTTP
+skip this warm-up.
+
 The log and result mark `decider: "chat"` and `self_reported: true`. The model
 estimates its own probabilities. These values have no calibration guarantee.
 Thresholds and the human confirmation rules apply equally to all routes.
@@ -120,8 +142,8 @@ into the operator config and open a test document first.
   open listening with its mandatory speech filter.
 - “What does this say?” or 「画面を読んで」 reads one short static text item
   directly when unambiguous. For specific questions like 「画面のコードは何？」,
-  or if more context is needed, the session actor receives bounded AX text and
-  one window image. Only an answer or refusal is accepted. No input is sent.
+  or if more context is needed, the session actor receives bounded AX text.
+  It also gets an image for visual questions or insufficient AX text. Only an answer or refusal is accepted. No input is sent.
   The TUI speaks short answers through the existing Mac synthesizer.
 - The local paths skip planning and Call B. Open listening still incurs its
   initial filtering call. The worker highlights the target before a separate
@@ -197,7 +219,8 @@ There is no session approval. Headless calls such as `-p` and RPC return
 `blocked` with `confirmation_required` when approval is needed.
 
 Between steps, the tool checks the session's TUI/Web note spool. Apart from
-local speed controls, each new note costs one decision with the current frame.
+local speed controls, each new note costs one text-only decision. A note
+received during a plan interrupts the remaining commands for review.
 A note addressed to the agent
 with a score of at least 0.70 can stop the run or replace the goal within the
 same app and mode. In drive, a score from 0.40 up to 0.70 pauses movement for
@@ -206,14 +229,33 @@ conversation. The Web worker retains its existing restriction on desktop tools.
 
 ## Data and budgets
 
-- The selected decider receives the goal, window JPEG, control labels, proposed actions and steer notes. The
-  overlay is excluded from the window capture. The main model may receive text and control labels to propose one command. Only use
-  windows you are willing to share with these providers. Secure controls are
-  excluded from AX actions, but visible personal information can appear in images.
-- An action that changes the window normally costs two decisions. A text proposal needs an extra
-  decision to check risk and one main-model request. The existing `computer_max_steps`
-  and `computer_timeout_secs` limits apply (defaults 30 steps and 300 seconds).
-  Use `max_steps` to lower the step limit. No call can increase the parent grant.
+- The decider receives the goal, control labels and relevant actions or notes.
+  The planner includes a changed window JPEG when AX is incomplete or the
+  goal needs visual information. Replanning includes the current frame even
+  if unchanged when the previous request had images or the task still needs
+  a visual check. If pixels change without a corresponding
+  AX explanation, verification can send both frames. The overlay stays out
+  of captures. Only use windows you are willing to share with these providers.
+  Secure controls are excluded from AX actions, but images can show personal data.
+- The worker compares a set value locally and checks focus. A button becoming
+  disabled with a changed frame or a single new non-modal standard window
+  alongside the pinned window can establish a button effect. Sheets, dialogs
+  and unidentified new windows require verification or replanning. Changes
+  to static text and pixels alone cannot skip Call B. A landed action alone does not
+  verify the user's goal. The worker reserves room for verification before
+  input. Clef retains separate action selection and actor review.
+- The existing `computer_max_steps` and `computer_timeout_secs` limits apply
+  (defaults 30 steps and 300 seconds). Use `max_steps` to lower the step
+  limit. No call can increase the parent grant.
+- Set the top-level `desktop_call_timeout_ms` to limit each model call
+  independently (default 15000 ms, range 1–1800000). The deadline covers
+  the entire response, including streamed text. Earlier run and transport
+  limits still apply. On expiry the worker cancels the request without retry,
+  discards any partial command and returns `status: "timeout"`. The
+  `stop_reason` is `actor_timeout` for actions and screen answers, or
+  `decision_timeout` for chat and Clef judgments. A timeout during
+  verification stops further input and leaves the earlier action unverified.
+  An admitted request may still incur usage.
 - Chat decisions count against normal requests and tokens. The result separates
   `chat_decider_calls` from `actor_calls`. Clef routes consume `decision_calls`
   and share the worker token threshold. Open listening can spend calls even
@@ -221,6 +263,13 @@ conversation. The Web worker retains its existing restriction on desktop tools.
 - Read `status`, `stop_reason`, `answer`, call counts and `usage`. Model judgments
   remain `verified: false`. Each run keeps timing and numeric evidence in
   `.hrns/desktop-use/<run>/steps.jsonl` without screenshots or typed values.
+  The worker saves a row as each step ends, including on timeout. During
+  a step, an `in_progress` row preserves completed calls and names the
+  `pending_call` while waiting. The finished row replaces it.
+  Each entry in `model_calls` records `ttfb_ms` (first response byte),
+  `first_token_ms`, `total_ms` and worker-side `elapsed_ms`. Unavailable
+  milestones are null. Total time falls back to worker elapsed time without
+  provider timing. A shared planner call appears on its first step.
   Each step measures `feedback_ms` at the acknowledged target highlight,
   `pointer_ms` at the end of the glide and `action_ms` at the first successful
   AX action or posted input. These are elapsed milliseconds since step start.
@@ -250,6 +299,10 @@ Swift fixtures. The app checks its own submitted search, button presses,
 scroll position, find bar and the answer against its displayed code.
 The driver also checks the dispatched actions and the zero-call paths.
 Locked screens or missing permissions are skips, never passes.
+The driver waits up to 90 seconds for a voice turn. On a wait timeout it
+copies available journal rows into the trial JSON and includes step outcomes,
+call timings and any pending call in the README failure reason. The trial fails
+even if an earlier action landed.
 
 The driver uses `say -o` and the Full TUI's explicit `--voice-file PATH`
 option for a single on-device file recognition. File replay never opens the
@@ -266,7 +319,10 @@ microphone endpoint are unmeasured.
 Offline replies inject zero delay and use no network. For a separate live
 pass use `--live --config /operator/hrns.json --compare` in place of
 `--offline --compare`. This uses the configured models and may incur charges.
-Grant drive in that config for scroll and find. Only the voice target,
-language and push-to-talk mode are set for the trial. The comparison
+Both modes now explicitly set `desktop_allow_drive: true` for scroll and
+find in the trial copy alongside the voice target, language and push-to-talk
+mode. The supplied config file is unchanged. Previously the live copy could
+lack this grant and stop with `drive_disabled`. Offline uses scripted chat
+plans with the same phrases, fixture checks and success criteria. The comparison
 section lists different hardware, stubs and clock boundaries alongside the
 measurements. It does not establish a ranking.

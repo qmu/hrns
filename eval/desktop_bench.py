@@ -83,22 +83,21 @@ def speech(directory, voice, text):
 
 def replies(scenario):
     # The app exposes the field, search and next as the first three AX children.
-    # Make the actor propose the click so its own safety batch runs after the ring.
+    # Exercise the same merged plan as live chat. The fixture still grades
+    # the observed app state and the driver checks the actual dispatch log.
     def actor(line):
         return dict(role="assistant", content=line)
 
-    def step(line, done):
-        gate = dict(goal_done=dict(noul=0), plan_stale=dict(noul=0),
-                    risk_level=dict(confidence=1, score=0, probabilities=[1, 0, 0]))
-        pick = dict(choice="ask_actor", confidence=1, probabilities=dict(ask_actor=1))
-        effect = dict(goal_done=dict(noul=int(done)), effect_landed=dict(noul=1),
-                      recovery=dict(choice="continue"))
-        return [dict(answers=dict(gate, pick_action=pick)), actor(line),
-                dict(answers=gate), dict(answers=effect)]
+    press = '["last",0,0,1,1,1,1,0,0] press #'
+    # A press that leaves the button enabled has no local AX proof, so the
+    # runner asks the verification question (Call B) before it reports done.
+    landed = actor(json.dumps({"effect_landed": {"noul": 1}, "goal_done": {"noul": 1}, "recovery": {
+        "choice": "continue", "confidence": 1, "probabilities": {
+            "continue": 1, "reground_visual": 0, "replan_actor": 0, "blocked_external": 0}}}))
     if scenario == "search":
-        return step('set #1 "apple"', False) + step("press #2", True)
+        return [actor('["more",0,0,1,1,1,0,1,0] set #1 "apple"\n' + press + "2"), landed]
     if scenario == "click":
-        return step("press #3", True)
+        return [actor(press + "3"), landed]
     if scenario == "answer":
         return [actor('done "Orchid 724"')]
     return []
@@ -178,6 +177,37 @@ def record_result(row, work, result):
     return result.get("answer") or ""
 
 
+def record_timeout(row, work):
+    # Each trial owns a fresh workspace. The final receipt (and hence
+    # log_path) may never arrive. Only read complete, published step rows.
+    steps = []
+    for path in sorted((work / ".hrns/desktop-use").glob("*/steps.jsonl")):
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        for line in data.split(b"\n")[:-1]:
+            try:
+                step = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(step, dict):
+                steps.append(step)
+    if steps:
+        row["steps"] = steps
+    reason = "TimeoutError during voice or fixture wait"
+    if row.get("steps"):
+        details = []
+        for step in row["steps"]:
+            calls = [f"{name} ttfb_ms={json.dumps(call.get('ttfb_ms'))} total_ms={json.dumps(call.get('total_ms'))}"
+                     for name, call in step.get("model_calls", {}).items()]
+            if step.get("pending_call"):
+                calls.append("pending " + step["pending_call"])
+            details.append(" ".join([f"step {step.get('step')} {step.get('outcome')}", *calls]))
+        reason += f" ({row['scenario']} {row['locale']}) " + ", ".join(details)
+    row.update(status="fail", success=False, reason=reason)
+
+
 def trial(base, app_info, opts, row, voice):
     exe, bundle = app_info
     scenario = row["scenario"]
@@ -186,13 +216,12 @@ def trial(base, app_info, opts, row, voice):
     work.mkdir()
     fixture = None
     if opts.offline:
-        config = dict(model="fixture", desktop_allow_drive=True, elastic={
-            "decision": {"models": {"clef-2": "cloudflare"}, "max_calls": 12}})
+        config = dict(model="fixture", desktop_decider="chat")
         fixture = base / "fixture.json"
         fixture.write_text(json.dumps(replies(scenario)))
     else:
         config = json.loads(opts.config.read_text())
-    config.update(voice_locale=row["locale"], voice_mode="push-to-talk", voice_target_app=bundle)
+    config.update(desktop_allow_drive=True, voice_locale=row["locale"], voice_mode="push-to-talk", voice_target_app=bundle)
     config_path = base / "config.json"
     config_path.touch(mode=0o600)
     config_path.write_text(json.dumps(config))
@@ -206,6 +235,10 @@ def trial(base, app_info, opts, row, voice):
                             extra_env={"HRNS_NO_UPDATE_CHECK": "1"})
         try:
             answer = collect(terminal, work, row)
+        except TimeoutError:
+            # Closing the terminal can cancel the pending call and change the journal.
+            record_timeout(row, work)
+            return
         finally:
             terminal.close()
         if row["status"] == "skip":
@@ -324,7 +357,7 @@ def main():
         chip = subprocess.run(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"],
                               capture_output=True, text=True)
         hardware = chip.stdout.strip() or hardware
-    meta = dict(date=now.isoformat(), mode="offline" if opts.offline else "live",
+    meta = dict(date=now.isoformat(), mode="offline" if opts.offline else "live", desktop_allow_drive=True,
                 hardware=hardware, system=platform.platform(),
                 revision=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
                 sha256=hashlib.sha256(opts.binary.read_bytes()).hexdigest() if opts.binary.exists() else None,
@@ -360,14 +393,15 @@ def main():
                     row.update(status="fail", success=False)
                     try:
                         with tempfile.TemporaryDirectory(dir=base) as run:
-                            trial(Path(run), app, opts, row, voice)
+                            try:
+                                trial(Path(run), app, opts, row, voice)
+                            except TimeoutError:
+                                record_timeout(row, Path(run) / "work")
                     except Exception as exc:
                         # Never copy terminal text, config, provider exceptions or paths into evidence.
                         row["reason"] = type(exc).__name__
                         if isinstance(exc, subprocess.CalledProcessError):
                             row["reason"] += " " + Path(exc.cmd[0]).name + " exit " + str(exc.returncode)
-                        if isinstance(exc, TimeoutError):
-                            row["reason"] += " during voice or fixture wait"
                 if row["status"] == "skip":
                     row["success"] = None
                 failed |= row["status"] == "fail"

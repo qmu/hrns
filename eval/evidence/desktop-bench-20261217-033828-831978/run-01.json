@@ -1,0 +1,103 @@
+{
+  "scenario": "search",
+  "locale": "en-US",
+  "voice": "Samantha",
+  "phrase": "Search for apple using the search button",
+  "clocks_ms": {
+    "transcript_final": 215.612,
+    "feedback": null,
+    "pointer": null,
+    "action": null,
+    "answer": null,
+    "done": null
+  },
+  "feedback_ms": null,
+  "pointer_ms": null,
+  "action_ms": null,
+  "decision_calls": null,
+  "actor_calls": null,
+  "frames_sent": null,
+  "success": false,
+  "status": "fail",
+  "speech_ms": 2120.0,
+  "transcript": "Search for Apple using the search button",
+  "submitted_ns": 1866264339459000,
+  "steps": [
+    {
+      "act_ms": 0,
+      "action": "set #1",
+      "action_ms": null,
+      "actor_ms": 2611,
+      "ax_reverified": false,
+      "controls": 7,
+      "decide_ms": 570,
+      "decider": "clef-2",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0.0186
+          },
+          "pick_action": {
+            "choice": "c1",
+            "confidence": 0.5777,
+            "probabilities": {
+              "ask_actor": 0.1831,
+              "c1": 0.806,
+              "c2": 0.0094,
+              "c3": 0.0015
+            }
+          },
+          "plan_stale": {
+            "noul": 0.0296
+          },
+          "risk_level": {
+            "confidence": 0.3008,
+            "probabilities": {
+              "0": 0.6895,
+              "1": 0.2269,
+              "2": 0.0836
+            },
+            "score": 0.3941
+          }
+        }
+      },
+      "feedback_ms": 3229,
+      "frame_changed": true,
+      "gate_ms": 0,
+      "image_counts": {
+        "A": 0,
+        "actor": 0,
+        "actor_gate": 0
+      },
+      "lane": "actor",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 385,
+          "first_token_ms": null,
+          "total_ms": 333,
+          "ttfb_ms": 333
+        },
+        "actor": {
+          "elapsed_ms": 2611,
+          "first_token_ms": 2473,
+          "total_ms": 2528,
+          "ttfb_ms": 2473
+        },
+        "actor_gate": {
+          "elapsed_ms": 185,
+          "first_token_ms": null,
+          "total_ms": 143,
+          "ttfb_ms": 143
+        }
+      },
+      "observe_ms": 181,
+      "outcome": "in_progress",
+      "pointer_ms": null,
+      "self_reported": false,
+      "settle_ms": 0,
+      "step": 1,
+      "target_feedback_us": 187
+    }
+  ],
+  "reason": "TimeoutError during voice or fixture wait (search en-US) step 1 in_progress A ttfb_ms=333 total_ms=333 actor ttfb_ms=2473 total_ms=2528 actor_gate ttfb_ms=143 total_ms=143"
+}

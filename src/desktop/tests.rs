@@ -164,6 +164,10 @@ struct Fake {
     takeover: bool,
     deny: bool,
     chat: bool,
+    effects: bool,
+    observations: usize,
+    change: Option<&'static str>,
+    incomplete: bool,
     stale_prefetch: bool,
     voice_goal: Option<&'static str>,
     lines: Vec<String>,
@@ -175,6 +179,9 @@ struct Fake {
 }
 impl Backend for Fake {
     fn prepare(&mut self, cmd: &Command, view: &View) -> Result<Element> {
+        if matches!(cmd, Command::Click([25, 40])) {
+            return Ok(view.ax[0].clone());
+        }
         if matches!(cmd, Command::Key(_)) {
             return Ok(view.ax[1].clone());
         }
@@ -233,12 +240,32 @@ impl Backend for Fake {
     fn interrupted(&self) -> bool {
         self.takeover
     }
+    fn complete_tree(&self) -> bool {
+        !self.incomplete
+    }
+    fn other_standard_window(&self) -> bool {
+        self.change == Some("window")
+    }
+    fn value_matches(&self, cmd: &Command, _: &Element) -> bool {
+        let Command::Set(n, _) = cmd else {
+            return false;
+        };
+        self.effects
+            && !(self.change == Some("drift") && *n == 2 && self.actions.len() >= 2)
+            && self
+                .actions
+                .iter()
+                .rev()
+                .find(|a| matches!(a, Command::Set(i, _) if i == n))
+                == Some(cmd)
+    }
     fn observe(&mut self) -> Result<View> {
+        self.observations += 1;
         let mut button = element(1);
         if self.dangerous {
             button.label = "Send".into()
         }
-        let text = Element {
+        let mut text = Element {
             role: "AXTextField".into(),
             label: "Draft".into(),
             press: false,
@@ -250,9 +277,48 @@ impl Backend for Fake {
         } else {
             self.actions.len() as u8
         };
+        let mut surface = run::Surface {
+            windows: Some(1),
+            frontmost: true,
+            ..Default::default()
+        };
+        if self.effects && matches!(self.actions.last(), Some(Command::Press(_))) {
+            button.enabled = false;
+        }
+        if self.change == Some("lost_focus") {
+            text.focused = self.actions.is_empty();
+        }
+        if !self.actions.is_empty() {
+            match self.change {
+                Some("sheet" | "alert_sheet") => {
+                    surface.sheet = true;
+                    button.enabled = self.change != Some("alert_sheet");
+                }
+                Some("window" | "error_window" | "unknown_window") => {
+                    surface.windows = Some(2);
+                    if self.change == Some("error_window") {
+                        button.enabled = false;
+                    }
+                }
+                Some("notification") => surface.content[0] = version,
+                Some("app") => surface.frontmost = false,
+                Some("replaced") => surface.generation = 1,
+                Some("label") => button.label = "Other".into(),
+                _ => {}
+            }
+        }
+        let mut ax = vec![button, text];
+        if matches!(self.change, Some("drift" | "two_fields")) {
+            ax.push(Element {
+                id: "#3".into(),
+                label: "Subject".into(),
+                ..ax[1].clone()
+            });
+        }
         Ok(View {
+            surface,
             window: [0., 0., 800., 600.],
-            ax: vec![button, text],
+            ax,
             jpeg: vec![255, 216, 255, version],
         })
     }
@@ -428,7 +494,7 @@ fn background_lands_and_counts_both_calls() {
     assert_eq!(r["actor_calls"], 0);
     assert_eq!(r["usage"]["decision_tokens"], 15);
     assert_eq!(rows[0]["ax_reverified"], true);
-    assert_eq!(rows[0]["image_counts"], json!({"A":1,"B":2}));
+    assert_eq!(rows[0]["image_counts"], json!({"A":0,"B":2}));
     assert_eq!(rows[0]["decisions"]["B"]["effect_landed"]["noul"], 0.6);
 }
 
@@ -782,7 +848,7 @@ fn one_time_approval_replans_on_swap_and_never_authorizes_the_next_step() {
         assert_eq!(b.prompts, 1);
         if swapped {
             assert_eq!(rows[0]["approval_invalidated"], true);
-            assert_eq!(rows[1]["image_counts"]["A"], 1);
+            assert_eq!(rows[1]["image_counts"]["A"], 0);
             assert!(b.actions.is_empty());
             assert_eq!(r["stop_reason"], "actor_stopped");
         } else {
@@ -856,7 +922,7 @@ fn steer_fixture_thresholds_and_no_consent_by_classification() {
             1,
             3,
         );
-        assert_eq!(rows[0]["image_counts"]["C1"], 1);
+        assert_eq!(rows[0]["image_counts"]["C1"], 0);
         assert_eq!(
             rows[0]["goal_redirected"] == true,
             intent == "redirect_goal"
@@ -940,12 +1006,35 @@ fn desktop_selection_and_nondefault_config() {
     for key in [
         "desktop_decider",
         "desktop_decider_model",
+        "desktop_decider_effort",
         "voice_mode",
         "voice_locale",
         "voice_target_app",
     ] {
         assert!(default.to_json().get(key).is_none());
     }
+    assert_eq!(
+        load(json!({"desktop_decider_effort":"minimal"}))
+            .unwrap()
+            .to_json()["desktop_decider_effort"],
+        "minimal"
+    );
+    assert!(load(json!({"desktop_decider_effort":"bad!"})).is_err());
+    assert_eq!(default.desktop_call_timeout_ms, 15_000);
+    assert!(default.to_json().get("desktop_call_timeout_ms").is_none());
+    assert!(
+        load(json!({"desktop_call_timeout_ms":15000}))
+            .unwrap()
+            .to_json()
+            .get("desktop_call_timeout_ms")
+            .is_none()
+    );
+    assert_eq!(
+        load(json!({"desktop_call_timeout_ms":37}))
+            .unwrap()
+            .to_json()["desktop_call_timeout_ms"],
+        37
+    );
     assert_eq!(default.desktop_feedback_ms, 250);
     assert_eq!(default.desktop_pointer_speed, pointer::PointerSpeed::Normal);
     for speed in ["slow", "normal", "fast", "instant"] {
@@ -964,6 +1053,9 @@ fn desktop_selection_and_nondefault_config() {
     );
     for bad in [
         json!({"desktop_pointer_speed":"rapid"}),
+        json!({"desktop_call_timeout_ms":0}),
+        json!({"desktop_call_timeout_ms":1_800_001}),
+        json!({"desktop_call_timeout_ms":"15000"}),
         json!({"desktop_feedback_ms":5001}),
         json!({"desktop_feedback_ms":-1}),
     ] {
@@ -1007,6 +1099,7 @@ fn chat_is_strict_and_charges_normal_requests() {
     let a = json!({"goal_done":{"noul":0.1},"plan_stale":{"noul":0.1},
         "pick_action":{"choice":"c1","confidence":0.8,"probabilities":{"c1":0.9,"c2":0.05,"ask_actor":0.05}},
         "risk_level":{"confidence":0.9,"score":0.2,"probabilities":[0.85,0.1,0.05]}});
+    let command = r#"["last",0,0,1,1,1,1,0,0] press #1"#;
     let b = json!({"goal_done":{"noul":0.9},"effect_landed":{"noul":0.8},
         "recovery":{"choice":"continue","confidence":0.8,"probabilities":{
             "continue":1,"reground_visual":0,"replan_actor":0,"blocked_external":0}}});
@@ -1017,7 +1110,7 @@ fn chat_is_strict_and_charges_normal_requests() {
     let (r, rows) = simulate(
         &mut fake,
         false,
-        vec![actor(&a.to_string()), actor(&b.to_string())],
+        vec![actor(command), actor(&b.to_string())],
         1,
         2,
     );
@@ -1031,7 +1124,7 @@ fn chat_is_strict_and_charges_normal_requests() {
         assert_eq!(item["self_reported"], true);
         assert_eq!(item["decider"], "chat");
     }
-    assert_eq!(rows[0]["image_counts"], json!({"A":1,"B":2}));
+    assert_eq!(rows[0]["image_counts"], json!({"A":0,"B":2}));
     let mut bad = vec![
         "not JSON".into(),
         format!("{} trailing", a),
@@ -1050,7 +1143,12 @@ fn chat_is_strict_and_charges_normal_requests() {
         *v.pointer_mut(path).unwrap() = value;
         bad.push(v.to_string());
     }
+    let questions = json!({"goal_done":{"type":"noul"},"plan_stale":{"type":"noul"},
+        "pick_action":{"type":"choice","criteria":{"c1":"","c2":"","ask_actor":""}},
+        "risk_level":{"type":"score","criteria":["","",""]}});
+    assert!(decider::parse(&a.to_string(), &questions).is_some());
     for text in bad {
+        assert!(decider::parse(&text, &questions).is_none());
         let mut fake = Fake {
             chat: true,
             ..Default::default()
@@ -1063,9 +1161,22 @@ fn chat_is_strict_and_charges_normal_requests() {
         chat: true,
         ..Default::default()
     };
-    let (r, _) = simulate(&mut fake, false, vec![actor(&a.to_string())], 1, 1);
+    let (r, _) = simulate(&mut fake, false, vec![actor(command)], 1, 1);
     assert_eq!(r["stop_reason"], "verification_budget_exhausted");
     assert!(fake.actions.is_empty());
+}
+
+#[test]
+fn completed_plan_cannot_dispatch_after_exhausting_the_token_grant() {
+    let mut fake = Fake {
+        chat: true,
+        ..Default::default()
+    };
+    let mut reply = actor(r#"["last",0,0,1,1,1,1,0,0] press #1"#);
+    reply["usage"]["total_tokens"] = json!(Config::default().max_total_tokens);
+    let (r, _) = simulate(&mut fake, false, vec![reply], 1, 2);
+    assert!(fake.actions.is_empty(), "{r}");
+    assert_eq!(r["stop_reason"], "verification_budget_exhausted");
 }
 
 #[test]
@@ -1222,7 +1333,7 @@ fn absent_label_returns_to_decider() {
     let (r, rows) = simulate(&mut b, false, vec![decision(), landed()], 1, 2);
     assert_eq!(rows[0]["lane"], "decider");
     assert_eq!(r["decision_calls"], 2);
-    assert_eq!(r["frames_sent"], 3);
+    assert_eq!(r["frames_sent"], 2);
 }
 
 #[test]
@@ -1423,4 +1534,482 @@ fn drive_cannot_clear_a_field_without_confirmation() {
     let (r, _) = simulate(&mut b, false, vec![ask, actor(r#"set #2 """#)], 1, 3);
     assert_eq!(r["stop_reason"], "confirmation_required");
     assert_eq!(b.sequence, ["highlight"]);
+}
+
+const SEARCH: &str = r#"["more",0,0,1,1,1,0,1,0] set #2 "typed data"
+["last",0,0,1,1,1,1,0,0] press #1"#;
+
+#[test]
+fn regression_recheck_all_set_values_before_press() {
+    let plan = r#"["more",0,0,1,1,1,0,1,0] set #2 "typed data"
+["more",0,0,1,1,1,0,1,0] set #3 "second"
+["last",0,0,1,1,1,1,0,0] press #1"#;
+    for change in ["drift", "two_fields"] {
+        let mut b = Fake {
+            chat: true,
+            effects: true,
+            change: Some(change),
+            ..Default::default()
+        };
+        let stop = actor(r#"["last",0,0,1,1,1,1,0,0] fail "changed""#);
+        let (r, rows) = simulate(&mut b, false, vec![actor(plan), stop], 4, 3);
+        if change == "drift" {
+            assert_eq!(b.actions.len(), 2, "{:?}", b.actions);
+            assert_eq!(b.previews.len(), 2);
+            assert_eq!(rows[2]["plan_invalidated"], true);
+            assert_eq!(r["stop_reason"], "actor_stopped");
+        } else {
+            assert_eq!(b.actions.last(), Some(&Command::Press(1)));
+            assert_eq!(r["status"], "answered");
+        }
+    }
+}
+
+fn check_ambiguous_press(change: &'static str) {
+    for chat in [true, false] {
+        let mut b = Fake {
+            chat,
+            mode: chat.then_some(Mode::Drive),
+            change: Some(change),
+            ..Default::default()
+        };
+        let replies = if chat {
+            vec![
+                actor(r#"["last",0,0,1,1,1,1,0,0] click 25 40"#),
+                actor(
+                    r#"{"goal_done":{"noul":0},"effect_landed":{"noul":0},
+                    "recovery":{"choice":"blocked_external","confidence":1,"probabilities":{
+                    "continue":0,"reground_visual":0,"replan_actor":0,"blocked_external":1}}}"#,
+                ),
+            ]
+        } else {
+            let mut blocked = landed();
+            blocked["answers"]["recovery"]["choice"] = json!("blocked_external");
+            vec![decision(), blocked]
+        };
+        let (r, rows) = simulate(&mut b, false, replies, 1, 2);
+        assert_eq!(r["stop_reason"], "blocked_external", "{change}: {rows:?}");
+        assert!(rows[0]["effect"].is_null());
+        assert!(rows[0]["model_calls"]["B"].is_object());
+    }
+}
+
+#[test]
+fn regression_alert_sheet_requires_verification() {
+    check_ambiguous_press("alert_sheet");
+    check_ambiguous_press("sheet");
+}
+
+#[test]
+fn regression_error_window_requires_verification() {
+    check_ambiguous_press("error_window");
+    check_ambiguous_press("unknown_window");
+}
+
+#[test]
+fn regression_unrelated_notification_requires_verification() {
+    check_ambiguous_press("notification");
+}
+
+#[test]
+fn regression_stale_visual_plan_resends_unchanged_frame() {
+    for chat in [true, false] {
+        let mut b = Fake {
+            chat,
+            voice_goal: Some("choose the red icon"),
+            ..Default::default()
+        };
+        let stale = if chat {
+            actor(r#"["last",0,1,1,1,1,1,0,0] press #1"#)
+        } else {
+            let mut a = decision();
+            a["answers"]["plan_stale"]["noul"] = json!(1);
+            a
+        };
+        let (r, rows) = simulate(&mut b, false, vec![stale.clone(), stale], 2, 2);
+        assert!(b.actions.is_empty());
+        assert_eq!(rows[0]["image_counts"]["A"], 1);
+        assert_eq!(rows[1]["frame_changed"], false);
+        assert_eq!(rows[1]["image_counts"]["A"], 1);
+        assert_eq!(r["frames_sent"], 2);
+    }
+}
+
+#[test]
+fn regression_replan_keeps_verification_frame_for_nonvisual_goal() {
+    let mut b = Fake::default();
+    let mut missed = landed();
+    missed["answers"]["effect_landed"]["noul"] = json!(0);
+    let (r, rows) = simulate(
+        &mut b,
+        false,
+        vec![decision(), missed, decision(), actor(r#"fail "stop""#)],
+        2,
+        4,
+    );
+    assert_eq!(r["stop_reason"], "actor_stopped");
+    assert_eq!(rows[0]["image_counts"]["B"], 2);
+    assert_eq!(rows[1]["frame_changed"], false);
+    assert_eq!(rows[1]["image_counts"]["A"], 1);
+}
+
+#[test]
+fn chat_plan_checks_each_line_and_charges_one_call() {
+    let mut b = Fake {
+        chat: true,
+        effects: true,
+        ..Fake::default()
+    };
+    let mut reply = actor(SEARCH);
+    reply["usage"]["latency_ms"] = json!({"first_byte":15,"first_token":18,"total":25});
+    let (r, rows) = simulate(&mut b, false, vec![reply], 2, 2);
+    assert_eq!(r["status"], "answered", "{r}");
+    assert_eq!(r["chat_decider_calls"], 1);
+    assert_eq!(r["actor_calls"], 0);
+    assert_eq!(r["frames_sent"], 0);
+    assert_eq!(r["usage"]["tokens"], 10);
+    assert_eq!(
+        b.actions,
+        [Command::Set(2, "typed data".into()), Command::Press(1)]
+    );
+    assert!(b.observations >= 8);
+    assert_eq!(rows.len(), 2);
+    for row in &rows {
+        assert!(row["decisions"]["A"]["risk_level"].is_object());
+        assert_eq!(row["ax_reverified"], true);
+        assert_eq!(row["plan_step"], 1);
+        assert!(row["decisions"].get("B").is_none());
+        assert!(row["decisions"].get("actor_gate").is_none());
+    }
+    assert_eq!(rows[0]["model_calls"]["A"]["ttfb_ms"], 15);
+    assert_eq!(rows[0]["model_calls"]["A"]["total_ms"], 25);
+    assert_eq!(rows[0]["effect"], "value");
+    assert_eq!(rows[1]["effect"], "button");
+    assert_eq!(rows[1]["model_calls"], json!({}));
+}
+
+#[test]
+fn stream_needs_a_complete_reviewed_line_and_never_replays_it() {
+    let mut stream = plan::Stream::default();
+    let mut commands = vec![];
+    let mut emit = |line: plan::Line| {
+        commands.push(line.command);
+        Ok(true)
+    };
+    let (one, two) = SEARCH.split_once('\n').unwrap();
+    stream
+        .feed(one, false, |_| panic!("incomplete line"))
+        .unwrap();
+    stream
+        .feed(&format!("\n{}", &two[..3]), false, &mut emit)
+        .unwrap();
+    assert_eq!(commands.len(), 1);
+    stream
+        .feed(SEARCH, true, |line| {
+            commands.push(line.command);
+            Ok(true)
+        })
+        .unwrap();
+    assert_eq!(commands.len(), 2);
+    assert!(!stream.agrees("different"));
+    assert!(stream.feed("different", true, |_| panic!()).is_err());
+    for bad in [
+        "press #1",
+        r#"["last",0,0,1,1,1,1,1,0] press #1"#,
+        r#"["last",0,0,1,1,1,1,0,0] press #1 trailing"#,
+        r#"["last",0,0,1,1,1,1,0] press #1"#,
+        r#"["last",0,2,1,1,1,1,0,0] press #1"#,
+    ] {
+        assert!(plan::parse(bad).is_none());
+    }
+}
+
+#[test]
+fn plans_invalidate_on_change_and_obey_the_step_limit() {
+    for change in ["sheet", "window", "lost_focus", "app", "replaced", "label"] {
+        let mut b = Fake {
+            chat: true,
+            effects: true,
+            change: Some(change),
+            ..Fake::default()
+        };
+        let (r, rows) = simulate(
+            &mut b,
+            false,
+            vec![
+                actor(SEARCH),
+                actor(r#"["last",0,0,1,1,1,1,0,0] fail "changed""#),
+            ],
+            2,
+            3,
+        );
+        assert_eq!(b.actions.len(), 1, "{change}");
+        assert_eq!(rows[0]["plan_invalidated"], true);
+        assert_eq!(r["chat_decider_calls"], 2);
+        assert_eq!(r["stop_reason"], "actor_stopped");
+    }
+    let mut b = Fake {
+        chat: true,
+        effects: true,
+        ..Fake::default()
+    };
+    let (r, _) = simulate(&mut b, false, vec![actor(SEARCH)], 1, 2);
+    assert_eq!(r["stop_reason"], "step_limit");
+    assert_eq!(b.actions.len(), 1);
+}
+
+#[test]
+fn plan_cannot_carry_consent_or_skip_uncertainty() {
+    for (dangerous, header) in [
+        (true, "1,1,1,1,0,0"),
+        (false, "1,1,1,0,0,1"),
+        (false, "0.4,1,1,1,0,0"),
+        (false, "1,1,0.2,1,0,0"),
+    ] {
+        let mut b = Fake {
+            chat: true,
+            effects: true,
+            dangerous,
+            ..Fake::default()
+        };
+        let plan = SEARCH.replace("1,1,1,1,0,0]", &format!("{header}]"));
+        let (r, _) = simulate(&mut b, false, vec![actor(&plan)], 2, 2);
+        assert_eq!(r["stop_reason"], "confirmation_required", "{plan}");
+        assert_eq!(b.actions.len(), 1);
+    }
+}
+
+#[test]
+fn only_observed_effects_can_skip_verification() {
+    let mut b = Fake {
+        chat: true,
+        change: Some("window"),
+        ..Fake::default()
+    };
+    let (r, rows) = simulate(
+        &mut b,
+        false,
+        vec![actor(SEARCH.lines().last().unwrap())],
+        1,
+        2,
+    );
+    assert_eq!(r["status"], "answered");
+    assert_eq!(rows[0]["effect"], "window");
+    assert_eq!(r["chat_decider_calls"], 1);
+    let mut b = Fake {
+        chat: true,
+        ..Fake::default()
+    };
+    let (r, rows) = simulate(&mut b, false, vec![actor(SEARCH), actor("invalid")], 2, 2);
+    assert_eq!(r["stop_reason"], "decision_failed");
+    assert_eq!(b.actions.len(), 1);
+    assert!(rows[0]["model_calls"]["B"].is_object());
+}
+
+#[test]
+fn planner_prefix_effort_and_limits_are_scoped_to_grants() {
+    let mut c = Config::default();
+    c.desktop_decider_model = Some("fast".into());
+    c.elastic = json!({"models":["fast"],"efforts":["high","minimal","low"]});
+    c.max_output_tokens = 512;
+    let a = plan::request(&c, "press #N", &json!({"goal":"one"})).unwrap();
+    let b = plan::request(&c, "press #N", &json!({"goal":"two"})).unwrap();
+    assert_eq!(a["messages"][0], b["messages"][0]);
+    assert!(
+        a["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("risk_confidence")
+    );
+    assert_eq!(a["messages"].as_array().unwrap().len(), 2);
+    assert!(a.get("tools").is_none());
+    assert_eq!(
+        a["options"],
+        json!({"max_output_tokens":256,"model":"fast","reasoning_effort":"minimal"})
+    );
+    let wire = crate::responses::request(&a, &c.with_options(&a["options"]).unwrap()).unwrap();
+    assert!(wire["prompt_cache_key"].is_string());
+    assert_eq!(wire["reasoning"]["effort"], "minimal");
+    c.max_output_tokens = 96;
+    c.desktop_decider_effort = Some("low".into());
+    let opts = decider::options(&c, 256, true);
+    assert_eq!(opts["max_output_tokens"], 96);
+    assert_eq!(opts["reasoning_effort"], "low");
+    c.broker_stdio = true;
+    assert!(
+        decider::options(&c, 256, true)
+            .get("reasoning_effort")
+            .is_none()
+    );
+}
+
+#[test]
+fn visual_or_missing_ax_gets_a_frame_and_text_questions_can_omit_it() {
+    let mut b = Fake::default();
+    let v = b.observe().unwrap();
+    assert!(!plan::visual("press Next", &v, true, false));
+    assert!(plan::visual("press Next", &v, false, false));
+    assert!(plan::visual("choose the red icon", &v, true, false));
+    assert!(plan::visual("画面の色は何", &v, true, true));
+    for incomplete in [true, false] {
+        let mut b = Fake {
+            incomplete,
+            chat: true,
+            voice_goal: Some("What is the code on the screen"),
+            lines: vec!["Code 99".into()],
+            ..Fake::default()
+        };
+        let (r, rows) = simulate(&mut b, false, vec![actor(r#"done "99""#)], 1, 1);
+        assert_eq!(r["frames_sent"], u64::from(incomplete));
+        assert!(rows[0]["model_calls"]["answer"]["total_ms"].is_number());
+        assert_eq!(r["answer"], "99");
+    }
+}
+
+// One connection per call, just like the native broker. Inspect the journal
+// while the worker still has no reply, then require it to close the socket.
+fn stalled_call(phase: &str) -> (Value, Vec<Value>, Vec<Value>) {
+    use std::{
+        io::{Read, Write},
+        sync::mpsc,
+        time::Duration,
+    };
+    let dir = crate::supervisor::scoped::Directory::new().unwrap();
+    let root = &dir.0;
+    let socket = root.join("b");
+    let (sender, listener) = mpsc::channel();
+    crate::responses::TEST_BROKER.replace(Some(sender));
+    let mut config = Config::default();
+    config.broker_socket = Some(socket);
+    config.model = "fixture".into();
+    config.desktop_call_timeout_ms = 180;
+    config.desktop_feedback_ms = 0;
+    if phase != "chat" {
+        config.elastic = json!({"decision":{"max_calls":4,"models":{"clef-2":"cloudflare"}}});
+    }
+    let mut provider = Provider::new(
+        config.clone(),
+        None,
+        #[cfg(feature = "http")]
+        root,
+    )
+    .unwrap();
+    let job = Job::parse(
+        r#"{"goal":"Next","target_app":"Fixture","mode":"background","max_steps":2}"#,
+        &config,
+    )
+    .unwrap();
+    let mut backend = Fake::default();
+    let read_rows = || -> Vec<Value> {
+        let run = fs::read_dir(root.join(".hrns/desktop-use"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        fs::read_to_string(run.path().join("steps.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect()
+    };
+    let (result, partial) = std::thread::scope(|scope| {
+        let server = scope.spawn(move || {
+            let mut decisions = 0;
+            loop {
+                let mut peer = listener.recv_timeout(Duration::from_secs(2)).unwrap();
+                peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut len = [0; 4];
+                peer.read_exact(&mut len).unwrap();
+                let mut bytes = vec![0; u32::from_be_bytes(len) as usize];
+                peer.read_exact(&mut bytes).unwrap();
+                let request: Value = serde_json::from_slice(&bytes).unwrap();
+                if request["hrns_control"] != "budget_status" {
+                    assert!((1..=180).contains(&request["_hrns_desktop_timeout_ms"].as_u64().unwrap()));
+                }
+                let mut reply = |value: Value| {
+                    let bytes = serde_json::to_vec(&value).unwrap();
+                    peer.write_all(&(bytes.len() as u32).to_be_bytes()).unwrap();
+                    peer.write_all(&bytes).unwrap();
+                };
+                match request["hrns_control"].as_str() {
+                    Some("budget_status") => reply(json!({"hrns_control":"budget_status",
+                        "requests_remaining":5,"token_threshold_remaining":10000})),
+                    Some("decide") if phase == "actor" => {
+                        decisions += 1;
+                        let mut a = decision();
+                        a["usage"]["latency_ms"] = json!({"first_byte":2,"total":4});
+                        if decisions == 1 {
+                            a["answers"]["plan_stale"]["noul"] = json!(1);
+                        } else {
+                            a["answers"]["pick_action"] = json!({"choice":"ask_actor","confidence":1,"probabilities":{"ask_actor":1}});
+                        }
+                        reply(a);
+                    }
+                    _ => {
+                        if phase == "chat" {
+                            assert_eq!(request["hrns_control"],"desktop_plan");
+                            reply(json!({"hrns_control":"desktop_delta","delta":"[\"last\",0,0,1,1,1,1,0,0] press #1\n"}));
+                        }
+                        let snapshot = read_rows();
+                        assert_eq!(peer.read(&mut [0]).unwrap(),0,"worker must cancel");
+                        return snapshot;
+                    }
+                }
+            }
+        });
+        let result = run::execute(
+            root,
+            &config,
+            &mut provider,
+            &job,
+            &mut backend,
+            Interaction {
+                voice: false,
+                session: None,
+                prompt: "fixture",
+            },
+            None,
+            &|| true,
+        )
+        .unwrap();
+        (result, server.join().unwrap())
+    });
+    crate::responses::TEST_BROKER.take();
+    assert!(backend.actions.is_empty() && backend.previews.is_empty());
+    (result, partial, read_rows())
+}
+
+#[test]
+fn stalled_actor_cancels_and_journals_before_and_at_timeout() {
+    let (result, partial, rows) = stalled_call("actor");
+    assert_eq!(result["stop_reason"], "actor_timeout");
+    assert_eq!(result["actor_calls"], 1);
+    assert_eq!(result["decision_calls"], 2);
+    assert_eq!(partial.len(), 2);
+    assert_eq!(partial[0]["outcome"], "continue");
+    assert_eq!(partial[1]["model_calls"]["A"]["ttfb_ms"], 2);
+    assert_eq!(partial[1]["pending_call"], "actor");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0], partial[0]);
+    assert_eq!(rows[1]["outcome"], "actor_timeout");
+    assert!(rows[1].get("pending_call").is_none());
+    assert!(rows[1]["model_calls"]["actor"]["ttfb_ms"].is_null());
+    assert!(
+        (180..1500).contains(
+            &rows[1]["model_calls"]["actor"]["total_ms"]
+                .as_u64()
+                .unwrap()
+        )
+    );
+}
+
+#[test]
+fn stalled_clef_or_unfinished_chat_plan_never_dispatches() {
+    for phase in ["clef", "chat"] {
+        let (result, _, rows) = stalled_call(phase);
+        assert_eq!(result["stop_reason"], "decision_timeout", "{result}");
+        assert_eq!(result["actor_calls"], 0);
+        assert_eq!(rows[0]["outcome"], "decision_timeout");
+        assert!(rows[0]["model_calls"]["A"]["total_ms"].as_u64().unwrap() >= 180);
+    }
 }

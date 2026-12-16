@@ -34,8 +34,8 @@ fn credentials(auth: &Path) -> Result<(String, String)> {
     bail!("Cloudflare credentials unavailable")
 }
 
-pub(super) fn post(agent: &ureq::Agent, url: &str, token: &str, session: &str, body: &Value) -> Result<Value> {
-    let mut response = agent.post(url)
+pub(super) fn post(request: ureq::RequestBuilder<ureq::typestate::WithBody>, token: &str, session: &str, body: &Value) -> Result<Value> {
+    let mut response = request
         .header("Content-Type", "application/json")
         .header("Authorization", format!("Bearer {token}"))
         .header("x-session-affinity", session)
@@ -124,7 +124,8 @@ pub(crate) fn dispatch(ledger: &Mutex<Ledger>, provider: &impl Provider, mut bod
     };
 
     let url = format!("https://api.cloudflare.com/client/v4/accounts/{id}/ai/run/%40cf/cloudflare/{model}");
-    let reply = match provider.workers_ai(&url, &token, &session, &body) {
+    let started = std::time::Instant::now();
+    let mut reply = match provider.workers_ai(&url, &token, &session, &body) {
         Ok(response) => {
             let mut protected = vec![id, token];
             // Images travel as data URIs; a reflection may echo only the base64 payload.
@@ -134,6 +135,12 @@ pub(crate) fn dispatch(ledger: &Mutex<Ledger>, provider: &impl Provider, mut bod
         }
         Err(_) => failure("transport", "Workers AI decision failed; not retried"),
     };
+    if let Some(first) = crate::controller::idle_transport::first_byte(started) {
+        if reply["usage"].is_null() {reply["usage"] = json!({});}
+        if reply["usage"].is_object() {
+            reply["usage"]["latency_ms"] = json!({"first_byte":first, "total":started.elapsed().as_millis()});
+        }
+    }
     let (used, estimated) = decision_usage(&reply, size);
     let mut ledger = lock();
     ledger.outstanding -= 1;

@@ -491,16 +491,14 @@ pub(crate) struct WorkerStart {
     pub(crate) queue_warning: Option<String>,
 }
 
-pub(crate) fn start_tui_worker(args:&mut Args,config:&Config,broker_model:&str,controller:&mut Option<Process>,
-    worker_config:&mut Option<PathBuf>,turn:(&str,TurnMode,Option<&[String]>,Option<DeferredTurn>)) -> Result<WorkerStart> {
-    let started=Instant::now();
-    let (prompt,mode,delivery,deferred)=turn;
+pub(super) fn ensure_controller(args:&Args, config:&Config, broker_model:&str,
+    controller:&mut Option<Process>, worker_config:&mut Option<PathBuf>, fresh:bool, warming:bool) -> Result<()> {
     if config.broker_socket.is_none() && !config.base_url_explicit
         && args.fixture.is_none() && args.base_url.is_none() {
         // A fresh instruction in the same conversation keeps its broker and
         // budget grant. Session/model/effort changes drop the controller in Tui.
-        let new_task=!matches!(mode, TurnMode::Resume) && delivery.is_none() && controller.is_none();
-        if new_task {drop(controller.take());*worker_config=None;}
+        let new_task=fresh && controller.is_none();
+        if new_task && !warming {drop(controller.take());*worker_config=None;}
         let home=PathBuf::from(std::env::var_os("HOME").context("HOME is required for budget grants")?);
         let mut policy=json!({"model":broker_model,"options":config.model_options,"models":config.session_models.as_ref().or(config.elastic.get("models")),
             "requests":config.max_requests,"tokens":config.max_total_tokens,
@@ -522,7 +520,7 @@ pub(crate) fn start_tui_worker(args:&mut Args,config:&Config,broker_model:&str,c
             }
         }
         if designer {policy["designer"]=json!([config.designer_model,config.designer_max_requests]);}
-        let grant=tui_budget_grant(&home,&args.root,&args.session,&policy,new_task)?;
+        let grant=budget_grant(&home,&args.root,&args.session,&policy,new_task,warming)?;
         let matching=if let Some(path)=worker_config.as_ref().filter(|_|controller.is_some()) {
             let dir=path.parent().context("worker config directory missing")?;
             let store=crate::controller::store::Store::open(dir)?;
@@ -536,6 +534,15 @@ pub(crate) fn start_tui_worker(args:&mut Args,config:&Config,broker_model:&str,c
         *worker_config=Some(path);
         }
     }
+    Ok(())
+}
+
+pub(crate) fn start_tui_worker(args:&mut Args,config:&Config,broker_model:&str,controller:&mut Option<Process>,
+    worker_config:&mut Option<PathBuf>,turn:(&str,TurnMode,Option<&[String]>,Option<DeferredTurn>)) -> Result<WorkerStart> {
+    let started=Instant::now();
+    let (prompt,mode,delivery,deferred)=turn;
+    ensure_controller(args,config,broker_model,controller,worker_config,
+        !matches!(mode, TurnMode::Resume) && delivery.is_none(),false)?;
     let mut queue_warning = None;
     args.tui_queue_worker = None;
     args.tui_queue_policy = None;
@@ -584,7 +591,12 @@ pub(super) fn broker_directory(home: &std::path::Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
+#[cfg(test)]
 pub(super) fn tui_budget_grant(home:&Path,root:&Path,session:&str,policy:&Value,new_task:bool) -> Result<PathBuf> {
+    budget_grant(home,root,session,policy,new_task,false)
+}
+
+fn budget_grant(home:&Path,root:&Path,session:&str,policy:&Value,new_task:bool,warming:bool) -> Result<PathBuf> {
     if !crate::storage::valid_name(session) {bail!("invalid budget session");}
     let root=root.canonicalize()?;
     let base=home.canonicalize()?.join(".hrns");
@@ -595,6 +607,8 @@ pub(super) fn tui_budget_grant(home:&Path,root:&Path,session:&str,policy:&Value,
     let directory=grants.join(&key); private_queue_dir(&directory)?;
     let index=crate::controller::store::Store::open(&directory)?;
     let saved=index.load("active.json")?;
+    // A partial utterance must never replace an existing continuation grant.
+    if warming && saved.is_some() {bail!("defer controller startup until the final transcript");}
     let record=if new_task {
         let mut grants=0usize;
         let active=saved.as_ref().and_then(|value|value["id"].as_str());
@@ -879,6 +893,17 @@ mod broker_route_tests {
         explicit.http_timeout_secs=1801;
         assert!(explicit.validate().is_err());
     }
+    #[test]
+    fn voice_warming_cannot_replace_an_existing_grant() {
+        let base=crate::supervisor::scoped::Directory::new().unwrap();
+        let home=base.0.join("home");let root=base.0.join("workspace");
+        fs::create_dir(&home).unwrap();fs::create_dir(&root).unwrap();
+        let policy=json!({"model":"fixture"});
+        let path=budget_grant(&home,&root,"voice",&policy,true,true).unwrap();
+        assert!(budget_grant(&home,&root,"voice",&policy,true,true).is_err());
+        assert_eq!(tui_budget_grant(&home,&root,"voice",&policy,false).unwrap(),path);
+    }
+
     #[test]
     fn budget_grants_rotate_after_128_tasks_without_deleting_records() {
         let base=crate::supervisor::scoped::Directory::new().unwrap();

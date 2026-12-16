@@ -16,23 +16,30 @@ use std::{
         },
     },
     path::Path,
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+#[cfg(all(feature = "full", any(target_os = "macos", test)))]
+mod desktop_sse;
 
 pub fn complete(
     agent: &mut Option<ureq::Agent>,
     config: &Config,
     workspace_root: &Path,
     body: Value,
+    deadline: Option<Instant>,
     #[cfg(feature = "full")]
     exposure: Option<&crate::mcp_client::ModelExposure>,
+    #[cfg(all(feature = "full", any(target_os = "macos", test)))]
+    desktop: Option<&mut dyn FnMut(&str)>,
 ) -> Result<Value> {
     if config.model.is_empty() {
         bail!("set HRNS_MODEL or --model (or use --fixture)");
     }
     let key = credential(workspace_root)?;
     validate_endpoint(&config.base_url, key.is_some())?;
-    complete_with_key(agent, config, key, body, #[cfg(feature = "full")] exposure)
+    complete_with_key(agent, config, key, body, deadline, #[cfg(feature = "full")] exposure,
+        #[cfg(all(feature = "full", any(target_os = "macos", test)))] desktop)
 }
 
 fn complete_with_key(
@@ -40,17 +47,22 @@ fn complete_with_key(
     config: &Config,
     key: Option<String>,
     mut body: Value,
+    deadline: Option<Instant>,
     #[cfg(feature = "full")]
     exposure: Option<&crate::mcp_client::ModelExposure>,
+    #[cfg(all(feature = "full", any(target_os = "macos", test)))]
+    desktop: Option<&mut dyn FnMut(&str)>,
 ) -> Result<Value> {
     body=with_model_options(config,body);
+    #[cfg(all(feature = "full", any(target_os = "macos", test)))]
+    if desktop.is_some() {body["stream"]=json!(true);}
     let endpoint = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
     let encoded = serde_json::to_string(&body)?;
     #[cfg(feature = "full")]
     if let Some(exposure) = exposure { exposure.record(&body)?; }
     let sent_at = std::time::Instant::now();
-    let mut response = send_with_reconnect(agent, config, "provider", |agent| {
-        let mut req = json_post(agent, &endpoint, key.as_deref());
+    let mut response = send_with_reconnect(agent, config, "provider", deadline, |agent| {
+        let mut req = json_post(agent, &endpoint, key.as_deref(), config, deadline)?;
         // The process cache key: a process id and a start time, never a credential.
         if wants_affinity(config) {
             req = req.header(
@@ -69,6 +81,12 @@ fn complete_with_key(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.trim().parse::<u64>().ok())
         .map(|seconds| seconds.saturating_mul(1000).min(60_000));
+    #[cfg(all(feature = "full", any(target_os = "macos", test)))]
+    if (200..300).contains(&status) && let Some(delta) = desktop
+        && response.headers().get("content-type").and_then(|v|v.to_str().ok())
+            .is_some_and(|s| s.starts_with("text/event-stream")) {
+        return desktop_sse::collect(response.body_mut().as_reader(),delta,sent_at,headers_ms,key.as_deref());
+    }
     let mut bytes = Vec::new();
     response
         .body_mut()
@@ -86,9 +104,19 @@ fn complete_with_key(
     if usage_limited(&value) { return Ok(http_failure(status, &value, None)); }
     // This route does not stream, so no first-token time exists to report.
     let latency = json!({"headers":headers_ms, "total":sent_at.elapsed().as_millis() as u64});
+    #[cfg(all(feature = "full", any(target_os = "macos", test)))]
+    let latency = with_first_byte(latency, sent_at);
     if value.is_object() && value.get("usage").is_none_or(Value::is_null) { value["usage"] = json!({}); }
     if let Some(usage) = value.get_mut("usage").and_then(Value::as_object_mut) { usage.insert("latency_ms".into(), latency); }
     Ok(value)
+}
+
+#[cfg(all(feature = "full", any(target_os = "macos", test)))]
+fn with_first_byte(mut latency: Value, start: std::time::Instant) -> Value {
+    if let Some(ms) = crate::controller::idle_transport::first_byte(start) {
+        latency["first_byte"] = json!(ms);
+    }
+    latency
 }
 
 pub(crate) fn with_model_options(config:&Config,mut body:Value)->Value {
@@ -139,15 +167,17 @@ fn http_failure(status: u16, data: &Value, retry_after_ms: Option<u64>) -> Value
 
 /// One decision-model call (for example Workers AI Clef): POST `body` to a parent-granted
 /// HTTPS endpoint with the worker's key. The server body is never echoed on errors.
-pub fn decide(agent: &mut Option<ureq::Agent>, config: &Config, workspace_root: &Path, url: &str, body: &Value) -> Result<Value> {
+pub fn decide(agent: &mut Option<ureq::Agent>, config: &Config, workspace_root: &Path, url: &str, body: &Value, deadline: Option<Instant>) -> Result<Value> {
     let key = credential(workspace_root)?;
     if !url.starts_with("https://") {
         bail!("decision endpoint must be HTTPS");
     }
     validate_endpoint(url, key.is_some())?;
     let body = serde_json::to_string(body)?;
-    let mut response = send_with_reconnect(agent, config, "decision", |agent| {
-        json_post(agent, url, key.as_deref()).send(body.as_str())
+    #[cfg(all(feature = "full", any(target_os = "macos", test)))]
+    let start = std::time::Instant::now();
+    let mut response = send_with_reconnect(agent, config, "decision", deadline, |agent| {
+        json_post(agent, url, key.as_deref(), config, deadline)?.send(body.as_str())
     })?;
     let status = response.status().as_u16();
     let mut bytes = Vec::new();
@@ -158,41 +188,62 @@ pub fn decide(agent: &mut Option<ureq::Agent>, config: &Config, workspace_root: 
     if !(200..300).contains(&status) {
         return Ok(json!({"error":{"kind":"http","message":format!("decision HTTP {status}")}}));
     }
-    let value: Value = crate::json_bounds::parse(&bytes).context("invalid decision JSON")?;
-    Ok(value.get("result").cloned().unwrap_or(value))
+    let mut value: Value = crate::json_bounds::parse(&bytes).context("invalid decision JSON")?;
+    let result = value.get_mut("result").map(Value::take).unwrap_or(value);
+    #[cfg(all(feature = "full", any(target_os = "macos", test)))]
+    let result = {
+        let mut result = result;
+        if result.is_object() && (result["usage"].is_null() || result["usage"].is_object()) {
+            result["usage"]["latency_ms"] = with_first_byte(json!({"total":start.elapsed().as_millis()}),start);
+        }
+        result
+    };
+    Ok(result)
 }
 
 fn json_post(
     agent: &ureq::Agent,
     url: &str,
     key: Option<&str>,
-) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
+    config: &Config,
+    deadline: Option<Instant>,
+) -> std::result::Result<ureq::RequestBuilder<ureq::typestate::WithBody>, ureq::Error> {
     let request = agent.post(url).header("Content-Type", "application/json");
-    match key {
+    // Override this request only. The pooled agent can also serve core turns.
+    let request = if let Some(end) = deadline {
+        let remaining = end.checked_duration_since(Instant::now())
+            .ok_or(ureq::Error::Timeout(ureq::Timeout::Global))?;
+        request.config().timeout_global(Some(remaining.min(Duration::from_secs(config.http_timeout_secs)))).build()
+    } else { request };
+    Ok(match key {
         Some(key) => request.header("Authorization", format!("Bearer {key}")),
         None => request,
-    }
+    })
 }
 
 fn send_with_reconnect(
     agent: &mut Option<ureq::Agent>,
     config: &Config,
     route: &str,
+    deadline: Option<Instant>,
     send: impl Fn(&ureq::Agent) -> std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error>,
 ) -> Result<ureq::http::Response<ureq::Body>> {
     let new_agent = || {
-        ureq::Agent::config_builder()
+        let policy = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(config.http_timeout_secs)))
             .max_redirects(0)
             .http_status_as_error(false)
-            .build()
-            .new_agent()
+            .build();
+        #[cfg(all(feature = "full", any(target_os = "macos", test)))]
+        { crate::controller::idle_transport::metered(policy, config.http_timeout_secs) }
+        #[cfg(not(all(feature = "full", any(target_os = "macos", test))))]
+        { policy.new_agent() }
     };
     let first = send(agent.get_or_insert_with(new_agent));
     // Only a send failure can trigger a replay. The callers read bodies separately.
     let (result, retry_note) = match first {
         Err(ureq::Error::Io(ref io))
-            if matches!(
+            if deadline.is_none() && matches!(
                 io.kind(),
                 ErrorKind::ConnectionReset | ErrorKind::BrokenPipe
                     | ErrorKind::ConnectionAborted | ErrorKind::UnexpectedEof
@@ -348,7 +399,7 @@ mod tests {
             let mut agent = Some(ureq::Agent::config_builder().max_redirects(1).build().new_agent());
             let error = Cell::new(Some(error));
             let calls = Cell::new(0);
-            let result = super::send_with_reconnect(&mut agent, &config, "provider", |agent| {
+            let result = super::send_with_reconnect(&mut agent, &config, "provider", None, |agent| {
                 let call = calls.get();
                 calls.set(call + 1);
                 assert_eq!(agent.config().max_redirects(), if call == 0 { 1 } else { 0 });
@@ -446,7 +497,8 @@ mod tests {
         };
         let mut agent = None;
         let mut complete =
-            || super::complete_with_key(&mut agent, &config, None, json!({"messages":[]}), #[cfg(feature = "full")] None);
+            || super::complete_with_key(&mut agent, &config, None, json!({"messages":[]}), None, #[cfg(feature = "full")] None,
+                #[cfg(all(feature = "full", any(target_os = "macos", test)))] None);
         let first = complete();
         let second = complete();
         let used_fresh_connection = server.join().unwrap();

@@ -212,11 +212,28 @@ pub fn broker_complete(path: &Path, body: &Value, timeout_secs: u64) -> Result<V
 /// The native broker owns the provider's silence timeout. A headless worker
 /// must allow a response body to keep flowing up to the broker's whole-call cap.
 pub fn broker_complete_long(path:&Path,body:&Value,timeout_secs:u64)->Result<Value> {
-    broker_exchange_inner(path,body,timeout_secs,&crate::CANCELLED,None,true)
+    broker_complete_until(path,body,timeout_secs,None,true)
+}
+
+pub(crate) fn broker_complete_until(path: &Path, body: &Value, timeout_secs: u64,
+    deadline: Option<Instant>, long_response: bool) -> Result<Value> {
+    broker_exchange_inner(path,body,timeout_secs,&crate::CANCELLED,None,long_response,deadline)
 }
 
 pub fn broker_complete_with_preview(path:&Path,body:&Value,timeout_secs:u64,preview:&mut dyn FnMut(&str))->Result<Value> {
-    broker_exchange_inner(path,&json!({"hrns_control":"preview","request":body}),timeout_secs,&crate::CANCELLED,Some(preview),false)
+    broker_exchange_inner(path,&json!({"hrns_control":"preview","request":body}),timeout_secs,&crate::CANCELLED,Some(preview),false,None)
+}
+
+// Desktop commands use their own tool-free stream. Ordinary UI preview
+// frames cannot supply commands. The broker owns the fixed prefix.
+#[cfg(all(feature = "full", any(target_os = "macos", test)))]
+pub(crate) fn broker_desktop_plan(path:&Path,mut request:Value,timeout:u64,deadline:Option<Instant>,delta:&mut dyn FnMut(&str))->Result<Value> {
+    let instructions = &mut request["input"][0]["content"];
+    let suffix = instructions.as_str().and_then(|s|s.strip_prefix(include_str!("../lua/desktop_plan.txt")))
+        .context("missing desktop plan prefix")?;
+    *instructions = json!(suffix);
+    broker_exchange_inner(path,&json!({"hrns_control":"desktop_plan","request":request}),
+        timeout,&crate::CANCELLED,Some(delta),false,deadline)
 }
 
 /// Computer use shares one absolute deadline across all model turns, and
@@ -238,20 +255,34 @@ pub(crate) fn broker_close_scope(path:&Path,ledger:&Value,scope:&Value)->Result<
 }
 
 fn broker_exchange(path:&Path,body:&Value,timeout_secs:u64,cancelled:&std::sync::atomic::AtomicBool)->Result<Value> {
-    broker_exchange_inner(path,body,timeout_secs,cancelled,None,false)
+    broker_exchange_inner(path,body,timeout_secs,cancelled,None,false,None)
 }
 
 fn broker_exchange_inner(path:&Path,body:&Value,timeout_secs:u64,cancelled:&std::sync::atomic::AtomicBool,
-    mut preview:Option<&mut dyn FnMut(&str)>,long_response:bool)->Result<Value> {
+    mut preview:Option<&mut dyn FnMut(&str)>,long_response:bool,call_deadline:Option<Instant>)->Result<Value> {
     let started=Instant::now();
     let total_deadline=started + Duration::from_secs(1800);
+    // A desktop deadline bounds the whole exchange, even on a flowing stream.
+    let total_deadline=call_deadline.map_or(total_deadline, |cap| cap.min(total_deadline));
     let mut deadline = (started + Duration::from_secs(timeout_secs)).min(total_deadline);
+    // The native broker settles even after a worker disconnects. Narrow
+    // its upstream timeout too, without changing the model request.
+    let mut frame;
+    let body = if let Some(end) = call_deadline {
+        let ms = end.saturating_duration_since(Instant::now()).as_nanos().div_ceil(1_000_000);
+        frame = body.clone();
+        frame["_hrns_desktop_timeout_ms"] = json!(ms);
+        &frame
+    } else { body };
     let mut socket = send_broker_request(path, body, &|| Ok(crate::unix_transport::check(cancelled, deadline)?))?;
     if long_response {deadline=total_deadline;}
     let mut preview_bytes=0usize;
     loop {
         let response = read_broker_frame(&mut socket, &|| Ok(crate::unix_transport::check(cancelled, deadline)?))?;
-        if response["hrns_control"]=="preview" {
+        if matches!(response["hrns_control"].as_str(),Some("preview"|"desktop_delta")) {
+            if (body["hrns_control"]=="desktop_plan") != (response["hrns_control"]=="desktop_delta") {
+                bail!("incorrect broker stream")
+            }
             let Some(callback)=preview.as_deref_mut() else {bail!("unexpected broker preview frame")};
             let delta=response["delta"].as_str().filter(|delta|delta.len()<=4096)
                 .context("invalid broker preview frame")?;
@@ -263,11 +294,28 @@ fn broker_exchange_inner(path:&Path,body:&Value,timeout_secs:u64,cancelled:&std:
     }
 }
 
+// Tests can supply one end of an anonymous socket per request, without a listener.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_BROKER: std::cell::RefCell<Option<std::sync::mpsc::Sender<std::os::unix::net::UnixStream>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 fn send_broker_request(
     path: &Path, body: &Value, check: &dyn Fn() -> Result<()>,
 ) -> Result<std::os::unix::net::UnixStream> {
     check()?;
-    let mut socket = crate::unix_transport::connect(path).context("cannot connect to credential broker")?;
+    let connect = || -> Result<std::os::unix::net::UnixStream> {
+        #[cfg(test)]
+        if let Some(sender) = TEST_BROKER.with_borrow(Clone::clone) {
+            let (client, peer) = std::os::unix::net::UnixStream::pair()?;
+            client.set_nonblocking(true)?;
+            sender.send(peer).context("test broker closed")?;
+            return Ok(client);
+        }
+        crate::unix_transport::connect(path).context("cannot connect to credential broker")
+    };
+    let mut socket = connect()?;
     let bytes = serde_json::to_vec(body)?;
     if bytes.len() > REQUEST_LIMIT {
         bail!("broker request too large");

@@ -7,6 +7,7 @@ pub(super) struct Voice {
     pub desktop: bool,
     pub ignored: bool,
     pending: VecDeque<String>,
+    warmed: Option<Instant>,
 }
 
 impl Voice {
@@ -102,7 +103,74 @@ impl Tui {
         false
     }
 
+    fn warm_desktop(&mut self) {
+        let c = &mut self.conversation;
+        if self.voice.desktop
+            || self.worker.is_some()
+            || !crate::desktop::enabled(&c.args, &c.config)
+            || c.args.fixture.is_some()
+            || c.args.base_url.is_some()
+            || c.config.base_url_explicit
+            || c.config.broker_socket.is_some()
+            || c.config.broker_stdio
+            || c.config.desktop_decider() != "chat"
+            || self
+                .voice
+                .warmed
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(20))
+        {
+            return;
+        }
+        if c.controller.is_none()
+            && worker::ensure_controller(
+                &c.args,
+                &c.config,
+                &c.broker_model,
+                &mut c.controller,
+                &mut c.worker_config,
+                true,
+                true,
+            )
+            .is_err()
+        {
+            return;
+        }
+        let Some(dir) = c
+            .controller
+            .as_ref()
+            .and_then(|p| p.temporary_directory.as_ref())
+        else {
+            return;
+        };
+        let socket = dir.join("broker/inference.sock");
+        let model = c
+            .config
+            .desktop_decider_model
+            .as_ref()
+            .unwrap_or(&c.broker_model);
+        let request = json!({"hrns_control":"desktop_warm","model":model,"prefix":crate::desktop::PLAN_PREFIX});
+        self.voice.warmed = Some(Instant::now());
+        let _ = std::thread::Builder::new()
+            .name("desktop-warm".into())
+            .spawn(move || {
+                let _ = crate::responses::broker_complete(&socket, &request, 3);
+            });
+    }
+
     pub(super) fn poll_voice(&mut self) {
+        if self
+            .voice
+            .source
+            .as_mut()
+            .is_some_and(|s| std::mem::take(&mut s.warm_requested))
+            && self
+                .voice
+                .source
+                .as_ref()
+                .is_some_and(|s| s.session == self.conversation.args.session)
+        {
+            self.warm_desktop();
+        }
         let Some(source) = &mut self.voice.source else {
             return;
         };

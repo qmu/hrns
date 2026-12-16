@@ -147,6 +147,10 @@ pub(crate) fn accept(config: &Config, provider: &mut Provider, text: &str) -> Re
         &state,
         &decider::steer_questions(),
         &[],
+        &mut decider::Call {
+            timing: Value::Null,
+            run_deadline: None,
+        },
     )?))
 }
 

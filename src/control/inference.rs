@@ -297,9 +297,13 @@ fn weekly_used_percent(headers: &ureq::http::HeaderMap) -> Option<f64> {
 
 pub trait Provider {
     #[cfg(feature = "full")]
+    fn desktop_deadline(&mut self, _end: std::time::Instant) {}
+    #[cfg(feature = "full")]
     fn workers_ai(&self, _url: &str, _token: &str, _session: &str, _body: &Value) -> Result<Value> {
         bail!("Workers AI unavailable")
     }
+    #[cfg(all(feature = "full", target_os = "macos"))]
+    fn warm(&self, _endpoint: &'static str) {}
     fn computer_mode(&mut self) {}
     /// A stored OpenAI API key that carries this computer request instead of the sign-in.
     fn computer_key(&mut self, _key: String) {}
@@ -318,6 +322,7 @@ pub trait Provider {
     fn timing(&self) -> Option<(u64, u64)> { None }
     /// Content-free size receipt for the last actual HTTP body; absent on other routes.
     fn request_layout(&self) -> Option<super::input_layout::Layout> { None }
+    fn first_byte_ms(&self) -> Option<u64> { None }
     /// Milliseconds to the first streamed output delta of the last request.
     fn first_token_ms(&self) -> Option<u64> { None }
     /// Weekly allowance used, in percent, as the last response reported it.
@@ -338,10 +343,12 @@ pub struct HttpProvider {
     gemini_key: Option<String>,
     agent: ureq::Agent,
     timing: Option<(u64, u64)>,
+    first_byte: Option<u64>,
     first_token: std::rc::Rc<std::cell::Cell<Option<u64>>>,
     weekly_used: Option<f64>,
     timeout: u64,
     total_timeout: u64,
+    desktop_deadline: Option<std::time::Instant>,
 }
 impl HttpProvider {
     pub fn new(timeout: u64) -> Self {
@@ -357,18 +364,46 @@ impl HttpProvider {
             anthropic_key: None,
             gemini_key: None,
             timing: None,
+            first_byte: None,
             first_token: Default::default(),
             weekly_used: None,
             timeout,
             total_timeout,
+            desktop_deadline: None,
             agent,
         }
+    }
+
+    fn remaining(&self) -> Result<Duration> {
+        let total = Duration::from_secs(self.total_timeout);
+        match self.desktop_deadline {
+            Some(end) => end.checked_duration_since(std::time::Instant::now())
+                .map(|left| left.min(total)).context("desktop deadline exceeded"),
+            None => Ok(total),
+        }
+    }
+
+    fn post(&self, url: &str) -> Result<ureq::RequestBuilder<ureq::typestate::WithBody>> {
+        let request = self.agent.post(url);
+        if self.desktop_deadline.is_none() { return Ok(request); }
+        let left = self.remaining()?;
+        let cap = self.agent.config().timeouts().global.map_or(left, |limit| limit.min(left));
+        Ok(request.config().timeout_global(Some(cap)).build())
     }
 }
 impl Provider for HttpProvider {
     #[cfg(feature = "full")]
+    fn desktop_deadline(&mut self, end: std::time::Instant) { self.desktop_deadline = Some(end); }
+    #[cfg(feature = "full")]
     fn workers_ai(&self, url: &str, token: &str, session: &str, body: &Value) -> Result<Value> {
-        decision::post(&self.agent, url, token, session, body)
+        decision::post(self.post(url)?, token, session, body)
+    }
+    #[cfg(all(feature = "full", target_os = "macos"))]
+    fn warm(&self, endpoint: &'static str) {
+        // Same pool as the actual POST. No authentication, body, redirects,
+        // model admission or speculative generation.
+        let _ = self.agent.head(endpoint).config()
+            .timeout_global(Some(Duration::from_secs(2))).build().call();
     }
     fn computer_mode(&mut self) { self.computer=true; }
     fn computer_key(&mut self, key: String) { self.computer_key=Some(key); }
@@ -430,6 +465,7 @@ impl Provider for HttpProvider {
     }
     fn complete_with_preview(&mut self, key: &str, body: &Value, preview: &mut dyn FnMut(&str)) -> Result<Outcome> {
         self.request_layout=None;
+        self.first_byte=None;
         if !self.computer && body["model"].as_str().is_some_and(super::anthropic::is_model) {
             return self.complete_anthropic_with_preview(body,preview);
         }
@@ -442,9 +478,7 @@ impl Provider for HttpProvider {
             let port=std::env::var("HRNS_EVAL_COMPUTER_LOOPBACK_PORT")?.parse::<u16>()?;
             format!("http://127.0.0.1:{port}/v1/responses")
         } else {endpoint};
-        let mut request = self
-            .agent
-            .post(endpoint)
+        let mut request = self.post(&endpoint)?
             .header("Authorization", &format!("Bearer {key}"))
             .header("Accept", "text/event-stream")
             .header("Content-Type", "application/json");
@@ -469,6 +503,7 @@ impl Provider for HttpProvider {
         let encoded=serde_json::to_vec(&sent)?;
         self.request_layout=Some(super::input_layout::measure(&sent,&encoded,if self.codex_account.is_some() {"codex_responses"} else {"responses"},false)?);
         let mut response = request.send(encoded)?;
+        self.first_byte=super::idle_transport::first_byte(sent_at);
         let headers_ms = sent_at.elapsed().as_millis() as u64;
         let status = response.status().as_u16();
         if status != 200 {
@@ -514,6 +549,7 @@ impl Provider for HttpProvider {
     }
     fn timing(&self) -> Option<(u64, u64)> { self.timing }
     fn request_layout(&self) -> Option<super::input_layout::Layout> { self.request_layout.clone() }
+    fn first_byte_ms(&self) -> Option<u64> { self.first_byte }
     fn first_token_ms(&self) -> Option<u64> { self.first_token.get() }
     fn weekly_used_percent(&self) -> Option<f64> { self.weekly_used }
 }
@@ -525,7 +561,7 @@ impl HttpProvider {
         if self.anthropic_key.is_none() {
             self.first_token.set(None);
             let sent_at = std::time::Instant::now();
-            let outcome = super::anthropic::cli_complete(body, Duration::from_secs(self.total_timeout));
+            let outcome = super::anthropic::cli_complete(body, self.remaining()?);
             let total = sent_at.elapsed().as_millis() as u64;
             self.timing = Some((total, total));
             return outcome;
@@ -540,9 +576,10 @@ impl HttpProvider {
         let sent_at=std::time::Instant::now();
         self.timing=None;
         self.first_token.set(None);
-        let mut response=self.agent.post(super::gemini_route::url(model)?)
+        let mut response=self.post(&super::gemini_route::url(model)?)?
             .header("x-goog-api-key",&key).header("Content-Type","application/json").send(encoded)?;
         let status=response.status().as_u16();
+        self.first_byte=super::idle_transport::first_byte(sent_at);
         let headers_ms=sent_at.elapsed().as_millis() as u64;
         if status!=200 {
             let mut bytes=Vec::new();
@@ -580,12 +617,13 @@ impl HttpProvider {
         self.request_layout=Some(super::input_layout::measure(&sent,&encoded,"anthropic_messages",false)?);
         let sent_at = std::time::Instant::now();
         self.timing = None;
-        let mut response = self.agent.post(endpoint)
+        let mut response = self.post(endpoint)?
             .header("x-api-key", &key)
             .header("anthropic-version", super::anthropic::VERSION)
             .header("Accept", "text/event-stream")
             .header("Content-Type", "application/json")
             .send(encoded)?;
+        self.first_byte=super::idle_transport::first_byte(sent_at);
         let headers_ms = sent_at.elapsed().as_millis() as u64;
         let status = response.status().as_u16();
         if status != 200 {
@@ -797,6 +835,20 @@ impl Ledger {
         if used>=limit {bail!("designer request budget exhausted");}
         self.run.save("designer-requests.json",&json!(used+1))?;
         Ok((model.into(),self.auth.clone(),self.policy["timeout"].as_u64().context("missing timeout")?))
+    }
+
+    #[cfg(all(feature = "full", target_os = "macos"))]
+    pub(super) fn warm_endpoint(&self, model:&str) -> Option<&'static str> {
+        if self.policy["model"] != model && !self.policy["models"].as_array()
+            .is_some_and(|models|models.iter().any(|m|m==model)) {return None;}
+        if self.usage["halted"] == true {return None;}
+        if super::gemini_route::is_model(model) {return Some(super::gemini_route::ENDPOINT);}
+        let auth = Store::open(&self.auth).ok()?;
+        if super::anthropic::is_model(model) {
+            return auth.load("anthropic.json").ok()??.is_object().then_some(super::anthropic::ENDPOINT);
+        }
+        let account = auth.load("account.json").ok()??;
+        Some(if account["client_id"] == super::oauth::CODEX_CLIENT {CODEX_ENDPOINT} else {ENDPOINT})
     }
 
     pub fn profile(&self) -> String {
@@ -1293,6 +1345,7 @@ impl Ledger {
         if let (Ok(Outcome::Completed(value)), Some((headers_ms, total_ms))) = (&mut result, provider.timing())
             && let Some(usage) = value.get_mut("usage").and_then(Value::as_object_mut) {
             let mut latency = json!({"headers": headers_ms, "total": total_ms});
+            if let Some(first) = provider.first_byte_ms() { latency["first_byte"] = json!(first); }
             if let Some(first) = provider.first_token_ms() { latency["first_token"] = json!(first); }
             usage.insert("latency_ms".into(), latency);
         }
@@ -3362,6 +3415,19 @@ mod tests {
         assert_eq!(calls.get(),2);
         assert!(broker.run.load("provider-error-1.json").unwrap().is_some());
         assert!(broker.run.load("provider-error-2.json").unwrap().is_some());
+    }
+
+    #[cfg(feature = "full")]
+    #[test]
+    fn desktop_deadline_only_shortens_one_provider_call() {
+        use std::time::Instant;
+        let mut provider = HttpProvider::with_agent(10, 5, super::super::idle_transport::agent(10));
+        provider.desktop_deadline(Instant::now() + Duration::from_secs(30));
+        assert_eq!(provider.remaining().unwrap(), Duration::from_secs(5));
+        provider.desktop_deadline(Instant::now() + Duration::from_millis(500));
+        assert!(provider.remaining().unwrap() <= Duration::from_millis(500));
+        provider.desktop_deadline(Instant::now() - Duration::from_secs(1));
+        assert!(provider.post(ENDPOINT).is_err());
     }
 
     #[test]

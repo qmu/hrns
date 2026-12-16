@@ -75,6 +75,20 @@ pub fn request(body: &Value) -> Result<Value> {
                 let name = item["call_id"].as_str().and_then(|id| names.get(id)).cloned().unwrap_or(json!("tool"));
                 push("user", json!({"functionResponse":{"name":name,"response":{"output":output}}}));
             }
+            (_, Some("user")) if item["content"].is_array() => {
+                for part in item["content"].as_array().unwrap() {
+                    if part["type"] == "input_image" {
+                        let (mime, data) = part["image_url"].as_str()
+                            .and_then(|s| s.strip_prefix("data:"))
+                            .and_then(|s| s.split_once(";base64,"))
+                            .filter(|(mime, data)| matches!(*mime, "image/jpeg" | "image/png" | "image/webp") && !data.is_empty())
+                            .context("invalid Gemini image")?;
+                        push("user", json!({"inlineData":{"mimeType":mime,"data":data}}));
+                    } else if let Some(text) = part["text"].as_str() {
+                        push("user", json!({"text":text}));
+                    }
+                }
+            }
             (_, Some(role @ ("user" | "assistant"))) => {
                 let text = super::anthropic::text_of(&item["content"]);
                 if !text.is_empty() { push(if role == "user" { "user" } else { "model" }, json!({"text":text})); }
@@ -147,6 +161,16 @@ pub fn outcome(model: &str, reply: &Value) -> Result<Outcome> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_jpeg_reaches_gemini_after_the_text() {
+        let sent = request(&json!({"input":[{"role":"user","content":[
+            {"type":"input_text","text":"visual goal"},
+            {"type":"input_image","image_url":"data:image/jpeg;base64,/9j/AA=="}
+        ]}]})).unwrap();
+        assert_eq!(sent["contents"][0]["parts"], json!([{"text":"visual goal"},
+            {"inlineData":{"mimeType":"image/jpeg","data":"/9j/AA=="}}]));
+    }
 
     #[test]
     fn a_tool_turn_round_trips_with_its_signature() {

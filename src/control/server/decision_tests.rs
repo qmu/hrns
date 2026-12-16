@@ -101,6 +101,18 @@ fn workers_ai_envelope_and_persistent_grant_keep_secrets_and_images_out_of_run()
 }
 
 #[test]
+fn desktop_timeout_is_transport_only_and_zero_is_rejected() {
+    let tree = Tree::new();
+    let ledger = tree.open(1, 500);
+    let mut body = request();
+    body["_hrns_desktop_timeout_ms"] = json!(0);
+    assert!(exchange(&ledger, body.clone(), None)["error"].is_object());
+    body["_hrns_desktop_timeout_ms"] = json!(15000);
+    let answer = json!({"answers":{"done":{"noul":0.8}},"usage":{"total_tokens":10}});
+    assert_eq!(exchange(&ledger, body, Some(answer.clone())), answer);
+}
+
+#[test]
 fn partial_and_missing_receipts_stay_estimated_and_spend_shared_tokens() {
     let tree = Tree::new();
     let ledger = tree.open(5, 500);

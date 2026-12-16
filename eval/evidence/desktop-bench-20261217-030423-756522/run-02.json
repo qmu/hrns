@@ -1,0 +1,177 @@
+{
+  "scenario": "search",
+  "locale": "ja-JP",
+  "voice": "Kyoko",
+  "phrase": "検索欄にアップルを英語で入力して検索ボタンを押して",
+  "clocks_ms": {
+    "transcript_final": 272.655,
+    "feedback": 741.084,
+    "pointer": 998.451,
+    "action": 1118.552,
+    "answer": null,
+    "done": 3083.418
+  },
+  "feedback_ms": 741.084,
+  "pointer_ms": 998.451,
+  "action_ms": 1118.552,
+  "decision_calls": 0,
+  "actor_calls": 0,
+  "frames_sent": 2,
+  "success": true,
+  "status": "pass",
+  "speech_ms": 4840.0,
+  "transcript": "検索欄にAppleを英語で入力して検索ボタンを押し",
+  "submitted_ns": 1864223427762000,
+  "stop": "answered",
+  "chat_decider_calls": 2,
+  "decider": "chat",
+  "steps": [
+    {
+      "act_ms": 6,
+      "action": "set #1",
+      "action_ms": 566,
+      "actor_ms": 0,
+      "ax_changed": false,
+      "ax_reverified": true,
+      "controls": 7,
+      "decide_ms": 0,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0
+          },
+          "pick_action": {
+            "confidence": 1,
+            "probability": 1
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              0,
+              1,
+              0
+            ],
+            "score": 1.0
+          }
+        }
+      },
+      "dispatch_ms": 6,
+      "effect": "value",
+      "feedback_ms": 189,
+      "frame_changed": true,
+      "gate_ms": 257,
+      "image_counts": {
+        "A": 0
+      },
+      "lane": "planner",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 0,
+          "first_token_ms": null,
+          "total_ms": 0,
+          "ttfb_ms": null
+        }
+      },
+      "observe_ms": 183,
+      "outcome": "continue",
+      "pixels_changed": true,
+      "plan_step": 1,
+      "pointer_ms": 446,
+      "pointer_speed": "normal",
+      "self_reported": true,
+      "settle_ms": 467,
+      "step": 1,
+      "target_feedback_us": 136
+    },
+    {
+      "act_ms": 103,
+      "action": "press #2",
+      "action_ms": 723,
+      "actor_ms": 0,
+      "ax_changed": true,
+      "ax_reverified": true,
+      "controls": 7,
+      "decide_ms": 0,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0
+          },
+          "pick_action": {
+            "confidence": 1,
+            "probability": 1
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              1,
+              0,
+              0
+            ],
+            "score": 0.0
+          }
+        },
+        "B": {
+          "effect_landed": {
+            "noul": 1
+          },
+          "goal_done": {
+            "noul": 1
+          },
+          "recovery": {
+            "choice": "continue",
+            "confidence": 1,
+            "probabilities": {
+              "blocked_external": 0,
+              "continue": 1,
+              "reground_visual": 0,
+              "replan_actor": 0
+            }
+          }
+        }
+      },
+      "dispatch_ms": 103,
+      "feedback_ms": 49,
+      "frame_changed": false,
+      "gate_ms": 257,
+      "image_counts": {
+        "B": 2
+      },
+      "lane": "planner",
+      "model_calls": {
+        "B": {
+          "elapsed_ms": 0,
+          "first_token_ms": null,
+          "total_ms": 0,
+          "ttfb_ms": null
+        }
+      },
+      "observe_ms": 42,
+      "outcome": "answered",
+      "pixels_changed": true,
+      "plan_step": 1,
+      "pointer_ms": 509,
+      "pointer_speed": "normal",
+      "self_reported": true,
+      "settle_ms": 749,
+      "step": 2,
+      "target_feedback_us": 122
+    }
+  ],
+  "fixture": {
+    "scrolled": false,
+    "next": 0,
+    "keys": [],
+    "find": false,
+    "success": true,
+    "searches": 1
+  }
+}

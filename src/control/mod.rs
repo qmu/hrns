@@ -7,7 +7,7 @@ pub(crate) mod inference;
 #[cfg(feature = "native-oauth")]
 mod input_layout;
 #[cfg(feature = "native-oauth")]
-mod idle_transport;
+pub(crate) mod idle_transport;
 #[cfg(feature = "native-oauth")]
 pub(crate) mod json;
 #[cfg(feature = "native-oauth")]

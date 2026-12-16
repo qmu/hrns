@@ -35,7 +35,8 @@ impl Nonblocking {
                 events,
                 revents: 0,
             };
-            let result = unsafe { libc::poll(&mut poll, 1, 50) };
+            let wait = deadline.saturating_duration_since(Instant::now()).as_millis().clamp(1, 50);
+            let result = unsafe { libc::poll(&mut poll, 1, wait as i32) };
             if result < 0 {
                 let error = std::io::Error::last_os_error();
                 if error.kind() != std::io::ErrorKind::Interrupted {
@@ -55,8 +56,8 @@ impl Drop for Nonblocking {
     }
 }
 
-pub fn complete(body: &Value, timeout: u64) -> Result<Value> {
-    exchange(body, timeout, "broker_request", "broker_response")
+pub fn complete(body: &Value, timeout: u64, deadline: Option<Instant>) -> Result<Value> {
+    exchange_with_cancel(body, timeout, "broker_request", "broker_response", None, deadline)
 }
 
 pub fn parent_complete(body: &Value, timeout: u64) -> Result<Value> {
@@ -64,7 +65,7 @@ pub fn parent_complete(body: &Value, timeout: u64) -> Result<Value> {
 }
 
 pub fn execute(body: &Value, timeout: u64, cancelled: &AtomicBool) -> Result<Value> {
-    exchange_with_cancel(body, timeout, "executor_request", "executor_response", Some(cancelled))
+    exchange_with_cancel(body, timeout, "executor_request", "executor_response", Some(cancelled), None)
 }
 
 fn check_cancelled(cancelled: Option<&AtomicBool>) -> Result<()> {
@@ -127,11 +128,11 @@ fn validate_artifact_page(page: &Value, id: &str, offset: u64, limit: usize) -> 
 }
 
 fn exchange(body: &Value, timeout: u64, request_type: &str, response_type: &str) -> Result<Value> {
-    exchange_with_cancel(body,timeout,request_type,response_type,None)
+    exchange_with_cancel(body,timeout,request_type,response_type,None,None)
 }
 
 fn exchange_with_cancel(body: &Value, timeout: u64, request_type: &str, response_type: &str,
-    cancelled: Option<&AtomicBool>) -> Result<Value> {
+    cancelled: Option<&AtomicBool>, call_deadline: Option<Instant>) -> Result<Value> {
     check_cancelled(cancelled)?;
     let seq = SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let mut request = serde_json::to_vec(&json!({"type":request_type, "request":body, "seq":seq}))?;
@@ -140,6 +141,7 @@ fn exchange_with_cancel(body: &Value, timeout: u64, request_type: &str, response
     }
     request.push(b'\n');
     let deadline = Instant::now() + Duration::from_secs(timeout);
+    let deadline = call_deadline.map_or(deadline, |cap| cap.min(deadline));
     let mut stdout = std::io::stdout().lock();
     stdout.flush()?;
     let input = Nonblocking::new(0)?;
