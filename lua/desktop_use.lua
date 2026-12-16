@@ -13,7 +13,7 @@ local prompts = {
   ["dry-run"] = 'press #N, focus #N, set #N "text"',
   background = 'press #N, focus #N, set #N "text"',
   guide = 'circle #N "hint", label x y "hint", arrow x1 y1 x2 y2, say "hint"',
-  drive = 'click x y, type "text" into the focused field, key cmd+s, key cmd+a, key tab, key return, key delete, key left/right/up/down (one direction), scroll x y dx dy',
+  drive = 'press #N, focus #N, set #N "text", click x y, type "text" into the focused field, key cmd+s, key cmd+a, key tab, key return, key delete, key left/right/up/down (one direction), scroll x y dx dy',
 }
 
 h.tool {

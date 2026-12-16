@@ -179,6 +179,16 @@ fn actor_key(key: &str) -> Option<(u16, u64)> {
 }
 
 impl Command {
+    pub fn point(&self, target: &Element) -> Point {
+        match self {
+            Self::Click(p) | Self::Scroll(p, ..) => *p,
+            _ => {
+                let [x, y, w, h] = target.rect;
+                [(x + w / 2.).floor() as i32, (y + h / 2.).floor() as i32]
+            }
+        }
+    }
+
     pub fn parse(line: &str) -> Result<Self> {
         let line = line.strip_suffix('\n').unwrap_or(line);
         if line.len() > 4096 || line.chars().any(char::is_control) {
@@ -311,7 +321,7 @@ impl Command {
     pub fn permitted(&self, mode: Mode, window: [f64; 4]) -> bool {
         match self {
             Self::Press(_) | Self::Focus(_) | Self::Set(..) => {
-                matches!(mode, Mode::DryRun | Mode::Background)
+                matches!(mode, Mode::DryRun | Mode::Background | Mode::Drive)
             }
             Self::Circle(..) | Self::Say(_) => mode == Mode::Guide,
             Self::Label(p, _) => mode == Mode::Guide && contains(window, *p),
@@ -427,9 +437,6 @@ pub(super) fn candidates(ax: &[Element], mode: Mode) -> (Value, Vec<Command>) {
         }
         let cmd = if mode == Mode::Guide {
             Command::Circle(i + 1, e.label.clone())
-        } else if mode == Mode::Drive && (e.press || e.focus) {
-            let [x, y, w, h] = e.rect;
-            Command::Click([(x + w / 2.).floor() as i32, (y + h / 2.).floor() as i32])
         } else if e.press {
             Command::Press(i + 1)
         } else if e.focus && !e.focused {

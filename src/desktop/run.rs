@@ -1,5 +1,5 @@
 use super::{Interaction, policy::*, stopped};
-use super::{decider, spoken};
+use super::{decider, pointer::PointerSpeed, spoken};
 use crate::{
     computer_evidence::{LOG_LIMIT, RUN_LIMIT},
     config::Config,
@@ -33,11 +33,18 @@ pub(super) fn clock_ns() -> u64 {
 }
 
 pub(super) trait Backend {
-    fn feedback_ns(&self) -> Option<u64> {
+    fn preview(&mut self, cmd: &Command, target: Option<&Element>) -> Result<()>;
+    fn glide(
+        &mut self,
+        cmd: &Command,
+        target: &Element,
+        approval: Option<[u8; 32]>,
+        speed: PointerSpeed,
+        active: &dyn Fn() -> bool,
+    ) -> Result<()>;
+    fn ripple(&mut self, active: &dyn Fn() -> bool) -> Result<()>;
+    fn takeover_kind(&self) -> Option<&'static str> {
         None
-    }
-    fn preview(&mut self, _cmd: &Command, _view: &View) -> Result<bool> {
-        Ok(false)
     }
     fn browser(&self) -> bool {
         false
@@ -78,6 +85,7 @@ pub(super) trait Backend {
         expected: &Element,
         approval: Option<[u8; 32]>,
         active: &dyn Fn() -> bool,
+        first_input: &mut Option<u64>,
     ) -> Result<()>;
     fn tick(&self) {
         std::thread::sleep(Duration::from_millis(100))
@@ -167,6 +175,8 @@ struct Runner<'a> {
     config: &'a Config,
     chat_calls: usize,
     frames: usize,
+    speed: PointerSpeed,
+    feedback_ns: Option<u64>,
     action_ns: Option<u64>,
     pointer_ns: Option<u64>,
     answer_ns: Option<u64>,
@@ -337,6 +347,11 @@ impl Runner<'_> {
         for text in notes.into_iter().skip(self.notes) {
             self.notes += 1;
             self.clean(&text)?;
+            if let Some(faster) = spoken::speed_change(&text) {
+                self.speed = self.speed.adjust(faster);
+                self.row["pointer_speed"] = json!(self.speed);
+                continue;
+            }
             let answers = self.decide(
                 &format!("C{}", self.notes),
                 &json!({"goal":self.goal,"note":text,"mode":self.job.mode}),
@@ -396,7 +411,7 @@ impl Runner<'_> {
         self.check()?;
         // Written feedback uses the same acknowledged overlay path as guide.
         if self.job.mode != Mode::DryRun {
-            self.backend.preview(&Command::Say(answer.clone()), view)?;
+            self.backend.preview(&Command::Say(answer.clone()), None)?;
             self.answer_ns = Some(clock_ns());
         }
         self.answer = Some(answer);
@@ -404,6 +419,7 @@ impl Runner<'_> {
     }
 
     fn step(&mut self, step: u64) -> Result<&'static str> {
+        let step_ns = clock_ns();
         let start = Instant::now();
         self.check()?;
         let warm = if step == 1 {
@@ -441,19 +457,24 @@ impl Runner<'_> {
             return self.read(&view, &mut state);
         }
         let local_cmd = if self.ui.voice && !self.landed && !self.replan {
-            match self.job.mode {
-                Mode::Background if self.backend.complete_tree() => {
+            let key = if self.job.mode == Mode::Drive {
+                let key = spoken::shortcut(&self.goal, self.backend.browser());
+                if key.is_none() && spoken::shortcut(&self.goal, true).is_some() {
+                    bail!("browser_required")
+                }
+                key
+            } else {
+                None
+            };
+            key.or_else(|| {
+                if matches!(self.job.mode, Mode::Background | Mode::Drive)
+                    && self.backend.complete_tree()
+                {
                     spoken::exact(&self.goal, &view.ax)
+                } else {
+                    None
                 }
-                Mode::Drive => {
-                    let key = spoken::shortcut(&self.goal, self.backend.browser());
-                    if key.is_none() && spoken::shortcut(&self.goal, true).is_some() {
-                        bail!("browser_required")
-                    }
-                    key
-                }
-                _ => None,
-            }
+            })
         } else {
             None
         };
@@ -505,6 +526,7 @@ impl Runner<'_> {
             let fallback = self.replan || selected.is_none() || done >= 0.85;
             self.replan = false;
             let cmd = if fallback {
+                self.row["lane"] = json!("actor");
                 self.actor(&state, None)?
             } else {
                 selected.unwrap()
@@ -555,13 +577,16 @@ impl Runner<'_> {
 
         self.check()?;
         let decision = clock_ns();
-        if self.backend.preview(&cmd, &view)? {
-            let now = clock_ns();
-            self.row["target_feedback_us"] = json!((now - decision) / 1000);
-            self.pointer_ns.get_or_insert(now);
-        }
         let target = self.backend.prepare(&cmd, &view)?;
         self.clean(&target.label)?;
+        if self.job.mode != Mode::DryRun {
+            self.backend.preview(&cmd, Some(&target))?;
+            let now = clock_ns();
+            self.row["target_feedback_us"] = json!((now - decision) / 1000);
+            self.row["feedback_ms"] = json!((now - step_ns) / 1_000_000);
+            self.feedback_ns.get_or_insert(now);
+        }
+        let shown = Instant::now();
         let line = cmd.line();
         state["proposed_action"] = json!(line);
         state["target"] = json!(target);
@@ -569,6 +594,8 @@ impl Runner<'_> {
         let can_prompt = self.ui.session.is_some() && self.job.mode != Mode::DryRun;
         let mut needs_confirmation = model_confirmation
             || consequential(&target.label)
+            || (self.job.mode == Mode::Drive
+                && matches!(&cmd, Command::Set(_, text) if text.is_empty()))
             || matches!(&cmd,Command::Key(key) if matches!(key.as_str(),"cmd+s"|"return"|"delete"));
         if needs_confirmation && !can_prompt {
             bail!("confirmation_required")
@@ -589,6 +616,13 @@ impl Runner<'_> {
         if self.job.mode == Mode::DryRun {
             self.answer = Some(format!("Would {line} ({} {})", target.role, target.label));
             return Ok("dry-run");
+        }
+        // Count safety review toward the dwell, but never cover the ring
+        // with the human approval panel before that interval has elapsed.
+        let dwell = Duration::from_millis(self.config.desktop_feedback_ms);
+        while let Some(left) = dwell.checked_sub(shown.elapsed()) {
+            self.check()?;
+            std::thread::sleep(left.min(Duration::from_millis(10)));
         }
         if self.steer(&view)? {
             return Ok("continue");
@@ -613,14 +647,32 @@ impl Runner<'_> {
             bail!("verification_budget_exhausted")
         }
         self.check()?;
-        let start = Instant::now();
-        let result = self.backend.dispatch(&cmd, &target, approval, &|| {
-            (self.active)() && Instant::now() < self.deadline
-        });
-        if result.is_ok() {
-            self.action_ns.get_or_insert_with(clock_ns);
-        }
-        self.row["act_ms"] = json!(start.elapsed().as_millis());
+        self.row["pointer_speed"] = json!(self.speed);
+        let live = || (self.active)() && Instant::now() < self.deadline;
+        let result = self
+            .backend
+            .glide(&cmd, &target, approval, self.speed, &live);
+        let result = if result.is_ok() {
+            let now = clock_ns();
+            self.pointer_ns.get_or_insert(now);
+            self.row["pointer_ms"] = json!((now - step_ns) / 1_000_000);
+            self.check()?;
+            self.backend.ripple(&live)?;
+            self.check()?;
+            let start = Instant::now();
+            let mut first_input = None;
+            let result = self
+                .backend
+                .dispatch(&cmd, &target, approval, &live, &mut first_input);
+            self.row["act_ms"] = json!(start.elapsed().as_millis());
+            if let Some(now) = first_input {
+                self.action_ns.get_or_insert(now);
+                self.row["action_ms"] = json!((now - step_ns) / 1_000_000);
+            }
+            result
+        } else {
+            result
+        };
         self.check()?;
         if approval.is_some()
             && result
@@ -628,7 +680,7 @@ impl Runner<'_> {
                 .is_err_and(|e| e.to_string() == "target_changed")
         {
             self.row["approval_invalidated"] = json!(true);
-            if local {
+            if local || !self.row["action_ms"].is_null() {
                 bail!("target_changed")
             }
             self.last_image.clear();
@@ -737,6 +789,8 @@ pub(super) fn execute(
         config,
         chat_calls: 0,
         frames: 0,
+        speed: config.desktop_pointer_speed,
+        feedback_ns: None,
         action_ns: None,
         pointer_ns: None,
         answer_ns: None,
@@ -753,7 +807,7 @@ pub(super) fn execute(
     let mut reason = String::from("step_limit");
     for step in 1..=job.max_steps.unwrap_or(config.computer_max_steps) {
         r.row = json!({"decider":config.desktop_decider(),"self_reported":config.desktop_decider()=="chat","step":step,"observe_ms":0,"decide_ms":0,"actor_ms":0,"gate_ms":0,
-            "act_ms":0,"settle_ms":0,"ax_reverified":false,"decisions":{}});
+            "feedback_ms":null,"pointer_ms":null,"action_ms":null,"act_ms":0,"settle_ms":0,"ax_reverified":false,"decisions":{}});
         steps = step;
         let result = r
             .clean(&job.goal)
@@ -763,6 +817,9 @@ pub(super) fn execute(
             Ok(code) => code.to_string(),
             Err(e) => e.to_string(),
         };
+        if let Some(kind) = r.backend.takeover_kind() {
+            r.row["takeover_event"] = json!(kind);
+        }
         r.row["dispatch_ms"] = r.row["act_ms"].clone();
         r.row["outcome"] = json!(outcome);
         journal.extend_from_slice(r.row.to_string().as_bytes());
@@ -796,7 +853,7 @@ pub(super) fn execute(
         json!({"status":status,"reason":reason,"answer":r.answer,"verified":false,"steps":steps,"stop_reason":reason,
         "decider":config.desktop_decider(),"self_reported":config.desktop_decider()=="chat",
         "frames_sent":r.frames,
-        "clocks_ns":{"feedback":r.backend.feedback_ns(),"pointer":r.pointer_ns,"action":r.action_ns,
+        "clocks_ns":{"feedback":r.feedback_ns,"pointer":r.pointer_ns,"action":r.action_ns,
             "answer":r.answer_ns,"done":clock_ns()},
         "chat_decider_calls":r.chat_calls,"actor_calls":requests-counts.0-r.chat_calls,"decision_calls":decisions-counts.1,
         "usage":{"tokens":delta("worker_tokens"),"decision_tokens":delta("decision_tokens"),

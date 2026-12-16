@@ -168,6 +168,10 @@ struct Fake {
     voice_goal: Option<&'static str>,
     lines: Vec<String>,
     previews: Vec<Command>,
+    sequence: Vec<&'static str>,
+    speeds: Vec<pointer::PointerSpeed>,
+    interrupt_glide: bool,
+    dwell: u64,
 }
 impl Backend for Fake {
     fn prepare(&mut self, cmd: &Command, view: &View) -> Result<Element> {
@@ -181,9 +185,37 @@ impl Backend for Fake {
     fn static_text(&self) -> &[String] {
         &self.lines
     }
-    fn preview(&mut self, cmd: &Command, _: &View) -> Result<bool> {
+    fn preview(&mut self, cmd: &Command, target: Option<&Element>) -> Result<()> {
+        assert_eq!(target.is_none(), matches!(cmd, Command::Say(_)));
+        self.sequence.push("highlight");
         self.previews.push(cmd.clone());
-        Ok(true)
+        Ok(())
+    }
+    fn glide(
+        &mut self,
+        cmd: &Command,
+        target: &Element,
+        _: Option<[u8; 32]>,
+        speed: pointer::PointerSpeed,
+        active: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        assert!(active());
+        assert_eq!(cmd.point(target), [25, 40]);
+        self.speeds.push(speed);
+        self.sequence.push("glide");
+        if self.interrupt_glide {
+            self.takeover = true;
+            bail!("cancelled")
+        }
+        Ok(())
+    }
+    fn ripple(&mut self, active: &dyn Fn() -> bool) -> Result<()> {
+        assert!(active());
+        self.sequence.push("ripple");
+        Ok(())
+    }
+    fn takeover_kind(&self) -> Option<&'static str> {
+        self.takeover.then_some("mouse_moved")
     }
 
     fn first(&mut self) -> Option<View> {
@@ -248,6 +280,7 @@ impl Backend for Fake {
         e: &Element,
         approval: Option<[u8; 32]>,
         active: &dyn Fn() -> bool,
+        first_input: &mut Option<u64>,
     ) -> Result<()> {
         assert!(active());
         assert_eq!(self.previews.last(), Some(action));
@@ -267,6 +300,8 @@ impl Backend for Fake {
         if !unchanged(e, Some(&current), true) {
             bail!("target_changed")
         }
+        self.sequence.push("act");
+        *first_input = Some(run::clock_ns());
         self.actions.push(action.clone());
         Ok(())
     }
@@ -298,6 +333,7 @@ fn simulate(
     let fixture = root.join("replies.json");
     fs::write(&fixture, serde_json::to_vec(&replies).unwrap()).unwrap();
     let mut config = Config::default();
+    config.desktop_feedback_ms = backend.dwell;
     if backend.chat {
         config.max_requests = allowance as usize;
     } else {
@@ -910,6 +946,29 @@ fn desktop_selection_and_nondefault_config() {
     ] {
         assert!(default.to_json().get(key).is_none());
     }
+    assert_eq!(default.desktop_feedback_ms, 250);
+    assert_eq!(default.desktop_pointer_speed, pointer::PointerSpeed::Normal);
+    for speed in ["slow", "normal", "fast", "instant"] {
+        let c = load(json!({"desktop_pointer_speed":speed,"desktop_feedback_ms":250}))
+            .unwrap()
+            .to_json();
+        assert!(c.get("desktop_feedback_ms").is_none());
+        assert_eq!(
+            c.get("desktop_pointer_speed").and_then(Value::as_str),
+            (speed != "normal").then_some(speed)
+        );
+    }
+    assert_eq!(
+        load(json!({"desktop_feedback_ms":0})).unwrap().to_json()["desktop_feedback_ms"],
+        0
+    );
+    for bad in [
+        json!({"desktop_pointer_speed":"rapid"}),
+        json!({"desktop_feedback_ms":5001}),
+        json!({"desktop_feedback_ms":-1}),
+    ] {
+        assert!(load(bad).is_err());
+    }
     let grant = json!({"decision":{"max_calls":3,"models":{"clef-2":"cloudflare"}}});
     let auto = load(json!({"elastic":grant})).unwrap();
     assert_eq!(auto.desktop_decider(), "clef-2");
@@ -1036,6 +1095,10 @@ fn exact_spoken_label_requires_one_actionable_match() {
     assert_eq!(exact("press Next", &ax), Some(Command::Press(2)));
     ax[1].label = "次へ".into();
     assert_eq!(exact("次へを押して。", &ax), Some(Command::Press(2)));
+    assert_eq!(exact("次を押して", &ax), Some(Command::Press(2)));
+    ax[0].enabled = true;
+    ax[0].label = "次".into();
+    assert_eq!(exact("次を押して", &ax), None);
     ax[1].role = "AXSecureTextField".into();
     assert_eq!(exact("次へをクリック", &ax), None);
     assert_eq!(spoken::normalized("ｶﾞｲﾄﾞ"), "ガイド");
@@ -1248,4 +1311,116 @@ fn shortcut_dispatches_once_and_browser_keys_stay_scoped() {
             assert_eq!(r["status"], "answered");
         }
     }
+}
+
+#[test]
+fn drive_permits_ax_commands_and_exact_voice_selection() {
+    for cmd in [Command::Press(1), Command::Set(2, "test".into())] {
+        assert!(cmd.permitted(Mode::Drive, [0., 0., 800., 600.]));
+    }
+    let mut b = Fake {
+        mode: Some(Mode::Drive),
+        voice_goal: Some("Press next"),
+        ..Default::default()
+    };
+    let (result, rows) = simulate(&mut b, false, vec![], 1, 1);
+    assert_eq!(rows[0]["lane"], "exact");
+    assert_eq!(result["decision_calls"], 0);
+    assert_eq!(b.actions, [Command::Press(1)]);
+}
+
+#[test]
+fn every_acting_lane_shows_destination_before_glide_and_input() {
+    let mut ask = decision();
+    ask["answers"]["pick_action"] =
+        json!({"choice":"ask_actor","confidence":1,"probabilities":{"ask_actor":1}});
+    for (mode, lane, goal, replies) in [
+        (Mode::Background, "exact", Some("Press next"), vec![]),
+        (Mode::Drive, "exact", Some("type Hello into Draft"), vec![]),
+        (Mode::Drive, "shortcut", Some("find"), vec![]),
+        (Mode::Drive, "decider", None, vec![decision(), landed()]),
+        (
+            Mode::Drive,
+            "actor",
+            None,
+            vec![ask, actor(r#"set #2 "typed data""#), decision(), landed()],
+        ),
+    ] {
+        let mut b = Fake {
+            mode: Some(mode),
+            voice_goal: goal,
+            dwell: 15,
+            ..Default::default()
+        };
+        let (result, rows) = simulate(&mut b, false, replies, 1, 3);
+        assert_eq!(result["status"], "answered", "{result}");
+        assert_eq!(rows[0]["lane"], lane);
+        assert_eq!(b.sequence, ["highlight", "glide", "ripple", "act"]);
+        let ns = &result["clocks_ns"];
+        assert!(ns["feedback"].as_u64().unwrap() + 15_000_000 <= ns["pointer"].as_u64().unwrap());
+        assert!(ns["pointer"].as_u64().unwrap() <= ns["action"].as_u64().unwrap());
+        let ms = |name: &str| rows[0][name].as_u64().unwrap();
+        assert!(ms("feedback_ms") + 15 <= ms("pointer_ms"));
+        assert!(ms("pointer_ms") <= ms("action_ms"));
+    }
+}
+
+#[test]
+fn takeover_during_motion_has_no_arrival_or_input_stamp() {
+    let mut b = Fake {
+        mode: Some(Mode::Drive),
+        voice_goal: Some("Press next"),
+        interrupt_glide: true,
+        ..Default::default()
+    };
+    let (r, rows) = simulate(&mut b, false, vec![], 1, 1);
+    assert_eq!(b.sequence, ["highlight", "glide"]);
+    assert_eq!(r["stop_reason"], "interrupted_by_user");
+    assert_eq!(rows[0]["takeover_event"], "mouse_moved");
+    assert!(rows[0]["feedback_ms"].is_number());
+    for name in ["pointer", "action"] {
+        assert!(r["clocks_ns"][name].is_null());
+        assert!(rows[0][format!("{name}_ms")].is_null());
+    }
+}
+
+#[test]
+fn speed_notes_adjust_locally_without_redirect_or_model() {
+    use pointer::PointerSpeed::*;
+    for (note, speed) in [
+        ("ゆっくり", Slow),
+        ("Slower!", Slow),
+        ("速く。", Fast),
+        ("faster", Fast),
+    ] {
+        let mut b = Fake {
+            interactive: true,
+            note: Some(note.into()),
+            voice_goal: Some("Press next"),
+            ..Default::default()
+        };
+        let (r, rows) = simulate(&mut b, false, vec![], 1, 1);
+        assert_eq!(b.speeds, [speed]);
+        assert_eq!(r["decision_calls"], 0);
+        assert!(rows[0]["goal_redirected"].is_null());
+        assert_eq!(b.actions, [Command::Press(1)]);
+    }
+    assert_eq!(Slow.adjust(false), Slow);
+    assert_eq!(Fast.adjust(true).adjust(true), Instant);
+    assert_eq!(Instant.adjust(false), Fast);
+    assert_eq!(spoken::speed_change("type faster"), None);
+}
+
+#[test]
+fn drive_cannot_clear_a_field_without_confirmation() {
+    let mut ask = decision();
+    ask["answers"]["pick_action"] =
+        json!({"choice":"ask_actor","confidence":1,"probabilities":{"ask_actor":1}});
+    let mut b = Fake {
+        mode: Some(Mode::Drive),
+        ..Default::default()
+    };
+    let (r, _) = simulate(&mut b, false, vec![ask, actor(r#"set #2 """#)], 1, 3);
+    assert_eq!(r["stop_reason"], "confirmation_required");
+    assert_eq!(b.sequence, ["highlight"]);
 }

@@ -11,6 +11,8 @@ struct Location {
 unsafe extern "C" {
     fn CGPreflightPostEventAccess() -> bool;
     fn CGEventSourceCreate(state: i32) -> Ref;
+    fn CGEventSourceSetUserData(source: Ref, data: i64);
+    fn CGEventSetType(event: Ref, kind: u32);
     fn CGEventSourceSetLocalEventsSuppressionInterval(source: Ref, seconds: f64);
     fn CGEventCreate(source: Ref) -> Ref;
     fn CGEventGetLocation(event: Ref) -> Location;
@@ -49,13 +51,17 @@ impl Drive {
         }
         let mut bytes = [0; 8];
         getrandom::getrandom(&mut bytes).context("event nonce unavailable")?;
+        Self::with_nonce(i64::from_ne_bytes(bytes) | 1)
+    }
+
+    fn with_nonce(nonce: i64) -> Result<Self> {
         let source =
             Owned::new(unsafe { CGEventSourceCreate(-1) }).context("event source unavailable")?;
-        unsafe { CGEventSourceSetLocalEventsSuppressionInterval(source.0, 0.) };
-        Ok(Self {
-            source,
-            nonce: i64::from_ne_bytes(bytes) | 1,
-        })
+        unsafe {
+            CGEventSourceSetLocalEventsSuppressionInterval(source.0, 0.);
+            CGEventSourceSetUserData(source.0, nonce);
+        }
+        Ok(Self { source, nonce })
     }
 
     fn event(&self, raw: Ref, flags: u64) -> Result<Owned> {
@@ -67,54 +73,69 @@ impl Drive {
         Ok(e)
     }
 
-    pub fn glide(&self, point: Point, active: &dyn Fn() -> bool) -> Result<()> {
+    pub fn current() -> Result<[f64; 2]> {
         let current = Owned::new(unsafe { CGEventCreate(ptr::null()) }).context("action_failed")?;
-        let [x, y] = position(current.0);
-        for i in 1..=16 {
-            let t = i as f64 / 16.;
-            let u = t * t * (3. - 2. * t);
-            let pos = Location {
-                x: x + (point[0] as f64 - x) * u,
-                y: y + (point[1] as f64 - y) * u,
-            };
-            let e = self.event(
-                unsafe { CGEventCreateMouseEvent(self.source.0, 5, pos, 0) },
-                0,
-            )?;
-            if !active() {
-                bail!("cancelled")
-            }
-            unsafe { CGEventPost(0, e.0) }
-            std::thread::sleep(Duration::from_millis(6));
+        Ok(position(current.0))
+    }
+
+    pub fn move_to(&self, [x, y]: [f64; 2], active: &dyn Fn() -> bool) -> Result<()> {
+        let e = self.event(
+            unsafe { CGEventCreateMouseEvent(self.source.0, 5, Location { x, y }, 0) },
+            0,
+        )?;
+        if !active() {
+            bail!("cancelled")
         }
+        unsafe { CGEventPost(0, e.0) }
         Ok(())
     }
 
-    pub fn send(&self, pid: i32, cmd: &Command, validate: &dyn Fn() -> Result<()>) -> Result<()> {
-        // Preallocate both events. No waits, AX calls, allocations or fallible
-        // work between down and up, even when takeover races the pair.
-        let pair = |down: Owned, up: Owned| -> Result<()> {
-            validate()?;
+    fn keys(&self, code: u16, flags: u64, text: &[u16]) -> Result<Vec<Owned>> {
+        let make = |key, down, modifier| -> Result<Owned> {
+            let event = Owned::new(unsafe { CGEventCreateKeyboardEvent(self.source.0, key, down) })
+                .context("action_failed")?;
             unsafe {
-                CGEventPostToPid(pid, down.0);
-                CGEventPostToPid(pid, up.0);
+                if modifier {
+                    CGEventSetType(event.0, 12); // kCGEventFlagsChanged
+                } else if !text.is_empty() {
+                    CGEventKeyboardSetUnicodeString(event.0, text.len(), text.as_ptr());
+                }
+                CGEventSetFlags(event.0, if modifier && !down { 0 } else { flags });
+                CGEventSetIntegerValueField(event.0, 42, self.nonce);
             }
+            Ok(event)
+        };
+        if flags == 0 {
+            Ok(vec![make(code, true, false)?, make(code, false, false)?])
+        } else {
+            // The bounded key table allows only Command (virtual key 55).
+            Ok(vec![
+                make(55, true, true)?,
+                make(code, true, false)?,
+                make(code, false, false)?,
+                make(55, false, true)?,
+            ])
+        }
+    }
+
+    pub fn send(
+        &self,
+        pid: i32,
+        cmd: &Command,
+        validate: &dyn Fn() -> Result<()>,
+        first_input: &mut Option<u64>,
+    ) -> Result<()> {
+        // Allocate the whole chord before validation. No fallible work or
+        // cancellation between a down and its matching release.
+        let mut post = |events: &[Owned]| -> Result<()> {
+            validate()?;
+            for e in events {
+                unsafe { CGEventPostToPid(pid, e.0) }
+            }
+            first_input.get_or_insert_with(crate::desktop::run::clock_ns);
             Ok(())
         };
         let source = self.source.0;
-        let key = |code, flags, text: &[u16]| {
-            let make = |down| -> Result<Owned> {
-                let e = self.event(
-                    unsafe { CGEventCreateKeyboardEvent(source, code, down) },
-                    flags,
-                )?;
-                if !text.is_empty() {
-                    unsafe { CGEventKeyboardSetUnicodeString(e.0, text.len(), text.as_ptr()) }
-                }
-                Ok(e)
-            };
-            pair(make(true)?, make(false)?)
-        };
         let point = |p: Point| Location {
             x: p[0] as f64,
             y: p[1] as f64,
@@ -129,7 +150,7 @@ impl Drive {
                     unsafe { CGEventSetIntegerValueField(e.0, 1, 1) }
                     Ok(e)
                 };
-                pair(mouse(1)?, mouse(2)?)
+                post(&[mouse(1)?, mouse(2)?])
             }
             Command::Scroll(p, dx, dy) => {
                 let e = self.event(
@@ -137,17 +158,15 @@ impl Drive {
                     0,
                 )?;
                 unsafe { CGEventSetLocation(e.0, point(*p)) }
-                validate()?;
-                unsafe { CGEventPostToPid(pid, e.0) }
-                Ok(())
+                post(&[e])
             }
             Command::Key(name) => {
                 let (code, flags) = key_code(name).context("invalid_target")?;
-                key(code, flags, &[])
+                post(&self.keys(code, flags, &[])?)
             }
             Command::Type(text) => {
                 for c in text.chars() {
-                    key(0, 0, c.encode_utf16(&mut [0; 2]))?;
+                    post(&self.keys(0, 0, c.encode_utf16(&mut [0; 2]))?)?;
                 }
                 Ok(())
             }
@@ -183,10 +202,35 @@ fn takeover_latency() {
     let start = Instant::now();
     unsafe { CGEventPost(0, event.0) }
     while !tap.interrupted.load(Ordering::Acquire) {
-        assert!(start.elapsed() < Duration::from_secs(2), "takeover never observed");
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "takeover never observed"
+        );
         std::thread::yield_now();
     }
     let delay = Duration::from_nanos(tap.delay_ns.load(Ordering::Acquire));
     eprintln!("takeover_ms={:.2}", delay.as_secs_f64() * 1000.0);
     assert!(delay < Duration::from_millis(50), "takeover exceeded 50 ms");
+}
+
+#[test]
+#[ignore = "requires a GUI session for CGEventSourceCreate"]
+fn chord_including_flags_and_unicode_carries_nonce() {
+    unsafe extern "C" {
+        fn CGEventGetIntegerValueField(event: Ref, field: u32) -> i64;
+        fn CGEventGetType(event: Ref) -> u32;
+        fn CGEventGetFlags(event: Ref) -> u64;
+    }
+    let drive = Drive::with_nonce(12345).unwrap();
+    let (code, flags) = key_code("cmd+f").unwrap();
+    let keys = drive.keys(code, flags, &[]).unwrap();
+    let kinds: Vec<_> = keys
+        .iter()
+        .map(|e| unsafe { CGEventGetType(e.0) })
+        .collect();
+    assert_eq!(kinds, [12, 10, 11, 12]);
+    assert_eq!(unsafe { CGEventGetFlags(keys[3].0) } & flags, 0);
+    for e in keys.into_iter().chain(drive.keys(0, 0, &[0x96ea]).unwrap()) {
+        assert_eq!(unsafe { CGEventGetIntegerValueField(e.0, 42) }, drive.nonce);
+    }
 }

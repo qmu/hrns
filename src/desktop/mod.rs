@@ -19,6 +19,7 @@ pub(crate) use macos::overlay_main;
 mod decider;
 #[cfg(any(target_os = "macos", test))]
 mod policy;
+pub(crate) mod pointer;
 #[cfg(any(target_os = "macos", test))]
 mod run;
 #[cfg(any(target_os = "macos", test))]

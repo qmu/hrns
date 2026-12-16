@@ -6,7 +6,7 @@ use std::{
     ptr,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         mpsc,
     },
     thread,
@@ -46,6 +46,7 @@ struct Escapes {
     nonce: Option<i64>,
     takeover: Takeover,
     interrupted: Arc<AtomicBool>,
+    kind: Arc<AtomicU32>,
     delay_ns: Arc<AtomicU64>,
     prompting: Arc<AtomicBool>,
     last: Option<Instant>,
@@ -76,10 +77,18 @@ extern "C" fn event(_: Ref, kind: u32, event: Ref, info: *mut c_void) -> Ref {
         if !esc.prompting.load(Ordering::Acquire) {
             let motion =
                 matches!(kind, 5 | 6 | 7 | 27).then(|| (position(event), [field(4), field(5)]));
-            if esc.takeover.event(nonce, field(42), motion) {
+            if esc.takeover.event(nonce, field(42), motion)
+                && esc
+                    .kind
+                    .compare_exchange(0, kind, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            {
                 // Event time to abort flag, measured on the same uptime clock (CLOCK_UPTIME_RAW = 8).
                 let now = unsafe { clock_gettime_nsec_np(8) };
-                esc.delay_ns.store(now.saturating_sub(unsafe { CGEventGetTimestamp(event) }), Ordering::Release);
+                esc.delay_ns.store(
+                    now.saturating_sub(unsafe { CGEventGetTimestamp(event) }),
+                    Ordering::Release,
+                );
                 esc.interrupted.store(true, Ordering::Release);
                 esc.stop.store(true, Ordering::Release);
             }
@@ -98,6 +107,7 @@ extern "C" fn event(_: Ref, kind: u32, event: Ref, info: *mut c_void) -> Ref {
 
 pub(in crate::desktop) struct Tap {
     pub interrupted: Arc<AtomicBool>,
+    kind: Arc<AtomicU32>,
     pub delay_ns: Arc<AtomicU64>,
     pub prompting: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
@@ -111,12 +121,14 @@ impl Tap {
         }
         let stop = Arc::new(AtomicBool::new(false));
         let signal = stop.clone();
+        let kind = Arc::new(AtomicU32::new(0));
         let interrupted = Arc::new(AtomicBool::new(false));
         let delay_ns = Arc::new(AtomicU64::new(0));
         let prompting = Arc::new(AtomicBool::new(false));
         let mut context = Escapes {
             nonce,
             stop: signal.clone(),
+            kind: kind.clone(),
             interrupted: interrupted.clone(),
             delay_ns: delay_ns.clone(),
             prompting: prompting.clone(),
@@ -167,6 +179,7 @@ impl Tap {
             .ok()?;
         let tap = Self {
             interrupted,
+            kind,
             delay_ns,
             prompting,
             stop,
@@ -174,6 +187,20 @@ impl Tap {
         };
         rx.recv_timeout(Duration::from_secs(2)).ok()?;
         Some(tap)
+    }
+    pub fn takeover_kind(&self) -> Option<&'static str> {
+        Some(match self.kind.load(Ordering::Acquire) {
+            0 => return None,
+            1 | 3 | 25 => "mouse_down",
+            2 | 4 | 26 => "mouse_up",
+            5 => "mouse_moved",
+            6 | 7 | 27 => "mouse_dragged",
+            10 => "key_down",
+            11 => "key_up",
+            12 => "flags_changed",
+            22 => "scroll_wheel",
+            _ => "other",
+        })
     }
     pub fn cancelled(&self) -> bool {
         self.stop.load(Ordering::Acquire)

@@ -47,6 +47,14 @@ fn phrase(s: &str) -> &str {
         .trim_end()
 }
 
+pub(super) fn speed_change(text: &str) -> Option<bool> {
+    match normalized(phrase(text)).as_str() {
+        "ゆっくり" | "slower" => Some(false),
+        "速く" | "faster" => Some(true),
+        _ => None,
+    }
+}
+
 fn unquote(s: &str) -> Option<&str> {
     let s = s.trim();
     for (open, close) in [
@@ -128,7 +136,11 @@ pub(super) fn exact(text: &str, ax: &[Element]) -> Option<Command> {
     let (label, value) = label_action(text)?;
     let mut hits = ax.iter().enumerate().filter_map(|(i, e)| {
         // A capped AX title can be a prefix. Do not infer an exact match from it.
-        if e.label.chars().count() >= 48 || normalized(&e.label) != label {
+        // Speech can omit the final particle in 次へ. Count both spellings
+        // together so a second actionable match still blocks local selection.
+        let name = normalized(&e.label);
+        let next = value.is_none() && label == "次" && name == "次へ" && e.press;
+        if e.label.chars().count() >= 48 || (name != label && !next) {
             return None;
         }
         let cmd = match &value {
