@@ -1,0 +1,86 @@
+// The Rust caller owns the policy and pins the PID and window number.
+// No display capture, window activation, clipboard or temporary image files.
+#import <AppKit/AppKit.h>
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
+
+typedef struct {
+    pid_t pid;
+    CGWindowID window;
+    CGRect bounds;
+    char name[512], bundle[512], executable[512];
+} Target;
+
+bool desktop_window(const char *target, Target *out) {
+    @autoreleasepool {
+        NSString *wanted = [NSString stringWithUTF8String:target];
+        NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
+            kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+        for (NSDictionary *entry in windows) {
+            if ([entry[(id)kCGWindowLayer] intValue] != 0) continue;
+            pid_t pid = [entry[(id)kCGWindowOwnerPID] intValue];
+            NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+            NSString *name = app.localizedName ?: entry[(id)kCGWindowOwnerName];
+            NSString *bundle = app.bundleIdentifier ?: @"";
+            NSString *exe = app.executableURL.lastPathComponent;
+            if (![wanted isEqual:name] && ![wanted isEqual:bundle]) continue;
+            if (out->pid && out->pid != pid) return false; // ambiguous app
+            if (out->pid) continue; // only its frontmost ordinary window
+            out->pid = pid;
+            out->window = [entry[(id)kCGWindowNumber] unsignedIntValue];
+            if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)entry[(id)kCGWindowBounds], &out->bounds)
+                || ![name getCString:out->name maxLength:sizeof(out->name) encoding:NSUTF8StringEncoding]
+                || ![bundle getCString:out->bundle maxLength:sizeof(out->bundle) encoding:NSUTF8StringEncoding]
+                || ![exe getCString:out->executable maxLength:sizeof(out->executable) encoding:NSUTF8StringEncoding]) return false;
+        }
+        return out->pid > 1 && out->window != 0;
+    }
+}
+
+// Blocks capture only owned objects and scalar IDs. A timeout cannot leave a
+// completion handler writing through a pointer into the caller's stack.
+size_t desktop_capture(pid_t pid, CGWindowID number, uint8_t *dst, size_t size) {
+    @autoreleasepool {
+        if (@available(macOS 14.2, *)) {
+            dispatch_semaphore_t ready = dispatch_semaphore_create(0);
+            __block SCWindow *target = nil;
+            [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES
+                completionHandler:^(SCShareableContent *content, NSError *error) {
+                    for (SCWindow *w in content.windows) {
+                        if (w.windowID == number && w.owningApplication.processID == pid) {
+                            target = w;
+                            break;
+                        }
+                    }
+                    dispatch_semaphore_signal(ready);
+                }];
+            if (dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 3*NSEC_PER_SEC)) || !target) return 0;
+            SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:target];
+            SCStreamConfiguration *config = [[SCStreamConfiguration alloc] init];
+            config.width = 1024;
+            config.height = 576;
+            config.scalesToFit = YES;
+            config.preservesAspectRatio = YES;
+            config.showsCursor = NO;
+            config.ignoreShadowsSingleWindow = YES;
+            config.includeChildWindows = NO;
+            __block NSData *jpeg = nil;
+            [SCScreenshotManager captureImageWithFilter:filter configuration:config
+                completionHandler:^(CGImageRef image, NSError *error) {
+                    if (image && CGImageGetWidth(image)==1024 && CGImageGetHeight(image)==576) {
+                        NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc] initWithCGImage:image];
+                        for (NSNumber *quality in @[@0.75, @0.5, @0.3]) {
+                            jpeg = [bitmap representationUsingType:NSBitmapImageFileTypeJPEG
+                                properties:@{NSImageCompressionFactor:quality}];
+                            if (jpeg.length && jpeg.length<=size) break;
+                        }
+                    }
+                    dispatch_semaphore_signal(ready);
+                }];
+            if (dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 3*NSEC_PER_SEC))
+                || !jpeg.length || jpeg.length>size) return 0;
+            memcpy(dst, jpeg.bytes, jpeg.length);
+            return jpeg.length;
+        }
+        return 0;
+    }
+}

@@ -2585,6 +2585,22 @@ impl Runtime {
         register_parallel_exec(&ctx,
             #[cfg(feature = "full")]
             tool_image.is_some())?;
+        #[cfg(feature = "full")]
+        if !parent_tool_runtime && crate::desktop::enabled(args, &config) {
+            let claim = owner.clone();
+            let model = provider.clone();
+            let broker = secret_broker.clone();
+            let config = config.clone();
+            let root = workspace.root.clone();
+            host.set("operate_desktop", lua.create_function(move |lua, input: String| {
+                let secrets = broker.as_ref().map(|b| b.borrow());
+                let result = crate::desktop::operate(&root, &config, &mut model.borrow_mut(),
+                    &input, secrets.as_deref(), &|| {
+                        !cancelled.load(Ordering::Relaxed) && claim.check().is_ok() && claim.check_ready().is_ok()
+                    });
+                lua.to_value(&result)
+            })?)?;
+        }
         register_exec(&ctx,
             #[cfg(feature = "full")]
             ExecServices { tool_image, broker: secret_broker.clone(), journal: execution_journal.clone() })?;

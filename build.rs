@@ -1,5 +1,9 @@
 //! Records which commit a binary was built from, so `hrns --version` can say it.
 fn main() {
+    if std::env::var_os("CARGO_FEATURE_FULL").is_some()
+        && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        desktop_capture();
+    }
     let commit = std::process::Command::new("git").args(["rev-parse", "--short=9", "HEAD"]).output().ok()
         .filter(|out| out.status.success())
         .and_then(|out| String::from_utf8(out.stdout).ok())
@@ -11,4 +15,33 @@ fn main() {
     println!("cargo:rustc-env=HRNS_COMMIT={label}");
     println!("cargo:rerun-if-changed=.git/HEAD");
     println!("cargo:rerun-if-changed=.git/index");
+}
+
+// ScreenCaptureKit's completion handlers use Objective-C blocks. Keep that ABI
+// in a small native bridge compiled with the system toolchain.
+fn desktop_capture() {
+    use std::{env, path::PathBuf, process::Command};
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let obj = out.join("capture.o");
+    let arch = match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
+        "aarch64" => "arm64",
+        "x86_64" => "x86_64",
+        _ => panic!("unsupported macOS architecture"),
+    };
+    assert!(Command::new("xcrun")
+        .args(["clang", "-arch", arch, "-mmacosx-version-min=11.0", "-fobjc-arc", "-Os", "-c", "src/desktop/capture.m", "-o"])
+        .arg(&obj).status().unwrap().success());
+    println!("cargo:rustc-link-arg-bin=hrns={}", obj.display());
+    // @available uses Clang's platform check. Rust's optimized link does
+    // not necessarily pull in the compiler runtime that provides it.
+    let runtime = Command::new("xcrun")
+        .args(["clang", "-print-file-name=libclang_rt.osx.a"])
+        .output().expect("locate the macOS Clang runtime");
+    assert!(runtime.status.success());
+    let runtime = String::from_utf8(runtime.stdout).unwrap();
+    println!("cargo:rustc-link-arg-bin=hrns={}", runtime.trim());
+    println!("cargo:rustc-link-arg-bin=hrns=-lobjc");
+    println!("cargo:rustc-link-arg-bin=hrns=-Wl,-framework,Foundation,-framework,AppKit");
+    println!("cargo:rustc-link-arg-bin=hrns=-Wl,-weak_framework,ScreenCaptureKit");
+    println!("cargo:rerun-if-changed=src/desktop/capture.m");
 }

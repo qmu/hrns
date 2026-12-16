@@ -87,3 +87,13 @@ hrns --preset full --access full --config /operator/hrns.json --extensions +comp
 ```
 
 Ask the parent to use `operate_browser` with the configured action and start URL. The goal and screenshots are sent to OpenAI. Use the [web interface](../ops/web) to compare the reported answer with saved screenshots. For origin, image and login-step examples, see [Browser configuration](https://github.com/qmu/hrns/blob/main/docs/native-browser.md#computer-use).
+
+### Preview a macOS app action
+
+On macOS 14.2 or later, grant Accessibility and Screen Recording access. Follow the [configuration steps](https://github.com/qmu/hrns/blob/main/docs/desktop-use.md) to grant Clef-2 and a call limit in the parent configuration.
+
+```sh
+hrns --preset full --access full --config /operator/hrns.json --extensions +desktop_use
+```
+
+Ask the parent to use `operate_desktop` to preview focusing the document in TextEdit. The default `dry-run` returns a proposed action without sending input. The decision model receives the target window image and control labels. The main model may also receive labels. For `background` actions, grant Input Monitoring access as well. Press Esc twice within one second to stop. Actions requiring confirmation stop with `confirmation_required`.

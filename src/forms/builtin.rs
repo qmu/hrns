@@ -391,6 +391,13 @@ pub fn builtin_plugins() -> Vec<Plugin> {
             &[(Tool, &["operate_browser"]), (Hook, &["before_request"])],
         ),
         #[cfg(any(feature = "full", test))]
+        selected(
+            lua!("desktop_use"),
+            FULL_BUILD,
+            Adds,
+            &[(Tool, &["operate_desktop"]), (Hook, &["before_request"])],
+        ),
+        #[cfg(any(feature = "full", test))]
         selected(lua!("todo"), FULL_BUILD, Adds, &[(Tool, &["todo"]), (View, &["todo"])]),
         #[cfg(any(feature = "full", test))]
         selected(
@@ -752,6 +759,7 @@ mod tests {
             "builder",
             "pipeline",
             "computer_use",
+            "desktop_use",
             "todo",
             "orchestrate",
             "external_agents",

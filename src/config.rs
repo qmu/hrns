@@ -505,8 +505,8 @@ impl Args {
             a.extensions=Some(selected);
         }
         if let Some(names)=&a.extensions{
-            if names.iter().any(|name| ["resources","decide","flow","fleet","broker","builder","pipeline","external_agents","orchestrate","computer_use","mcp_servers","web_fetch"].contains(&name.as_str())) && !cfg!(feature="full") {
-                bail!("resources, decide, flow, fleet, broker, builder, pipeline, external_agents, orchestrate, computer_use, mcp_servers and web_fetch extensions require the full build feature");
+            if names.iter().any(|name| ["resources","decide","flow","fleet","broker","builder","pipeline","external_agents","orchestrate","computer_use","desktop_use","mcp_servers","web_fetch"].contains(&name.as_str())) && !cfg!(feature="full") {
+                bail!("resources, decide, flow, fleet, broker, builder, pipeline, external_agents, orchestrate, computer_use, desktop_use, mcp_servers and web_fetch extensions require the full build feature");
             }
             if !names.is_empty() && !cfg!(feature="standard") {
                 bail!("built-in extensions require the standard build feature; use --plugin for external Lua");
@@ -773,7 +773,7 @@ impl Args {
     pub(crate) fn known_extension(name:&str)->bool {
         ["source_gate","coding_tools","memory","compaction","subagent","standard","workflow","parent_artifacts",
             "project","patch","tool_routing","resources","decide","flow","fleet",
-            "broker","builder","pipeline","verify","external_agents","orchestrate","computer_use","mcp_servers","web_fetch","todo","skills"].contains(&name)
+            "broker","builder","pipeline","verify","external_agents","orchestrate","computer_use","desktop_use","mcp_servers","web_fetch","todo","skills"].contains(&name)
     }
 
     fn default_extensions(&self)->Vec<&str> {
