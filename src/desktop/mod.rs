@@ -9,10 +9,14 @@ use std::path::Path;
 
 #[cfg(all(feature = "full", target_os = "macos"))]
 mod macos;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::overlay_main;
 #[cfg(any(target_os = "macos", test))]
 mod policy;
 #[cfg(any(target_os = "macos", test))]
 mod run;
+#[cfg(any(target_os = "macos", test))]
+mod takeover;
 #[cfg(test)]
 mod tests;
 
@@ -41,23 +45,34 @@ fn stopped(status: &str, reason: &str) -> Value {
         "steps":0,"decision_calls":0,"actor_calls":0,"usage":null,"log_path":null})
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) struct Interaction<'a> {
+    pub session: Option<&'a str>,
+    pub prompt: &'a str,
+}
+
 pub(crate) fn operate(
     root: &Path,
     config: &Config,
     provider: &mut Provider,
     input: &str,
+    ui: Interaction<'_>,
     broker: Option<&Broker>,
     active: &dyn Fn() -> bool,
 ) -> Value {
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (root, config, provider, input, broker, active);
+        let _ = (root, config, provider, input, ui, broker, active);
         stopped("unavailable", "macOS required")
     }
     #[cfg(target_os = "macos")]
     {
-        let Ok(job) = policy::Job::parse(input, config) else {
-            return stopped("blocked", "invalid_request");
+        let job = match policy::Job::parse(input, config) {
+            Ok(job) => job,
+            Err(e) if e.to_string() == "drive_disabled" => {
+                return stopped("blocked", "drive_disabled");
+            }
+            Err(_) => return stopped("blocked", "invalid_request"),
         };
         if policy::denied(&job.target_app) {
             return stopped("blocked", "target_denied");
@@ -74,14 +89,28 @@ pub(crate) fn operate(
         {
             return stopped("blocked", "clef-2 decision grant unavailable or exhausted");
         }
-        let mut backend = match macos::Mac::open(&job) {
+        let mut backend = match macos::Mac::open(
+            &job,
+            config,
+            &provider.provider_name(),
+            ui.session.is_some(),
+        ) {
             Ok(mac) => mac,
             Err(e) if e.to_string() == "target_denied" => {
                 return stopped("blocked", "target_denied");
             }
             Err(e) => return stopped("unavailable", &e.to_string()),
         };
-        run::execute(root, config, provider, &job, &mut backend, broker, active)
-            .unwrap_or_else(|_| stopped("failed", "private_state_unavailable"))
+        run::execute(
+            root,
+            config,
+            provider,
+            &job,
+            &mut backend,
+            ui,
+            broker,
+            active,
+        )
+        .unwrap_or_else(|_| stopped("failed", "private_state_unavailable"))
     }
 }

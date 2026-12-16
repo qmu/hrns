@@ -87,7 +87,12 @@ pub(crate) fn append(root: &Path, session: &str, text: &str) -> Result<usize> {
 
 /// How many notes still wait for the worker (0 when the spool cannot be read).
 pub(crate) fn waiting(root: &Path, session: &str) -> usize {
-    Locked::open(root, session).and_then(|mut spool| spool.notes()).map_or(0, |notes| notes.len())
+    snapshot(root, session).map_or(0, |notes| notes.len())
+}
+
+/// Inspect a running desktop turn without consuming the outer conversation's notes.
+pub(crate) fn snapshot(root: &Path, session: &str) -> Result<Vec<String>> {
+    Locked::open(root, session)?.notes()
 }
 
 /// Take every waiting note and leave the spool empty.

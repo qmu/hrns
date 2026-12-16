@@ -2592,10 +2592,11 @@ impl Runtime {
             let broker = secret_broker.clone();
             let config = config.clone();
             let root = workspace.root.clone();
-            host.set("operate_desktop", lua.create_function(move |lua, input: String| {
+            let session = args.tui_ask_worker.then(|| args.session.clone());
+            host.set("operate_desktop", lua.create_function(move |lua, (input, prompt): (String, String)| {
                 let secrets = broker.as_ref().map(|b| b.borrow());
                 let result = crate::desktop::operate(&root, &config, &mut model.borrow_mut(),
-                    &input, secrets.as_deref(), &|| {
+                    &input, crate::desktop::Interaction { session: session.as_deref(), prompt: &prompt }, secrets.as_deref(), &|| {
                         !cancelled.load(Ordering::Relaxed) && claim.check().is_ok() && claim.check_ready().is_ok()
                     });
                 lua.to_value(&result)

@@ -37,7 +37,7 @@ fn one_line_dsl_only() {
         "press #01",
         "press #97",
         "press #1\npress #2",
-        "click 1 2",
+        "click 1 2 3",
         "set #1 abc",
         "set #1 \"{{secret}}\"",
         "set #1 \"a\\nb\"",
@@ -119,7 +119,7 @@ fn candidate_slots_and_secure_fields() {
     ax[1].role = "AXSecureTextField".into();
     ax[1].set = true;
     ax[2].press = false;
-    let (criteria, cmds) = candidates(&ax);
+    let (criteria, cmds) = candidates(&ax, Mode::Background);
     assert_eq!(criteria.as_object().unwrap().len(), 16);
     assert!(criteria["ask_actor"].is_string());
     assert_eq!(cmds[0], Command::Focus(3));
@@ -155,12 +155,23 @@ struct Fake {
     cancelled: bool,
     unchanged: bool,
     dangerous: bool,
+    swapped: bool,
+    prompts: usize,
+    hints: Vec<Command>,
+    interactive: bool,
+    mode: Option<Mode>,
+    note: Option<String>,
+    takeover: bool,
+    deny: bool,
 }
 impl Backend for Fake {
     fn cancelled(&self) -> bool {
         self.cancelled
     }
     fn tick(&self) {}
+    fn interrupted(&self) -> bool {
+        self.takeover
+    }
     fn observe(&mut self) -> Result<View> {
         let mut button = element(1);
         if self.dangerous {
@@ -179,18 +190,45 @@ impl Backend for Fake {
             self.actions.len() as u8
         };
         Ok(View {
+            window: [0., 0., 800., 600.],
             ax: vec![button, text],
             jpeg: vec![255, 216, 255, version],
         })
     }
+    fn confirm(
+        &mut self,
+        _action: &Command,
+        _target: &Element,
+        active: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        assert!(self.interactive && active());
+        self.prompts += 1;
+        if self.deny {
+            bail!("confirmation_denied")
+        }
+        Ok(())
+    }
+    fn guide(&mut self, action: &Command, _view: &View) -> Result<()> {
+        self.hints.push(action.clone());
+        Ok(())
+    }
     fn dispatch(
         &mut self,
         action: &Command,
-        before: &[Element],
+        e: &Element,
+        approval: Option<[u8; 32]>,
         active: &dyn Fn() -> bool,
     ) -> Result<()> {
         assert!(active());
-        let (_, e) = action.target(before).unwrap();
+        if let Some(binding) = approval {
+            let mut frame = self.observe()?.jpeg;
+            if self.swapped {
+                frame.push(1)
+            }
+            if action.approval(e, &frame) != binding {
+                bail!("target_changed")
+            }
+        }
         let mut current = e.clone();
         if self.moved {
             current.rect[0] += 1.
@@ -241,9 +279,28 @@ fn simulate(
     if !dry {
         input["mode"] = json!("background")
     }
+    if let Some(mode) = backend.mode {
+        input["mode"] = json!(mode)
+    }
+    if let Some(note) = &backend.note {
+        crate::steer::append(&root, "test", note).unwrap();
+    }
+    let ui = Interaction {
+        session: backend.interactive.then_some("test"),
+        prompt: "fixture",
+    };
     let job = Job::parse(&input.to_string(), &config).unwrap();
-    let result =
-        run::execute(&root, &config, &mut provider, &job, backend, None, &|| true).unwrap();
+    let result = run::execute(
+        &root,
+        &config,
+        &mut provider,
+        &job,
+        backend,
+        ui,
+        None,
+        &|| true,
+    )
+    .unwrap();
     assert_eq!(result["verified"], false);
     let path = root.join(result["log_path"].as_str().unwrap());
     let dir = path.parent().unwrap();
@@ -526,4 +583,251 @@ fn nested_lua_turns_cannot_disclose_or_run_the_tool() {
     )
     .exec()
     .unwrap();
+}
+
+#[test]
+fn actor_lines_are_mode_and_window_scoped() {
+    let window = [-20., 10., 200., 200.];
+    for line in [
+        r#"circle #2 "here""#,
+        r#"label -20 10 "雪""#,
+        "arrow 1 10 179 209",
+        r#"say "go""#,
+        "click 0 10",
+        r#"type "typed data""#,
+        "key cmd+s",
+        "scroll 10 40 0 -360",
+    ] {
+        let cmd = Command::parse(line).unwrap();
+        assert_eq!(cmd.line(), line);
+        let annotation = matches!(
+            cmd,
+            Command::Circle(..) | Command::Label(..) | Command::Arrow(..) | Command::Say(_)
+        );
+        assert_eq!(cmd.permitted(Mode::Guide, window), annotation);
+        assert_eq!(cmd.permitted(Mode::Drive, window), !annotation);
+        assert!(!cmd.permitted(Mode::DryRun, window));
+        assert!(!cmd.permitted(Mode::Background, window));
+        assert!(!cmd.action().contains("typed data"));
+    }
+    for line in [
+        "click 180 10",
+        "scroll 0 210 -3 1",
+        "click -21 10",
+        "arrow 0 30 0 9",
+        "label 20 0 \"x\"",
+    ] {
+        let cmd = Command::parse(line).unwrap();
+        assert!(!cmd.permitted(Mode::Guide, window) && !cmd.permitted(Mode::Drive, window));
+    }
+    for bad in [
+        "circle #97 \"a\"",
+        "type \"{{secret}}\"",
+        "click 1.5 2",
+        "scroll 1 2 0 0",
+        "scroll 1 2 0 -2147483648",
+        "key cmd+tab",
+        "key cmd+space",
+        "type \"x\"\nkey return",
+        "arrow 1 2 3",
+        "say \"\"",
+    ] {
+        assert!(Command::parse(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn drive_requires_explicit_operator_boolean() {
+    let root = crate::supervisor::scoped::Directory::new().unwrap();
+    let path = root.0.join("config.json");
+    let args = Args::parse_from(
+        ["--preset", "full", "--config", path.to_str().unwrap()]
+            .into_iter()
+            .map(str::to_owned),
+    )
+    .unwrap()
+    .unwrap();
+    let input = r#"{"mode":"drive","goal":"focus","target_app":"Fixture"}"#;
+    for flag in [json!(false), json!(true), json!("true")] {
+        fs::write(&path, json!({"desktop_allow_drive":flag}).to_string()).unwrap();
+        let config = Config::load(&args);
+        if !flag.is_boolean() {
+            assert!(config.is_err());
+            continue;
+        }
+        let config = config.unwrap();
+        assert_eq!(
+            config.to_json().get("desktop_allow_drive").is_some(),
+            flag == true
+        );
+        assert_eq!(Job::parse(input, &config).is_ok(), flag == true);
+    }
+}
+
+#[test]
+fn approval_covers_action_value_target_and_frame() {
+    let cmd = Command::Set(1, "A".into());
+    let e = element(1);
+    let hash = cmd.approval(&e, b"frame");
+    assert_ne!(hash, Command::Set(1, "B".into()).approval(&e, b"frame"));
+    assert_ne!(hash, cmd.approval(&e, b"frame2"));
+    for changed in [
+        Element {
+            label: "Send".into(),
+            ..e.clone()
+        },
+        Element {
+            role: "AXMenuItem".into(),
+            ..e.clone()
+        },
+        Element {
+            rect: [11., 20., 30., 40.],
+            ..e.clone()
+        },
+    ] {
+        assert_ne!(hash, cmd.approval(&changed, b"frame"));
+    }
+}
+
+#[test]
+fn one_time_approval_replans_on_swap_and_never_authorizes_the_next_step() {
+    for swapped in [true, false] {
+        let mut b = Fake {
+            dangerous: true,
+            interactive: true,
+            swapped,
+            ..Default::default()
+        };
+        let replies = if swapped {
+            vec![decision(), decision(), actor("fail \"modal\"")]
+        } else {
+            vec![decision(), landed()]
+        };
+        let (r, rows) = simulate(&mut b, false, replies, 2, 4);
+        assert_eq!(b.prompts, 1);
+        if swapped {
+            assert_eq!(rows[0]["approval_invalidated"], true);
+            assert_eq!(rows[1]["image_counts"]["A"], 1);
+            assert!(b.actions.is_empty());
+            assert_eq!(r["stop_reason"], "actor_stopped");
+        } else {
+            assert_eq!(r["status"], "answered");
+            assert_eq!(b.actions, [Command::Press(1)]);
+        }
+    }
+}
+
+#[test]
+fn guide_only_draws_even_for_consequential_controls() {
+    let mut b = Fake {
+        mode: Some(Mode::Guide),
+        dangerous: true,
+        ..Default::default()
+    };
+    let (r, _) = simulate(&mut b, false, vec![decision()], 1, 1);
+    assert_eq!(r["status"], "guide");
+    assert_eq!(b.hints, [Command::Circle(1, "Send".into())]);
+    let mut ask = decision();
+    ask["answers"]["pick_action"] = Value::Null;
+    let (r, _) = simulate(&mut b, false, vec![ask, actor("press #1")], 1, 2);
+    assert_eq!(r["stop_reason"], "invalid_actor_command");
+    assert!(b.actions.is_empty());
+}
+
+#[test]
+fn fake_source_takeover_ignores_own_events_and_checks_drift() {
+    let mut monitor = takeover::Takeover::default();
+    let mut event = |tag, x| monitor.event(123, tag, Some(([x, 4.], [0, 0])));
+    assert!(!event(123, 500.));
+    assert!(!event(0, 512.));
+    assert!(event(42, 513.));
+    // Interleaved glide updates must not erase physical movement.
+    let mut drift = takeover::Takeover::default();
+    assert!(!drift.event(1, 0, Some(([10., 0.], [8, 0]))));
+    assert!(!drift.event(1, 1, Some(([50., 0.], [40, 0]))));
+    assert!(drift.event(1, 0, Some(([55., 0.], [5, 0]))));
+    assert!(!monitor.event(123, 123, None));
+    assert!(monitor.event(123, 0, None));
+    assert!(takeover::Takeover::default().event(123, 0, Some(([4., 4.], [9, 9]))));
+}
+
+#[test]
+fn steer_fixture_thresholds_and_no_consent_by_classification() {
+    let c = |n: f64, intent: &str| json!({"for_agent":{"noul":n},"intent":{"choice":intent}});
+    for (score, expected) in [
+        (0.39, Steer::Ignore),
+        (0.4, Steer::Pause),
+        (0.699, Steer::Pause),
+        (0.7, Steer::Stop),
+    ] {
+        assert_eq!(route(&c(score, "stop_now"), Mode::Drive), expected);
+    }
+    assert_eq!(route(&c(0.6, "stop_now"), Mode::Guide), Steer::Ignore);
+    assert_eq!(
+        route(&c(0.7, "redirect_goal"), Mode::Background),
+        Steer::Redirect
+    );
+    assert_eq!(route(&c(1., "approve_pending"), Mode::Drive), Steer::Ignore);
+    for intent in ["stop_now", "redirect_goal", "ignore"] {
+        let mut b = Fake {
+            interactive: true,
+            note: Some("change goal".into()),
+            ..Default::default()
+        };
+        let (r, rows) = simulate(
+            &mut b,
+            false,
+            vec![json!({"answers":c(0.7,intent)}), decision(), landed()],
+            1,
+            3,
+        );
+        assert_eq!(rows[0]["image_counts"]["C1"], 1);
+        assert_eq!(
+            rows[0]["goal_redirected"] == true,
+            intent == "redirect_goal"
+        );
+        assert_eq!(b.actions.is_empty(), intent == "stop_now", "{r}");
+        assert_eq!(
+            r["decision_calls"],
+            if intent == "stop_now" { 1 } else { 3 }
+        );
+    }
+}
+
+#[test]
+fn takeover_and_denial_are_terminal_and_never_dispatch() {
+    for takeover in [false, true] {
+        let mut b = Fake {
+            takeover,
+            interactive: true,
+            deny: true,
+            dangerous: true,
+            ..Default::default()
+        };
+        let (r, _) = simulate(&mut b, false, vec![decision()], 1, 2);
+        assert_eq!(
+            r["stop_reason"],
+            if takeover {
+                "interrupted_by_user"
+            } else {
+                "confirmation_denied"
+            }
+        );
+        assert_eq!(b.prompts, usize::from(!takeover));
+        assert!(b.actions.is_empty());
+    }
+}
+
+#[test]
+fn low_risk_confidence_requires_exactly_one_interactive_decision() {
+    let mut a = decision();
+    a["answers"]["risk_level"]["confidence"] = json!(0.49);
+    let mut b = Fake {
+        interactive: true,
+        ..Default::default()
+    };
+    let (r, _) = simulate(&mut b, false, vec![a, landed()], 1, 2);
+    assert_eq!(r["status"], "answered");
+    assert_eq!(b.prompts, 1);
+    assert_eq!(b.actions, [Command::Press(1)]);
 }

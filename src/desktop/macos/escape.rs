@@ -1,11 +1,12 @@
 //! Listen only. No event text, no logging and no synthetic input.
-use super::{Owned, Ref};
+use super::{Owned, Ref, drive::position};
+use crate::desktop::takeover::Takeover;
 use std::{
     ffi::c_void,
     ptr,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     thread,
@@ -25,6 +26,10 @@ unsafe extern "C" {
     ) -> Ref;
     fn CGEventTapIsEnabled(tap: Ref) -> bool;
     fn CGEventGetIntegerValueField(event: Ref, field: u32) -> i64;
+    fn CGEventGetTimestamp(event: Ref) -> u64;
+}
+unsafe extern "C" {
+    fn clock_gettime_nsec_np(clock: u32) -> u64;
 }
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
@@ -38,6 +43,11 @@ unsafe extern "C" {
 
 #[derive(Default)]
 struct Escapes {
+    nonce: Option<i64>,
+    takeover: Takeover,
+    interrupted: Arc<AtomicBool>,
+    delay_ns: Arc<AtomicU64>,
+    prompting: Arc<AtomicBool>,
     last: Option<Instant>,
     stop: Arc<AtomicBool>,
 }
@@ -56,44 +66,80 @@ impl Escapes {
 extern "C" fn event(_: Ref, kind: u32, event: Ref, info: *mut c_void) -> Ref {
     // The listener thread owns the context until it invalidates the tap.
     let esc = unsafe { &mut *info.cast::<Escapes>() };
-    if kind != 10 {
-        // disabled by timeout or user input
+    if kind >= u32::MAX - 1 || event.is_null() {
         esc.stop.store(true, Ordering::Release);
-    } else if unsafe {
-        CGEventGetIntegerValueField(event, 9) == 53 && CGEventGetIntegerValueField(event, 8) == 0
-    } {
+        return event;
+    }
+    let field = |n| unsafe { CGEventGetIntegerValueField(event, n) };
+    if let Some(nonce) = esc.nonce {
+        // No drive dispatch is possible while the human owns the confirmation UI.
+        if !esc.prompting.load(Ordering::Acquire) {
+            let motion =
+                matches!(kind, 5 | 6 | 7 | 27).then(|| (position(event), [field(4), field(5)]));
+            if esc.takeover.event(nonce, field(42), motion) {
+                // Event time to abort flag, measured on the same uptime clock (CLOCK_UPTIME_RAW = 8).
+                let now = unsafe { clock_gettime_nsec_np(8) };
+                esc.delay_ns.store(now.saturating_sub(unsafe { CGEventGetTimestamp(event) }), Ordering::Release);
+                esc.interrupted.store(true, Ordering::Release);
+                esc.stop.store(true, Ordering::Release);
+            }
+        } else {
+            esc.takeover = Takeover::default();
+        }
+        if field(42) == nonce {
+            return event;
+        }
+    }
+    if kind == 10 && field(9) == 53 && field(8) == 0 {
         esc.press(Instant::now());
     }
     event
 }
 
 pub(super) struct Tap {
+    pub interrupted: Arc<AtomicBool>,
+    pub delay_ns: Arc<AtomicU64>,
+    pub prompting: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
 }
 
 impl Tap {
-    pub fn start() -> Option<Self> {
+    pub fn start(nonce: Option<i64>) -> Option<Self> {
         if !unsafe { CGPreflightListenEventAccess() } {
             return None;
         }
         let stop = Arc::new(AtomicBool::new(false));
         let signal = stop.clone();
+        let interrupted = Arc::new(AtomicBool::new(false));
+        let delay_ns = Arc::new(AtomicU64::new(0));
+        let prompting = Arc::new(AtomicBool::new(false));
+        let mut context = Escapes {
+            nonce,
+            stop: signal.clone(),
+            interrupted: interrupted.clone(),
+            delay_ns: delay_ns.clone(),
+            prompting: prompting.clone(),
+            ..Default::default()
+        };
         let (tx, rx) = mpsc::sync_channel(1);
         let thread = thread::Builder::new()
             .name("desktop-escape".into())
             .spawn(move || {
-                let mut context = Escapes {
-                    last: None,
-                    stop: signal.clone(),
-                };
                 unsafe {
-                    // Session tap, head insertion, listen-only, keyDown only.
+                    // Listen only. All buttons, motion, drags, wheel, flags and keys for drive.
+                    let mask = if nonce.is_some() {
+                        [1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 22, 25, 26, 27]
+                            .iter()
+                            .fold(0u64, |m, k| m | (1u64 << k))
+                    } else {
+                        1 << 10
+                    };
                     let Some(tap) = Owned::new(CGEventTapCreate(
                         1,
                         0,
                         1,
-                        1 << 10,
+                        mask,
                         event,
                         ptr::addr_of_mut!(context).cast(),
                     )) else {
@@ -120,6 +166,9 @@ impl Tap {
             })
             .ok()?;
         let tap = Self {
+            interrupted,
+            delay_ns,
+            prompting,
             stop,
             thread: Some(thread),
         };

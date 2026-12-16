@@ -96,4 +96,8 @@ On macOS 14.2 or later, grant Accessibility and Screen Recording access. Follow 
 hrns --preset full --access full --config /operator/hrns.json --extensions +desktop_use
 ```
 
-Ask the parent to use `operate_desktop` to preview focusing the document in TextEdit. The default `dry-run` returns a proposed action without sending input. The decision model receives the target window image and control labels. The main model may also receive labels. For `background` actions, grant Input Monitoring access as well. Press Esc twice within one second to stop. Actions requiring confirmation stop with `confirmation_required`.
+Ask the parent to use `operate_desktop` to preview focusing the document in TextEdit. The default `dry-run` returns a proposed action without sending input. The decision model receives the target window image and control labels. The main model may also receive labels. Use `guide` for an on-screen hint without input.
+
+Grant Input Monitoring for `background` Accessibility actions and for `drive`. Drive also requires `"desktop_allow_drive": true` in the parent configuration and sends pointer and keyboard input to the frontmost target. Press Esc twice within one second to stop. A key, click or mouse movement over 12 pixels interrupts active drive.
+
+When consequences are significant or risk is uncertain, choose **Deny** on the Mac or **Allow once** after three seconds. A changed target or frame invalidates approval. Headless `-p` stops with `confirmation_required`. Mid-run notes go to the decision model and can stop the run or replace its goal between steps.
