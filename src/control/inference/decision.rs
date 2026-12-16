@@ -124,7 +124,8 @@ pub(crate) fn dispatch(ledger: &Mutex<Ledger>, provider: &impl Provider, mut bod
     };
 
     let url = format!("https://api.cloudflare.com/client/v4/accounts/{id}/ai/run/%40cf/cloudflare/{model}");
-    let reply = match provider.workers_ai(&url, &token, &session, &body) {
+    let started = std::time::Instant::now();
+    let mut reply = match provider.workers_ai(&url, &token, &session, &body) {
         Ok(response) => {
             let mut protected = vec![id, token];
             protected.extend(body["images"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned));
@@ -132,6 +133,12 @@ pub(crate) fn dispatch(ledger: &Mutex<Ledger>, provider: &impl Provider, mut bod
         }
         Err(_) => failure("transport", "Workers AI decision failed; not retried"),
     };
+    if let Some(first) = crate::controller::idle_transport::first_byte(started) {
+        if reply["usage"].is_null() {reply["usage"] = json!({});}
+        if reply["usage"].is_object() {
+            reply["usage"]["latency_ms"] = json!({"first_byte":first, "total":started.elapsed().as_millis()});
+        }
+    }
     let (used, estimated) = decision_usage(&reply, size);
     let mut ledger = lock();
     ledger.outstanding -= 1;

@@ -37,13 +37,48 @@ pub(super) fn steer_questions() -> Value {
     })
 }
 
+pub(super) fn options(config: &Config, cap: usize, decider: bool) -> Value {
+    let mut opts = json!({"max_output_tokens":config.max_output_tokens.min(cap)});
+    if decider && let Some(fast) = &config.desktop_decider_model {
+        opts["model"] = json!(fast);
+    }
+    // A per-call preference cannot widen a pinned parent effort grant.
+    let levels = config.ceilings();
+    let allowed = levels["efforts"].as_array().unwrap();
+    let preferred = config.desktop_decider_effort.as_deref();
+    let model = opts["model"].as_str().unwrap_or(&config.model);
+    let choices: &[&str] = if model.starts_with("claude-") || model.starts_with("gemini-") {
+        &["low", "minimal"]
+    } else {
+        &["minimal", "low"]
+    };
+    let choices = preferred
+        .as_ref()
+        .map(std::slice::from_ref)
+        .unwrap_or(choices);
+    if let Some(e) = choices.iter().find(|e| allowed.iter().any(|v| v == **e)) {
+        opts["reasoning_effort"] = json!(e);
+    }
+    opts
+}
+
+pub(super) fn timing(reply: &Value, elapsed: std::time::Duration) -> Value {
+    let latency = &reply["usage"]["latency_ms"];
+    json!({"ttfb_ms":latency["first_byte"].as_u64(),
+        "first_token_ms":latency["first_token"].as_u64(),
+        "total_ms":latency["total"].as_u64().unwrap_or(elapsed.as_millis() as u64),
+        "elapsed_ms":elapsed.as_millis()})
+}
+
 pub(super) fn ask(
     config: &Config,
     model: &mut Provider,
     state: &Value,
     questions: &Value,
     images: &[&[u8]],
+    clock: &mut Value,
 ) -> Result<Value> {
+    let start = std::time::Instant::now();
     let name = config.desktop_decider();
     let mut req = json!({"state":state,"questions":questions});
     if !images.is_empty() {
@@ -57,6 +92,7 @@ pub(super) fn ask(
     if name != "chat" {
         req["model"] = json!(name);
         let mut reply = model.decide(req).ok().context("decision_unavailable")?;
+        *clock = timing(&reply, start.elapsed());
         if !reply["error"].is_null() || !reply["answers"].is_object() {
             bail!("decision_failed")
         }
@@ -71,16 +107,18 @@ pub(super) fn ask(
         .unwrap()
         .remove("images")
         .unwrap_or(json!([]));
-    let mut options = json!({"max_output_tokens":config.max_output_tokens.min(1024)});
-    if let Some(fast) = &config.desktop_decider_model {
-        options["model"] = json!(fast);
-    }
+    let options = options(config, 256, true);
     let body = json!({"messages":[{"role":"system","content":PROMPT},
         {"role":"user","content":req.to_string()}],"options":options});
     let response = model
         .desktop_chat(body, frames.as_array().unwrap())
         .ok()
         .context("decision_unavailable")?;
+    *clock = timing(&response, start.elapsed());
+    parse(content(&response)?, questions).context("decision_failed")
+}
+
+pub(super) fn content(response: &Value) -> Result<&str> {
     let msg = &response["message"];
     if !response["error"].is_null()
         || response["finish_reason"] != "stop"
@@ -90,14 +128,10 @@ pub(super) fn ask(
     {
         bail!("decision_failed")
     }
-    parse(
-        msg["content"].as_str().context("decision_failed")?,
-        questions,
-    )
-    .context("decision_failed")
+    msg["content"].as_str().context("decision_failed")
 }
 
-fn parse(text: &str, questions: &Value) -> Option<Value> {
+pub(super) fn parse(text: &str, questions: &Value) -> Option<Value> {
     let answers = crate::controller::json::parse_bounded(text.as_bytes(), 16384).ok()?;
     let questions = questions.as_object()?;
     if answers.as_object()?.len() != questions.len() {

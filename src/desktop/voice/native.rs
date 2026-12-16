@@ -45,6 +45,7 @@ pub(crate) struct Session {
     tap: Option<Tap>,
     file: bool,
     pub times: Option<[u64; 2]>,
+    pub warm_requested: bool,
     warm: Option<mpsc::Receiver<Vec<u8>>>,
     last_esc: Option<Instant>,
 }
@@ -109,6 +110,7 @@ impl Session {
             tap: if file { None } else { Tap::start(None) },
             file,
             times: None,
+            warm_requested: false,
             warm: None,
             last_esc: None,
         };
@@ -133,7 +135,10 @@ impl Session {
     }
     pub fn press(&mut self) -> Result<()> {
         match self.state.press() {
-            Some(Action::Start) => self.send(json!({"start":true})),
+            Some(Action::Start) => {
+                self.warm_requested = true;
+                self.send(json!({"start":true}))
+            }
             Some(Action::Finish) => self.send(json!({"finish":true})),
             _ => Ok(()),
         }
@@ -173,6 +178,7 @@ impl Session {
                     Some("error") => bail!("{text}"),
                     Some("ready") => {
                         if self.state.ready(self.file).is_some() {
+                            self.warm_requested = true;
                             self.send(json!({"start":true}))?;
                         }
                     }

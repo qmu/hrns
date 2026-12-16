@@ -147,6 +147,7 @@ pub(crate) fn accept(config: &Config, provider: &mut Provider, text: &str) -> Re
         &state,
         &decider::steer_questions(),
         &[],
+        &mut Value::Null,
     )?))
 }
 

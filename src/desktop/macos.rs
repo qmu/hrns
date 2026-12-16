@@ -2,7 +2,7 @@
 use super::{
     pointer::{self, PointerSpeed},
     policy::*,
-    run::{Backend, View},
+    run::{Backend, Surface, View},
     spoken,
 };
 use crate::error::{Context, Result};
@@ -261,7 +261,7 @@ impl Owned {
     }
     fn describe_for_read(&self, id: String, lines: Option<&mut Vec<String>>) -> Option<Element> {
         let role = self.text("AXRole")?;
-        // Never copy editable AXValue. Secure fields have AXTextField role and
+        // Never include editable AXValue in an observation. Secure fields have AXTextField role and
         // AXSecureTextField subrole. Fail closed on a failed subrole query.
         let mut sub = ptr::null();
         let code =
@@ -326,7 +326,7 @@ pub(super) struct Mac {
     app: Owned,
     window: Option<Owned>,
     elements: Vec<Owned>,
-    read: bool,
+    generation: u64,
     lines: Vec<String>,
     complete: bool,
     tap: Option<escape::Tap>,
@@ -398,7 +398,7 @@ impl Mac {
         };
         Ok(Self {
             drive,
-            read: spoken::question(&job.goal),
+            generation: 0,
             lines: vec![],
             complete: false,
             overlay,
@@ -475,15 +475,19 @@ impl Mac {
         Ok(target)
     }
 
+    fn sheet(&self, w: &Owned) -> bool {
+        w.attr("AXSheets").is_some_and(|sheets| unsafe {
+            CFGetTypeID(sheets.0) != CFArrayGetTypeID() || CFArrayGetCount(sheets.0) > 0
+        }) || w.children(16).iter().any(|child| {
+            child.belongs(self.target.pid) && child.text("AXRole").as_deref() == Some("AXSheet")
+        })
+    }
+
     fn recheck(&self, element: &Owned, cmd: &Command, expected: &Element) -> Result<()> {
         let w = self.window()?;
         // A sheet may obscure a retained button without changing its handle
         // or the single-window capture (child windows are excluded).
-        if w.attr("AXSheets").is_some_and(|sheets| unsafe {
-            CFGetTypeID(sheets.0) != CFArrayGetTypeID() || CFArrayGetCount(sheets.0) > 0
-        }) || w.children(16).iter().any(|child| {
-            child.belongs(self.target.pid) && child.text("AXRole").as_deref() == Some("AXSheet")
-        }) {
+        if self.sheet(&w) {
             bail!("target_changed")
         }
         let same = element.belongs(self.target.pid)
@@ -577,6 +581,26 @@ impl Backend for Mac {
     fn browser(&self) -> bool {
         let bundle = unsafe { CStr::from_ptr(self.target.bundle.as_ptr()) };
         bundle.to_str().is_ok_and(spoken::browser)
+    }
+    fn value_matches(&self, cmd: &Command, target: &Element) -> bool {
+        let Command::Set(n, text) = cmd else {
+            return false;
+        };
+        let Some(handle) = self.elements.get(n - 1) else {
+            return false;
+        };
+        // Compare only this just-written nonsecure field locally. No AXValue
+        // string is exported to the model, observations, or evidence.
+        let Some(current) = handle.describe(target.id.clone()) else {
+            return false;
+        };
+        let mut expected = target.clone();
+        expected.focused = current.focused;
+        current == expected
+            && current.set
+            && handle.attr("AXValue").is_some_and(|v| unsafe {
+                CFGetTypeID(v.0) == CFStringGetTypeID() && CFEqual(v.0, Owned::string(text).0) != 0
+            })
     }
     fn static_text(&self) -> &[String] {
         &self.lines
@@ -672,7 +696,7 @@ impl Backend for Mac {
         let w = self.window()?;
         let mut queue = std::collections::VecDeque::from(w.children(512));
         self.window = Some(w);
-        self.elements.clear();
+        let previous = std::mem::take(&mut self.elements);
         self.lines.clear();
         self.complete = false;
         let mut ax = Vec::new();
@@ -688,10 +712,9 @@ impl Backend for Mac {
             if !e.belongs(self.target.pid) {
                 continue;
             }
-            if let Some(element) = e.describe_for_read(
-                format!("#{}", ax.len() + 1),
-                self.read.then_some(&mut self.lines),
-            ) {
+            if let Some(element) =
+                e.describe_for_read(format!("#{}", ax.len() + 1), Some(&mut self.lines))
+            {
                 self.elements
                     .push(Owned::new(unsafe { CFRetain(e.0) }).unwrap());
                 ax.push(element);
@@ -708,7 +731,31 @@ impl Backend for Mac {
             .as_ref()
             .and_then(Owned::rect)
             .context("target_changed")?;
-        Ok(View { ax, jpeg, window })
+        if !previous.is_empty()
+            && (previous.len() != self.elements.len()
+                || previous
+                    .iter()
+                    .zip(&self.elements)
+                    .any(|(a, b)| unsafe { CFEqual(a.0, b.0) == 0 }))
+        {
+            self.generation += 1;
+        }
+        use sha2::{Digest, Sha256};
+        let surface = Surface {
+            generation: self.generation,
+            sheet: self.sheet(self.window.as_ref().unwrap()),
+            frontmost: self.app.flag("AXFrontmost"),
+            windows: self.app.attr("AXWindows").and_then(|v| unsafe {
+                (CFGetTypeID(v.0) == CFArrayGetTypeID()).then(|| CFArrayGetCount(v.0) as usize)
+            }),
+            content: Sha256::digest(serde_json::to_vec(&self.lines)?).into(),
+        };
+        Ok(View {
+            ax,
+            jpeg,
+            window,
+            surface,
+        })
     }
 
     fn interrupted(&self) -> bool {

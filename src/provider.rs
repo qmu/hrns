@@ -19,6 +19,14 @@ pub(crate) fn provider_from_url(url: &str) -> String {
     if host.is_empty() { "unknown".into() } else { host }
 }
 
+#[derive(Clone,Copy,PartialEq)]
+enum Delivery {
+    Final,
+    Preview,
+    #[cfg(all(feature = "full", any(target_os = "macos", test)))]
+    Desktop,
+}
+
 pub struct Provider {
     #[cfg(feature = "full")]
     pub(crate) mcp_exposure: Option<crate::mcp_client::ModelExposure>,
@@ -329,18 +337,23 @@ impl Provider {
 
     /// Every request sent is recorded once, including failed ones (with nulls).
     pub fn complete(&mut self, body: Value) -> Result<Value> {
-        self.complete_with_preview(body,&mut |_| {},false,&[])
+        self.complete_with_preview(body,&mut |_| {},Delivery::Final,&[])
     }
 
     // Only internal desktop decisions may provide validated in-memory frames.
     #[cfg(all(feature = "full", any(target_os = "macos", test)))]
     pub(crate) fn desktop_chat(&mut self, body: Value, frames: &[Value]) -> Result<Value> {
-        self.complete_with_preview(body, &mut |_| {}, false, frames)
+        self.complete_with_preview(body, &mut |_| {}, Delivery::Final, frames)
     }
 
-    fn complete_with_preview(&mut self, body:Value, preview:&mut dyn FnMut(&str),enabled:bool, frames: &[Value]) -> Result<Value> {
+    #[cfg(all(feature = "full", any(target_os = "macos", test)))]
+    pub(crate) fn desktop_stream(&mut self, body: Value, frames: &[Value], delta: &mut dyn FnMut(&str)) -> Result<Value> {
+        self.complete_with_preview(body, delta, Delivery::Desktop, frames)
+    }
+
+    fn complete_with_preview(&mut self, body:Value, preview:&mut dyn FnMut(&str),delivery:Delivery, frames: &[Value]) -> Result<Value> {
         let before = self.requests;
-        let mut result = self.complete_request(body,preview,enabled,frames);
+        let mut result = self.complete_request(body,preview,delivery,frames);
         if self.requests > before {
             let usage = result.as_ref().ok().and_then(|value| value.get("usage")).unwrap_or(&Value::Null);
             let mut row = telemetry::normalize(usage);
@@ -374,7 +387,7 @@ impl Provider {
 
     pub(crate) fn complete_observed_with_preview(&mut self,body:Value,preview:&mut dyn FnMut(&str))->(Result<Value>,Option<Value>) {
         let before=self.requests;
-        let result=self.complete_with_preview(body,preview,true,&[]);
+        let result=self.complete_with_preview(body,preview,Delivery::Preview,&[]);
         let row=if self.requests>before {self.telemetry.last()} else {None};
         (result,row)
     }
@@ -388,7 +401,7 @@ impl Provider {
         provider_from_url(&self.config.base_url)
     }
 
-    fn complete_request(&mut self, mut body: Value, preview:&mut dyn FnMut(&str),preview_enabled:bool, frames: &[Value]) -> Result<Value> {
+    fn complete_request(&mut self, mut body: Value, preview:&mut dyn FnMut(&str),delivery:Delivery, frames: &[Value]) -> Result<Value> {
         self.token_budget_refused = false;
         *self.broker_budget.get_mut()=None;
         #[cfg(feature = "full")]
@@ -497,14 +510,13 @@ impl Provider {
             let response = if self.config.broker_stdio {
                 crate::stdio_broker::complete(&request, self.config.http_timeout_secs)?
             } else {
-                if preview_enabled {
-                    crate::responses::broker_complete_with_preview(
-                        self.config.broker_socket.as_ref().unwrap(),&request,
-                        self.config.http_timeout_secs,preview)?
-                } else {
-                    crate::responses::broker_complete_long(
-                        self.config.broker_socket.as_ref().unwrap(),&request,
-                        self.config.http_timeout_secs)?
+                let path = self.config.broker_socket.as_ref().unwrap();
+                let timeout = self.config.http_timeout_secs;
+                match delivery {
+                    Delivery::Final => crate::responses::broker_complete_long(path,&request,timeout)?,
+                    Delivery::Preview => crate::responses::broker_complete_with_preview(path,&request,timeout,preview)?,
+                    #[cfg(all(feature = "full", any(target_os = "macos", test)))]
+                    Delivery::Desktop => crate::responses::broker_desktop_plan(path,request,timeout,preview)?,
                 }
             };
             if self.config.broker_socket.is_some() {
@@ -525,6 +537,8 @@ impl Provider {
                     body,
                     #[cfg(feature = "full")]
                     mcp_exposure,
+                    #[cfg(all(feature = "full", any(target_os = "macos", test)))]
+                    (delivery==Delivery::Desktop).then_some(preview),
                 )?
             }
             #[cfg(not(feature = "http"))]

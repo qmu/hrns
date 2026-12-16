@@ -17,6 +17,7 @@ struct Frame {
     birth: (u64, u64),
     window: u32,
     bounds: [f64; 4],
+    surface: Surface,
     ax: Vec<Element>,
     jpeg: String,
 }
@@ -69,6 +70,7 @@ pub(crate) fn prefetch(text: &str, config: &crate::config::Config) -> Option<Vec
         birth: mac.birth,
         window: mac.target.window,
         bounds: view.window,
+        surface: view.surface,
         ax: view.ax,
         jpeg: STANDARD.encode(view.jpeg),
     };
@@ -101,6 +103,7 @@ pub(super) fn first(mac: &mut Mac) -> Option<View> {
     mac.window = Some(w);
     Some(View {
         window: frame.bounds,
+        surface: frame.surface,
         ax: frame.ax,
         jpeg,
     })

@@ -885,6 +885,8 @@ pub struct Config {
     #[cfg(feature = "full")]
     pub desktop_decider: Option<String>,
     #[cfg(feature = "full")]
+    pub desktop_decider_effort: Option<String>,
+    #[cfg(feature = "full")]
     pub desktop_decider_model: Option<String>,
     #[cfg(feature = "full")]
     pub voice_target_app: Option<String>,
@@ -999,6 +1001,8 @@ impl Default for Config {
             desktop_feedback_ms: crate::desktop::pointer::DEFAULT_FEEDBACK_MS,
             #[cfg(feature = "full")]
             desktop_decider: None,
+            #[cfg(feature = "full")]
+            desktop_decider_effort: None,
             #[cfg(feature = "full")]
             desktop_decider_model: None,
             #[cfg(feature = "full")]
@@ -1389,6 +1393,9 @@ impl Config {
                         .filter(|s| *s == "chat" || crate::decision::clef(s))
                         .context("desktop_decider must be clef-2, clef, clef-flash or chat")?.into()),
                     #[cfg(feature = "full")]
+                    "desktop_decider_effort" => c.desktop_decider_effort = Some(value.as_str()
+                        .filter(|s| crate::effort::valid(s)).context("invalid desktop_decider_effort")?.into()),
+                    #[cfg(feature = "full")]
                     "desktop_decider_model" => c.desktop_decider_model = Some(value.as_str()
                         .filter(|s| !s.trim().is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
                         .context("invalid desktop_decider_model")?.into()),
@@ -1582,6 +1589,9 @@ impl Config {
             }
             if let Some(name) = &self.desktop_decider && name != self.default_desktop_decider() {
                 value["desktop_decider"] = json!(name);
+            }
+            if let Some(effort) = &self.desktop_decider_effort {
+                value["desktop_decider_effort"] = json!(effort);
             }
             if let Some(model) = &self.desktop_decider_model && model != &self.model {
                 value["desktop_decider_model"] = json!(model);

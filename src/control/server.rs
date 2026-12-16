@@ -288,6 +288,22 @@ fn serve_one_with_provider<P:Provider>(mut client:UnixStream,ledger:&Mutex<Ledge
         if request == json!({"hrns_control":"budget_status"}) {
             return Ok(lock(ledger).budget_status());
         }
+        #[cfg(all(feature = "full", target_os = "macos"))]
+        if request["hrns_control"] == "desktop_warm" {
+            use std::os::fd::AsRawFd;
+            let mut pid = 0i32;
+            let mut len = size_of::<i32>() as libc::socklen_t;
+            let peer = unsafe {libc::getsockopt(client.as_raw_fd(),libc::SOL_LOCAL,libc::LOCAL_PEERPID,
+                (&mut pid as *mut i32).cast(), &mut len)};
+            if peer != 0 || pid <= 1 || pid != unsafe {libc::getppid()}
+                || request["prefix"] != include_str!("../../lua/desktop_plan.txt") {
+                bail!("invalid desktop warm request")
+            }
+            let model = request["model"].as_str().context("missing desktop model")?;
+            let endpoint = lock(ledger).warm_endpoint(model);
+            if let Some(endpoint) = endpoint {provider(false).warm(endpoint);}
+            return Ok(json!({"status":"attempted"}));
+        }
         if request["hrns_control"] == "designer" {
             let body = super::gemini::body(&request)?;
             let grant = lock(ledger).reserve_designer();
@@ -297,11 +313,21 @@ fn serve_one_with_provider<P:Provider>(mut client:UnixStream,ledger:&Mutex<Ledge
             };
         }
         let computer = request["hrns_control"] == "computer";
-        let preview = request["hrns_control"] == "preview";
-        let request = if preview {
+        let desktop = cfg!(feature="full") && request["hrns_control"]=="desktop_plan";
+        let preview = desktop || request["hrns_control"] == "preview";
+        let channel = if desktop {"desktop_delta"} else {"preview"};
+        let mut request = if preview {
             request.get("request").filter(|value| value.is_object())
                 .cloned().ok_or_else(|| crate::err!("invalid preview request"))?
         } else { request };
+        if desktop {
+            if request.get("tools").is_some() || request["input"].as_array().is_none_or(|v|v.len()!=2)
+                || request["input"][0]["role"]!="developer" || request["input"][1]["role"]!="user" {
+                bail!("invalid desktop plan request")
+            }
+            let grammar=request["input"][0]["content"].as_str().context("expected desktop instruction")?;
+            request["input"][0]["content"]=json!(format!("{}{}", include_str!("../../lua/desktop_plan.txt"), grammar));
+        }
         let mut provider=provider(computer);
         #[cfg(feature = "full")]
         if !preview && request["hrns_control"] == "decide" {
@@ -318,16 +344,17 @@ fn serve_one_with_provider<P:Provider>(mut client:UnixStream,ledger:&Mutex<Ledge
             let mut disconnected=false;
             provider.complete_with_preview(&ticket.key,&ticket.body,&mut |delta| {
                 let safe=guard.feed(delta);
+                if desktop && safe.contains("[redacted]") {disconnected=true;}
                 if disconnected {return;}
                 let mut start=0;
                 for (end,_) in safe.char_indices().filter(|(end,_)|*end>0) {
                     if end-start<4096 {continue;}
-                    if write_frame(&mut client,&json!({"hrns_control":"preview","delta":&safe[start..end]})).is_err() {
+                    if write_frame(&mut client,&json!({"hrns_control":channel,"delta":&safe[start..end]})).is_err() {
                         disconnected=true;return;
                     }
                     start=end;
                 }
-                if start<safe.len() && write_frame(&mut client,&json!({"hrns_control":"preview","delta":&safe[start..]})).is_err() {
+                if start<safe.len() && write_frame(&mut client,&json!({"hrns_control":channel,"delta":&safe[start..]})).is_err() {
                     disconnected=true;
                 }
             })

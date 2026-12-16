@@ -104,7 +104,7 @@ Set `"voice_target_app": "com.apple.TextEdit"` or another exact name or bundle I
 
 “Scroll down”, “find” and “undo” require `"desktop_allow_drive": true` and a focused target in front. Back, forward, reload and new tab are restricted to supported browsers. Open listening filters these commands first.
 
-Ask the parent to use `operate_desktop` to preview focusing the document in TextEdit. The default `dry-run` returns a proposed action without sending input. The decision model receives the target window image and control labels. The main model may also receive labels. Use `guide` for an on-screen hint without input.
+Ask the parent to use `operate_desktop` to preview focusing the document in TextEdit. The default `dry-run` returns a proposed action without sending input. The chat model reviews actions and risk together using control labels. It can also receive a window image for visual goals or incomplete Accessibility data. The worker checks the target again between commands. Use `guide` for an on-screen hint without input.
 
 A yellow ring and label mark the target before a cyan pointer glides there and pulses. The system pointer also moves in `drive`. In your config, set `desktop_pointer_speed` to `slow`, `normal` (default), `fast` or `instant`. Set `desktop_feedback_ms` for the minimum highlight time (default 250 ms). During a desktop run, say “slower” or “faster” on its own. The next steer check changes speed one level for the rest of the run. These phrases stay local.
 

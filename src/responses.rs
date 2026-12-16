@@ -219,6 +219,18 @@ pub fn broker_complete_with_preview(path:&Path,body:&Value,timeout_secs:u64,prev
     broker_exchange_inner(path,&json!({"hrns_control":"preview","request":body}),timeout_secs,&crate::CANCELLED,Some(preview),false)
 }
 
+// Desktop commands use their own tool-free stream. Ordinary UI preview
+// frames cannot supply commands. The broker owns the fixed prefix.
+#[cfg(all(feature = "full", any(target_os = "macos", test)))]
+pub(crate) fn broker_desktop_plan(path:&Path,mut request:Value,timeout:u64,delta:&mut dyn FnMut(&str))->Result<Value> {
+    let instructions = &mut request["input"][0]["content"];
+    let suffix = instructions.as_str().and_then(|s|s.strip_prefix(include_str!("../lua/desktop_plan.txt")))
+        .context("missing desktop plan prefix")?;
+    *instructions = json!(suffix);
+    broker_exchange_inner(path,&json!({"hrns_control":"desktop_plan","request":request}),
+        timeout,&crate::CANCELLED,Some(delta),false)
+}
+
 /// Computer use shares one absolute deadline across all model turns, and
 /// keeps checking the browser owner while the broker is waiting for a model.
 #[cfg(feature = "full")]
@@ -251,7 +263,10 @@ fn broker_exchange_inner(path:&Path,body:&Value,timeout_secs:u64,cancelled:&std:
     let mut preview_bytes=0usize;
     loop {
         let response = read_broker_frame(&mut socket, &|| Ok(crate::unix_transport::check(cancelled, deadline)?))?;
-        if response["hrns_control"]=="preview" {
+        if matches!(response["hrns_control"].as_str(),Some("preview"|"desktop_delta")) {
+            if (body["hrns_control"]=="desktop_plan") != (response["hrns_control"]=="desktop_delta") {
+                bail!("incorrect broker stream")
+            }
             let Some(callback)=preview.as_deref_mut() else {bail!("unexpected broker preview frame")};
             let delta=response["delta"].as_str().filter(|delta|delta.len()<=4096)
                 .context("invalid broker preview frame")?;

@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 if __package__:
@@ -20,6 +21,24 @@ class DesktopBenchmark(unittest.TestCase):
         self.assertEqual(bench.unavailable(), "screen is locked")
         run.return_value.returncode = 1
         self.assertIn("unavailable", bench.unavailable())
+
+    @patch.object(bench, "speech", return_value=(None, 0))
+    @patch.object(bench.subprocess, "Popen", side_effect=RuntimeError("stop before launch"))
+    def test_trial_grants_drive_in_both_copies_only(self, launch, speech):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "original.json"
+            config.write_text('{"desktop_allow_drive":false,"model":"example"}')
+            for offline in (False, True):
+                base = Path(tmp) / str(offline)
+                base.mkdir()
+                opts = SimpleNamespace(offline=offline, config=config)
+                row = dict(scenario="scroll", phrase="Scroll down", locale="en-US")
+                with self.assertRaisesRegex(RuntimeError, "stop before launch"):
+                    bench.trial(base, ("fixture", "app"), opts, row, None)
+                trial = json.loads((base / "config.json").read_text())
+                self.assertIs(trial["desktop_allow_drive"], True)
+                self.assertEqual(trial["model"], "fixture" if offline else "example")
+                self.assertIs(json.loads(config.read_text())["desktop_allow_drive"], False)
 
     def test_fast_path_needs_a_matching_fixture_and_no_model_calls(self):
         row = dict(scenario="exact-label click", fixture=dict(success=True), stop="answered",

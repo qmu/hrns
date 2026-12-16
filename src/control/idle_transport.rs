@@ -6,6 +6,15 @@ use ureq::{Agent, Error, config::Config, unversioned::{
         time::Duration as WireDuration},
 }};
 
+// Each synchronous HTTP exchange stays on its broker worker thread. Stamp
+// the first incoming HTTP bytes, independently of header or SSE parsing.
+thread_local! {
+    static FIRST: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+pub(crate) fn first_byte(start: std::time::Instant) -> Option<u64> {
+    FIRST.get()?.checked_duration_since(start).map(|d| d.as_millis() as u64)
+}
+
 #[derive(Debug)]
 struct IdleConnector { inner: DefaultConnector, silence: WireDuration }
 
@@ -24,13 +33,16 @@ struct IdleTransport { inner: Box<dyn Transport>, silence: WireDuration }
 impl Transport for IdleTransport {
     fn buffers(&mut self) -> &mut dyn Buffers { self.inner.buffers() }
     fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), Error> {
+        FIRST.set(None);
         self.inner.transmit_output(amount, timeout)
     }
     fn await_input(&mut self, mut timeout: NextTimeout) -> Result<bool, Error> {
         // The other receive phases already have their own limit. For the body,
         // ureq supplies the remaining whole-call time; clamp each socket read.
         timeout.after = timeout.after.min(self.silence);
-        self.inner.maybe_await_input(timeout)
+        let received = self.inner.maybe_await_input(timeout)?;
+        if received && FIRST.get().is_none() { FIRST.set(Some(std::time::Instant::now())); }
+        Ok(received)
     }
     fn is_open(&mut self) -> bool { self.inner.is_open() }
     fn is_tls(&self) -> bool { self.inner.is_tls() }
@@ -53,6 +65,11 @@ pub(super) fn agent_with_total(timeout: u64, total_timeout: u64) -> Agent {
         // A continuously flowing response may last longer than the silence limit.
         .timeout_global(Some(Duration::from_secs(total_timeout)))
         .build();
+    metered(config, timeout)
+}
+
+// Preserve the caller's HTTP policy, including proxy, redirect and total limits.
+pub(crate) fn metered(config: Config, timeout: u64) -> Agent {
     Agent::with_parts(config, IdleConnector {inner: DefaultConnector::default(),
         silence: WireDuration::from_secs(timeout)}, DefaultResolver::default())
 }

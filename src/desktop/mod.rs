@@ -18,6 +18,10 @@ pub(crate) use macos::overlay_main;
 #[cfg(any(target_os = "macos", test))]
 mod decider;
 #[cfg(any(target_os = "macos", test))]
+mod plan;
+#[cfg(target_os = "macos")]
+pub(crate) const PLAN_PREFIX: &str = plan::PREFIX;
+#[cfg(any(target_os = "macos", test))]
 mod policy;
 pub(crate) mod pointer;
 #[cfg(any(target_os = "macos", test))]
