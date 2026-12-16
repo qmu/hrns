@@ -89,10 +89,15 @@ def replies(scenario):
         return dict(role="assistant", content=line)
 
     press = '["last",0,0,1,1,1,1,0,0] press #'
+    # A press that leaves the button enabled has no local AX proof, so the
+    # runner asks the verification question (Call B) before it reports done.
+    landed = actor(json.dumps({"effect_landed": {"noul": 1}, "goal_done": {"noul": 1}, "recovery": {
+        "choice": "continue", "confidence": 1, "probabilities": {
+            "continue": 1, "reground_visual": 0, "replan_actor": 0, "blocked_external": 0}}}))
     if scenario == "search":
-        return [actor('["more",0,0,1,1,1,0,1,0] set #1 "apple"\n' + press + "2")]
+        return [actor('["more",0,0,1,1,1,0,1,0] set #1 "apple"\n' + press + "2"), landed]
     if scenario == "click":
-        return [actor(press + "3")]
+        return [actor(press + "3"), landed]
     if scenario == "answer":
         return [actor('done "Orchid 724"')]
     return []
