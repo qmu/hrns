@@ -1,0 +1,206 @@
+{
+  "scenario": "search",
+  "locale": "ja-JP",
+  "voice": "Kyoko",
+  "phrase": "検索欄にアップルを英語で入力して検索ボタンを押して",
+  "clocks_ms": {
+    "transcript_final": 274.582,
+    "feedback": 781.04,
+    "pointer": 1037.958,
+    "action": 1152.66,
+    "answer": null,
+    "done": 3186.552
+  },
+  "feedback_ms": 781.04,
+  "pointer_ms": 1037.958,
+  "action_ms": 1152.66,
+  "decision_calls": 6,
+  "actor_calls": 2,
+  "frames_sent": 5,
+  "success": true,
+  "status": "pass",
+  "speech_ms": 4840.0,
+  "transcript": "検索欄にAppleを英語で入力して検索ボタンを押し",
+  "submitted_ns": 1855997459549000,
+  "stop": "answered",
+  "chat_decider_calls": 0,
+  "decider": "clef-2",
+  "steps": [
+    {
+      "act_ms": 4,
+      "action": "set #1",
+      "action_ms": 547,
+      "actor_ms": 0,
+      "ax_changed": false,
+      "ax_reverified": true,
+      "controls": 7,
+      "decide_ms": 0,
+      "decider": "clef-2",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0
+          },
+          "pick_action": {
+            "choice": "ask_actor",
+            "confidence": 1,
+            "probabilities": {
+              "ask_actor": 1
+            }
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              1,
+              0,
+              0
+            ],
+            "score": 0
+          }
+        },
+        "B": {
+          "effect_landed": {
+            "noul": 1
+          },
+          "goal_done": {
+            "noul": 0
+          },
+          "recovery": {
+            "choice": "continue"
+          }
+        },
+        "actor_gate": {
+          "goal_done": {
+            "noul": 0
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              1,
+              0,
+              0
+            ],
+            "score": 0
+          }
+        }
+      },
+      "dispatch_ms": 4,
+      "feedback_ms": 175,
+      "frame_changed": true,
+      "gate_ms": 256,
+      "image_counts": {
+        "A": 1,
+        "B": 2,
+        "actor_gate": 0
+      },
+      "lane": "actor",
+      "observe_ms": 169,
+      "outcome": "continue",
+      "pixels_changed": true,
+      "pointer_ms": 432,
+      "pointer_speed": "normal",
+      "self_reported": false,
+      "settle_ms": 454,
+      "step": 1,
+      "target_feedback_us": 194
+    },
+    {
+      "act_ms": 146,
+      "action": "press #2",
+      "action_ms": 780,
+      "actor_ms": 0,
+      "ax_changed": false,
+      "ax_reverified": true,
+      "controls": 7,
+      "decide_ms": 0,
+      "decider": "clef-2",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0
+          },
+          "pick_action": {
+            "choice": "ask_actor",
+            "confidence": 1,
+            "probabilities": {
+              "ask_actor": 1
+            }
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              1,
+              0,
+              0
+            ],
+            "score": 0
+          }
+        },
+        "B": {
+          "effect_landed": {
+            "noul": 1
+          },
+          "goal_done": {
+            "noul": 1
+          },
+          "recovery": {
+            "choice": "continue"
+          }
+        },
+        "actor_gate": {
+          "goal_done": {
+            "noul": 0
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              1,
+              0,
+              0
+            ],
+            "score": 0
+          }
+        }
+      },
+      "dispatch_ms": 146,
+      "feedback_ms": 53,
+      "frame_changed": false,
+      "gate_ms": 259,
+      "image_counts": {
+        "A": 0,
+        "B": 2,
+        "actor_gate": 0
+      },
+      "lane": "actor",
+      "observe_ms": 47,
+      "outcome": "answered",
+      "pixels_changed": true,
+      "pointer_ms": 515,
+      "pointer_speed": "normal",
+      "self_reported": false,
+      "settle_ms": 755,
+      "step": 2,
+      "target_feedback_us": 137
+    }
+  ],
+  "fixture": {
+    "searches": 1,
+    "find": false,
+    "success": true,
+    "keys": [],
+    "next": 0,
+    "scrolled": false
+  }
+}

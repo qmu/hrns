@@ -56,8 +56,9 @@ final class BenchmarkWindow: NSWindow {
         list.hasVerticalScroller = true
         let controls: [NSView] = [query, go, next, message, list, find]
         for control in controls { contentView?.addSubview(control) }
-        // Stable element numbers for the offline AX actor replies.
-        setAccessibilityChildren(controls)
+        // Element numbers for the offline AX actor replies follow subview order
+        // (field, Search, Next). Overriding the window's AX children instead
+        // exposes duplicate AXUnknown proxies ahead of the real controls.
         initialFirstResponder = query
         center()
         makeKeyAndOrderFront(nil)
