@@ -533,7 +533,8 @@ end)
         frames += 1;
         let response = if decision {
             assert_eq!(frames,1);
-            assert_eq!(frame["request"]["images"], json!(["iVBORw0KGgo="]));
+            // Workers AI takes embedded data URIs only.
+            assert_eq!(frame["request"]["images"], json!(["data:image/png;base64,iVBORw0KGgo="]));
             json!({"answers":{"decision":{"choice":"a"}},"usage":{"input_tokens":17}})
         } else {
             assert_eq!(frames,2);
