@@ -467,3 +467,83 @@ end)
         fs::remove_dir_all(root).unwrap();
     }
 }
+
+#[test]
+fn cloudflare_login_is_private_and_status_discloses_only_presence() {
+    use std::{io::Write, os::unix::fs::PermissionsExt, process::Stdio};
+    let root = dir("cloudflare-login");
+    let auth = root.join("auth");
+    let control = |action: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hrns-control"));
+        command.arg(action).arg("--auth-dir").arg(&auth);
+        command
+    };
+    let mut child = control("login-cloudflare").stdin(Stdio::piped()).stdout(Stdio::piped())
+        .stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"synthetic-account\nsynthetic-token\n").unwrap();
+    let login = child.wait_with_output().unwrap();
+    let status = control("status").output().unwrap();
+    for output in [&login, &status] {
+        assert!(output.status.success());
+        for bytes in [&output.stdout, &output.stderr] {
+            assert!(!String::from_utf8_lossy(bytes).contains("synthetic-"));
+        }
+    }
+    assert_eq!(serde_json::from_slice::<Value>(&status.stdout).unwrap()["cloudflare_configured"], true);
+    assert_eq!(fs::metadata(auth.join("cloudflare.json")).unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(control("logout").output().unwrap().status.success());
+    assert!(!auth.join("cloudflare.json").exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn clef_images_use_only_the_decision_stdio_frame() {
+    use std::{io::{BufRead, BufReader, Write}, process::Stdio};
+    let root = dir("clef-stdio");
+    fs::write(root.join("config.json"),json!({"model":"main","broker_stdio":true,
+        "http_timeout_secs":5,"max_requests":1,"elastic":{"decision":{
+            "max_calls":1,"models":{"clef-2":"cloudflare"}}}}).to_string()).unwrap();
+    fs::write(root.join("probe.lua"), r#"
+local h = hrns
+table.insert(h.hooks.before_request, function(_, state)
+  if not state then return end
+  assert(h.resources.ceilings().decision_models[1] == "clef-2")
+  assert(not pcall(h.clef, "state", {}, "clef-2", {"https://example.invalid/p.png"}))
+  local chosen, rec = h.decide{backend="clef", model="clef-2", question="pick",
+    options={{id="a"},{id="b"}}, images={"data:image/png;base64,iVBORw0KGgo="}}
+  assert(chosen == "a" and rec.tokens == 17 and rec.estimated_usage and rec.images == nil)
+  assert(not pcall(h.clef, "state", {}, "clef-2"))
+  h.emit(state, {type="clef_receipt", log=h.decision.log})
+end)
+"#).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hrns"))
+        .args(["-p","--json","--preset","full","--extensions",MODULES,"--read-only"])
+        .arg("--root").arg(root.join("ws")).arg("--config").arg(root.join("config.json"))
+        .arg("--plugin").arg(root.join("probe.lua")).arg("go")
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut frames = 0;
+    let mut receipt = false;
+    for line in BufReader::new(child.stdout.take().unwrap()).lines() {
+        let line = line.unwrap();
+        let frame: Value = serde_json::from_str(&line).unwrap();
+        let decision = frame["type"] == "broker_request" && frame["request"]["hrns_control"] == "decide";
+        if !decision { assert!(!line.contains("iVBORw0KGgo=")); }
+        if frame["event"]["type"] == "clef_receipt" { receipt = true; }
+        if frame["type"] != "broker_request" { continue; }
+        frames += 1;
+        let response = if decision {
+            assert_eq!(frames,1);
+            assert_eq!(frame["request"]["images"], json!(["iVBORw0KGgo="]));
+            json!({"answers":{"decision":{"choice":"a"}},"usage":{"input_tokens":17}})
+        } else {
+            assert_eq!(frames,2);
+            json!({"status":"completed","output":[{"type":"message","role":"assistant",
+                "content":[{"type":"output_text","text":"done"}]}],"usage":{"total_tokens":2}})
+        };
+        writeln!(child.stdin.as_mut().unwrap(),"{}",json!({"type":"broker_response","seq":frame["seq"],"response":response})).unwrap();
+    }
+    assert!(child.wait().unwrap().success());
+    assert_eq!(frames,2);
+    assert!(receipt);
+    fs::remove_dir_all(root).unwrap();
+}

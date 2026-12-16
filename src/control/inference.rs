@@ -1,4 +1,6 @@
 mod scopes;
+#[cfg(feature = "full")]
+pub(crate) mod decision;
 use crate::controller::{
     error::{Context, Result},
     store::Store,
@@ -294,6 +296,10 @@ fn weekly_used_percent(headers: &ureq::http::HeaderMap) -> Option<f64> {
 }
 
 pub trait Provider {
+    #[cfg(feature = "full")]
+    fn workers_ai(&self, _url: &str, _token: &str, _session: &str, _body: &Value) -> Result<Value> {
+        bail!("Workers AI unavailable")
+    }
     fn computer_mode(&mut self) {}
     /// A stored OpenAI API key that carries this computer request instead of the sign-in.
     fn computer_key(&mut self, _key: String) {}
@@ -360,6 +366,10 @@ impl HttpProvider {
     }
 }
 impl Provider for HttpProvider {
+    #[cfg(feature = "full")]
+    fn workers_ai(&self, url: &str, token: &str, session: &str, body: &Value) -> Result<Value> {
+        decision::post(&self.agent, url, token, session, body)
+    }
     fn computer_mode(&mut self) { self.computer=true; }
     fn computer_key(&mut self, key: String) { self.computer_key=Some(key); }
     fn set_profile(&mut self, profile: &str) {
@@ -605,6 +615,9 @@ pub struct Ledger {
     usage: Value,
     /// Admitted requests not yet settled. Their reservations are estimates.
     outstanding: u64,
+    // A reservation stays estimated until its own receipt settles it. Another
+    // call finishing later must never clear a missing receipt.
+    estimates: u64,
     ledger_id: String,
     scopes: scopes::Scopes,
     usage_probe_available: bool,
@@ -625,7 +638,6 @@ pub struct Ticket {
     computer: bool,
     requests: u64,
     estimate: u64,
-    previously_estimated: bool,
     scope: Option<String>,
     usage_probe: Option<super::store::PauseStamp>,
 }
@@ -705,7 +717,8 @@ impl<P: Provider> Broker<P> {
         }
         let scopes=scopes::Scopes::load(&run,&ledger_id)?;
         if scopes.uncertain() {usage["halted"]=json!(true);usage["estimated"]=json!(true);run.save("budget.json",&usage)?;}
-        Ok(Self { ledger: Ledger { run, auth, policy, usage, outstanding: 0, ledger_id, scopes, usage_probe_available }, provider })
+        let estimates = u64::from(usage["estimated"] == true);
+        Ok(Self { ledger: Ledger { run, auth, policy, usage, estimates, outstanding: 0, ledger_id, scopes, usage_probe_available }, provider })
     }
     pub fn complete(&mut self, body: Value) -> Result<Value> {
         if super::messages::selected(&self.ledger.policy) {return Ok(failure("policy","native Messages requires original wire transport"));}
@@ -1103,7 +1116,7 @@ impl Ledger {
                 body["max_output_tokens"] = json!(allowed_output);
             }
         }
-        let previously_estimated = self.usage["estimated"].as_bool().unwrap_or(true);
+        self.estimates += 1;
         self.usage["requests"] = json!(requests + 1);
         self.usage["tokens"] = json!(tokens.checked_add(estimate).context("budget overflow")?);
         self.usage["estimated"] = json!(true);
@@ -1171,8 +1184,13 @@ impl Ledger {
                 return Err(error);
             }
         }
-        Ok(Admission::Go(Ticket { body, key, secrets, requests, estimate, previously_estimated, scope, usage_probe,auth_dir,computer }))
+        Ok(Admission::Go(Ticket { body, key, secrets, requests, estimate, scope, usage_probe,auth_dir,computer }))
     }
+    fn settle_estimate(&mut self) {
+        self.estimates -= 1;
+        self.usage["estimated"] = json!(self.estimates != 0 || self.usage["halted"] == true);
+    }
+
     /// The reservation replaced by what the provider reported. Other admitted
     /// requests may have moved the total meanwhile, so this never rewinds it.
     fn settled_tokens(&self, estimate: u64, actual: u64) -> Result<u64> {
@@ -1218,7 +1236,7 @@ impl Ledger {
         settled
     }
     fn settle_inner(&mut self, provider: &impl Provider, ticket: Ticket, mut result: Result<Outcome>) -> Result<Value> {
-        let Ticket { body, secrets, requests, estimate, previously_estimated, auth_dir, computer, .. } = ticket;
+        let Ticket { body, secrets, requests, estimate, auth_dir, computer, .. } = ticket;
         self.outstanding = self.outstanding.saturating_sub(1);
         let bound = self.policy.get("input_token_bound").and_then(Value::as_u64);
         if let Some(bound) = bound {
@@ -1270,8 +1288,6 @@ impl Ledger {
                 return Ok(failure("budget", "registered reservation unresolved or bound exceeded; run halted; not retried"));
             }
         }
-        let estimated = if bound.is_some() { self.outstanding > 0 || self.usage["halted"] == true }
-            else { previously_estimated || self.outstanding > 0 };
         // Credential-free latency receipt in the journaled usage: time to
         // response headers and to the end of the stream.
         if let (Ok(Outcome::Completed(value)), Some((headers_ms, total_ms))) = (&mut result, provider.timing())
@@ -1307,7 +1323,7 @@ impl Ledger {
             Outcome::Incomplete { output_limit, total_tokens } => {
                 if let Some(actual) = total_tokens {
                     self.usage["tokens"] = json!(self.settled_tokens(estimate, actual)?);
-                    self.usage["estimated"] = json!(estimated);
+                    self.settle_estimate();
                     self.run.save("budget.json", &self.usage)?;
                 }
                 let kind = if output_limit { "output_limit" } else { "incomplete" };
@@ -1356,7 +1372,7 @@ impl Ledger {
                     .filter(|v| *v <= 1_000_000_000)
                 {
                     self.usage["tokens"] = json!(self.settled_tokens(estimate, actual)?);
-                    self.usage["estimated"] = json!(estimated);
+                    self.settle_estimate();
                 } else {
                     let output_estimate = serde_json::to_vec(&result)?.len() as u64;
                     let current = self.usage["tokens"].as_u64().context("invalid token accounting")?;
@@ -1412,6 +1428,9 @@ impl Ledger {
             "requests_remaining":self.policy["max_requests"].as_u64().unwrap_or(0).saturating_sub(requests),
             "token_threshold_remaining":self.policy["max_tokens"].as_u64().unwrap_or(0).saturating_sub(tokens),
             "estimated_total_tokens":self.usage["estimated"]});
+        if let Some(limit) = self.policy["decision"]["max_calls"].as_u64() {
+            status["decision_calls_remaining"] = json!(limit.saturating_sub(self.usage["decision_calls"].as_u64().unwrap_or(0)));
+        }
         if let Some(bound) = self.policy.get("input_token_bound") {
             status["registered_input_token_bound"] = bound.clone();
             if !super::messages::selected(&self.policy) && !super::portable::selected(&self.policy) {
@@ -2019,6 +2038,25 @@ mod tests {
         broker.complete(request()).unwrap();assert_eq!(calls.get(),1);assert_eq!(broker.budget()["estimated"],true);
         assert!(Store::open(&tree.0.join("auth")).unwrap().pause_stamp().unwrap().is_some());
         assert_eq!(broker.complete(request()).unwrap()["error"]["kind"],"usage_limit");assert_eq!(calls.get(),1);
+    }
+
+    #[test]
+    fn overlapping_reservations_keep_unknown_usage_in_either_order() {
+        for missing in [true, false] {
+            let tree = Tree::new();
+            let (broker, _) = fixture(&tree, 4, vec![]);
+            let (mut ledger, mut provider) = broker.into_parts();
+            let Admission::Go(first) = ledger.admit(&mut provider, request()).unwrap() else { panic!() };
+            let Admission::Go(second) = ledger.admit(&mut provider, request()).unwrap() else { panic!() };
+            if missing {
+                ledger.settle(&provider, second, Err(crate::err!("interrupted"))).unwrap();
+                ledger.settle(&provider, first, Ok(completed(7))).unwrap();
+            } else {
+                ledger.settle(&provider, first, Ok(completed(7))).unwrap();
+                ledger.settle(&provider, second, Ok(completed(5))).unwrap();
+            }
+            assert_eq!(ledger.budget()["estimated"], missing);
+        }
     }
 
     #[test]

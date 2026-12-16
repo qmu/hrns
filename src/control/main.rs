@@ -1,6 +1,12 @@
 #[macro_use]
 #[path = "../error.rs"]
 mod error;
+#[cfg(feature = "full")]
+#[path = "../decision.rs"]
+mod decision;
+#[cfg(feature = "full")]
+#[path = "../token_usage.rs"]
+mod token_usage;
 #[path = "../json_bounds.rs"]
 mod json_bounds;
 #[path = "../prompt_cache.rs"]

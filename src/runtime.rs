@@ -1744,7 +1744,9 @@ fn register_model(ctx: &HostContext<'_>) -> Result<()> {
             #[cfg(feature="full")]
             if let Some(tools)=&decide_tools {tools.current(lua,None).map_err(external)?;}
             decide_claim.check().map_err(external)?;
-            let request=crate::lua_json::snapshot(lua,v,request_limit).map_err(external)?;
+            // Leave room for four base64 images independently of the chat context.
+            let limit = if cfg!(feature = "full") { 768 * 1024 } else { request_limit };
+            let request=crate::lua_json::snapshot(lua,v,limit).map_err(external)?;
             let result = decider.borrow_mut().decide(request).map_err(external)?;
             decide_claim.check().map_err(external)?;
             lua.to_value(&result)

@@ -131,13 +131,7 @@ fn is_pasted(name: &str) -> bool {
 /// A text file attached by dropping it is put into the request as a fenced block, up to this size.
 pub(crate) const MAX_DROPPED_TEXT: usize = 256 * 1024;
 
-fn image_extension(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) { Some("png") }
-    else if bytes.starts_with(&[0xff, 0xd8, 0xff]) { Some("jpg") }
-    else if bytes.starts_with(b"GIF8") { Some("gif") }
-    else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" { Some("webp") }
-    else { None }
-}
+use crate::decision::image_extension;
 
 /// A file dropped on the composer (Web or terminal) from outside the workspace: an image is kept in
 /// private state like a pasted one and named `@pasted-….ext`; a UTF-8 text file goes in as a fenced

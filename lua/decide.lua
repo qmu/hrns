@@ -85,10 +85,10 @@ end
 -- instructions=, criteria=}. Only models granted in config `elastic.decision.models`.
 -- Returns answers (per id: noul probability, or choice/score with probabilities and
 -- confidence) and the call record.
-function h.clef(state, questions, model)
+function h.clef(state, questions, model, images)
   model = model or D.clef_model
   assert(type(model) == "string", "h.clef needs a granted decision model name")
-  local response = host.decide({ model = model, state = state, questions = questions })
+  local response = host.decide({ model = model, state = state, questions = questions, images = images })
   local record = { model = model, questions = questions, answers = response.answers, error = response.error }
   usage_record(record, response, "decision_call")
   table.insert(D.log, record)
@@ -105,7 +105,7 @@ function h.decide(spec)
   local criteria = {}
   for _, option in ipairs(spec.options) do criteria[option.id] = option.text or option.id end
   local answers, record = h.clef({ question = spec.question, evidence = spec.evidence or "" },
-    { decision = { type = "choice", instructions = spec.question, criteria = criteria } }, spec.model)
+    { decision = { type = "choice", instructions = spec.question, criteria = criteria } }, spec.model, spec.images)
   local answer = answers and answers.decision
   if type(answer) ~= "table" or not answer.choice then return spec.fallback, record end
   record.chosen, record.confidence, record.probabilities = answer.choice, answer.confidence, answer.probabilities

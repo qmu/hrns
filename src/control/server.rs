@@ -303,6 +303,10 @@ fn serve_one_with_provider<P:Provider>(mut client:UnixStream,ledger:&Mutex<Ledge
                 .cloned().ok_or_else(|| crate::err!("invalid preview request"))?
         } else { request };
         let mut provider=provider(computer);
+        #[cfg(feature = "full")]
+        if !preview && request["hrns_control"] == "decide" {
+            return inference::decision::dispatch(ledger, &provider, request);
+        }
         let admission = if computer {lock(ledger).admit_computer(&mut provider,request)?}
             else {lock(ledger).admit(&mut provider,request)?};
         let ticket = match admission {
@@ -372,6 +376,7 @@ pub fn options(mut args: impl Iterator<Item = String>) -> Result<Options> {
                 | "--budget-dir"
                 | "--model"
                 | "--models"
+                | "--decision"
                 | "--efforts"
                 | "--effort"
                 | "--verbosity"
@@ -472,6 +477,12 @@ pub fn options(mut args: impl Iterator<Item = String>) -> Result<Options> {
         if summary != "auto" { bail!("reasoning summary must be auto"); }
         policy["reasoning_summary"] = json!(summary);
     }
+    #[cfg(feature = "full")]
+    if let Some(grant) = values.remove("--decision") {
+        inference::decision::grant(&mut policy, super::json::parse(grant.as_bytes())?)?;
+    }
+    #[cfg(not(feature = "full"))]
+    if values.contains_key("--decision") { bail!("brokered decisions require Full"); }
     if let Some(models) = values.remove("--models") {
         inference::grant_models(&mut policy, crate::controller::json::parse(models.as_bytes())?)?;
     }
@@ -619,3 +630,6 @@ mod budget_status_tests {
 #[cfg(all(test,feature="full"))]
 #[path="server/full_scope_tests.rs"]
 mod full_scope_tests;
+
+#[cfg(all(test, feature = "full"))]
+mod decision_tests;
