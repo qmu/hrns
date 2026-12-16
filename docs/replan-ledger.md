@@ -1299,3 +1299,7 @@ Pi Zero 2 は N=192 以降 SSH に応答せず、遠隔で戻せない。代わ�
 ### 2026-12-17 実モデル一回：同じベンチを判定役 Clef-2 で（画像の形式の不具合で一部失敗）
 
 一回だけ実行した。条件は前の項と同じ（release ビルド 0208321d…、gemini-4-neon が操作役）で、判定役だけを Cloudflare Workers AI の clef-2（qmu アカウント）に替え、drive を許可した。結果：12 件中 8 件合格。answer・scroll・find・部品名一致の click（各日英）が合格。発話終了から操作まで：scroll 1.8〜2.7 秒、find 1.5〜1.6 秒、部品名一致 1.8 秒。search と click の 4 件は判定が 0.2〜0.6 秒で `decision_failed`。原因は hrns 側で、制御役が画像の data URI を素の base64 に直して送っており、Workers AI が「embedded base64 data URI」でないとして HTTP 422 を返していた（同じ問いを画像なし・data URI 付きで送ると通ることを確かめた）。結果は直していない。[証跡](../eval/evidence/desktop-bench-20261217-012507-440393/README.md)
+
+### 2026-12-17 実モデル一回：Clef-2 の画像形式を直した版で同じベンチ
+
+一回だけ実行した。前の項の不具合（画像を data URI で送る）を直した release ビルド（91034827…、main b788888）で、条件は同じ（操作役 gemini-4-neon、判定役 clef-2、drive 許可）。結果：12 件中 9 件合格。click（日英）は Clef-2 の判定 0.9〜1.0 秒で、発話終了から操作まで 1.9〜2.0 秒（freefall のモデルを代役にした公開値 2.45 秒より速い）。scroll 1.5〜1.6 秒、find 1.3〜2.3 秒、部品名一致 1.5〜2.7 秒、answer（日本語）6.1 秒。失敗：search（日英）は計測側の待ち時間切れ（TimeoutError、操作の記録なし）、answer（英語）は 17 秒かかって練習アプリの正解と一致しなかった。結果は直していない。[証跡](../eval/evidence/desktop-bench-20261217-014201-429318/README.md)
