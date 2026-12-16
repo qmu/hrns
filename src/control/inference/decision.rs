@@ -127,7 +127,9 @@ pub(crate) fn dispatch(ledger: &Mutex<Ledger>, provider: &impl Provider, mut bod
     let reply = match provider.workers_ai(&url, &token, &session, &body) {
         Ok(response) => {
             let mut protected = vec![id, token];
-            protected.extend(body["images"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned));
+            // Images travel as data URIs; a reflection may echo only the base64 payload.
+            protected.extend(body["images"].as_array().into_iter().flatten().filter_map(Value::as_str)
+                .map(|i| i.split_once(";base64,").map_or(i, |(_, data)| data).to_owned()));
             project(response, &protected)
         }
         Err(_) => failure("transport", "Workers AI decision failed; not retried"),

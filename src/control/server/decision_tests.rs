@@ -20,7 +20,8 @@ impl Provider for Fake {
         assert_eq!(body["model"], "clef-2");
         assert_eq!(body["state"], "private-state");
         assert_eq!(body["questions"]["done"]["type"], "noul");
-        assert_eq!(body["images"], json!([PNG, "/9j/", "UklGRgAAAABXRUJQ"]));
+        // Workers AI refuses bare base64 (HTTP 422 "embedded base64 data URI").
+        assert_eq!(body["images"], json!([format!("data:image/png;base64,{PNG}"), "data:image/jpeg;base64,/9j/", "data:image/webp;base64,UklGRgAAAABXRUJQ"]));
         match &self.0 {
             None => panic!("refusal reached provider"),
             Some(Value::Null) => bail!("simulated disconnect {TOKEN}"),
