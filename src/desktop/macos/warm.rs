@@ -64,6 +64,9 @@ pub(crate) fn prefetch(text: &str, config: &crate::config::Config) -> Option<Vec
     };
     let mut mac = Mac::open(&job, config, "", false).ok()?;
     let view = mac.observe().ok()?;
+    if view.jpeg.is_empty() {
+        return None;
+    }
     let frame = Frame {
         at: now()?,
         pid: mac.target.pid,
@@ -105,6 +108,7 @@ pub(super) fn first(mac: &mut Mac) -> Option<View> {
         window: frame.bounds,
         surface: frame.surface,
         ax: frame.ax,
+        frame: crate::desktop::run::FrameState::Available,
         jpeg,
     })
 }

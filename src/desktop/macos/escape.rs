@@ -24,8 +24,10 @@ unsafe extern "C" {
         callback: extern "C" fn(Ref, u32, Ref, *mut c_void) -> Ref,
         info: *mut c_void,
     ) -> Ref;
+    fn CGEventTapEnable(tap: Ref, enable: bool);
     fn CGEventTapIsEnabled(tap: Ref) -> bool;
     fn CGEventGetIntegerValueField(event: Ref, field: u32) -> i64;
+    fn CGEventGetFlags(event: Ref) -> u64;
     fn CGEventGetTimestamp(event: Ref) -> u64;
 }
 unsafe extern "C" {
@@ -43,6 +45,7 @@ unsafe extern "C" {
 
 #[derive(Default)]
 struct Escapes {
+    resume: bool,
     nonce: Option<i64>,
     takeover: Takeover,
     interrupted: Arc<AtomicBool>,
@@ -53,6 +56,13 @@ struct Escapes {
     stop: Arc<AtomicBool>,
 }
 impl Escapes {
+    fn key(&mut self, kind: u32, code: i64, repeat: i64, flags: u64, now: Instant) {
+        // Keep drive's takeover/prompt semantics. Ignore modified Esc in listen-only runs.
+        let plain = flags & ((0x1f << 16) | (1 << 23)) == 0; // Caps, Shift, Ctrl, Option, Cmd, Fn
+        if kind == 10 && code == 53 && repeat == 0 && (self.nonce.is_some() || plain) {
+            self.press(now);
+        }
+    }
     fn press(&mut self, now: Instant) {
         if self
             .last
@@ -67,6 +77,11 @@ impl Escapes {
 extern "C" fn event(_: Ref, kind: u32, event: Ref, info: *mut c_void) -> Ref {
     // The listener thread owns the context until it invalidates the tap.
     let esc = unsafe { &mut *info.cast::<Escapes>() };
+    if kind == u32::MAX - 1 && esc.nonce.is_none() {
+        esc.last = None;
+        esc.resume = true;
+        return event;
+    }
     if kind >= u32::MAX - 1 || event.is_null() {
         esc.stop.store(true, Ordering::Release);
         return event;
@@ -99,8 +114,14 @@ extern "C" fn event(_: Ref, kind: u32, event: Ref, info: *mut c_void) -> Ref {
             return event;
         }
     }
-    if kind == 10 && field(9) == 53 && field(8) == 0 {
-        esc.press(Instant::now());
+    if kind == 10 {
+        esc.key(
+            kind,
+            field(9),
+            field(8),
+            unsafe { CGEventGetFlags(event) },
+            Instant::now(),
+        );
     }
     event
 }
@@ -169,6 +190,9 @@ impl Tap {
                                 ) {
                                     break;
                                 }
+                                if std::mem::take(&mut context.resume) {
+                                    CGEventTapEnable(tap.0, true);
+                                }
                             }
                         }
                     }
@@ -228,5 +252,31 @@ fn double_escape_time_window() {
     esc.press(now + Duration::from_millis(1001));
     assert!(!esc.stop.load(Ordering::Acquire));
     esc.press(now + Duration::from_millis(2001));
+    assert!(esc.stop.load(Ordering::Acquire));
+}
+
+#[cfg(test)]
+#[test]
+fn background_ignores_motion_click_wheel_typing_modified_and_repeated_escape() {
+    let now = Instant::now();
+    let mut esc = Escapes::default();
+    for (kind, code, repeat, flags) in [
+        (5, 200, 0, 0),
+        (1, 0, 0, 0),
+        (22, 0, 0, 0),
+        (10, 3, 0, 0),
+        (10, 53, 1, 0),
+        (10, 53, 0, 1 << 17),
+        (10, 53, 0, 1 << 18),
+        (10, 53, 0, 1 << 19),
+        (10, 53, 0, 1 << 20),
+        (10, 53, 0, 1 << 23),
+    ] {
+        esc.key(kind, code, repeat, flags, now);
+        assert!(esc.last.is_none() && !esc.interrupted.load(Ordering::Acquire));
+    }
+    esc.key(10, 53, 0, 0, now);
+    assert!(!esc.stop.load(Ordering::Acquire));
+    esc.key(10, 53, 0, 0, now + Duration::from_secs(1));
     assert!(esc.stop.load(Ordering::Acquire));
 }

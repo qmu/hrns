@@ -1,6 +1,6 @@
 # macOS desktop use
 
-**Phase P · 2026-12-17**
+**Phase U · 2026-12-17**
 
 Full can inspect one visible window of a running app on macOS 14.2 or later. Give the
 launching program Accessibility and Screen Recording access. For background and drive actions
@@ -144,12 +144,12 @@ into the operator config and open a test document first.
   nonsecure match can be pressed, focused or set directly. A missing or
   ambiguous match goes to the configured desktop decider.
 - “Scroll down”, 「上にスクロール」, “find”, 「検索バーを開いて」, “undo” and
-  「元に戻して」 use Page Down/Up, Cmd+F or Cmd+Z. “Go back”, “forward”,
+  「元に戻して」 use the target’s AX scroll area or menu items by default. “Go back”, “forward”,
   “reload” and “new tab” (「戻って」「進んで」「再読み込み」「新しいタブ」)
   require Safari, Chrome, Chromium, Firefox, Edge or Brave, checked by bundle ID.
-  Key commands require `"desktop_allow_drive": true`, the target in front and
-  a focused AX control. They never switch apps. The focused view decides what
-  the key does. Ctrl+T belongs to the TUI, so for a foreground target use
+  With `"desktop_allow_drive": true`, these spoken shortcuts still use
+  physical input and require the target in front with a focused AX control.
+  The focused view decides what the key does. Ctrl+T belongs to the TUI, so for a foreground target use
   open listening with its mandatory speech filter.
 - “What does this say?” or 「画面を読んで」 reads one short static text item
   directly when unambiguous. For specific questions like 「画面のコードは何？」,
@@ -171,7 +171,15 @@ into the operator config and open a test document first.
   overlay can circle a control, draw an arrow, place a label or show a message.
   Guide never sends input. The mode, target and model routes appear on the display
   containing the center of the target window.
-- `background` can press, focus or set a nonsecure control using Accessibility.
+- `background` uses Accessibility only, even behind another app. It can press,
+  focus or set a nonsecure control, resolve clicks to controls, insert text
+  in a focused field, scroll and invoke enabled menu shortcuts such as Cmd+F.
+  Return uses Confirm or the default button and Escape uses the cancel button.
+  The worker rechecks the window and control before dispatch. It does not
+  raise the app, move the system pointer or post keyboard or mouse events.
+  While the target is frontmost, it refuses focus changes, selection-based
+  replacement and typing. Unsupported actions stop with
+  `unsupported_in_background`. There is no automatic switch to drive.
 - `drive` also requires `"desktop_allow_drive": true` at the top level of the
   operator configuration. Have the target in front before the tool starts.
   Drive glides the pointer, clicks, scrolls, types into focused nonsecure fields
@@ -186,6 +194,17 @@ into the operator config and open a test document first.
   key pair. Clearing a field with an empty value requires confirmation in drive.
   If interrupted, the click or part of the edit may already have landed.
 
+## Screen lock
+
+When the screen locks or the session leaves the console, `background` and
+`dry-run` skip ScreenCaptureKit. They can continue from AX alone if macOS
+still exposes the pinned window and controls. A text answer can use AX text.
+If AX fails, a visual answer or actor fallback needs a frame, or the mode
+is `drive` or `guide`, the worker stops with `screen_locked`. If a required
+capture fails while unlocked, it reports `frames_unavailable`. A missing
+frame cannot establish an effect or bind an approval. Speech recognition
+also depends on macOS remaining available during lock.
+
 ## Follow the pointer
 
 In both acting modes, a yellow ring and label mark the target first. A cyan
@@ -193,7 +212,8 @@ pointer glides there, shows a short ripple and stays visible between steps.
 A key badge identifies shortcuts and a caret marks text entry. The pointer
 fades at the end. The system pointer stays put in `background` and follows
 the same motion in `drive`. The overlay and system cursor are excluded from
-the window image.
+the window image. When another app is in front, background feedback sits
+directly above the target window, below the windows covering it.
 
 Set these top-level fields in the operator config to slow down the pointer
 and give yourself longer to see the highlighted target.
@@ -217,6 +237,8 @@ In drive use open listening, since Ctrl+T interrupts drive.
 ## Stopping, changing the goal and confirming
 
 Press Esc twice within one second to cancel when the listener is attached.
+In background, only two separate unmodified Esc presses count, even in
+unattended runs. Ordinary typing, clicks, scrolling and movement do not interrupt it.
 During active drive, a physical key or click, scrolling, or mouse movement over
 12 pixels stops motion and dispatch with `interrupted_by_user`. The step log
 records the first `takeover_event` kind without key contents. An outstanding model
@@ -320,7 +342,15 @@ click and an exact-label click. English and Japanese use separate fresh
 Swift fixtures. The app checks its own submitted search, button presses,
 scroll position, find bar and the answer against its displayed code.
 The driver also checks the dispatched actions and the zero-call paths.
-Locked screens or missing permissions are skips, never passes.
+Version 2 defaults to `background`. A trial fails if the fixture becomes active
+or if the dispatch log shows posted input. Find must reveal its field and
+scroll must move the list down, without other changes. Use `--drive` to
+activate the fixture and require the original raw shortcut keys. The report
+and conditions record the version, mode and offline or live route separately.
+Keep these results separate from earlier runs.
+Missing permissions and a locked drive session are skips. Background tries
+the operation even when locked. Add `--caffeinate` to prevent idle display and
+system sleep for this pass. An explicit lock still applies.
 The driver waits up to 90 seconds for a voice turn. On a wait timeout it
 copies available journal rows into the trial JSON and includes step outcomes,
 call timings and any pending call in the README failure reason. The trial fails
@@ -341,10 +371,8 @@ microphone endpoint are unmeasured.
 Offline replies inject zero delay and use no network. For a separate live
 pass use `--live --config /operator/hrns.json --compare` in place of
 `--offline --compare`. This uses the configured models and may incur charges.
-Both modes now explicitly set `desktop_allow_drive: true` for scroll and
-find in the trial copy alongside the voice target, language and push-to-talk
-mode. The supplied config file is unchanged. Previously the live copy could
-lack this grant and stop with `drive_disabled`. Offline uses scripted chat
+Only `--drive` grants drive in the trial copy, regardless of the source
+configuration. The supplied config file is unchanged. Offline uses scripted chat
 plans with the same phrases, fixture checks and success criteria. The comparison
 section lists different hardware, stubs and clock boundaries alongside the
 measurements. It does not establish a ranking.

@@ -219,10 +219,11 @@ pub(super) fn read_verbatim(text: &str) -> bool {
     )
 }
 
-pub(crate) fn request(text: &str, app: &str) -> Value {
+pub(crate) fn request(text: &str, app: &str, allow_drive: bool) -> Value {
+    // A spoken question only reads the screen, with or without the drive grant.
     let mode = if question(text) {
         Mode::Guide
-    } else if shortcut(text, true).is_some() {
+    } else if allow_drive && shortcut(text, true).is_some() {
         Mode::Drive
     } else {
         Mode::Background

@@ -17,8 +17,7 @@ fn overlay_and_cursor_excluded() {
     let target = Target::find(&CString::new(name.clone()).unwrap()).unwrap();
     let before = target.capture().unwrap();
     let mut ui =
-        overlay::Overlay::start(Mode::Background, &name, "fixture", "fixture", target.bounds)
-            .unwrap();
+        overlay::Overlay::start(Mode::Background, &name, "fixture", "fixture", &target).unwrap();
     let [x, y, w, h] = target.bounds;
     ui.draw(json!({"rect":[x+40.,y+40.,w/2.,h/2.],"text":"overlay sentinel"}))
         .unwrap();
@@ -121,4 +120,87 @@ fn frame_loop_stops_before_the_next_motion_and_instant_draws_once() {
         Ok(())
     });
     assert_eq!(result.unwrap_err().to_string(), "cancelled");
+}
+
+fn background_fixture() -> Option<Mac> {
+    let job = Job {
+        target_app: fixture()?,
+        goal: "probe".into(),
+        mode: Mode::Background,
+        max_steps: Some(1),
+    };
+    let mac = Mac::open(&job, &crate::config::Config::default(), "fixture", false).unwrap();
+    assert!(mac.drive.is_none());
+    Some(mac)
+}
+
+#[test]
+#[ignore = "requires inactive benchmark fixture behind a separate window"]
+fn covered_ax_operations() {
+    let Some(mut mac) = background_fixture() else {
+        return;
+    };
+    let mut view = mac.observe().unwrap();
+    assert!(!view.surface.frontmost);
+    let area = view
+        .ax
+        .iter()
+        .position(|e| e.role == "AXScrollArea")
+        .unwrap();
+    let point = view.ax[area].center();
+    for cmd in [
+        Command::Scroll(point, 0, -360),
+        Command::Scroll(point, 0, 360),
+        Command::Set(1, "apple".into()),
+        Command::Press(2),
+        Command::Key("cmd+f".into()),
+    ] {
+        let target = mac.prepare(&cmd, &view).unwrap();
+        let mut input = None;
+        assert!(!consequential(&target.label));
+        mac.dispatch(&cmd, &target, None, &|| true, &mut input)
+            .unwrap();
+        assert!(matches!(input, Some(Input::Ax(_))));
+        mac.tick();
+        let after = mac.observe().unwrap();
+        assert!(!after.surface.frontmost);
+        match cmd {
+            Command::Set(..) => assert!(mac.value_matches(&cmd, &target)),
+            Command::Press(_) => assert!(mac.lines.iter().any(|line| line == "Results for apple")),
+            Command::Key(_) => assert!(after.ax.iter().any(|e| e.label == "Find" && e.set)),
+            _ => assert_ne!(view.surface.content, after.surface.content),
+        }
+        view = after;
+    }
+}
+
+#[test]
+#[ignore = "requires inactive fixture with a secure field"]
+fn secure_field_is_never_an_edit_target() {
+    let Some(mut mac) = background_fixture() else {
+        return;
+    };
+    let view = mac.observe().unwrap();
+    let secure = mac
+        .window
+        .as_ref()
+        .unwrap()
+        .children(32)
+        .into_iter()
+        .find(|e| {
+            e.belongs(mac.target.pid) && e.text("AXSubrole").as_deref() == Some("AXSecureTextField")
+        })
+        .unwrap();
+    assert!(
+        !mac.elements
+            .iter()
+            .any(|e| unsafe { CFEqual(e.0, secure.0) != 0 })
+    );
+    assert!(mac.prepare(&Command::Type("test".into()), &view).is_err());
+    // Even if a previously ordinary retained field becomes secure, recheck
+    // the native subrole immediately before accepting a set or insertion.
+    let field = view.ax.iter().find(|e| e.set).unwrap();
+    for cmd in [Command::Set(1, "test".into()), Command::Type("test".into())] {
+        assert!(mac.recheck(&secure, &cmd, field).is_err());
+    }
 }

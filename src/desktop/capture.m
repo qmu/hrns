@@ -3,12 +3,29 @@
 #import <AppKit/AppKit.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 
+// Missing console state cannot authorize foreground input.
+bool hrns_query_session_state(void) {
+    @autoreleasepool {
+        NSDictionary *session = CFBridgingRelease(CGSessionCopyCurrentDictionary());
+        NSNumber *console = session[(__bridge NSString *)kCGSessionOnConsoleKey];
+        NSNumber *locked = session[@"CGSSessionScreenIsLocked"];
+        return ![console isKindOfClass:NSNumber.class] || !console.boolValue ||
+            (locked && (![locked isKindOfClass:NSNumber.class] || locked.boolValue));
+    }
+}
+
 typedef struct {
     pid_t pid;
     CGWindowID window;
     CGRect bounds;
     char name[512], bundle[512], executable[512];
 } Target;
+
+pid_t desktop_frontmost_pid(void) {
+    @autoreleasepool {
+        return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+    }
+}
 
 bool desktop_window(const char *target, Target *out) {
     @autoreleasepool {

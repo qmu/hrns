@@ -11,7 +11,7 @@ end)
 -- These are instructions for the isolated desktop actor only.
 local prompts = {
   ["dry-run"] = 'press #N, focus #N, set #N "text"',
-  background = 'press #N, focus #N, set #N "text"',
+  background = 'press #N, focus #N, set #N "text", click x y, type "text" into the focused field, key cmd+f, key cmd+z, key cmd+a, key cmd+s, key return, key escape, scroll x y dx dy (negative dy scrolls down)',
   guide = 'circle #N "hint", label x y "hint", arrow x1 y1 x2 y2, say "hint"',
   drive = 'press #N, focus #N, set #N "text", click x y, type "text" into the focused field, key cmd+s, key cmd+a, key tab, key return, key delete, key left/right/up/down (one direction), scroll x y dx dy',
 }

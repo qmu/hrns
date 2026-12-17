@@ -91,7 +91,7 @@ impl Overlay {
         app: &str,
         decision: &str,
         actor: &str,
-        window: [f64; 4],
+        target: &Target,
     ) -> Result<Self> {
         let (io, peer) = UnixStream::pair()?;
         io.set_write_timeout(Some(Duration::from_secs(1)))?;
@@ -122,7 +122,7 @@ impl Overlay {
             .take(96)
             .collect::<String>();
         overlay.draw(
-            json!({"window":window,"mode":mode,"app":app,"actor":actor,"decision":decision}),
+            json!({"window":target.bounds,"number":target.window,"pid":target.pid,"mode":mode,"app":app,"actor":actor,"decision":decision}),
         )?;
         Ok(overlay)
     }

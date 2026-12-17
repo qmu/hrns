@@ -166,6 +166,8 @@ struct Fake {
     chat: bool,
     effects: bool,
     observations: usize,
+    locked: bool,
+    captures: usize,
     change: Option<&'static str>,
     incomplete: bool,
     stale_prefetch: bool,
@@ -262,7 +264,26 @@ impl Backend for Fake {
                 .find(|a| matches!(a, Command::Set(i, _) if i == n))
                 == Some(cmd)
     }
+    fn locked(&self) -> bool {
+        self.locked
+    }
+    fn capture(&mut self) -> Vec<u8> {
+        self.captures += 1;
+        let version = if self.unchanged {
+            0
+        } else {
+            self.actions.len() as u8
+        };
+        if self.change == Some("empty") || (self.change == Some("lost_frame") && version > 0) {
+            vec![]
+        } else {
+            vec![255, 216, 255, version]
+        }
+    }
     fn observe(&mut self) -> Result<View> {
+        if self.change == Some("no_window") {
+            bail!("missing window")
+        }
         self.observations += 1;
         let mut button = element(1);
         if self.dangerous {
@@ -318,11 +339,13 @@ impl Backend for Fake {
                 ..ax[1].clone()
             });
         }
+        let (frame, jpeg) = self.frame();
         Ok(View {
             surface,
             window: [0., 0., 800., 600.],
             ax,
-            jpeg: vec![255, 216, 255, version],
+            frame,
+            jpeg,
         })
     }
     fn confirm(
@@ -336,7 +359,11 @@ impl Backend for Fake {
         self.prompts += 1;
         if let Some(root) = &self.root {
             // The step row must already say what the run is waiting for.
-            let run = fs::read_dir(root.join(".hrns/desktop-use")).unwrap().next().unwrap().unwrap();
+            let run = fs::read_dir(root.join(".hrns/desktop-use"))
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap();
             let last = fs::read_to_string(run.path().join("steps.jsonl")).unwrap();
             self.awaiting = serde_json::from_str(last.lines().last().unwrap()).ok();
         }
@@ -355,7 +382,7 @@ impl Backend for Fake {
         e: &Element,
         approval: Option<[u8; 32]>,
         active: &dyn Fn() -> bool,
-        first_input: &mut Option<u64>,
+        first_input: &mut Option<run::Input>,
     ) -> Result<()> {
         assert!(active());
         assert_eq!(self.previews.last(), Some(action));
@@ -376,7 +403,11 @@ impl Backend for Fake {
             bail!("target_changed")
         }
         self.sequence.push("act");
-        *first_input = Some(run::clock_ns());
+        *first_input = Some(if self.mode == Some(Mode::Drive) {
+            run::Input::Events(run::clock_ns())
+        } else {
+            run::Input::Ax(run::clock_ns())
+        });
         self.actions.push(action.clone());
         Ok(())
     }
@@ -812,7 +843,7 @@ fn actor_lines_are_mode_and_window_scoped() {
         assert_eq!(cmd.permitted(Mode::Guide, window), annotation);
         assert_eq!(cmd.permitted(Mode::Drive, window), !annotation);
         assert!(!cmd.permitted(Mode::DryRun, window));
-        assert!(!cmd.permitted(Mode::Background, window));
+        assert_eq!(cmd.permitted(Mode::Background, window), !annotation);
         assert!(!cmd.action().contains("typed data"));
     }
     for line in [
@@ -1309,6 +1340,14 @@ fn spoken_edit_preserves_the_literal_and_rejects_secrets() {
 }
 
 #[test]
+fn spoken_questions_stay_read_only_without_the_drive_grant() {
+    for phrase in ["What is the code on the screen", "画面のコードは何"] {
+        assert_eq!(spoken::request(phrase, "Fixture", false)["mode"], "guide");
+        assert_eq!(spoken::request(phrase, "Fixture", true)["mode"], "guide");
+    }
+}
+
+#[test]
 fn spoken_shortcuts_are_one_key_and_browser_scoped() {
     for (en, ja, key, browser_only) in [
         ("Scroll down.", "下にスクロールして", "pagedown", false),
@@ -1321,7 +1360,11 @@ fn spoken_shortcuts_are_one_key_and_browser_scoped() {
         ("new tab", "新しいタブを開いて", "cmd+t", true),
     ] {
         for phrase in [en, ja] {
-            assert_eq!(spoken::request(phrase, "Fixture")["mode"], "drive");
+            assert_eq!(spoken::request(phrase, "Fixture", true)["mode"], "drive");
+            assert_eq!(
+                spoken::request(phrase, "Fixture", false)["mode"],
+                "background"
+            );
             assert_eq!(
                 spoken::shortcut(phrase, true),
                 Some(Command::Key(key.into()))
@@ -1329,7 +1372,10 @@ fn spoken_shortcuts_are_one_key_and_browser_scoped() {
             assert_eq!(spoken::shortcut(phrase, false).is_none(), browser_only);
         }
         assert!(key_code(key).is_some());
-        assert!(Command::parse(&format!("key {key}")).is_err());
+        assert_eq!(
+            Command::parse(&format!("key {key}")).is_ok(),
+            matches!(key, "cmd+f" | "cmd+z")
+        );
     }
     assert!(spoken::shortcut("scroll down then delete", true).is_none());
     assert!(spoken::browser("com.apple.Safari"));
@@ -2082,7 +2128,10 @@ fn stalled_clef_or_unfinished_chat_plan_never_dispatches() {
 fn approval_wait_is_journaled_with_the_decisions() {
     let mut a = decision();
     a["answers"]["risk_level"]["confidence"] = json!(0.49);
-    let mut b = Fake { interactive: true, ..Default::default() };
+    let mut b = Fake {
+        interactive: true,
+        ..Default::default()
+    };
     let (r, _) = simulate(&mut b, false, vec![a, landed()], 1, 2);
     assert_eq!(r["status"], "answered");
     let row = b.awaiting.expect("journal row during approval");
@@ -2166,4 +2215,155 @@ fn jev_desktop_uses_only_the_granted_decision_route() {
         assert!(load(json!({"desktop_decider":"jev","elastic":{"decision":{
             "models":{"jev":endpoint},"max_calls":24}}})).is_err());
     }
+}
+
+#[test]
+fn missing_frame_is_not_an_effect_or_an_actor_input() {
+    let mut ask = decision();
+    ask["answers"]["pick_action"] =
+        json!({"choice":"ask_actor","confidence":1,"probabilities":{"ask_actor":1}});
+    let mut b = Fake {
+        change: Some("empty"),
+        ..Default::default()
+    };
+    let (r, _) = simulate(
+        &mut b,
+        false,
+        vec![ask, actor("press #1"), decision()],
+        1,
+        3,
+    );
+    assert_eq!(r["stop_reason"], "frames_unavailable");
+    assert_eq!(r["actor_calls"], 0);
+    assert!(b.actions.is_empty());
+    let mut b = Fake {
+        change: Some("lost_frame"),
+        voice_goal: Some("Press Next"),
+        ..Default::default()
+    };
+    let (r, _) = simulate(&mut b, false, vec![], 1, 1);
+    assert_eq!(r["stop_reason"], "effect_not_observed");
+}
+
+#[test]
+fn background_voice_shortcuts_do_not_need_drive() {
+    for goal in ["scroll down", "検索バーを開いて"] {
+        let mut b = Fake {
+            voice_goal: Some(goal),
+            locked: true,
+            change: Some("notification"),
+            unattended: true,
+            ..Default::default()
+        };
+        let (r, rows) = simulate(&mut b, false, vec![], 1, 1);
+        assert_eq!(r["stop_reason"], "answered");
+        assert_eq!(rows[0]["lane"], "shortcut");
+        assert_eq!(rows[0]["dispatch"], "ax");
+        assert_eq!(b.captures, 0);
+        assert_eq!(r["decision_calls"], 0);
+        assert_eq!(b.actions, [spoken::shortcut(goal, false).unwrap()]);
+    }
+}
+
+#[test]
+fn locked_session_uses_only_ax_and_stops_when_it_cannot() {
+    for mode in [Mode::Drive, Mode::Guide] {
+        let mut b = Fake {
+            mode: Some(mode),
+            locked: true,
+            ..Default::default()
+        };
+        let (r, _) = simulate(&mut b, false, vec![], 1, 1);
+        assert_eq!(r["stop_reason"], "screen_locked");
+        assert_eq!(b.observations, 0);
+    }
+    for (goal, cmd, change) in [
+        ("Press Next", Command::Press(1), Some("notification")),
+        (
+            "Type apple into Draft",
+            Command::Set(2, "apple".into()),
+            None,
+        ),
+    ] {
+        let mut b = Fake {
+            locked: true,
+            change,
+            effects: true,
+            voice_goal: Some(goal),
+            ..Default::default()
+        };
+        let (r, rows) = simulate(&mut b, false, vec![], 1, 1);
+        assert_eq!(r["stop_reason"], "answered", "{r}");
+        assert_eq!(rows[0]["frame"], "screen_locked");
+        assert!(rows[0]["observe_ms"].as_u64().unwrap() < 50);
+        assert_eq!(b.captures, 0);
+        assert_eq!(b.actions, [cmd]);
+    }
+    let mut b = Fake {
+        locked: true,
+        change: Some("notification"),
+        ..Default::default()
+    };
+    let (r, _) = simulate(&mut b, false, vec![decision(), landed()], 1, 2);
+    assert_eq!(r["stop_reason"], "answered");
+    assert_eq!(r["frames_sent"], 0);
+    assert_eq!(b.captures, 0);
+    let mut ask = decision();
+    ask["answers"]["pick_action"] =
+        json!({"choice":"ask_actor","confidence":1,"probabilities":{"ask_actor":1}});
+    for (change, goal) in [
+        (Some("no_window"), None),
+        (None, None),
+        (None, Some("What color is on the screen?")),
+    ] {
+        let mut b = Fake {
+            locked: true,
+            change,
+            voice_goal: goal,
+            ..Default::default()
+        };
+        let (r, _) = simulate(&mut b, false, vec![ask.clone()], 1, 2);
+        assert_eq!(r["stop_reason"], "screen_locked", "{r}");
+        assert_eq!(r["actor_calls"], 0);
+        assert!(b.actions.is_empty());
+        assert_eq!(b.captures, 0);
+    }
+    let mut b = Fake {
+        locked: true,
+        ..Default::default()
+    };
+    let (r, _) = simulate(&mut b, true, vec![decision()], 1, 1);
+    assert_eq!(r["stop_reason"], "dry-run");
+    assert_eq!(b.captures, 0);
+}
+
+#[test]
+fn background_menu_gates_and_drive_actor_scope() {
+    assert_eq!(Command::parse(r#"key "cmd+f""#).unwrap(), Command::Key("cmd+f".into()));
+    assert!(Command::parse("key cmd+q").is_err());
+    for (mode, key, expected) in [
+        (Mode::Background, "cmd+s", "confirmation_required"),
+        (Mode::Background, "return", "confirmation_required"),
+        (Mode::Drive, "cmd+f", "invalid_actor_command"),
+        (Mode::Drive, "escape", "invalid_actor_command"),
+    ] {
+        let mut b = Fake { mode: Some(mode), unattended: true, chat: true, ..Default::default() };
+        let line = format!(r#"["last",0,0,1,1,1,1,0,0] key {key}"#);
+        let (r, _) = simulate(&mut b, false, vec![actor(&line)], 1, 3);
+        assert_eq!(r["stop_reason"], expected, "{r}");
+        assert!(b.actions.is_empty());
+    }
+}
+
+#[test]
+fn locked_chat_plan_edits_and_presses_without_capture() {
+    let mut b = Fake { locked: true, chat: true, effects: true, ..Default::default() };
+    let plan = actor("[\"more\",0,0,1,1,1,0,1,0] set #2 \"apple\"\n[\"last\",0,0,1,1,1,1,0,0] press #1");
+    let check = actor(r#"{"effect_landed":{"noul":1},"goal_done":{"noul":1},"recovery":{"choice":"continue","confidence":1,"probabilities":{"continue":1,"reground_visual":0,"replan_actor":0,"blocked_external":0}}}"#);
+    let (r,rows) = simulate(&mut b,false,vec![plan,check],2,3);
+    assert_eq!(r["stop_reason"],"answered","{r}");
+    assert_eq!(b.actions,[Command::Set(2,"apple".into()),Command::Press(1)]);
+    assert_eq!(b.captures,0);
+    assert_eq!(r["frames_sent"],0);
+    assert!(rows.iter().all(|s|s["dispatch"]=="ax"));
 }

@@ -24,12 +24,37 @@ pub(super) struct Surface {
     pub content: [u8; 32],
 }
 
+#[derive(Clone, Copy, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum FrameState {
+    Available,
+    ScreenLocked,
+    Unavailable,
+}
+
+impl FrameState {
+    fn require(self) -> Result<()> {
+        match self {
+            Self::Available => Ok(()),
+            Self::ScreenLocked => bail!("screen_locked"),
+            Self::Unavailable => bail!("frames_unavailable"),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub(super) struct View {
     pub surface: Surface,
     pub window: [f64; 4],
     pub ax: Vec<Element>,
     pub jpeg: Vec<u8>,
+    pub frame: FrameState,
+}
+
+impl View {
+    pub fn pixels_changed(&self, after: &Self) -> bool {
+        !self.jpeg.is_empty() && !after.jpeg.is_empty() && self.jpeg != after.jpeg
+    }
 }
 
 // Cross-process monotonic stamps share the Speech helper's clock.
@@ -40,6 +65,12 @@ pub(super) fn clock_ns() -> u64 {
     };
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
     t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+}
+
+// The backend records the actual input path at its first successful send.
+pub(super) enum Input {
+    Ax(u64),
+    Events(u64),
 }
 
 pub(super) trait Backend {
@@ -75,6 +106,21 @@ pub(super) trait Backend {
     fn first(&mut self) -> Option<View> {
         None
     }
+    fn locked(&self) -> bool;
+    fn capture(&mut self) -> Vec<u8>;
+    fn frame(&mut self) -> (FrameState, Vec<u8>) {
+        if self.locked() {
+            return (FrameState::ScreenLocked, vec![]);
+        }
+        let jpeg = self.capture();
+        if self.locked() {
+            (FrameState::ScreenLocked, vec![])
+        } else if jpeg.is_empty() {
+            (FrameState::Unavailable, jpeg)
+        } else {
+            (FrameState::Available, jpeg)
+        }
+    }
     fn observe(&mut self) -> Result<View>;
     fn cancelled(&self) -> bool;
     fn interrupted(&self) -> bool {
@@ -101,7 +147,7 @@ pub(super) trait Backend {
         expected: &Element,
         approval: Option<[u8; 32]>,
         active: &dyn Fn() -> bool,
-        first_input: &mut Option<u64>,
+        first_input: &mut Option<Input>,
     ) -> Result<()>;
     fn tick(&self) {
         std::thread::sleep(Duration::from_millis(100))
@@ -243,7 +289,7 @@ impl Runner<'_> {
     }
     fn begin(&mut self) {
         self.steps += 1;
-        self.row = json!({"decider":self.config.desktop_decider(),"self_reported":self.config.desktop_decider()=="chat",
+        self.row = json!({"mode":self.job.mode,"decider":self.config.desktop_decider(),"self_reported":self.config.desktop_decider()=="chat",
             "step":self.steps,"observe_ms":0,"decide_ms":0,"actor_ms":0,"gate_ms":0,
             "feedback_ms":null,"pointer_ms":null,"action_ms":null,"act_ms":0,"settle_ms":0,
             "ax_reverified":false,"decisions":{},"model_calls":{}});
@@ -373,7 +419,9 @@ impl Runner<'_> {
                 self.row["observe_ms"] = json!((clock_ns() - stamp) / 1_000_000);
                 self.row["lane"] = json!("planner");
                 self.row["controls"] = json!(current.ax.len());
-                self.row["frame_changed"] = json!(self.last_image != current.jpeg);
+                self.row["frame"] = json!(current.frame);
+                self.row["frame_changed"] =
+                    json!(!current.jpeg.is_empty() && self.last_image != current.jpeg);
                 let stable =
                     self.backend.complete_tree() && plan::stable(&old, &current, &cmd, &target);
                 if matches!(cmd, Command::Set(..)) {
@@ -465,6 +513,9 @@ impl Runner<'_> {
     }
 
     fn check(&self) -> Result<()> {
+        if matches!(self.job.mode, Mode::Drive | Mode::Guide) && self.backend.locked() {
+            bail!("screen_locked")
+        }
         if self.backend.interrupted() {
             bail!("interrupted_by_user")
         }
@@ -542,7 +593,16 @@ impl Runner<'_> {
 
     fn observe(&mut self) -> Result<View> {
         self.check()?;
-        let view = self.backend.observe().ok().context("observation_failed")?;
+        let view = self.backend.observe().map_err(|_| {
+            if self.backend.locked() {
+                err!("screen_locked")
+            } else {
+                err!("observation_failed")
+            }
+        })?;
+        if matches!(self.job.mode, Mode::Drive | Mode::Guide) {
+            view.frame.require()?;
+        }
         self.check()?;
         for e in &view.ax {
             self.clean(&e.label)?
@@ -661,6 +721,9 @@ impl Runner<'_> {
         } else {
             state["static_text"] = json!(lines);
             let visual = self.visual(view);
+            if visual {
+                view.frame.require()?;
+            }
             match self.actor(state, Some(if visual { &view.jpeg } else { &[] }))? {
                 Command::Done(text) if text.chars().count() <= 180 => text,
                 Command::Fail(_) => bail!("actor_stopped"),
@@ -690,6 +753,9 @@ impl Runner<'_> {
     }
 
     fn planning_frame<'a>(&mut self, view: &'a View, changed: bool) -> Option<&'a [u8]> {
+        if view.jpeg.is_empty() {
+            return None;
+        }
         // A replan has no message history, even when the pixels are identical.
         if (self.replan && !self.last_sent.is_empty())
             || ((self.replan || changed) && self.visual(view))
@@ -706,7 +772,7 @@ impl Runner<'_> {
         let step_ns = clock_ns();
         let start = Instant::now();
         self.check()?;
-        let warm = if step == 1 {
+        let warm = if step == 1 && !self.backend.locked() {
             self.backend.first()
         } else {
             None
@@ -731,7 +797,8 @@ impl Runner<'_> {
             return Ok("continue");
         }
 
-        let changed = self.last_image != view.jpeg;
+        self.row["frame"] = json!(view.frame);
+        let changed = !view.jpeg.is_empty() && self.last_image != view.jpeg;
         let mut state = json!({"step":step,"goal":self.goal,"window":view.window,"target_app":self.job.target_app,
             "mode":self.job.mode,"ax":view.ax,"recent":self.recent,"frame_changed":changed});
         self.row["controls"] = json!(view.ax.len());
@@ -740,7 +807,7 @@ impl Runner<'_> {
             return self.read(&view, &mut state);
         }
         let local_cmd = if self.ui.voice && !self.landed && !self.replan {
-            let key = if self.job.mode == Mode::Drive {
+            let key = if matches!(self.job.mode, Mode::Drive | Mode::Background) {
                 let key = spoken::shortcut(&self.goal, self.backend.browser());
                 if key.is_none() && spoken::shortcut(&self.goal, true).is_some() {
                     bail!("browser_required")
@@ -762,6 +829,9 @@ impl Runner<'_> {
             None
         };
         let local = local_cmd.is_some();
+        if !local && self.visual(&view) {
+            view.frame.require()?;
+        }
         if !local && self.config.desktop_decider() == "chat" {
             self.ui.voice = false;
             return self.chat_plan(step_ns, view, state);
@@ -808,6 +878,7 @@ impl Runner<'_> {
             self.replan = false;
             let cmd = if fallback {
                 self.row["lane"] = json!("actor");
+                view.frame.require()?;
                 self.actor(&state, None)?
             } else {
                 selected.unwrap()
@@ -861,7 +932,11 @@ impl Runner<'_> {
             flow,
         } = proposal;
         let step = self.steps;
-        if !cmd.permitted(self.job.mode, view.window) {
+        if !cmd.permitted(self.job.mode, view.window)
+            || (!local
+                && self.job.mode == Mode::Drive
+                && matches!(&cmd,Command::Key(k) if actor_key(k).is_none()))
+        {
             bail!("invalid_actor_command")
         }
         self.row["action"] = json!(cmd.action());
@@ -955,6 +1030,10 @@ impl Runner<'_> {
             return Ok("continue");
         }
         let approval = if needs_confirmation {
+            view.frame.require()?;
+            if self.backend.locked() {
+                bail!("screen_locked")
+            }
             let binding = cmd.approval(&target, &view.jpeg);
             self.check()?;
             // A human wait has no bound but the run deadline: say so in the journal first.
@@ -999,7 +1078,12 @@ impl Runner<'_> {
                 .backend
                 .dispatch(&cmd, &target, approval, &live, &mut first_input);
             self.row["act_ms"] = json!(start.elapsed().as_millis());
-            if let Some(now) = first_input {
+            if let Some(input) = first_input {
+                let (kind, now) = match input {
+                    Input::Ax(t) => ("ax", t),
+                    Input::Events(t) => ("events", t),
+                };
+                self.row["dispatch"] = json!(kind);
                 self.action_ns.get_or_insert(now);
                 self.row["action_ms"] = json!((now - step_ns) / 1_000_000);
             }
@@ -1030,12 +1114,18 @@ impl Runner<'_> {
         let after = self.settle(&view);
         self.row["settle_ms"] = json!(start.elapsed().as_millis());
         let after = after?;
-        let pixels = view.jpeg != after.jpeg;
+        let pixels = view.pixels_changed(&after);
+        self.row["after_frame"] = json!(after.frame);
         self.row["pixels_changed"] = json!(pixels);
         self.row["ax_changed"] = json!(view.ax != after.ax || view.surface != after.surface);
         if local {
             // No inference, including on a miss. Never repeat a possibly landed edit.
-            if !pixels && view.ax == after.ax {
+            let ax_effect = self.job.mode == Mode::Background
+                && (view.surface.content != after.surface.content
+                    || (matches!(cmd, Command::Set(..))
+                        && view.surface.generation == after.surface.generation
+                        && self.backend.value_matches(&cmd, &target)));
+            if !pixels && view.ax == after.ax && !ax_effect {
                 bail!("effect_not_observed")
             }
             return Ok("answered");
@@ -1064,7 +1154,11 @@ impl Runner<'_> {
                 _ => "continue",
             });
         }
-        if view == after {
+        if !pixels
+            && view.ax == after.ax
+            && view.surface == after.surface
+            && view.window == after.window
+        {
             return self.miss();
         }
         // Keep two full 96-item trees within the decision text envelope.
@@ -1206,6 +1300,12 @@ pub(super) fn execute(
             .and_then(|_| r.step(r.steps));
         let outcome = match r.check().and(result) {
             Ok(code) => code.to_string(),
+            Err(e)
+                if matches!(e.to_string().as_str(), "target_changed" | "action_failed")
+                    && r.backend.locked() =>
+            {
+                "screen_locked".to_owned()
+            }
             Err(e) => e.to_string(),
         };
         if r.record(&outcome).is_err() {
