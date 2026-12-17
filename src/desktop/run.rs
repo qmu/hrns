@@ -809,10 +809,17 @@ impl Runner<'_> {
             } else {
                 selected.unwrap()
             };
+            // User decision 2026-12-17: an uncertain pick escalates to the actor;
+            // a non-empty field edit or a focus move then needs only the
+            // actor_gate review below, never a human. Presses still ask.
+            let reviewed_edit = fallback
+                && matches!(&cmd, Command::Focus(_))
+                    | matches!(&cmd, Command::Set(_, text) if !text.is_empty());
             (
                 cmd,
                 !safe(&a["risk_level"])
-                    || (self.job.mode != Mode::DryRun && (uncertain || done >= 0.85)),
+                    || (self.job.mode != Mode::DryRun
+                        && (uncertain && !reviewed_edit || done >= 0.85)),
                 fallback,
                 done,
             )

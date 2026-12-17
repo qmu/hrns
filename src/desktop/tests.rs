@@ -2035,3 +2035,27 @@ fn approval_wait_is_journaled_with_the_decisions() {
     assert!(row["decisions"]["A"]["risk_level"].is_object());
     assert!(row["feedback_ms"].is_u64());
 }
+
+#[test]
+fn low_picker_confidence_lets_a_reviewed_reversible_edit_run() {
+    // User decision 2026-12-17: an uncertain pick may hand a non-empty field
+    // edit or a focus move to the actor without a human prompt once the
+    // actor_gate review rates it safe. Presses still need approval.
+    for line in ["set #2 \"apple\"", "focus #2"] {
+        let mut a = decision();
+        a["answers"]["pick_action"]["confidence"] = json!(0.59);
+        let mut b = Fake { interactive: true, ..Default::default() };
+        let (r, _) = simulate(&mut b, false, vec![a, actor(line), decision(), landed()], 1, 3);
+        assert_eq!(r["actor_calls"], 1, "{line}");
+        assert_eq!(b.prompts, 0, "{line}");
+        assert_eq!(b.actions.len(), 1, "{line} {r}");
+    }
+    let mut a = decision();
+    a["answers"]["pick_action"]["confidence"] = json!(0.59);
+    let mut risky = decision();
+    risky["answers"]["risk_level"]["probabilities"]["consequential"] = json!(0.9);
+    let mut b = Fake::default();
+    let (r, _) = simulate(&mut b, false, vec![a, actor("set #2 \"apple\""), risky, landed()], 1, 3);
+    assert_eq!(r["stop_reason"], "confirmation_required");
+    assert!(b.actions.is_empty());
+}
