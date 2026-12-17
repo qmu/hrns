@@ -41,6 +41,9 @@ pub(super) fn decision_label(config: &crate::config::Config, provider: &str) -> 
                 .collect::<String>()
         );
     }
+    if name == "jev" {
+        return "OpenRouter (jev)".into();
+    }
     let endpoint = config.elastic["decision"]["models"][name]
         .as_str()
         .unwrap_or_default();

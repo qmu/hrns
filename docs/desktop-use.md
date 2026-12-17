@@ -17,7 +17,7 @@ hrns --preset full --access full --extensions +desktop_use --voice
 ```
 
 The optional top-level `desktop_decider` setting accepts `chat`, `clef-2`,
-`clef` or `clef-flash`. A Clef-2 grant with a positive call limit selects
+`clef`, `clef-flash` or `jev`. A Clef-2 grant with a positive call limit selects
 `clef-2` by default. Otherwise the default is `chat`. A failed or exhausted
 route stops the step. It never switches providers mid-run.
 
@@ -63,6 +63,17 @@ and grant the selected decision model in the parent configuration.
 
 ```json
 {"elastic":{"decision":{"models":{"clef-2":"cloudflare"},"max_calls":20}}}
+```
+
+To use TypeSafe Jev through OpenRouter, run `hrns control login-openrouter`
+and enter the key at the hidden prompt. Check `openrouter_configured` with
+`hrns control status`. Merge the following fields into the parent config.
+The controller sends the same questions and any window frames to
+`typesafe/jev-1.14` with the same decision thresholds as Clef. Images go
+inline in the state. The 1024 × 576 desktop JPEG fits Jev’s limits.
+
+```json
+{"desktop_decider":"jev","elastic":{"decision":{"models":{"jev":"openrouter"},"max_calls":24}}}
 ```
 
 ```sh
@@ -254,7 +265,7 @@ conversation. The Web worker retains its existing restriction on desktop tools.
   and unidentified new windows require verification or replanning. Changes
   to static text and pixels alone cannot skip Call B. A landed action alone does not
   verify the user's goal. The worker reserves room for verification before
-  input. Clef retains separate action selection and actor review.
+  input. Clef and Jev keep action selection and actor review separate.
 - The existing `computer_max_steps` and `computer_timeout_secs` limits apply
   (defaults 30 steps and 300 seconds). Use `max_steps` to lower the step
   limit. No call can increase the parent grant.
@@ -264,11 +275,11 @@ conversation. The Web worker retains its existing restriction on desktop tools.
   limits still apply. On expiry the worker cancels the request without retry,
   discards any partial command and returns `status: "timeout"`. The
   `stop_reason` is `actor_timeout` for actions and screen answers, or
-  `decision_timeout` for chat and Clef judgments. A timeout during
+  `decision_timeout` for chat, Clef and Jev judgments. A timeout during
   verification stops further input and leaves the earlier action unverified.
   An admitted request may still incur usage.
 - Chat decisions count against normal requests and tokens. The result separates
-  `chat_decider_calls` from `actor_calls`. Clef routes consume `decision_calls`
+  `chat_decider_calls` from `actor_calls`. Clef and Jev consume `decision_calls`
   and share the worker token threshold. Open listening can spend calls even
   on speech that is filtered out.
 - Read `status`, `stop_reason`, `answer`, call counts and `usage`. Model judgments

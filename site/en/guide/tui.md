@@ -90,7 +90,9 @@ Ask the parent to use `operate_browser` with the configured action and start URL
 
 ### Preview a macOS app action
 
-On macOS 14.2 or later, grant Accessibility and Screen Recording access. Without a Clef-2 grant, the session chat model handles decisions. Choose a vision-capable model. No Cloudflare key is needed. See [configuration and budgets](https://github.com/qmu/hrns/blob/main/docs/desktop-use.md).
+On macOS 14.2 or later, grant Accessibility and Screen Recording access. By default, without a Clef-2 grant, the session chat model handles decisions. Choose a vision-capable model. No Cloudflare key is needed. See [configuration and budgets](https://github.com/qmu/hrns/blob/main/docs/desktop-use.md).
+
+To use TypeSafe Jev, store your key with `hrns control login-openrouter`. In the parent config, set `"desktop_decider":"jev"`, grant `{"jev":"openrouter"}` in `elastic.decision.models` and set a positive `elastic.decision.max_calls` limit. OpenRouter receives the questions and any window images needed for the decision.
 
 ```sh
 hrns --preset full --access full --config /operator/hrns.json --extensions +desktop_use
