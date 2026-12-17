@@ -178,6 +178,7 @@ struct Fake {
     root: Option<std::path::PathBuf>,
     awaiting: Option<Value>,
     dwell: u64,
+    unattended: bool,
 }
 impl Backend for Fake {
     fn prepare(&mut self, cmd: &Command, view: &View) -> Result<Element> {
@@ -409,6 +410,7 @@ fn simulate(
     fs::write(&fixture, serde_json::to_vec(&replies).unwrap()).unwrap();
     let mut config = Config::default();
     config.desktop_feedback_ms = backend.dwell;
+    config.desktop_unattended = backend.unattended;
     if backend.chat {
         config.max_requests = allowance as usize;
     } else {
@@ -703,6 +705,37 @@ fn low_picker_confidence_cannot_authorize_an_actor_action() {
     );
     assert_eq!(r["actor_calls"], 1);
     assert_eq!(r["stop_reason"], "confirmation_required");
+    assert!(b.actions.is_empty());
+}
+
+#[test]
+fn unattended_runs_reviewed_uncertain_actions_and_never_prompts() {
+    // User decision 2026-12-17: with desktop_unattended no approval panel is
+    // shown. Doubt alone is covered by the actor_gate review; a risky step
+    // stops with confirmation_required instead of waiting for a human.
+    let mut a = decision();
+    a["answers"]["pick_action"]["confidence"] = json!(0.59);
+    let mut b = Fake { interactive: true, unattended: true, ..Default::default() };
+    let (r, _) = simulate(&mut b, false, vec![a, actor("press #1"), decision(), landed()], 1, 3);
+    assert_eq!(b.prompts, 0, "{r}");
+    assert_eq!(b.actions.len(), 1, "{r}");
+
+    let mut a = decision();
+    a["answers"]["pick_action"]["confidence"] = json!(0.59);
+    let mut risky = decision();
+    risky["answers"]["risk_level"]["probabilities"]["consequential"] = json!(0.9);
+    let mut b = Fake { interactive: true, unattended: true, ..Default::default() };
+    let (r, _) = simulate(&mut b, false, vec![a, actor("press #1"), risky, landed()], 1, 3);
+    assert_eq!(r["stop_reason"], "confirmation_required");
+    assert_eq!(b.prompts, 0);
+    assert!(b.actions.is_empty());
+
+    let mut a = decision();
+    a["answers"]["risk_level"]["probabilities"]["consequential"] = json!(0.9);
+    let mut b = Fake { interactive: true, unattended: true, ..Default::default() };
+    let (r, _) = simulate(&mut b, false, vec![a, decision(), landed()], 1, 3);
+    assert_eq!(r["stop_reason"], "confirmation_required", "{r}");
+    assert_eq!(b.prompts, 0);
     assert!(b.actions.is_empty());
 }
 

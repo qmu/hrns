@@ -196,6 +196,8 @@ struct Proposal {
     cmd: Command,
     local: bool,
     model_confirmation: bool,
+    /// The model itself rated the step consequential (not merely uncertain).
+    model_risky: bool,
     fallback: bool,
     done: f64,
     flow: Option<plan::Flow>,
@@ -432,6 +434,7 @@ impl Runner<'_> {
                     cmd: cmd.clone(),
                     local: false,
                     model_confirmation: confirm,
+                    model_risky: !safe(&a["risk_level"]),
                     fallback: false,
                     done,
                     flow: Some(line.flow),
@@ -763,7 +766,7 @@ impl Runner<'_> {
             self.ui.voice = false;
             return self.chat_plan(step_ns, view, state);
         }
-        let (cmd, model_confirmation, fallback, done) = if let Some(cmd) = local_cmd {
+        let (cmd, model_confirmation, model_risky, fallback, done) = if let Some(cmd) = local_cmd {
             self.row["lane"] = json!(if matches!(cmd, Command::Key(_)) {
                 "shortcut"
             } else {
@@ -772,7 +775,7 @@ impl Runner<'_> {
             if let Some(text) = cmd.text() {
                 self.clean(text)?;
             }
-            (cmd, false, false, 0.)
+            (cmd, false, false, false, 0.)
         } else {
             self.ui.voice = false; // Never pick up an exact label midway through a model plan.
             self.row["lane"] = json!("decider");
@@ -820,6 +823,7 @@ impl Runner<'_> {
                 !safe(&a["risk_level"])
                     || (self.job.mode != Mode::DryRun
                         && (uncertain && !reviewed_edit || done >= 0.85)),
+                !safe(&a["risk_level"]),
                 fallback,
                 done,
             )
@@ -832,6 +836,7 @@ impl Runner<'_> {
                 cmd,
                 local,
                 model_confirmation,
+                model_risky,
                 fallback,
                 done,
                 flow: None,
@@ -850,6 +855,7 @@ impl Runner<'_> {
             cmd,
             local,
             model_confirmation,
+            model_risky,
             fallback,
             done,
             flow,
@@ -907,8 +913,13 @@ impl Runner<'_> {
         state["proposed_action"] = json!(line);
         state["target"] = json!(target);
         let gate = Instant::now();
-        let can_prompt = self.ui.session.is_some() && self.job.mode != Mode::DryRun;
-        let mut needs_confirmation = model_confirmation
+        // User decision 2026-12-17: desktop_unattended never shows the panel.
+        // Model doubt alone is settled by the actor_gate review; anything risky
+        // stops below with confirmation_required.
+        let unattended = self.config.desktop_unattended;
+        let can_prompt = self.ui.session.is_some() && self.job.mode != Mode::DryRun && !unattended;
+        let doubt_only = unattended && model_confirmation && !model_risky;
+        let mut needs_confirmation = (model_confirmation && !doubt_only)
             || consequential(&target.label)
             || (self.job.mode == Mode::Drive
                 && matches!(&cmd, Command::Set(_, text) if text.is_empty()))
@@ -916,7 +927,7 @@ impl Runner<'_> {
         if needs_confirmation && !can_prompt {
             bail!("confirmation_required")
         }
-        if fallback {
+        if fallback || doubt_only {
             let review = self.decide("actor_gate", &state, questions(None), &[])?;
             if !safe(&review["risk_level"]) {
                 if !can_prompt {

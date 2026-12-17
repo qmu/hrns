@@ -221,7 +221,7 @@ def trial(base, app_info, opts, row, voice):
         fixture.write_text(json.dumps(replies(scenario)))
     else:
         config = json.loads(opts.config.read_text())
-    config.update(desktop_allow_drive=True, voice_locale=row["locale"], voice_mode="push-to-talk", voice_target_app=bundle)
+    config.update(desktop_allow_drive=True, desktop_unattended=True, voice_locale=row["locale"], voice_mode="push-to-talk", voice_target_app=bundle)
     config_path = base / "config.json"
     config_path.touch(mode=0o600)
     config_path.write_text(json.dumps(config))
@@ -357,7 +357,7 @@ def main():
         chip = subprocess.run(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"],
                               capture_output=True, text=True)
         hardware = chip.stdout.strip() or hardware
-    meta = dict(date=now.isoformat(), mode="offline" if opts.offline else "live", desktop_allow_drive=True,
+    meta = dict(date=now.isoformat(), mode="offline" if opts.offline else "live", desktop_allow_drive=True, desktop_unattended=True,
                 hardware=hardware, system=platform.platform(),
                 revision=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
                 sha256=hashlib.sha256(opts.binary.read_bytes()).hexdigest() if opts.binary.exists() else None,
