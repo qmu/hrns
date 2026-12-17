@@ -493,6 +493,14 @@ pub(super) fn safe(risk: &Value) -> bool {
         && probability(&risk["confidence"]).is_some_and(|p| p >= 0.50)
 }
 
+/// The model rated the step consequential or gave no usable rating, as opposed
+/// to a harmless rating it is merely unsure of (`safe` also asks confidence).
+pub(super) fn rated_consequential(risk: &Value) -> bool {
+    let mut sure = risk.clone();
+    sure["confidence"] = serde_json::json!(1.0);
+    probability(&risk["confidence"]).is_none() || !safe(&sure)
+}
+
 #[derive(Debug, PartialEq)]
 pub(super) enum Steer {
     Stop,

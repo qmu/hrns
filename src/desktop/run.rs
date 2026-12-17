@@ -434,7 +434,7 @@ impl Runner<'_> {
                     cmd: cmd.clone(),
                     local: false,
                     model_confirmation: confirm,
-                    model_risky: !safe(&a["risk_level"]),
+                    model_risky: rated_consequential(&a["risk_level"]),
                     fallback: false,
                     done,
                     flow: Some(line.flow),
@@ -823,7 +823,7 @@ impl Runner<'_> {
                 !safe(&a["risk_level"])
                     || (self.job.mode != Mode::DryRun
                         && (uncertain && !reviewed_edit || done >= 0.85)),
-                !safe(&a["risk_level"]),
+                rated_consequential(&a["risk_level"]),
                 fallback,
                 done,
             )
