@@ -201,7 +201,7 @@ pub(super) fn effect(
                     && after.surface.windows == Some(2)
                     && backend.other_standard_window())
                 .then_some("window")
-            } else if before.jpeg != after.jpeg
+            } else if before.pixels_changed(after)
                 && same
                 && target.enabled
                 && after

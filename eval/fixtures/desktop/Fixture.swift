@@ -11,6 +11,25 @@ final class BenchmarkWindow: NSWindow {
     var nextCount = 0
     var keys = [UInt16]()
 
+    @objc func showFind() {
+        find.isHidden = false
+        makeFirstResponder(find)
+    }
+
+    func installMenu() {
+        let bar = NSMenu()
+        let app = bar.addItem(withTitle: "Fixture", action: nil, keyEquivalent: "")
+        app.submenu = NSMenu(title: "Fixture")
+        let edit = bar.addItem(withTitle: "Edit", action: nil, keyEquivalent: "")
+        let menu = NSMenu(title: "Edit")
+        menu.autoenablesItems = false
+        let item = menu.addItem(withTitle: "Find…", action: #selector(showFind), keyEquivalent: "f")
+        item.keyEquivalentModifierMask = .command
+        item.target = self
+        edit.submenu = menu
+        NSApp.mainMenu = bar
+    }
+
     @objc func search() {
         submissions.append(query.stringValue)
         message.stringValue = "Results for " + query.stringValue
@@ -30,15 +49,15 @@ final class BenchmarkWindow: NSWindow {
                 return
             }
             if event.keyCode == 3 && event.modifierFlags.contains(.command) {
-                find.isHidden = false
-                makeFirstResponder(find)
+                showFind()
                 return
             }
         }
         super.sendEvent(event)
     }
 
-    func start(directory: URL, scenario: String, japanese: Bool) {
+    func start(directory: URL, scenario: String, japanese: Bool, activate: Bool, fixture: Fixture) {
+        installMenu()
         title = "Voice benchmark"
         query.placeholderString = "Search"
         query.setAccessibilityLabel("Search")
@@ -61,18 +80,38 @@ final class BenchmarkWindow: NSWindow {
         // exposes duplicate AXUnknown proxies ahead of the real controls.
         initialFirstResponder = query
         center()
-        makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if activate {
+            // AppKit handles key equivalents before NSWindow.sendEvent.
+            // Route the actual drive keyDown through the original handler.
+            NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                if event.keyCode == 3 && event.modifierFlags.contains(.command) {
+                    self.sendEvent(event)
+                    return nil
+                }
+                return event
+            }
+            makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        } else {
+            orderBack(nil)
+            contentView?.layoutSubtreeIfNeeded()
+        }
         let initialY = list.contentView.bounds.minY
         Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { timer in
-            if self.isKeyWindow && NSApp.isActive {
+            let laidOut = self.isVisible && !self.list.contentView.bounds.isEmpty && !self.query.frame.isEmpty
+            if activate ? (self.isKeyWindow && NSApp.isActive) : laidOut {
                 let ready = directory.appendingPathComponent("ready")
-                if !FileManager.default.fileExists(atPath: ready.path) {try? Data().write(to: ready)}
+                if !FileManager.default.fileExists(atPath: ready.path) {
+                    try? Data(String(self.windowNumber).utf8).write(to: ready, options: .atomic)
+                }
             }
             guard let data = try? Data(contentsOf: directory.appendingPathComponent("check")),
                   let answer = String(data: data, encoding: .utf8) else { return }
             timer.invalidate()
-            let moved = self.list.contentView.bounds.minY > initialY
+            let y = self.list.contentView.bounds.minY
+            let moved = y > initialY
+            let active = fixture.wasActive || NSApp.isActive ||
+                NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier
             let untouched = self.query.stringValue.isEmpty && self.submissions.isEmpty
             let noButtons = untouched && self.nextCount == 0
             let noKeys = self.keys.isEmpty && !moved && self.find.isHidden
@@ -85,12 +124,14 @@ final class BenchmarkWindow: NSWindow {
             case "click", "exact-label click":
                 ok = noKeys && untouched && self.nextCount == 1
             case "scroll":
-                ok = noButtons && moved && self.find.isHidden && self.keys == [121]
+                ok = noButtons && moved && self.find.isHidden &&
+                    (activate ? self.keys == [121] : self.find.stringValue.isEmpty)
             case "find":
-                ok = noButtons && !moved && !self.find.isHidden && self.keys == [3]
+                ok = noButtons && !moved && !self.find.isHidden &&
+                    (activate ? self.keys == [3] : y == initialY && self.find.stringValue.isEmpty)
             default: ok = false
             }
-            let state: [String: Any] = ["success": ok, "next": self.nextCount, "keys": self.keys,
+            let state: [String: Any] = ["success": ok && (activate || !active), "became_active": active, "next": self.nextCount, "keys": self.keys,
                 "searches": self.submissions.count, "scrolled": moved, "find": !self.find.isHidden]
             let result = try? JSONSerialization.data(withJSONObject: state)
             try? result?.write(to: directory.appendingPathComponent("state.json"), options: .atomic)
@@ -99,6 +140,9 @@ final class BenchmarkWindow: NSWindow {
 }
 
 final class Fixture: NSObject, NSApplicationDelegate {
+    var wasActive = false
+    func applicationDidBecomeActive(_ notification: Notification) { wasActive = true }
+
     var window = NSWindow(contentRect: NSRect(x: 100, y: 150, width: 420, height: 200),
                           styleMask: [.titled], backing: .buffered, defer: false)
 
@@ -107,12 +151,23 @@ final class Fixture: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let args = CommandLine.arguments
+        let activate = CommandLine.arguments.contains("--activate")
+        let args = CommandLine.arguments.filter { $0 != "--activate" }
+        wasActive = wasActive || NSApp.isActive
+        if args.count == 4 && args[1] == "--cover", let number = Int(args[2]) {
+            // Test-only occluder in a separate process. Never put it in front of the user.
+            window.setContentSize(NSSize(width: 700, height: 600))
+            window.ignoresMouseEvents = true
+            window.center()
+            window.order(.above, relativeTo: number)
+            FileManager.default.createFile(atPath: args[3], contents: nil)
+            return
+        }
         if args.count == 5 && args[1] == "--bench" {
             let bench = BenchmarkWindow(contentRect: NSRect(x: 100, y: 150, width: 460, height: 360),
                                          styleMask: [.titled], backing: .buffered, defer: false)
             window = bench
-            bench.start(directory: URL(fileURLWithPath: args[2]), scenario: args[3], japanese: args[4] == "ja-JP")
+            bench.start(directory: URL(fileURLWithPath: args[2]), scenario: args[3], japanese: args[4] == "ja-JP", activate: activate, fixture: self)
             return
         }
         window.title = "Desktop fixture"
@@ -123,7 +178,10 @@ final class Fixture: NSObject, NSApplicationDelegate {
         let secure = NSSecureTextField(frame: NSRect(x: 20, y: 40, width: 200, height: 28))
         secure.stringValue = "fixture-redaction-sentinel"
         for control in [button, draft, secure] { window.contentView?.addSubview(control) }
-        if CommandLine.arguments.count == 4 {
+        if args.count == 4 && args[3] == "--secure" {
+            window.initialFirstResponder = secure
+            window.makeFirstResponder(secure)
+        } else if args.count == 4 {
             let swap = CommandLine.arguments[3]
             // Keep the capture comparison independent of the insertion caret.
             window.initialFirstResponder = button
@@ -138,8 +196,14 @@ final class Fixture: NSObject, NSApplicationDelegate {
             }
         }
         window.center()
-        window.makeKeyAndOrderFront(nil)
-        window.makeMain()
+        if activate {
+            window.makeKeyAndOrderFront(nil)
+            window.makeMain()
+            NSApp.activate(ignoringOtherApps: true)
+        } else {
+            window.orderBack(nil)
+            window.contentView?.layoutSubtreeIfNeeded()
+        }
         FileManager.default.createFile(atPath: CommandLine.arguments[2], contents: nil)
     }
 }

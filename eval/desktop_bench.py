@@ -22,6 +22,7 @@ else:
     from native_tui.driver import Terminal
 
 ROOT = Path(__file__).resolve().parents[1]
+BENCH_VERSION = 2
 SCENARIOS = {
     "search": ("Search for apple using the search button", "検索欄にアップルを英語で入力して検索ボタンを押して"),
     "answer": ("What is the code on the screen", "画面のコードは何"),
@@ -46,16 +47,21 @@ def screen_status():
     return None
 
 
-def unavailable():
-    reason = screen_status()
-    if reason:
-        return reason
+def unavailable(drive=False):
+    if sys.platform != "darwin":
+        return "macOS required"
+    if drive:
+        reason = screen_status()
+        if reason:
+            return reason
     for framework, symbol, name in [
         ("ApplicationServices", "AXIsProcessTrusted", "Accessibility"),
         ("CoreGraphics", "CGPreflightScreenCaptureAccess", "Screen Recording"),
         ("CoreGraphics", "CGPreflightListenEventAccess", "Input Monitoring"),
         ("CoreGraphics", "CGPreflightPostEventAccess", "Event posting"),
     ]:
+        if not drive and symbol == "CGPreflightPostEventAccess":
+            continue
         lib = ctypes.CDLL(f"/System/Library/Frameworks/{framework}.framework/{framework}")
         check = getattr(lib, symbol)
         check.restype = ctypes.c_bool
@@ -221,11 +227,14 @@ def trial(base, app_info, opts, row, voice):
         fixture.write_text(json.dumps(replies(scenario)))
     else:
         config = json.loads(opts.config.read_text())
-    config.update(desktop_allow_drive=True, desktop_unattended=True, voice_locale=row["locale"], voice_mode="push-to-talk", voice_target_app=bundle)
+    config.update(desktop_allow_drive=opts.drive, desktop_unattended=True, voice_locale=row["locale"], voice_mode="push-to-talk", voice_target_app=bundle)
     config_path = base / "config.json"
     config_path.touch(mode=0o600)
     config_path.write_text(json.dumps(config))
-    app = subprocess.Popen([exe, "--bench", base, scenario, row["locale"]])
+    args = [exe, "--bench", base, scenario, row["locale"]]
+    if opts.drive:
+        args.append("--activate")
+    app = subprocess.Popen(args)
     try:
         await_file(base / "ready", app)
         terminal = Terminal(work, fixture, ["--config", config_path, "--voice-file", wav],
@@ -261,7 +270,24 @@ def trial(base, app_info, opts, row, voice):
 def success(row):
     if not row["fixture"]["success"] or row["stop"] != "answered":
         return False
-    actions = [s for s in row.get("steps", []) if s.get("ax_reverified")]
+    steps = row.get("steps", [])
+    actions = [s for s in steps if s.get("ax_reverified")]
+    if row["mode"] == "background":
+        if row["fixture"].get("became_active") is not False or not steps:
+            return False
+        for step in steps:
+            # A spoken question runs read-only in guide; it must not dispatch anything.
+            if step.get("mode") == "guide":
+                if step.get("dispatch") is not None or step.get("action_ms") is not None:
+                    return False
+                continue
+            if step.get("mode") != "background":
+                return False
+            if step.get("ax_reverified"):
+                if step.get("dispatch") != "ax" or step.get("action_ms") is None:
+                    return False
+            elif step.get("dispatch") is not None or step.get("action_ms") is not None:
+                return False
     scenario = row["scenario"]
     if scenario == "answer":
         return not actions and row["clocks_ms"]["answer"] is not None
@@ -279,7 +305,10 @@ def success(row):
 def render(directory, compare):
     meta = json.loads((directory / "conditions.json").read_text())
     rows = [json.loads(path.read_text()) for path in sorted(directory.glob("run-*.json"))]
-    lines = [f"# hrns desktop voice · {meta['mode']} · {meta['date']}", "",
+    lines = [f"# hrns desktop voice v{meta['bench_version']} · {meta['mode']} · {meta['route']} · {meta['date']}", "",
+             "Background trials require an inactive fixture and AX-only dispatch. Find and scroll grade "
+             "the visible field and list position. Drive retains the raw key checks. Keep versions and modes separate.",
+             "",
              f"{meta['hardware']} · {meta['system']} · {meta['revision']} (working tree build)",
              f"Binary SHA-256 `{meta['sha256']}`", "",
              "One cold trial per language and scenario, including skips and failures. "
@@ -344,11 +373,26 @@ def main():
     mode.add_argument("--live", action="store_true")
     parser.add_argument("--config", type=Path, help="parent JSON config for live models")
     parser.add_argument("--compare", action="store_true")
+    parser.add_argument("--drive", action="store_true", help="activate the fixture and grant drive for shortcuts")
+    parser.add_argument("--caffeinate", action="store_true", help="prevent idle display and system sleep for this pass")
     parser.add_argument("--binary", type=Path, default=Path(os.getenv("HRNS_DESKTOP_BIN", ROOT / "target/release/hrns")))
     opts = parser.parse_args()
     if opts.live and not opts.config:
         parser.error("--live needs --config")
     opts.binary = opts.binary.resolve()
+    if opts.caffeinate:
+        if sys.platform != "darwin":
+            parser.error("--caffeinate requires macOS")
+        awake = subprocess.Popen(["/usr/bin/caffeinate", "-d", "-i", "-w", str(os.getpid())])
+        try:
+            return run(opts)
+        finally:
+            awake.terminate()
+            awake.wait(timeout=10)
+    return run(opts)
+
+
+def run(opts):
     now = datetime.now().astimezone()
     evidence = ROOT / "eval/evidence" / now.strftime("desktop-bench-%Y%m%d-%H%M%S-%f")
     evidence.mkdir(parents=True, exist_ok=False)
@@ -357,7 +401,9 @@ def main():
         chip = subprocess.run(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"],
                               capture_output=True, text=True)
         hardware = chip.stdout.strip() or hardware
-    meta = dict(date=now.isoformat(), mode="offline" if opts.offline else "live", desktop_allow_drive=True, desktop_unattended=True,
+    meta = dict(date=now.isoformat(), bench_version=BENCH_VERSION, mode="drive" if opts.drive else "background",
+                route="offline" if opts.offline else "live", caffeinate=opts.caffeinate,
+                desktop_allow_drive=opts.drive, desktop_unattended=True,
                 hardware=hardware, system=platform.platform(),
                 revision=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
                 sha256=hashlib.sha256(opts.binary.read_bytes()).hexdigest() if opts.binary.exists() else None,
@@ -370,7 +416,7 @@ def main():
         base = Path(tmp)
         app = None
         error = None
-        reason = unavailable()
+        reason = unavailable(opts.drive)
         if not reason:
             try:
                 app = build_app(base)
@@ -380,11 +426,11 @@ def main():
         for scenario, phrases in SCENARIOS.items():
             for (locale, voice), phrase in zip(LOCALES, phrases):
                 index += 1
-                row = dict(scenario=scenario, locale=locale, voice=voice, phrase=phrase,
+                row = dict(mode=meta["mode"], bench_version=BENCH_VERSION, scenario=scenario, locale=locale, voice=voice, phrase=phrase,
                            clocks_ms=dict.fromkeys(CLOCKS), feedback_ms=None, pointer_ms=None, action_ms=None,
                            decision_calls=None, actor_calls=None,
                            frames_sent=None, success=None, status="skip")
-                skip = reason or screen_status()
+                skip = reason or (screen_status() if opts.drive else None)
                 if skip:
                     row["reason"] = skip
                 elif error:

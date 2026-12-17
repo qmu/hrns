@@ -2596,7 +2596,7 @@ impl Runtime {
             #[cfg(target_os="macos")]
             let spoken = if args.voice_turn && session.is_some() {
                 args.prompt.as_deref().zip(config.voice_target_app.as_deref())
-                    .map(|(text,app)| crate::desktop::voice_request(text,app))
+                    .map(|(text,app)| crate::desktop::voice_request(text,app,config.desktop_allow_drive))
             } else { None };
             #[cfg(target_os="macos")]
             if let Some(request) = &spoken {

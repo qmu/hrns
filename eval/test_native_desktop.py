@@ -15,11 +15,6 @@ BIN = Path(os.environ.get("HRNS_DESKTOP_BIN", ROOT / "target/debug/hrns"))
 
 
 
-def screen_locked():
-    """A locked login session hides every window, so fixture windows cannot be seen or pressed."""
-    out = subprocess.run(["/usr/sbin/ioreg", "-n", "Root", "-d1", "-a"], capture_output=True).stdout
-    return b"<key>CGSSessionScreenIsLocked</key><true/>" in b"".join(out.split())
-
 class Desktop(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -68,8 +63,6 @@ class Desktop(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS required")
     def test_dry_run(self):
-        if screen_locked():
-            self.skipTest("screen is locked")
         frameworks = "/System/Library/Frameworks/"
         ax = ctypes.CDLL(frameworks + "ApplicationServices.framework/ApplicationServices")
         ax.AXIsProcessTrusted.restype = ctypes.c_bool
@@ -124,6 +117,10 @@ class Desktop(unittest.TestCase):
                 "Accessibility permission required", "Screen Recording permission required"):
             self.skipTest(result["reason"])
         self.assertEqual(proc.returncode, 0, proc.stderr)
+        if result["stop_reason"] == "screen_locked":
+            self.assertFalse(pressed.exists())
+            self.assertFalse(result["verified"])
+            self.skipTest("AX unavailable under screen lock")
         self.assertEqual(result["status"], "dry-run", result)
         self.assertIn("Next", result["answer"])
         self.assertFalse(pressed.exists())

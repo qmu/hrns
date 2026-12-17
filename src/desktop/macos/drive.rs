@@ -123,7 +123,7 @@ impl Drive {
         pid: i32,
         cmd: &Command,
         validate: &dyn Fn() -> Result<()>,
-        first_input: &mut Option<u64>,
+        first_input: &mut Option<Input>,
     ) -> Result<()> {
         // Allocate the whole chord before validation. No fallible work or
         // cancellation between a down and its matching release.
@@ -132,7 +132,7 @@ impl Drive {
             for e in events {
                 unsafe { CGEventPostToPid(pid, e.0) }
             }
-            first_input.get_or_insert_with(crate::desktop::run::clock_ns);
+            first_input.get_or_insert_with(|| Input::Events(crate::desktop::run::clock_ns()));
             Ok(())
         };
         let source = self.source.0;

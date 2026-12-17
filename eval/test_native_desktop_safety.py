@@ -1,5 +1,6 @@
 """Offline macOS probes against the native backend. Never request TCC access."""
 import ctypes
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -8,21 +9,22 @@ import sys
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = Path(os.environ.get("HRNS_DESKTOP_BIN", ROOT / "target/debug/hrns")).resolve()
 
 
 if __package__:
-    from .desktop_bench import screen_status
+    from . import desktop_bench as bench
 else:
-    from desktop_bench import screen_status
+    import desktop_bench as bench
 
 
 @unittest.skipUnless(sys.platform == "darwin", "macOS required")
 class DesktopSafety(unittest.TestCase):
     def setUp(self):
-        reason = screen_status()
+        reason = bench.screen_status()
         if reason:
             self.skipTest(reason)
         self.env = dict(os.environ, HRNS_DESKTOP_BIN=str(BIN), CARGO_NET_OFFLINE="true")
@@ -59,8 +61,9 @@ class DesktopSafety(unittest.TestCase):
                            check=True, timeout=120)
             ready, pressed, swap = base / "ready", base / "pressed", base / "swap"
             self.env.update(HRNS_TEST_FIXTURE_APP=bundle, HRNS_TEST_FIXTURE_SWAP=str(swap))
-            args = ([exe, "--bench", base, "search", "en-US"] if probe == "benchmark_targets"
-                    else [exe, pressed, ready, swap])
+            args = ([exe, "--bench", base, "search", "en-US"]
+                    if probe in ("benchmark_targets", "covered_ax_operations")
+                    else [exe, pressed, ready, "--secure" if probe == "secure_field_is_never_an_edit_target" else swap])
             app = subprocess.Popen(args)
             try:
                 until = time.monotonic() + 10
@@ -69,7 +72,23 @@ class DesktopSafety(unittest.TestCase):
                     self.assertLess(time.monotonic(), until)
                     time.sleep(.05)
                 time.sleep(.5)
-                self.probe("native::" + probe)
+                if probe == "covered_ax_operations":
+                    # Different PID and bundle, ordered immediately above the target.
+                    cover, _ = bench.build_app(base / "cover")
+                    covered = base / "covered"
+                    other = subprocess.Popen([cover, "--cover", ready.read_text(), covered])
+                    try:
+                        bench.await_file(covered, other)
+                        self.probe("native::" + probe)
+                        self.assertIsNone(other.poll())
+                        (base / "check").write_text("")
+                        bench.await_file(base / "state.json", app)
+                        self.assertFalse(json.loads((base / "state.json").read_text())["became_active"])
+                    finally:
+                        other.terminate()
+                        other.wait(timeout=10)
+                else:
+                    self.probe("native::" + probe)
                 self.assertFalse(pressed.exists())
             finally:
                 if app.poll() is None:
@@ -82,6 +101,31 @@ class DesktopSafety(unittest.TestCase):
     def test_benchmark_targets(self):
         self.permission("ApplicationServices", "AXIsProcessTrusted", "Accessibility")
         self.fixture("benchmark_targets")
+
+    def test_background_ax(self):
+        reason = bench.unavailable()
+        if reason:
+            self.skipTest(reason)
+        for probe in ("covered_ax_operations", "secure_field_is_never_an_edit_target"):
+            with self.subTest(probe=probe):
+                self.fixture(probe)
+
+    def test_background_voice_scenarios(self):
+        reason = bench.unavailable()
+        if reason:
+            self.skipTest(reason)
+        opts = SimpleNamespace(offline=True, drive=False, binary=BIN)
+        with tempfile.TemporaryDirectory() as tmp:
+            app = bench.build_app(Path(tmp))
+            for scenario, phrases in bench.SCENARIOS.items():
+                for (locale, voice), phrase in zip(bench.LOCALES, phrases):
+                    with self.subTest(scenario=scenario, locale=locale), tempfile.TemporaryDirectory() as run:
+                        row = dict(mode="background", scenario=scenario, locale=locale, phrase=phrase,
+                                   clocks_ms=dict.fromkeys(bench.CLOCKS), status="fail")
+                        bench.trial(Path(run), app, opts, row, voice)
+                        if row["status"] == "skip":
+                            self.skipTest(row["reason"])
+                        self.assertEqual(row["status"], "pass", row)
 
     def test_command_and_unicode_tags(self):
         self.probe("drive::chord_including_flags_and_unicode_carries_nonce")

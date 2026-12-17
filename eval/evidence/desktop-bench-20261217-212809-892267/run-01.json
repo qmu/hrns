@@ -1,0 +1,188 @@
+{
+  "mode": "background",
+  "bench_version": 2,
+  "scenario": "search",
+  "locale": "en-US",
+  "voice": "Samantha",
+  "phrase": "Search for apple using the search button",
+  "clocks_ms": {
+    "transcript_final": 195.879,
+    "feedback": 745.838,
+    "pointer": 1518.12,
+    "action": 1633.055,
+    "answer": null,
+    "done": 3437.421
+  },
+  "feedback_ms": 745.838,
+  "pointer_ms": 1518.12,
+  "action_ms": 1633.055,
+  "decision_calls": 0,
+  "actor_calls": 0,
+  "frames_sent": 2,
+  "success": true,
+  "status": "pass",
+  "speech_ms": 2120.0,
+  "transcript": "Search for Apple using the search button",
+  "submitted_ns": 1930445895413000,
+  "stop": "answered",
+  "chat_decider_calls": 2,
+  "decider": "chat",
+  "steps": [
+    {
+      "act_ms": 4,
+      "action": "set #1",
+      "action_ms": 1136,
+      "actor_ms": 0,
+      "after_frame": "available",
+      "ax_changed": false,
+      "ax_reverified": true,
+      "controls": 7,
+      "decide_ms": 0,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0
+          },
+          "pick_action": {
+            "confidence": 1,
+            "probability": 1
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              0,
+              1,
+              0
+            ],
+            "score": 1.0
+          }
+        }
+      },
+      "dispatch": "ax",
+      "dispatch_ms": 4,
+      "effect": "value",
+      "feedback_ms": 249,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_ms": 259,
+      "image_counts": {
+        "A": 0
+      },
+      "lane": "planner",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 0,
+          "first_token_ms": null,
+          "total_ms": 0,
+          "ttfb_ms": null
+        }
+      },
+      "observe_ms": 207,
+      "outcome": "continue",
+      "pixels_changed": true,
+      "plan_step": 1,
+      "pointer_ms": 1021,
+      "pointer_speed": "normal",
+      "self_reported": true,
+      "settle_ms": 482,
+      "step": 1,
+      "target_feedback_us": 13603
+    },
+    {
+      "act_ms": 103,
+      "action": "press #2",
+      "action_ms": 748,
+      "actor_ms": 0,
+      "after_frame": "available",
+      "ax_changed": true,
+      "ax_reverified": true,
+      "controls": 7,
+      "decide_ms": 0,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0
+          },
+          "pick_action": {
+            "confidence": 1,
+            "probability": 1
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              1,
+              0,
+              0
+            ],
+            "score": 0.0
+          }
+        },
+        "B": {
+          "effect_landed": {
+            "noul": 1
+          },
+          "goal_done": {
+            "noul": 1
+          },
+          "recovery": {
+            "choice": "continue",
+            "confidence": 1,
+            "probabilities": {
+              "blocked_external": 0,
+              "continue": 1,
+              "reground_visual": 0,
+              "replan_actor": 0
+            }
+          }
+        }
+      },
+      "dispatch": "ax",
+      "dispatch_ms": 103,
+      "feedback_ms": 70,
+      "frame": "available",
+      "frame_changed": false,
+      "gate_ms": 258,
+      "image_counts": {
+        "B": 2
+      },
+      "lane": "planner",
+      "mode": "background",
+      "model_calls": {
+        "B": {
+          "elapsed_ms": 0,
+          "first_token_ms": null,
+          "total_ms": 0,
+          "ttfb_ms": null
+        }
+      },
+      "observe_ms": 54,
+      "outcome": "answered",
+      "pixels_changed": true,
+      "plan_step": 1,
+      "pointer_ms": 533,
+      "pointer_speed": "normal",
+      "self_reported": true,
+      "settle_ms": 514,
+      "step": 2,
+      "target_feedback_us": 8597
+    }
+  ],
+  "fixture": {
+    "scrolled": false,
+    "find": false,
+    "success": true,
+    "searches": 1,
+    "became_active": false,
+    "keys": [],
+    "next": 0
+  }
+}

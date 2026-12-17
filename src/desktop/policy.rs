@@ -163,7 +163,7 @@ pub(super) fn key_code(key: &str) -> Option<(u16, u64)> {
     })
 }
 
-fn actor_key(key: &str) -> Option<(u16, u64)> {
+pub(super) fn actor_key(key: &str) -> Option<(u16, u64)> {
     Some(match key {
         "cmd+s" => (1, 1 << 20),
         "cmd+a" => (0, 1 << 20),
@@ -178,14 +178,18 @@ fn actor_key(key: &str) -> Option<(u16, u64)> {
     })
 }
 
+impl Element {
+    pub fn center(&self) -> Point {
+        let [x, y, w, h] = self.rect;
+        [(x + w / 2.).floor() as i32, (y + h / 2.).floor() as i32]
+    }
+}
+
 impl Command {
     pub fn point(&self, target: &Element) -> Point {
         match self {
             Self::Click(p) | Self::Scroll(p, ..) => *p,
-            _ => {
-                let [x, y, w, h] = target.rect;
-                [(x + w / 2.).floor() as i32, (y + h / 2.).floor() as i32]
-            }
+            _ => target.center(),
         }
     }
 
@@ -259,6 +263,17 @@ impl Command {
             "click" => Self::Click(pair(rest)?),
             "type" => Self::Type(nonempty(rest)?),
             "key" if actor_key(rest).is_some() => Self::Key(rest.into()),
+            "key" => {
+                let key = if rest.starts_with('"') {
+                    quoted(rest)?
+                } else {
+                    rest.into()
+                };
+                if !matches!(key.as_str(), "cmd+f" | "cmd+z" | "escape") {
+                    bail!("unsupported actor command")
+                }
+                Self::Key(key)
+            }
             "press" => Self::Press(id(rest)?),
             "focus" => Self::Focus(id(rest)?),
             "set" => {
@@ -328,8 +343,15 @@ impl Command {
             Self::Arrow(p, q) => {
                 mode == Mode::Guide && p != q && contains(window, *p) && contains(window, *q)
             }
-            Self::Click(p) | Self::Scroll(p, ..) => mode == Mode::Drive && contains(window, *p),
-            Self::Key(_) | Self::Type(_) => mode == Mode::Drive,
+            Self::Click(p) | Self::Scroll(p, ..) => {
+                matches!(mode, Mode::Background | Mode::Drive) && contains(window, *p)
+            }
+            Self::Type(_) => matches!(mode, Mode::Background | Mode::Drive),
+            Self::Key(key) => match mode {
+                Mode::Background => key_code(key).is_some() || key == "escape",
+                Mode::Drive => key_code(key).is_some(),
+                _ => false,
+            },
             Self::Done(_) | Self::Fail(_) => true,
         }
     }

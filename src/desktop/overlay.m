@@ -125,9 +125,23 @@ static void reply(char c) {
 @property(strong) NSButton *allow;
 @property NSTimeInterval earliest;
 @property(copy) NSString *app;
+@property NSInteger targetNumber;
+@property pid_t targetPid;
 @end
 
 @implementation Overlay
+- (void)placeGlass {
+    if (_targetNumber && NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != _targetPid) {
+        _glass.level = NSNormalWindowLevel;
+        [_glass orderWindow:NSWindowAbove relativeTo:_targetNumber];
+    } else {
+        _glass.level = NSScreenSaverWindowLevel;
+        [_glass orderFrontRegardless];
+    }
+}
+- (void)activationChanged:(NSNotification *)note {
+    [self placeGlass];
+}
 - (void)choose:(NSButton *)sender {
     if (!_pill || (sender == _allow && NSProcessInfo.processInfo.systemUptime < _earliest)) return;
     [_pill orderOut:nil];
@@ -192,10 +206,17 @@ static void reply(char c) {
             _ink.route = [NSString stringWithFormat:@"hrns   %@   •   %@   |   Screen → %@   |   Actor → %@",
                 msg[@"mode"],_app,msg[@"decision"],msg[@"actor"]];
             _glass.contentView = _ink;
-            [_glass orderFrontRegardless];
+            if (![msg[@"mode"] isEqual:@"drive"]) {
+                _targetNumber = [msg[@"number"] integerValue];
+                _targetPid = [msg[@"pid"] intValue];
+                [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self
+                    selector:@selector(activationChanged:) name:NSWorkspaceDidActivateApplicationNotification object:nil];
+            }
+            [self placeGlass];
         } else if (!NSEqualRects(f, _glass.frame)) {
             [_glass setFrame:f display:NO];
         }
+        if (!msg[@"mode"] && _targetNumber) [self placeGlass];
         _ink.origin = NSMakePoint(NSMinX(f),top-NSMaxY(f));
     }
     if (msg[@"fade"]) {
