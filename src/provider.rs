@@ -290,6 +290,7 @@ impl Provider {
             }
             response
         } else {
+            if url == "openrouter" { bail!("OpenRouter decisions require a broker"); }
             if url == "cloudflare" { bail!("Cloudflare decisions require a broker"); }
             #[cfg(feature = "http")]
             { crate::http_provider::decide(&mut self.agent, &self.config, &self.workspace_root, url, &request, deadline) }

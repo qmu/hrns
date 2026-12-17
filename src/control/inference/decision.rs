@@ -1,7 +1,7 @@
-//! Workers AI is a separate call allowance on the same durable token ledger.
+//! Decision models have a separate call allowance on the same durable token ledger.
 //! No request, provider diagnostic, URL or credential is written to the run store.
 use super::{Ledger, Provider, Store, contains_secret, failure};
-use crate::controller::cloudflare_credentials;
+use crate::controller::{cloudflare_credentials, openrouter_key};
 use crate::error::{Context, Result};
 use crate::token_usage::decision_usage;
 use serde_json::{Value, json};
@@ -12,7 +12,7 @@ pub(crate) fn grant(policy: &mut Value, grant: Value) -> Result<()> {
     if grant.as_object().is_none_or(|o| o.len() != 2)
         || !grant["max_calls"].as_u64().is_some_and(|n| n <= 256)
         || models.len() > 8
-        || !models.iter().all(|v| v.as_str().is_some_and(crate::decision::clef))
+        || !models.iter().all(|v| v.as_str().and_then(crate::decision::backend).is_some())
     {
         bail!("invalid decision grant");
     }
@@ -20,26 +20,52 @@ pub(crate) fn grant(policy: &mut Value, grant: Value) -> Result<()> {
     Ok(())
 }
 
-fn credentials(auth: &Path) -> Result<(String, String)> {
+enum Credentials {
+    Cloudflare { id: String, token: String },
+    OpenRouter(String),
+}
+
+fn credentials(auth: &Path, jev: bool) -> Result<Credentials> {
     // A selected connection has its own directory beside the shared login store.
     let shared = auth.parent().filter(|p| p.file_name().is_some_and(|n| n == "connections"))
         .and_then(Path::parent).map(|p| p.join("auth"));
     for path in std::iter::once(auth).chain(shared.as_deref()) {
         if !path.is_dir() { continue; }
-        if let Some(value) = Store::open(path)?.load("cloudflare.json")? {
+        let store = Store::open(path)?;
+        if jev {
+            if let Some(value) = store.load("openrouter.json")? {
+                return Ok(Credentials::OpenRouter(openrouter_key(&value)?.to_owned()));
+            }
+        } else if let Some(value) = store.load("cloudflare.json")? {
             let (id, token) = cloudflare_credentials(&value)?;
-            return Ok((id.to_owned(), token.to_owned()));
+            return Ok(Credentials::Cloudflare { id: id.to_owned(), token: token.to_owned() });
         }
     }
-    bail!("Cloudflare credentials unavailable")
+    bail!("decision credentials unavailable")
 }
 
-pub(super) fn post(request: ureq::RequestBuilder<ureq::typestate::WithBody>, token: &str, session: &str, body: &Value) -> Result<Value> {
-    let mut response = request
+fn jev_body(mut body: Value, session: &str) -> Value {
+    body["model"] = json!("typesafe/jev-1.14");
+    body["session_id"] = json!(session);
+    if let Some(Value::Array(images)) = body.as_object_mut().unwrap().remove("images")
+        && !images.is_empty()
+    {
+        let mut parts = match body["state"].take() {
+            Value::Array(items) => items,
+            state => vec![state],
+        };
+        parts.extend(images.into_iter().map(|url| json!({"type":"image_url","image_url":{"url":url}})));
+        body["state"] = Value::Array(parts);
+    }
+    body
+}
+
+pub(super) fn post(request: ureq::RequestBuilder<ureq::typestate::WithBody>, token: &str, session: Option<&str>, body: &Value) -> Result<Value> {
+    let mut request = request
         .header("Content-Type", "application/json")
-        .header("Authorization", format!("Bearer {token}"))
-        .header("x-session-affinity", session)
-        .send(serde_json::to_vec(body)?)?;
+        .header("Authorization", format!("Bearer {token}"));
+    if let Some(session) = session { request = request.header("x-session-affinity", session); }
+    let mut response = request.send(serde_json::to_vec(body)?)?;
     if !response.status().is_success() {
         return Ok(failure("http", &format!("decision HTTP {}", response.status().as_u16())));
     }
@@ -49,12 +75,14 @@ pub(super) fn post(request: ureq::RequestBuilder<ureq::typestate::WithBody>, tok
     crate::controller::json::parse_bounded(&bytes, LIMIT)
 }
 
-fn project(mut response: Value, secrets: &[String]) -> Value {
+fn project(mut response: Value, secrets: &[String], jev: bool) -> Value {
     let failed = response.get("success").is_some_and(|v| v != true)
         || response.get("error").is_some_and(|e| !e.is_null());
-    let mut result = response.get_mut("result").map(Value::take).unwrap_or(response);
+    let mut result = if jev { response } else {
+        response.get_mut("result").map(Value::take).unwrap_or(response)
+    };
     let mut reply = if failed || !result["error"].is_null() || !result["answers"].is_object() {
-        failure("provider", "Workers AI decision failed")
+        failure("provider", if jev { "OpenRouter decision failed" } else { "Workers AI decision failed" })
     } else {
         json!({"answers":result["answers"].take()})
     };
@@ -87,10 +115,11 @@ pub(crate) fn dispatch(ledger: &Mutex<Ledger>, provider: &impl Provider, mut bod
     let model = body["model"].as_str().context("missing decision model")?;
     let estimate = decision_usage(&Value::Null, size).0 as u64;
     let lock = || ledger.lock().unwrap_or_else(|p| p.into_inner());
-    let (id, token, session) = {
+    let jev = model == "jev";
+    let (credentials, session) = {
         let mut ledger = lock();
         let grant = &ledger.policy["decision"];
-        if !crate::decision::clef(model)
+        if crate::decision::backend(model).is_none()
             || !grant["models"].as_array().is_some_and(|models| models.contains(&body["model"]))
         {
             return Ok(refused("policy", "decision model not granted"));
@@ -106,8 +135,8 @@ pub(crate) fn dispatch(ledger: &Mutex<Ledger>, provider: &impl Provider, mut bod
             reply["error"]["code"] = json!("tokens");
             return Ok(reply);
         }
-        let Ok((id, token)) = credentials(&ledger.auth) else {
-            return Ok(refused("auth", "Cloudflare credentials unavailable"));
+        let Ok(credentials) = credentials(&ledger.auth, jev) else {
+            return Ok(refused("auth", if jev { "OpenRouter credentials unavailable" } else { "Cloudflare credentials unavailable" }));
         };
         let prior = ledger.usage.get("decision_tokens").map_or(Some(0), Value::as_u64)
             .context("invalid decision token accounting")?;
@@ -120,20 +149,31 @@ pub(crate) fn dispatch(ledger: &Mutex<Ledger>, provider: &impl Provider, mut bod
         ledger.usage = next;
         ledger.outstanding += 1;
         ledger.estimates += 1;
-        (id, token, ledger.ledger_id.clone())
+        (credentials, ledger.ledger_id.clone())
     };
 
-    let url = format!("https://api.cloudflare.com/client/v4/accounts/{id}/ai/run/%40cf/cloudflare/{model}");
+    // Protect bare payloads before moving the images into OpenRouter state.
+    let mut protected: Vec<_> = body["images"].as_array().into_iter().flatten().filter_map(Value::as_str)
+        .map(|i| i.split_once(";base64,").map_or(i, |(_, data)| data).to_owned()).collect();
     let started = std::time::Instant::now();
-    let mut reply = match provider.workers_ai(&url, &token, &session, &body) {
-        Ok(response) => {
-            let mut protected = vec![id, token];
-            // Images travel as data URIs; a reflection may echo only the base64 payload.
-            protected.extend(body["images"].as_array().into_iter().flatten().filter_map(Value::as_str)
-                .map(|i| i.split_once(";base64,").map_or(i, |(_, data)| data).to_owned()));
-            project(response, &protected)
+    let response = match credentials {
+        Credentials::Cloudflare { id, token } => {
+            let url = format!("https://api.cloudflare.com/client/v4/accounts/{id}/ai/run/%40cf/cloudflare/{model}");
+            let response = provider.workers_ai(&url, &token, &session, &body);
+            protected.extend([id, token]);
+            response
         }
-        Err(_) => failure("transport", "Workers AI decision failed; not retried"),
+        Credentials::OpenRouter(key) => {
+            let body = jev_body(body, &session);
+            let response = provider.openrouter_decision("https://openrouter.ai/api/v1/decisions", &key, &body);
+            protected.push(key);
+            response
+        }
+    };
+    let mut reply = match response {
+        Ok(response) => project(response, &protected, jev),
+        Err(_) => failure("transport", if jev { "OpenRouter decision failed; not retried" }
+            else { "Workers AI decision failed; not retried" }),
     };
     if let Some(first) = crate::controller::idle_transport::first_byte(started) {
         if reply["usage"].is_null() {reply["usage"] = json!({});}
@@ -155,4 +195,16 @@ pub(crate) fn dispatch(ledger: &Mutex<Ledger>, provider: &impl Provider, mut bod
     }
     ledger.run.save("budget.json", &ledger.usage)?;
     Ok(reply)
+}
+
+#[cfg(test)]
+#[test]
+fn jev_text_only_keeps_the_original_state_and_omits_empty_images() {
+    for state in [json!("stop"), json!({"note":"stop"}), json!(["stop", {"step":1}])] {
+        let mut request = json!({"model":"jev","state":state,"questions":{},"images":[]});
+        crate::decision::validate(&mut request, true).unwrap();
+        assert_eq!(jev_body(request, "session"), json!({
+            "model":"typesafe/jev-1.14","state":state,"session_id":"session","questions":{}
+        }));
+    }
 }

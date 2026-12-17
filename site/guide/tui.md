@@ -91,7 +91,9 @@ hrns --preset full --access full --config /operator/hrns.json --extensions +comp
 
 ### macOS アプリの操作をプレビューする
 
-macOS 14.2 以降で、起動中のアプリを名前かバンドル ID で指定します。アクセシビリティと画面収録の権限を付与します。Clef-2 の利用枠がなければ、画像を扱えるセッションのチャットモデルが判定します。Cloudflare のキーは不要です。モデルの切り替えと利用枠は[設定手順](https://github.com/qmu/hrns/blob/main/docs/desktop-use.md)を参照してください。
+macOS 14.2 以降で、起動中のアプリを名前かバンドル ID で指定します。アクセシビリティと画面収録の権限を付与します。既定では Clef-2 の利用枠がなければ、画像を扱えるセッションのチャットモデルが判定します。Cloudflare のキーは不要です。モデルの切り替えと利用枠は[設定手順](https://github.com/qmu/hrns/blob/main/docs/desktop-use.md)を参照してください。
+
+TypeSafe Jev を使うには、`hrns control login-openrouter` でキーを登録します。親の設定で `"desktop_decider":"jev"` を指定し、`elastic.decision.models` に `{"jev":"openrouter"}`、`elastic.decision.max_calls` に正の呼び出し上限を設定してください。判定に必要な画面画像と質問が OpenRouter に送られます。
 
 ```sh
 hrns --preset full --access full --config /operator/hrns.json --extensions +desktop_use

@@ -694,7 +694,7 @@ fn decision_grant(config: &Config) -> Option<Value> {
     let decision = config.elastic.get("decision")?;
     let limit = decision["max_calls"].as_u64()?;
     let models: Vec<_> = decision["models"].as_object()?.keys()
-        .filter(|name| crate::decision::clef(name)).collect();
+        .filter(|name| crate::decision::backend(name).is_some() && config.decision_route(name)).collect();
     (limit > 0 && !models.is_empty()).then(|| json!({"models":models,"max_calls":limit}))
 }
 
@@ -841,6 +841,15 @@ pub(crate) fn broker_with_budget(config:&Config,model:&str,budget:Option<&Path>,
 mod broker_route_tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn jev_grant_passes_only_the_alias_and_allowance() {
+        let mut config = Config { elastic:json!({"decision":{"models":{"jev":"openrouter"},
+            "max_calls":24}}), ..Config::default() };
+        assert_eq!(decision_grant(&config), Some(json!({"models":["jev"],"max_calls":24})));
+        config.elastic["decision"]["max_calls"] = json!(0);
+        assert_eq!(decision_grant(&config), None);
+    }
 
     #[test]
     fn selected_account_is_passed_to_broker_command() {

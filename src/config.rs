@@ -1407,8 +1407,8 @@ impl Config {
                         .filter(|n| *n <= 5000).context("desktop_feedback_ms must be 0..5000")?,
                     #[cfg(feature = "full")]
                     "desktop_decider" => c.desktop_decider = Some(value.as_str()
-                        .filter(|s| *s == "chat" || crate::decision::clef(s))
-                        .context("desktop_decider must be clef-2, clef, clef-flash or chat")?.into()),
+                        .filter(|s| *s == "chat" || crate::decision::backend(s).is_some())
+                        .context("desktop_decider must be clef-2, clef, clef-flash, jev or chat")?.into()),
                     #[cfg(feature = "full")]
                     "desktop_decider_effort" => c.desktop_decider_effort = Some(value.as_str()
                         .filter(|s| crate::effort::valid(s)).context("invalid desktop_decider_effort")?.into()),
@@ -1693,8 +1693,12 @@ impl Config {
         // Same trusted parent/worker policy, not model or delegated-child config.
         let mut value=self.to_json();value["elastic"]=self.elastic.clone();
         if let Some(models) = value.pointer_mut("/elastic/decision/models").and_then(Value::as_object_mut) {
-            models.retain(|name, _| crate::decision::clef(name));
-            for endpoint in models.values_mut() { *endpoint = json!("cloudflare"); }
+            models.retain(|name, endpoint| {
+                let Some(backend) = crate::decision::backend(name) else { return false };
+                if name == "jev" && *endpoint != backend { return false; }
+                *endpoint = json!(backend);
+                true
+            });
         }
         if !self.ssh.is_null() {value["ssh"]=self.ssh.clone();}
         if let Some(path)=&self.secret_broker {value["secret_broker"]=json!(path);}
@@ -1738,9 +1742,13 @@ impl Config {
 
     pub(crate) fn decision_route(&self, model: &str) -> bool {
         if self.parent_stdio { return false; }
+        if model == "jev" {
+            return cfg!(feature = "full") && self.elastic["decision"]["models"][model] == "openrouter"
+                && self.elastic["decision"]["max_calls"].as_u64().unwrap_or(0) > 0;
+        }
         if !self.brokered() { return true; }
         #[cfg(feature = "full")]
-        { crate::decision::clef(model) }
+        { crate::decision::backend(model).is_some() }
         #[cfg(not(feature = "full"))]
         { let _ = model; false }
     }
@@ -1963,8 +1971,12 @@ impl Config {
                             && value.get("max_calls").is_none_or(|n| n.as_u64().is_some_and(|n| n <= 256))
                             && models.len() <= 8
                             && models.iter().all(|(name, url)| !name.is_empty() && name.len() <= 64
-                                && url.as_str().is_some_and(|u| (u.starts_with("https://") && u.len() <= 512)
-                                    || (cfg!(feature = "full") && u == "cloudflare")))
+                                && if name == "jev" {
+                                    cfg!(feature = "full") && url == "openrouter"
+                                } else {
+                                    url.as_str().is_some_and(|u| (u.starts_with("https://") && u.len() <= 512)
+                                        || (cfg!(feature = "full") && u == "cloudflare"))
+                                })
                     }),
                     "efforts" => value.as_array().is_some_and(|items| {
                         items.len() <= 8 && items.iter().all(|i| i.as_str().is_some_and(|t| !t.is_empty() && t.len() <= 128))

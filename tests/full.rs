@@ -548,3 +548,34 @@ end)
     assert!(receipt);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn openrouter_login_is_private_and_logout_clears_status() {
+    use std::{io::Write, os::unix::fs::PermissionsExt, process::Stdio};
+    let root = dir("openrouter-login");
+    let auth = root.join("auth");
+    let control = |action: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hrns"));
+        command.args(["control", action, "--auth-dir"]).arg(&auth);
+        command
+    };
+    let mut child = control("login-openrouter").stdin(Stdio::piped()).stdout(Stdio::piped())
+        .stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"synthetic-openrouter-key\n").unwrap();
+    let login = child.wait_with_output().unwrap();
+    let status = control("status").output().unwrap();
+    for output in [&login, &status] {
+        assert!(output.status.success());
+        for bytes in [&output.stdout, &output.stderr] {
+            assert!(!String::from_utf8_lossy(bytes).contains("synthetic-openrouter-key"));
+        }
+    }
+    assert_eq!(serde_json::from_slice::<Value>(&status.stdout).unwrap()["openrouter_configured"], true);
+    let file = auth.join("openrouter.json");
+    assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(control("logout").output().unwrap().status.success());
+    assert!(!file.exists());
+    let status = control("status").output().unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&status.stdout).unwrap()["openrouter_configured"], false);
+    fs::remove_dir_all(root).unwrap();
+}

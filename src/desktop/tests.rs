@@ -2114,3 +2114,56 @@ fn low_picker_confidence_lets_a_reviewed_reversible_edit_run() {
     assert_eq!(r["stop_reason"], "confirmation_required");
     assert!(b.actions.is_empty());
 }
+
+#[test]
+fn jev_desktop_uses_only_the_granted_decision_route() {
+    let tmp = crate::supervisor::scoped::Directory::new().unwrap();
+    let path = tmp.0.join("config.json");
+    let args = Args::parse_from(
+        ["--preset", "full", "--config", path.to_str().unwrap()]
+            .into_iter()
+            .map(str::to_owned),
+    )
+    .unwrap()
+    .unwrap();
+    let load = |v: Value| {
+        fs::write(&path, v.to_string()).unwrap();
+        Config::load(&args)
+    };
+    let grant = json!({"decision":{"models":{"jev":"openrouter"},"max_calls":24}});
+    assert_eq!(load(json!({"elastic":grant})).unwrap().desktop_decider(), "chat");
+    let mut config = load(json!({"desktop_decider":"jev","elastic":grant})).unwrap();
+    assert_eq!(config.broker_worker_json()["elastic"], grant);
+    assert_eq!(config.broker_worker_json()["desktop_decider"], "jev");
+    config.broker_stdio = true;
+    let budget = json!({"decision_calls_remaining":1,"requests_remaining":0});
+    assert!(decider::available(&config, &budget));
+    assert!(!decider::available(&config, &json!({"decision_calls_remaining":0})));
+
+    let fixture = tmp.0.join("replies.json");
+    let answers = json!({
+        "for_agent":{"type":"noul","noul":0.9},
+        "intent":{"type":"choice","choice":"stop_now","confidence":0.8,
+            "probabilities":{"stop_now":0.9,"redirect_goal":0.1,"approve_pending":0,"ignore":0}}
+    });
+    fs::write(&fixture, json!([{"answers":answers,"usage":{"input_tokens":12,"output_tokens":3}}]).to_string()).unwrap();
+    let mut provider = Provider::new(
+        config.clone(),
+        Some(&fixture),
+        #[cfg(feature = "http")]
+        &tmp.0,
+    ).unwrap();
+    let mut call = decider::Call { timing: Value::Null, run_deadline: None };
+    let reply = decider::ask(&config, &mut provider, &json!("stop"), &decider::steer_questions(),
+        &[], &mut call).unwrap();
+    assert_eq!(reply, answers);
+    assert_eq!(provider.request_counts(), (0, 1));
+    assert_eq!(provider.budget_status()["decision_tokens"], 15);
+
+    config.elastic = json!({"decision":{"models":{"clef-2":"cloudflare"},"max_calls":24}});
+    assert!(!decider::available(&config, &budget));
+    for endpoint in ["cloudflare", "https://example.invalid"] {
+        assert!(load(json!({"desktop_decider":"jev","elastic":{"decision":{
+            "models":{"jev":endpoint},"max_calls":24}}})).is_err());
+    }
+}
