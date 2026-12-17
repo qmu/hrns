@@ -118,6 +118,8 @@ Grant Input Monitoring for `background` Accessibility actions and for `drive`. D
 
 You can keep typing and moving the mouse in another app during `background` actions. Feedback sits just above the target window. Two separate unmodified Esc presses within one second cancel even unattended runs.
 
-While locked, `background` and `dry-run` skip capture and continue when Accessibility alone suffices. Missing access or a required image stops the operation with `screen_locked`. Drive and guide stop immediately on lock. A required image missing while unlocked gives `frames_unavailable`.
+In supported apps, background can choose pop-up items, select table and outline rows, and switch tabs. Field replacement checks the entire resulting value. The model can see the last five actions and their effects, plus static text after an action.
+
+While locked, `background` and `dry-run` still capture the target window. Screen questions use that image. Background can invoke AX menu shortcuts and scroll using Page Up, Page Down or arrow keys sent only to the target process. While unlocked, background uses AX alone. Window controls under lock, a missing locked capture, drive and guide stop with `screen_locked`. A required image missing while unlocked gives `frames_unavailable`.
 
 When consequences are significant or risk is uncertain, choose **Deny** on the Mac or **Allow once** after three seconds. A changed target or frame invalidates approval. Headless `-p` stops with `confirmation_required`. Mid-run notes go to the decision model and can stop the run or replace its goal between steps.

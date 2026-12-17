@@ -21,15 +21,17 @@ mod decider;
 mod plan;
 #[cfg(target_os = "macos")]
 pub(crate) const PLAN_PREFIX: &str = plan::PREFIX;
+pub(crate) mod pointer;
 #[cfg(any(target_os = "macos", test))]
 mod policy;
-pub(crate) mod pointer;
 #[cfg(any(target_os = "macos", test))]
 mod run;
 #[cfg(any(target_os = "macos", test))]
 mod spoken;
 #[cfg(target_os = "macos")]
-pub(crate) use spoken::request as voice_request;
+pub(crate) fn voice_request(text: &str, app: &str, allow_drive: bool) -> Value {
+    spoken::request(text, app, allow_drive, macos::locked())
+}
 #[cfg(any(target_os = "macos", test))]
 mod takeover;
 #[cfg(test)]

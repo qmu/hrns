@@ -91,7 +91,7 @@ unsafe extern "C" {
     fn desktop_capture(pid: i32, id: u32, bytes: *mut u8, size: usize) -> usize;
 }
 
-fn locked() -> bool {
+pub(super) fn locked() -> bool {
     unsafe { hrns_query_session_state() }
 }
 
@@ -127,9 +127,6 @@ fn ancestry(mut pid: i32) -> Result<Vec<i32>> {
 
 impl Target {
     fn capture(&self) -> Result<Vec<u8>> {
-        if locked() {
-            bail!("screen_locked")
-        }
         let mut jpeg = vec![0; 256 * 1024];
         let size = unsafe { desktop_capture(self.pid, self.window, jpeg.as_mut_ptr(), jpeg.len()) };
         if size == 0 || size > jpeg.len() {
@@ -273,6 +270,30 @@ impl Owned {
         }
     }
 
+    // Cell-based and view-based tables expose row names at different depths.
+    // Only collect static text, never editable values.
+    fn row_label(&self) -> Option<String> {
+        let mut pid = 0;
+        if unsafe { AXUIElementGetPid(self.0, &mut pid) } != 0 {
+            return None;
+        }
+        let mut parts = Vec::new();
+        for cell in self.children(4) {
+            if !cell.belongs(pid) {
+                continue;
+            }
+            for node in std::iter::once(&cell).chain(cell.children(3).iter()) {
+                if node.belongs(pid)
+                    && node.text("AXRole").as_deref() == Some("AXStaticText")
+                    && let Some(text) = node.text("AXValue")
+                {
+                    parts.push(text);
+                }
+            }
+        }
+        (!parts.is_empty()).then(|| parts.join(" "))
+    }
+
     fn describe(&self, id: String) -> Option<Element> {
         self.describe_for_read(id, None, false)
     }
@@ -314,7 +335,24 @@ impl Owned {
             }
             return None;
         }
-        let press = self.pressable();
+        let selectable =
+            background && matches!(role.as_str(), "AXRow" | "AXTab") && self.writable("AXSelected");
+        let press = selectable
+            || self.pressable()
+            || (background && role == "AXPopUpButton" && self.supports("AXShowMenu"));
+        let selected = match role.as_str() {
+            "AXRow" | "AXTab" => self.attr("AXSelected").and_then(|v| unsafe {
+                if CFEqual(v.0, kCFBooleanTrue) != 0 {
+                    Some(true)
+                } else if CFEqual(v.0, kCFBooleanFalse) != 0 {
+                    Some(false)
+                } else {
+                    None
+                }
+            }),
+            "AXRadioButton" => self.number("AXValue").map(|v| v == 1.0),
+            _ => None,
+        };
         let focus = self.writable("AXFocused");
         let set = matches!(role.as_str(), "AXTextField" | "AXTextArea")
             && (self.writable("AXValue")
@@ -329,17 +367,24 @@ impl Owned {
             .filter(|s| !s.is_empty())
             .or_else(|| self.text("AXDescription").filter(|s| !s.is_empty()))
             .or_else(|| self.text("AXPlaceholderValue"))
+            .or_else(|| {
+                (role == "AXPopUpButton")
+                    .then(|| self.text("AXValue"))
+                    .flatten()
+            })
+            .or_else(|| (role == "AXRow").then(|| self.row_label()).flatten())
             .unwrap_or_default();
         let label = label.chars().filter(|c| !c.is_control()).take(48).collect();
         // AppKit scroll areas publish no AXEnabled; a missing flag there is not "disabled".
         let enabled = self.flag("AXEnabled")
-            || (role == "AXScrollArea" && self.attr("AXEnabled").is_none());
+            || ((role == "AXScrollArea" || selectable) && self.attr("AXEnabled").is_none());
         Some(Element {
             id,
             role,
             label,
             enabled,
             focused: self.flag("AXFocused"),
+            selected,
             rect: self.rect()?,
             press,
             focus,
@@ -813,6 +858,14 @@ impl Backend for Mac {
                 Some(&mut self.lines),
                 self.mode == Mode::Background,
             ) {
+                if element.role == "AXMenuItem"
+                    && self.mode == Mode::Background
+                    && self
+                        .popup_owner(&e, self.window.as_ref().unwrap())
+                        .is_none()
+                {
+                    continue;
+                }
                 self.elements
                     .push(Owned::new(unsafe { CFRetain(e.0) }).unwrap());
                 if self.mode != Mode::Drive && element.role == "AXScrollArea" {
@@ -825,8 +878,22 @@ impl Backend for Mac {
             }
             queue.extend(e.children(512 - visited - queue.len()));
         }
-        if locked() && ax.is_empty() && self.lines.is_empty() {
-            bail!("screen_locked")
+        // Put the open pop-up's choices inside the bounded candidate list
+        // even when many unrelated controls precede the menu in AX order.
+        if self.mode == Mode::Background && ax.iter().any(|e| e.role == "AXMenuItem") {
+            let mut pairs: Vec<_> = ax
+                .into_iter()
+                .zip(std::mem::take(&mut self.elements))
+                .collect();
+            pairs.sort_by_key(|(e, _)| e.role != "AXMenuItem");
+            (ax, self.elements) = pairs
+                .into_iter()
+                .enumerate()
+                .map(|(i, (mut e, handle))| {
+                    e.id = format!("#{}", i + 1);
+                    (e, handle)
+                })
+                .unzip();
         }
         let (frame, jpeg) = self.frame();
         self.window()?;
@@ -935,7 +1002,7 @@ impl Backend for Mac {
             }
             self.recheck(&handle, cmd, &target)?;
         }
-        if self.mode == Mode::Background && target.role != "AXMenuItem" {
+        if self.mode == Mode::Background && !cmd.locked_menu() {
             self.recheck(&handle, cmd, &target)?;
         }
         self.prepared = Some(handle);
@@ -967,11 +1034,22 @@ impl Backend for Mac {
         first_input: &mut Option<Input>,
     ) -> Result<()> {
         let element = self.prepared.take().context("target_changed")?;
+        let pid_scroll = self.mode == Mode::Background
+            && expected.role == "AXWindow"
+            && cmd.locked_scroll().is_some();
+        let session_ok = || {
+            if pid_scroll {
+                locked() && cmd.locked_scroll().is_some()
+            } else {
+                !locked()
+                    || (self.mode == Mode::Background && cmd.locked_menu() && approval.is_none())
+            }
+        };
         let live = || {
             self.tap
                 .as_ref()
                 .is_some_and(|t| !t.prompting.load(Ordering::Acquire))
-                && (self.drive.is_none() || !locked())
+                && session_ok()
                 && !self.cancelled()
                 && active()
         };
@@ -987,6 +1065,23 @@ impl Backend for Mac {
             }
             Ok(())
         };
+        if !session_ok() {
+            bail!("screen_locked")
+        }
+        if pid_scroll {
+            let key = cmd.locked_scroll().context("target_changed")?;
+            let mut sent = None;
+            drive::Drive::new()?.send(
+                self.target.pid,
+                &Command::Key(key.to_owned()),
+                &validate,
+                &mut sent,
+            )?;
+            if let Some(Input::Events(t)) = sent {
+                *first_input = Some(Input::PidKey(t));
+            }
+            return Ok(());
+        }
         validate()?;
         if let Some(binding) = approval {
             self.validate_approval(&element, cmd, expected, binding)?;
