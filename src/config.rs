@@ -881,6 +881,9 @@ pub struct Config {
     pub lua_instructions: u64,
     #[cfg(feature = "full")]
     pub desktop_allow_drive: bool,
+    /// Never show the approval panel: doubt is settled by the actor_gate review, risk stops the run.
+    #[cfg(feature = "full")]
+    pub desktop_unattended: bool,
     #[cfg(feature = "full")]
     pub desktop_pointer_speed: crate::desktop::pointer::PointerSpeed,
     #[cfg(feature = "full")]
@@ -1000,6 +1003,8 @@ impl Default for Config {
             computer_model: "gpt-6.2-sol".into(),
             #[cfg(feature = "full")]
             desktop_allow_drive: false,
+            #[cfg(feature = "full")]
+            desktop_unattended: false,
             #[cfg(feature = "full")]
             desktop_pointer_speed: Default::default(),
             #[cfg(feature = "full")]
@@ -1390,6 +1395,8 @@ impl Config {
                     #[cfg(feature = "full")]
                     "desktop_allow_drive" => c.desktop_allow_drive = value.as_bool().context("desktop_allow_drive must be boolean")?,
                     #[cfg(feature = "full")]
+                    "desktop_unattended" => c.desktop_unattended = value.as_bool().context("desktop_unattended must be boolean")?,
+                    #[cfg(feature = "full")]
                     "desktop_pointer_speed" => c.desktop_pointer_speed = serde_json::from_value(value.clone())
                         .context("desktop_pointer_speed must be slow, normal, fast or instant")?,
                     #[cfg(feature = "full")]
@@ -1589,6 +1596,8 @@ impl Config {
         if self.computer_timeout_secs != 300 {value["computer_timeout_secs"]=json!(self.computer_timeout_secs);}
         #[cfg(feature = "full")]
         if self.desktop_allow_drive { value["desktop_allow_drive"] = json!(true); }
+        #[cfg(feature = "full")]
+        if self.desktop_unattended { value["desktop_unattended"] = json!(true); }
         #[cfg(feature = "full")]
         {
             if self.desktop_pointer_speed != Default::default() {
