@@ -740,6 +740,28 @@ fn unattended_runs_reviewed_uncertain_actions_and_never_prompts() {
 }
 
 #[test]
+fn unattended_reviews_an_unsure_but_harmless_risk_rating() {
+    // Live run 2026-12-17: Call A put consequential at 0.08 but only 0.26
+    // confidence in its risk answer. Unattended, that doubt goes to the
+    // actor_gate review instead of stopping the run.
+    let mut a = decision();
+    a["answers"]["pick_action"]["confidence"] = json!(0.59);
+    a["answers"]["risk_level"]["confidence"] = json!(0.26);
+    let mut b = Fake { interactive: true, unattended: true, ..Default::default() };
+    let (r, _) = simulate(&mut b, false, vec![a, actor("press #1"), decision(), landed()], 1, 3);
+    assert_eq!(b.prompts, 0, "{r}");
+    assert_eq!(b.actions.len(), 1, "{r}");
+    let mut a = decision();
+    a["answers"]["risk_level"]["confidence"] = json!(0.26);
+    let mut unsure = decision();
+    unsure["answers"]["risk_level"]["confidence"] = json!(0.26);
+    let mut b = Fake { interactive: true, unattended: true, ..Default::default() };
+    let (r, _) = simulate(&mut b, false, vec![a, unsure, landed()], 1, 3);
+    assert_eq!(r["stop_reason"], "confirmation_required", "{r}");
+    assert!(b.actions.is_empty());
+}
+
+#[test]
 fn nested_lua_turns_cannot_disclose_or_run_the_tool() {
     let lua = mlua::Lua::new();
     lua.load(

@@ -221,7 +221,7 @@ the separate safety review rates it reversible, it runs without a prompt. A pres
 a cleared field or a consequential label still asks.
 `"desktop_unattended": true` at the top level of the parent configuration never shows the
 approval panel. A step held back only because the model was unsure still gets the `actor_gate`
-safety review and runs when that review rates it safe. A step the model or the review rates
+safety review and runs when that review rates it safe; so does a harmless risk rating the model gave with low confidence. A step the model or the review rates
 consequential, a consequential label, a cleared field or a `return`, `cmd+s` or `delete` key stops
 the run with `confirmation_required` instead of waiting. The desktop bench sets it, since no person
 is there to approve.
