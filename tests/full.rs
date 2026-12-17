@@ -497,6 +497,34 @@ fn cloudflare_login_is_private_and_status_discloses_only_presence() {
 }
 
 #[test]
+fn key_login_waiting_for_input_does_not_hold_the_credential_lock() {
+    // 2026-12-17: a login-openrouter prompt left open in another terminal made
+    // every other credential load fail with "credential directory is busy".
+    use std::{io::Write, process::Stdio, time::{Duration, Instant}};
+    let root = dir("login-lock");
+    let auth = root.join("auth");
+    let control = |action: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hrns-control"));
+        command.arg(action).arg("--auth-dir").arg(&auth);
+        command
+    };
+    assert!(control("status").output().unwrap().status.success());
+    let mut waiting = control("login-openrouter").stdin(Stdio::piped()).stdout(Stdio::piped())
+        .stderr(Stdio::piped()).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let started = Instant::now();
+    let status = control("status").output().unwrap();
+    assert!(status.status.success(), "{}", String::from_utf8_lossy(&status.stderr));
+    assert!(started.elapsed() < Duration::from_secs(5));
+    waiting.stdin.take().unwrap().write_all(b"synthetic-openrouter-key\n").unwrap();
+    let login = waiting.wait_with_output().unwrap();
+    assert!(login.status.success());
+    let status = control("status").output().unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&status.stdout).unwrap()["openrouter_configured"], true);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn clef_images_use_only_the_decision_stdio_frame() {
     use std::{io::{BufRead, BufReader, Write}, process::Stdio};
     let root = dir("clef-stdio");
