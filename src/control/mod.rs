@@ -268,30 +268,6 @@ pub fn entry(mut args: impl Iterator<Item = String>) -> Result<()> {
             .context("set HOME or --auth-dir")?
             .join(".local/share/hrns-control/auth"),
     };
-    let store = Store::open(&directory)?;
-    if command == "login" {
-        #[cfg(feature = "native-oauth")]
-        {
-            return login::login(&store);
-        }
-        #[cfg(not(feature = "native-oauth"))]
-        bail!("rebuild with native-oauth for login");
-    }
-    if command == "logout" {
-        #[cfg(feature = "native-oauth")]
-        {
-            store.remove("account.json")?;
-            store.remove("anthropic.json")?;
-            store.remove("gemini.json")?;
-            store.remove("openai.json")?;
-            store.remove("cloudflare.json")?;
-            store.remove("openrouter.json")?;
-            println!("Stored credentials removed.");
-            return Ok(());
-        }
-        #[cfg(not(feature = "native-oauth"))]
-        bail!("rebuild with native-oauth for logout");
-    }
     if matches!(command.as_str(), "login-anthropic" | "login-gemini" | "login-openai" | "login-cloudflare" | "login-openrouter") {
         let openrouter = command == "login-openrouter";
         let cloudflare = command == "login-cloudflare";
@@ -327,6 +303,8 @@ pub fn entry(mut args: impl Iterator<Item = String>) -> Result<()> {
         };
         if tty { unsafe { libc::tcsetattr(0, libc::TCSANOW, &saved); } }
         let (account, line) = result?;
+        // Open (and lock) the store only after input: a prompt left open must not block other agents.
+        let store = Store::open(&directory)?;
         let key = line.as_str();
         if let Some(id) = account {
             let value = json!({"account_id":id, "api_token":key});
@@ -360,6 +338,30 @@ pub fn entry(mut args: impl Iterator<Item = String>) -> Result<()> {
         store.save("anthropic.json", &json!({"api_key":key}))?;
         println!("Anthropic API key stored; claude-* models now use the Anthropic Messages route.");
         return Ok(());
+    }
+    let store = Store::open(&directory)?;
+    if command == "login" {
+        #[cfg(feature = "native-oauth")]
+        {
+            return login::login(&store);
+        }
+        #[cfg(not(feature = "native-oauth"))]
+        bail!("rebuild with native-oauth for login");
+    }
+    if command == "logout" {
+        #[cfg(feature = "native-oauth")]
+        {
+            store.remove("account.json")?;
+            store.remove("anthropic.json")?;
+            store.remove("gemini.json")?;
+            store.remove("openai.json")?;
+            store.remove("cloudflare.json")?;
+            store.remove("openrouter.json")?;
+            println!("Stored credentials removed.");
+            return Ok(());
+        }
+        #[cfg(not(feature = "native-oauth"))]
+        bail!("rebuild with native-oauth for logout");
     }
     if command == "refresh" {
         #[cfg(feature = "native-oauth")]
