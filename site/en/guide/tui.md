@@ -94,6 +94,8 @@ On macOS 14.2 or later, grant Accessibility and Screen Recording access. By defa
 
 To use TypeSafe Jev, store your key with `hrns control login-openrouter`. In the parent config, set `"desktop_decider":"jev"`, grant `{"jev":"openrouter"}` in `elastic.decision.models` and set a positive `elastic.decision.max_calls` limit. OpenRouter receives the questions and any window images needed for the decision.
 
+For [VM trials with Clef-2 or Jev](https://github.com/qmu/hrns/blob/main/docs/desktop-use.md#vm-text-benchmark), sign in on the host. The driver sets the guest's `decision_base_url` and the host proxy adds credentials. Keep keys and account IDs out of the config file.
+
 ```sh
 hrns --preset full --access full --config /operator/hrns.json --extensions +desktop_use
 ```

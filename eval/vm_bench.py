@@ -2,7 +2,9 @@
 """Run desktop bench v3 once with text in a disposable Tart clone."""
 import argparse
 from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
 from datetime import datetime
+import fcntl
 import http.client
 import http.server
 import ipaddress
@@ -10,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import secrets
 import shlex
 import shutil
@@ -31,6 +34,9 @@ ROOT = bench.ROOT
 GUI = "sudo -n launchctl asuser 501 sudo -n -u admin"
 PYTHON = "/usr/local/bin/python3"
 LOOPBACK = "127.0.0.1"
+DECIDERS = {"clef-2": "cloudflare", "jev": "openrouter"}
+MAX_REQUEST = 8 * 1024 * 1024
+MAX_RESPONSE = 2 * 1024 * 1024
 # Never inherit provider keys in ssh, Tart, build helpers or the guest.
 ENV = {k: os.environ[k] for k in ("HOME", "PATH", "TMPDIR", "LANG", "CARGO_HOME", "RUSTUP_HOME")
        if k in os.environ}
@@ -60,17 +66,75 @@ def host_key():
     return value
 
 
+def unique_fields(items):
+    obj = dict(items)
+    if len(obj) != len(items):
+        raise ValueError("duplicate JSON field")
+    return obj
+
+
+def decision_credentials(decider):
+    # hrns control status only reports presence. Pin the login directory and
+    # read the selected file under the controller's lock, never via a subprocess.
+    auth = Path.home() / ".local/share/hrns-control/auth"
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    invalid = "Check the private host credential store and decision login"
+    directory = os.open(auth, flags | os.O_DIRECTORY)
+    try:
+        info = os.fstat(directory)
+        if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise BenchError(invalid)
+
+        @contextmanager
+        def private_file(name):
+            with os.fdopen(os.open(name, flags, dir_fd=directory), "rb") as file:
+                info = os.fstat(file.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                        or info.st_uid != os.geteuid() or info.st_mode & 0o077):
+                    raise BenchError(invalid)
+                yield file
+
+        with private_file("lock") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            with private_file(DECIDERS[decider] + ".json") as file:
+                data = file.read(1024 * 1024 + 1)
+    finally:
+        os.close(directory)
+    if len(data) > 1024 * 1024:
+        raise BenchError(invalid)
+    record = json.loads(data.decode("utf-8"), object_pairs_hook=unique_fields)
+    if not isinstance(record, dict):
+        raise BenchError(invalid)
+    key = record.get("api_key" if decider == "jev" else "api_token")
+    if not isinstance(key, str) or not re.fullmatch(r"[!-~]{1,512}", key):
+        raise BenchError(invalid)
+    if decider == "jev":
+        return key, None
+    account = record.get("account_id")
+    if not isinstance(account, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", account):
+        raise BenchError(invalid)
+    return key, account
+
+
+def contains_secret(value, protected):
+    if isinstance(value, dict):
+        return any(contains_secret(k, protected) or contains_secret(v, protected) for k, v in value.items())
+    if isinstance(value, list):
+        return any(contains_secret(item, protected) for item in value)
+    return isinstance(value, str) and any(secret in value for secret in protected)
+
+
 def live_config(source, key):
-    # The guest gets only the small subset needed by a direct Chat Completions run.
-    unsupported = "VM live requires chat with an explicit HTTPS base_url. Native brokers and Clef/Jev lack a proxy override."
-    if not isinstance(source, dict) or source.get("desktop_decider", "chat") != "chat":
+    unsupported = "VM live requires an HTTPS chat actor and a matching chat, clef-2 or jev decider grant"
+    if not isinstance(source, dict) or source.get("desktop_decider", "chat") not in ("chat", *DECIDERS):
         raise BenchError(unsupported)
+    decider = source.get("desktop_decider", "chat")
     base = source.get("base_url")
     if not isinstance(base, str) or not base.startswith("https://") or any(
             c in base for c in "@?#\\") or any(ord(c) <= 32 for c in base):
         raise BenchError(unsupported)
     upstream = urlsplit(base)
-    if not upstream.hostname or not source.get("model") or upstream.port == 0:
+    if not upstream.hostname or not isinstance(source.get("model"), str) or not source["model"] or upstream.port == 0:
         raise BenchError(unsupported)
     allowed = {"base_url", "model", "desktop_decider", "desktop_decider_model", "desktop_decider_effort",
                "desktop_pointer_speed", "desktop_feedback_ms", "desktop_call_timeout_ms",
@@ -79,29 +143,86 @@ def live_config(source, key):
                "context_bytes", "tool_output_bytes", "computer_timeout_secs", "computer_max_steps",
                "model_options", "elastic"}
     if source.keys() - allowed:
-        raise BenchError("Unsupported VM config fields. Use a dedicated direct chat config.")
+        raise BenchError("Unsupported VM config fields. Use a dedicated VM config.")
     guest = {k: v for k, v in source.items() if k != "base_url"}
-    for field, names in (("elastic", {"models", "efforts", "max_output_tokens"}),
+    for field, names in (("elastic", {"models", "efforts", "max_output_tokens", "decision"}),
                          ("model_options", {"reasoning_effort", "temperature", "top_p", "verbosity"})):
         obj = guest.get(field, {})
         if not isinstance(obj, dict) or obj.keys() - names:
             raise BenchError(unsupported)
         for name, v in obj.items():
-            if name in ("models", "efforts"):
+            if name == "decision":
+                if (decider == "chat" or not isinstance(v, dict) or v.keys() != {"models", "max_calls"}
+                        or v["models"] != {decider: DECIDERS[decider]}
+                        or type(v["max_calls"]) is not int or not 1 <= v["max_calls"] <= 256):
+                    raise BenchError(unsupported)
+            elif name in ("models", "efforts"):
                 if not isinstance(v, list) or not all(isinstance(i, str) for i in v):
                     raise BenchError("Invalid elastic grant")
             elif isinstance(v, (list, dict)):
                 raise BenchError("Invalid model option")
     if any(isinstance(v, (dict, list)) for k, v in guest.items() if k not in ("elastic", "model_options")):
         raise BenchError("Invalid VM config")
-    if key in json.dumps(guest, ensure_ascii=False) or key in base:
+    if decider != "chat" and "decision" not in guest.get("elastic", {}):
+        raise BenchError(unsupported)
+    if contains_secret(source, (key,)):
         raise BenchError("Host credential in config")
     return upstream, guest
 
 
-def upstream_headers(key):
-    # Rebuild from scratch. No client Authorization, cookies or forwarding headers.
-    return {"Authorization": "Bearer " + key, "Content-Type": "application/json", "Accept-Encoding": "identity"}
+@dataclass(repr=False, frozen=True)
+class Route:
+    host: str
+    port: int
+    path: str
+    key: str
+    models: frozenset
+    affinity: str = ""
+
+    def headers(self):
+        # Never forward guest headers, including Authorization, Host and cookies.
+        headers = {"Authorization": "Bearer " + self.key, "Content-Type": "application/json",
+                   "Accept-Encoding": "identity"}
+        if self.affinity:
+            headers["x-session-affinity"] = self.affinity
+        return headers
+
+
+def proxy_routes(source, key, token):
+    upstream, guest = live_config(source, key)
+    decider = guest.get("desktop_decider", "chat")
+    models = {guest["model"]}
+    if decider == "chat" and "desktop_decider_model" in guest:
+        models.add(guest["desktop_decider_model"])
+    prefix = "/" + token
+    routes = {prefix + "/chat/completions": Route(
+        upstream.hostname, upstream.port, upstream.path.rstrip("/") + "/chat/completions", key, frozenset(models))}
+    protected = [key]
+    if decider != "chat":
+        decision_key, account = decision_credentials(decider)
+        protected.append(decision_key)
+        if decider == "jev":
+            path = "/api/v1/decisions"
+            routes[prefix + path] = Route("openrouter.ai", 443, path, decision_key, frozenset({"typesafe/jev-1.14"}))
+        else:
+            protected.append(account)
+            path = "/client/v4/accounts/dummy/ai/run/%40cf/cloudflare/clef-2"
+            routes[prefix + path] = Route("api.cloudflare.com", 443, path.replace("/dummy/", f"/{account}/"),
+                                          decision_key, frozenset({decider}), secrets.token_hex(16))
+        if contains_secret(source, protected):
+            raise BenchError("Host credential in config")
+    return guest, routes, protected
+
+
+def checked_payload(data, protected):
+    if any(secret.encode() in data for secret in protected):
+        return None
+    try:
+        # Check escaped strings and object keys too, before releasing a JSON body/event.
+        value = json.loads(data.decode("utf-8"), object_pairs_hook=unique_fields)
+        return None if contains_secret(value, protected) else value
+    except (ValueError, RecursionError):
+        return None
 
 
 class Proxy(http.server.BaseHTTPRequestHandler):
@@ -111,19 +232,26 @@ class Proxy(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         server = self.server
         self.connection.settimeout(95)
-        if (self.path != server.route or self.headers.get("Transfer-Encoding")
+        route = server.routes.get(self.path)
+        if (route is None or "Transfer-Encoding" in self.headers
                 or len(self.headers.get_all("Content-Length", [])) != 1):
             return self.send_error(403)
+        if not re.fullmatch(r"[0-9]{1,10}", self.headers["Content-Length"]):
+            return self.send_error(400)
         length = int(self.headers["Content-Length"])
-        if not 0 < length <= 8 * 1024 * 1024:
+        if not 0 < length <= MAX_REQUEST:
             return self.send_error(413)
         body = self.rfile.read(length)
-        if len(body) != length or json.loads(body).get("model") not in server.models:
-            return self.send_error(403)
-        url = server.upstream
-        conn = http.client.HTTPSConnection(url.hostname, url.port, timeout=90)
         try:
-            conn.request("POST", url.path.rstrip("/") + "/chat/completions", body, upstream_headers(server.key))
+            payload = json.loads(body.decode("utf-8"), object_pairs_hook=unique_fields)
+        except (ValueError, RecursionError):
+            return self.send_error(400)
+        if (len(body) != length or not isinstance(payload, dict) or not isinstance(payload.get("model"), str)
+                or payload["model"] not in route.models):
+            return self.send_error(403)
+        conn = http.client.HTTPSConnection(route.host, route.port, timeout=90)
+        try:
+            conn.request("POST", route.path, body, route.headers())
             response = conn.getresponse()
             # No redirects, upstream headers, provider error details or request logs.
             if not 200 <= response.status < 300:
@@ -131,15 +259,41 @@ class Proxy(http.server.BaseHTTPRequestHandler):
             kind = response.headers.get_content_type()
             if kind not in ("application/json", "text/event-stream") or response.getheader("Content-Encoding", "identity") != "identity":
                 return self.send_error(502)
+            if kind == "application/json":
+                data = response.read(MAX_RESPONSE + 1)
+                if len(data) > MAX_RESPONSE or checked_payload(data, server.protected) is None:
+                    return self.send_error(502)
             self.send_response(200)
             self.send_header("Content-Type", kind)
             self.send_header("Connection", "close")
             self.end_headers()
-            # Preserve SSE event delivery. A credential cannot cross a line break.
-            remaining = 2 * 1024 * 1024
+            if kind == "application/json":
+                self.wfile.write(data)
+                return
+            # Chat Completions uses one JSON payload per data line.
+            remaining = MAX_RESPONSE
+            tail = ""
+            keep = max(map(len, server.protected))
             while remaining:
                 line = response.readline(remaining + 1)
-                if not line or len(line) > remaining or server.key.encode() in line:
+                if not line or len(line) > remaining or any(s.encode() in line for s in server.protected):
+                    return
+                if line.startswith(b"data:"):
+                    event = line[5:].strip()
+                    if event and event != b"[DONE]":
+                        chunk = checked_payload(event, server.protected)
+                        if chunk is None:
+                            return
+                        # The desktop planner concatenates streamed content. A
+                        # reflected key may straddle two or more deltas.
+                        for choice in chunk.get("choices", []) if isinstance(chunk, dict) else []:
+                            piece = choice.get("delta", {}).get("content")
+                            if isinstance(piece, str):
+                                tail += piece
+                                if contains_secret(tail, server.protected):
+                                    return
+                                tail = tail[-keep:]
+                if not line.endswith(b"\n"):
                     return
                 remaining -= len(line)
                 self.wfile.write(line)
@@ -155,17 +309,16 @@ class LocalProxy(http.server.ThreadingHTTPServer):
 
 @contextmanager
 def live_proxy(source):
-    key = host_key()
-    upstream, config = live_config(source, key)
     # hrns forbids Authorization on plain HTTP, even loopback. Put a random
     # per-run dummy token in the base path and leave guest key variables unset.
     token = secrets.token_hex(24)
+    config, routes, protected = proxy_routes(source, host_key(), token)
     with LocalProxy((LOOPBACK, 0), Proxy) as server:
-        server.route = f"/{token}/chat/completions"
-        server.upstream, server.key = upstream, key
-        server.models = {config["model"], config.get("desktop_decider_model", config["model"])}
+        server.routes, server.protected = routes, protected
         port = server.server_port
         config["base_url"] = f"http://{LOOPBACK}:{port}/{token}"
+        if len(routes) > 1:
+            config["decision_base_url"] = config["base_url"]
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -306,7 +459,7 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--offline", action="store_true")
     mode.add_argument("--live", action="store_true")
-    parser.add_argument("--config", type=Path, help="host-only JSON config for direct HTTPS chat")
+    parser.add_argument("--config", type=Path, help="host-only HTTPS chat actor and chat/clef-2/jev decider JSON")
     parser.add_argument("--binary", type=Path)
     parser.add_argument("--ladder", type=Path)
     parser.add_argument("--canary", type=Path)

@@ -898,6 +898,8 @@ pub struct Config {
     pub desktop_feedback_ms: u64,
     #[cfg(feature = "full")]
     pub desktop_decider: Option<String>,
+    #[cfg(all(feature = "full", feature = "http"))]
+    pub decision_base_url: Option<String>,
     #[cfg(feature = "full")]
     pub desktop_decider_effort: Option<String>,
     #[cfg(feature = "full")]
@@ -1019,6 +1021,8 @@ impl Default for Config {
             desktop_feedback_ms: crate::desktop::pointer::DEFAULT_FEEDBACK_MS,
             #[cfg(feature = "full")]
             desktop_decider: None,
+            #[cfg(all(feature = "full", feature = "http"))]
+            decision_base_url: None,
             #[cfg(feature = "full")]
             desktop_decider_effort: None,
             #[cfg(feature = "full")]
@@ -1415,6 +1419,9 @@ impl Config {
                     "desktop_decider" => c.desktop_decider = Some(value.as_str()
                         .filter(|s| *s == "chat" || crate::decision::backend(s).is_some())
                         .context("desktop_decider must be clef-2, clef, clef-flash, jev or chat")?.into()),
+                    #[cfg(all(feature = "full", feature = "http"))]
+                    "decision_base_url" => c.decision_base_url = Some(value.as_str()
+                        .context("decision_base_url must be a string")?.into()),
                     #[cfg(feature = "full")]
                     "desktop_decider_effort" => c.desktop_decider_effort = Some(value.as_str()
                         .filter(|s| crate::effort::valid(s)).context("invalid desktop_decider_effort")?.into()),
@@ -1618,6 +1625,10 @@ impl Config {
             if let Some(name) = &self.desktop_decider && name != self.default_desktop_decider() {
                 value["desktop_decider"] = json!(name);
             }
+            #[cfg(feature = "http")]
+            if let Some(base) = &self.decision_base_url {
+                value["decision_base_url"] = json!(base);
+            }
             if let Some(effort) = &self.desktop_decider_effort {
                 value["desktop_decider_effort"] = json!(effort);
             }
@@ -1816,6 +1827,18 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<()> {
+        #[cfg(all(feature = "full", feature = "http"))]
+        if let Some(base) = &self.decision_base_url {
+            let valid = base.len() <= 512 && !base.contains(['@', '?', '#', '\\'])
+                && base.parse::<ureq::http::Uri>().is_ok_and(|uri| {
+                    let Some(host) = uri.host().filter(|h| !h.is_empty()) else { return false };
+                    let authority = uri.authority().unwrap().as_str();
+                    (authority == host || uri.port_u16().is_some_and(|port| port != 0))
+                        && (base.starts_with("https://")
+                            || (base.starts_with("http://") && matches!(host, "127.0.0.1" | "localhost")))
+                });
+            if !valid { bail!("decision_base_url requires HTTPS or HTTP on 127.0.0.1 or localhost"); }
+        }
         if !(1..=60).contains(&self.computer_max_steps) || self.computer_max_requests == 0
             || !(30..=1800).contains(&self.computer_timeout_secs)
             || !matches!(self.computer_viewport.as_str(),"1024x768"|"1440x900")
@@ -2053,6 +2076,29 @@ fn env_extensions_apply_only_when_the_command_line_names_none() {
 #[cfg(test)]
 mod elastic_tests {
     use super::{Access, Args, Config, full_context_bytes, machine_memory_bytes};
+    #[cfg(all(feature = "full", feature = "http"))]
+    #[test]
+    fn decision_base_url_is_opt_in_and_limits_plain_http_to_two_hosts() {
+        let tmp = crate::supervisor::scoped::Directory::new().unwrap();
+        let path = tmp.0.join("config.json");
+        let args = Args::parse_from(["--config", path.to_str().unwrap()].into_iter().map(str::to_owned))
+            .unwrap().unwrap();
+        assert!(Config::default().to_json().get("decision_base_url").is_none());
+        let load = |url: &str| {
+            std::fs::write(&path, serde_json::json!({"decision_base_url":url}).to_string()).unwrap();
+            Config::load(&args)
+        };
+        for url in ["http://127.0.0.1:3456/dummy", "http://localhost", "https://proxy.example:443/api/"] {
+            assert_eq!(load(url).unwrap().to_json()["decision_base_url"], url);
+        }
+        for url in ["", "ftp://localhost", "http://localhost.example", "http://127.0.0.2",
+            "http://[::1]", "http://127.0.0.1@evil.test", "http://localhost:0", "http://localhost:65536",
+            "http://localhost:abc", "https:///missing", "https://", "https://user@host",
+            "https://host/a?b", "https://host/#x", "https://host\\x", "https://ho st", "https://host:"] {
+            assert!(load(url).is_err(), "{url}");
+        }
+    }
+
     #[test]
     fn orchestrate_role_config_loads_and_serializes_only_non_defaults() {
         let path = std::env::temp_dir().join(format!("hrns-role-config-{}.json", std::process::id()));

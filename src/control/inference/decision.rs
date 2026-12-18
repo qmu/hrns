@@ -7,6 +7,12 @@ use crate::token_usage::decision_usage;
 use serde_json::{Value, json};
 use std::{io::Read, path::Path, sync::Mutex};
 
+const JEV_PATH: &str = "/api/v1/decisions";
+
+fn workers_path(id: &str, model: &str) -> String {
+    format!("/client/v4/accounts/{id}/ai/run/%40cf/cloudflare/{model}")
+}
+
 pub(crate) fn grant(policy: &mut Value, grant: Value) -> Result<()> {
     let models = grant["models"].as_array().context("decision models must be an array")?;
     if grant.as_object().is_none_or(|o| o.len() != 2)
@@ -61,11 +67,13 @@ fn jev_body(mut body: Value, session: &str) -> Value {
 }
 
 pub(super) fn post(request: ureq::RequestBuilder<ureq::typestate::WithBody>, token: &str, session: Option<&str>, body: &Value) -> Result<Value> {
-    let mut request = request
-        .header("Content-Type", "application/json")
-        .header("Authorization", format!("Bearer {token}"));
+    let mut request = request.header("Authorization", format!("Bearer {token}"));
     if let Some(session) = session { request = request.header("x-session-affinity", session); }
-    let mut response = request.send(serde_json::to_vec(body)?)?;
+    send(request, body)
+}
+
+fn send(request: ureq::RequestBuilder<ureq::typestate::WithBody>, body: &Value) -> Result<Value> {
+    let mut response = request.header("Content-Type", "application/json").send(serde_json::to_vec(body)?)?;
     if !response.status().is_success() {
         return Ok(failure("http", &format!("decision HTTP {}", response.status().as_u16())));
     }
@@ -73,6 +81,42 @@ pub(super) fn post(request: ureq::RequestBuilder<ureq::typestate::WithBody>, tok
     let mut bytes = Vec::new();
     response.body_mut().as_reader().take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
     crate::controller::json::parse_bounded(&bytes, LIMIT)
+}
+
+fn image_secrets(body: &Value) -> Vec<String> {
+    body["images"].as_array().into_iter().flatten().filter_map(Value::as_str)
+        .map(|i| i.split_once(";base64,").map_or(i, |(_, data)| data).to_owned()).collect()
+}
+
+#[cfg(feature = "http")]
+fn proxy_request(base: &str, body: Value, session: &str) -> Result<(String, Value)> {
+    let model = body["model"].as_str().context("missing decision model")?;
+    let (path, body) = match crate::decision::backend(model) {
+        Some("openrouter") => (JEV_PATH.to_owned(), jev_body(body, session)),
+        Some("cloudflare") => (workers_path("dummy", model), body),
+        _ => bail!("unsupported decision backend"),
+    };
+    Ok((format!("{}{path}", base.trim_end_matches('/')), body))
+}
+
+// Direct Full worker only. The proxy authenticates upstream. Never consult
+// either the worker's chat key or a controller store for an override.
+#[cfg(feature = "http")]
+#[allow(dead_code)] // shared module in the standalone controller
+pub(crate) fn proxy(base: &str, body: Value, session: &str, timeout: u64,
+    deadline: Option<std::time::Instant>) -> Result<Value> {
+    let protected = image_secrets(&body);
+    let jev = body["model"] == "jev";
+    let (url, body) = proxy_request(base, body, session)?;
+    let agent = crate::controller::idle_transport::agent_with_total(timeout, timeout);
+    let mut request = agent.post(&url);
+    if let Some(end) = deadline {
+        let left = end.checked_duration_since(std::time::Instant::now()).context("decision timeout")?;
+        request = request.config().timeout_global(Some(left.min(std::time::Duration::from_secs(timeout)))).build();
+    }
+    let response = send(request, &body)
+        .map_err(|_| crate::err!("decision proxy request failed"))?;
+    Ok(project(response, &protected, jev))
 }
 
 fn project(mut response: Value, secrets: &[String], jev: bool) -> Value {
@@ -153,19 +197,18 @@ pub(crate) fn dispatch(ledger: &Mutex<Ledger>, provider: &impl Provider, mut bod
     };
 
     // Protect bare payloads before moving the images into OpenRouter state.
-    let mut protected: Vec<_> = body["images"].as_array().into_iter().flatten().filter_map(Value::as_str)
-        .map(|i| i.split_once(";base64,").map_or(i, |(_, data)| data).to_owned()).collect();
+    let mut protected = image_secrets(&body);
     let started = std::time::Instant::now();
     let response = match credentials {
         Credentials::Cloudflare { id, token } => {
-            let url = format!("https://api.cloudflare.com/client/v4/accounts/{id}/ai/run/%40cf/cloudflare/{model}");
+            let url = format!("https://api.cloudflare.com{}", workers_path(&id, model));
             let response = provider.workers_ai(&url, &token, &session, &body);
             protected.extend([id, token]);
             response
         }
         Credentials::OpenRouter(key) => {
             let body = jev_body(body, &session);
-            let response = provider.openrouter_decision("https://openrouter.ai/api/v1/decisions", &key, &body);
+            let response = provider.openrouter_decision(&format!("https://openrouter.ai{JEV_PATH}"), &key, &body);
             protected.push(key);
             response
         }
@@ -195,6 +238,24 @@ pub(crate) fn dispatch(ledger: &Mutex<Ledger>, provider: &impl Provider, mut bod
     }
     ledger.run.save("budget.json", &ledger.usage)?;
     Ok(reply)
+}
+
+#[cfg(test)]
+#[cfg(feature = "http")]
+#[test]
+fn decision_proxy_preserves_paths_and_native_image_envelopes() {
+    let base = "http://127.0.0.1:3456/run/";
+    let image = "data:image/png;base64,AAAA";
+    let mut body = json!({"model":"clef-2","state":"pick","questions":{},"images":[image]});
+    let (url, sent) = proxy_request(base, body.clone(), "test").unwrap();
+    assert_eq!(url, format!("{base}client/v4/accounts/dummy/ai/run/%40cf/cloudflare/clef-2"));
+    assert_eq!(sent, body);
+    body["model"] = json!("jev");
+    let (url, sent) = proxy_request(base, body, "test").unwrap();
+    assert_eq!(url, format!("{base}api/v1/decisions"));
+    assert_eq!(sent, json!({"model":"typesafe/jev-1.14","session_id":"test","questions":{},
+        "state":["pick",{"type":"image_url","image_url":{"url":image}}]}));
+    assert!(proxy_request(base, json!({"model":"../other"}), "test").is_err());
 }
 
 #[cfg(test)]

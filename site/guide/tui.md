@@ -95,6 +95,8 @@ macOS 14.2 以降で、起動中のアプリを名前かバンドル ID で指�
 
 TypeSafe Jev を使うには、`hrns control login-openrouter` でキーを登録します。親の設定で `"desktop_decider":"jev"` を指定し、`elastic.decision.models` に `{"jev":"openrouter"}`、`elastic.decision.max_calls` に正の呼び出し上限を設定してください。判定に必要な画面画像と質問が OpenRouter に送られます。
 
+[VM で Clef-2 または Jev を評価する場合](https://github.com/qmu/hrns/blob/main/docs/desktop-use.md#vm-text-benchmark)は、ホストでログインします。評価ドライバーがゲストの `decision_base_url` を設定し、ホストのプロキシが認証情報を付けます。設定ファイルにキーやアカウント ID を書かないでください。
+
 ```sh
 hrns --preset full --access full --config /operator/hrns.json --extensions +desktop_use
 ```
