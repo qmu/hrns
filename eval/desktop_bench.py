@@ -390,11 +390,21 @@ def answer_numbers(answer):
     return re.findall(r"[0-9]+", re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", text))
 
 
+def own_posters(canary):
+    """Session-wide synthetic input that could be hrns or the fixture: a process without an app
+    bundle (hrns is a command-line binary) or the fixture's own bundle. Other apps' input
+    (for example a dictation app on the person's Mac) is kept in the receipt as environment."""
+    return {name: n for name, n in (canary.get("posters") or {}).items()
+            if name.startswith("pid ") or name.startswith("org.example.desktopfixture")}
+
+
 def coexistence(row):
     """Background must not post session-wide input, take the front or touch the pasteboard.
     The canary watches without taking the front, so a person can keep using the Mac."""
     c = row.get("canary", {})
-    return (row.get("fixture", {}).get("became_active") is False and c.get("synthetic_events") == 0
+    posters = c.get("posters")
+    own = sum(own_posters(c).values()) if posters is not None else c.get("synthetic_events")
+    return (row.get("fixture", {}).get("became_active") is False and own == 0
             and c.get("pasteboard_changed") is False)
 
 

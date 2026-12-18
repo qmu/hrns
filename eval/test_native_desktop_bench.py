@@ -70,6 +70,15 @@ class DesktopBenchmark(unittest.TestCase):
             self.assertFalse(bench.success(dict(row, canary=dict(row["canary"], **{key: value}))))
             self.assertFalse(bench.success(dict(row, canary={k: v for k, v in row["canary"].items() if k != key})))
 
+    def test_canary_counts_only_input_that_could_come_from_hrns(self):
+        row = self.receipt("L1-1", presses=["next"], page_index=2)
+        other = dict(synthetic_events=2, pasteboard_changed=False,
+                     posters={"now.typeless.desktop": 1, "com.apple.accessibility.AXVisualSupportAgent": 1})
+        self.assertTrue(bench.success(dict(row, canary=other)))
+        for poster in ("pid 4242", "org.example.desktopfixture.ladder.p1"):
+            own = dict(other, synthetic_events=3, posters=dict(other["posters"], **{poster: 1}))
+            self.assertFalse(bench.success(dict(row, canary=own)))
+
     def test_locked_scroll_is_the_only_background_event_exception(self):
         row = self.receipt("L1-3", presses=[], scroll_y=180)
         row["steps"][0].update(action="key pagedown", dispatch="pid_key", lane="shortcut", screen_locked=True)
