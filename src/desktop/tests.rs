@@ -2441,3 +2441,16 @@ fn background_set_requires_a_whole_value_match_even_if_pixels_changed() {
     assert_eq!(r["stop_reason"], "effect_not_observed");
     assert_eq!(b.actions, [Command::Set(2, "Q4 Summary".into())]);
 }
+
+#[test]
+fn a_japanese_question_whose_final_word_was_dropped_stays_read_only() {
+    // Live speech recognition turned 「…確認コードは何？」 into 「…確認コードは」 (2026-12-18).
+    // A Japanese sentence that ends at the topic particle asks about its topic.
+    for phrase in ["画面に表示される確認コードは", "画面のコードは？"] {
+        assert!(spoken::question(phrase), "{phrase}");
+        assert_eq!(spoken::request(phrase, "Fixture", false, false)["mode"], "guide");
+    }
+    for phrase in ["次へを押して", "下にスクロールして", "りんごで検索して"] {
+        assert!(!spoken::question(phrase), "{phrase}");
+    }
+}

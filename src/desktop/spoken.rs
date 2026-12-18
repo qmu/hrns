@@ -203,6 +203,8 @@ pub(super) fn question(text: &str) -> bool {
         || s.starts_with("read this")
         || s.starts_with("what ") && s.contains("screen")
         || s.contains("画面") && (s.contains('何') || s.contains("なに") || s.contains("読んで"))
+        // Ending at the topic particle asks about the topic (recognition may drop 「何」).
+        || s.contains("画面") && s.trim_end_matches(['?', '？', '。']).ends_with('は')
         || matches!(s, "これは何" | "これを読んで" | "何て書いてある")
 }
 
