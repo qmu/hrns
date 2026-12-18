@@ -156,6 +156,11 @@ into the operator config and open a test document first.
   or if more context is needed, the session actor receives bounded AX text.
   It also gets an image for visual questions or insufficient AX text. Only an answer or refusal is accepted. No input is sent.
   The TUI speaks short answers through the existing Mac synthesizer.
+- With Clef or Jev, try “Switch to the Billing tab and tell me the current
+  balance” or 「請求タブに切り替えて、現在の残高を教えて」. After the action,
+  the worker checks the named tab's selection in a fresh AX observation.
+  The actor can only quote a current static text line or decline. A high
+  goal score alone cannot supply the answer.
 - The local paths skip planning and Call B. Open listening still incurs its
   initial filtering call. The worker highlights the target before a separate
   actor safety decision or human approval. Consequential labels still require
@@ -257,6 +262,9 @@ Safety review can overlap this time. At 500 points, `slow`, `normal` (default),
 `fast` and `instant` take approximately 600, 350, 150 and 0 ms to glide.
 For a nonzero distance, the duration scales between half and 1.5 times
 these values. Even `instant` keeps the highlight and ripple.
+The first glide shares a one-second startup allowance across its draw
+acknowledgements. Each draw normally has 150 ms. If the helper times out
+during startup, `overlay_ready_timeout` stops the action before dispatch.
 
 During a desktop run, say “slower” or “faster” (「ゆっくり」「速く」) as a
 standalone utterance. At the next steer check, the worker changes speed
@@ -349,6 +357,11 @@ conversation. The Web worker retains its existing restriction on desktop tools.
   `first_token_ms`, `total_ms` and worker-side `elapsed_ms`. Unavailable
   milestones are null. Total time falls back to worker elapsed time without
   provider timing. A shared planner call appears on its first step.
+  Screen answers have the same output allowance as other actor calls
+  (up to 512 tokens within the parent limit) and a 180-character answer
+  limit. The row records `actor_max_output_tokens` and, on failure, a
+  fixed `actor_failure` code such as `length`, `refusal`, `empty_content`,
+  `invalid_command` or `http`. It omits the response body.
   Each step measures `feedback_ms` at the acknowledged target highlight,
   `pointer_ms` at the end of the glide and `action_ms` at the first successful
   AX action or posted input. These are elapsed milliseconds since step start.

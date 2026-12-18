@@ -77,7 +77,58 @@ fn label_tracks_the_actual_decision_transport() {
 pub(super) struct Overlay {
     io: UnixStream,
     child: Child,
+    ready_deadline: Option<Instant>,
     pub cursor: Option<[f64; 2]>,
+}
+
+#[cfg(test)]
+fn scripted_overlay() -> (Overlay, UnixStream) {
+    let (io, peer) = UnixStream::pair().unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+    (
+        Overlay {
+            io,
+            child,
+            ready_deadline: None,
+            cursor: None,
+        },
+        peer,
+    )
+}
+
+#[test]
+fn cold_cursor_waits_for_the_first_draw_but_still_requires_arrival() {
+    let (mut overlay, mut peer) = scripted_overlay();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            use std::io::{BufRead, BufReader};
+            let mut reader = BufReader::new(&mut peer);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            reader.get_mut().write_all(b"+").unwrap();
+            reader.read_line(&mut line).unwrap();
+            std::thread::sleep(Duration::from_millis(275));
+            reader.get_mut().write_all(b"P").unwrap();
+            reader.read_line(&mut line).unwrap();
+            reader.get_mut().write_all(b"+").unwrap();
+        });
+        overlay.move_to([0., 0.], 0., false).unwrap();
+        overlay.move_to([1., 1.], 0., true).unwrap();
+        assert!(overlay.ready_deadline.is_none());
+        assert!(overlay.move_to([2., 2.], 0., true).is_err());
+        assert_eq!(overlay.cursor, Some([1., 1.]));
+    });
+}
+
+#[test]
+fn cold_cursor_reports_a_bounded_timeout() {
+    let (mut overlay, _silent) = scripted_overlay();
+    let start = Instant::now();
+    let err = overlay.move_to([1., 1.], 0., true).unwrap_err();
+    assert_eq!(err.to_string(), "overlay_ready_timeout");
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert!(overlay.cursor.is_none());
 }
 impl Drop for Overlay {
     fn drop(&mut self) {
@@ -114,6 +165,7 @@ impl Overlay {
         let mut overlay = Self {
             io,
             child,
+            ready_deadline: None,
             cursor: None,
         };
         let actor = actor
@@ -138,11 +190,24 @@ impl Overlay {
     }
 
     pub fn move_to(&mut self, point: [f64; 2], ripple: f64, arrived: bool) -> Result<()> {
+        // The highlight can be ready before the first glide. Share one
+        // cold-start allowance across its frames, never resend a pending draw.
+        if self.cursor.is_none() {
+            self.ready_deadline = Some(Instant::now() + Duration::from_secs(1));
+        }
+        let timeout = Duration::from_millis(150).max(
+            self.ready_deadline
+                .map(|end| end.saturating_duration_since(Instant::now()))
+                .unwrap_or_default(),
+        );
         self.draw_timeout(
             json!({"cursor":point, "ripple":ripple, "arrived":arrived}),
-            Duration::from_millis(150),
+            timeout,
         )?;
         self.cursor = Some(point);
+        if arrived {
+            self.ready_deadline = None;
+        }
         Ok(())
     }
 
@@ -171,8 +236,20 @@ impl Overlay {
             .context("overlay_unavailable")?;
         self.io.set_read_timeout(Some(timeout))?;
         let mut reply = [0];
-        if self.io.read_exact(&mut reply).is_err() || reply[0] != ack {
-            bail!("overlay_unavailable")
+        if let Err(err) = self.io.read_exact(&mut reply) {
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            ) {
+                if self.cursor.is_none() || self.ready_deadline.is_some() {
+                    bail!("overlay_ready_timeout")
+                }
+                bail!("overlay_draw_timeout")
+            }
+            bail!("overlay_disconnected")
+        }
+        if reply[0] != ack {
+            bail!("overlay_draw_unconfirmed")
         }
         Ok(())
     }

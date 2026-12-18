@@ -471,8 +471,12 @@ impl Mac {
                     &config.model,
                     &target,
                 )
-                .ok()
-                .context("overlay_unavailable")?,
+                .map_err(|err| match err.to_string().as_str() {
+                    "overlay_ready_timeout"
+                    | "overlay_disconnected"
+                    | "overlay_draw_unconfirmed" => err,
+                    _ => err!("overlay_unavailable"),
+                })?,
             )
         } else {
             None

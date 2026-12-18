@@ -287,6 +287,20 @@ impl Backend for Fake {
         }
         self.observations += 1;
         let mut button = element(1);
+        if matches!(self.change, Some("tab" | "missed_tab" | "wrong_tab")) {
+            button.label = if self.voice_goal.unwrap().contains("タブ") {
+                "請求"
+            } else if self.change == Some("wrong_tab") && self.actions.is_empty() {
+                "Overview"
+            } else {
+                "Billing"
+            }
+            .into();
+            button.role = "AXRadioButton".into();
+            let selected = self.change != Some("missed_tab") && !self.actions.is_empty();
+            button.selected = Some(selected);
+            self.lines = vec![if selected { "¥123456" } else { "¥123459" }.into()];
+        }
         if self.dangerous {
             button.label = "Send".into()
         }
@@ -1488,6 +1502,141 @@ fn screen_questions_have_no_input_capability() {
         assert_eq!(r["frames_sent"], 1);
         assert_eq!(r["actor_calls"], 1);
         assert!(b.actions.is_empty());
+    }
+}
+
+#[test]
+fn screen_answer_failures_distinguish_truncation_from_rejection_without_logging_content() {
+    let mut truncated = actor("injected");
+    truncated["choices"][0]["finish_reason"] = json!("length");
+    let mut refused = actor("");
+    refused["choices"][0]["message"]["refusal"] = json!("injected");
+    let mut missing = actor("");
+    missing["choices"][0]["message"]["content"] = Value::Null;
+    let mut unknown = actor(r#"done "partial""#);
+    unknown["choices"][0]["finish_reason"] = json!("injected");
+    for (reply, stop, reason) in [
+        (truncated, "actor_failed", "length"),
+        (
+            json!({"error":{"kind":"http","message":"injected"}}),
+            "actor_failed",
+            "http",
+        ),
+        (refused, "actor_failed", "refusal"),
+        (missing, "actor_failed", "empty_content"),
+        (unknown, "actor_failed", "unexpected_finish"),
+        (actor(""), "actor_failed", "empty_content"),
+        (actor(&format!(r#"done "{}""#, "a".repeat(181))), "invalid_answer", "invalid_answer"),
+        (
+            actor("injected"),
+            "invalid_actor_command",
+            "invalid_command",
+        ),
+        (actor("press #1"), "invalid_answer", "invalid_answer"),
+    ] {
+        let mut b = Fake {
+            mode: Some(Mode::Guide),
+            voice_goal: Some("What is the verification code on screen?"),
+            lines: vec!["CODE-142603".into()],
+            ..Default::default()
+        };
+        let (r, rows) = simulate(&mut b, false, vec![reply], 1, 1);
+        assert_eq!(r["stop_reason"], stop);
+        assert_eq!(rows[0]["image_counts"]["answer"], 0);
+        assert_eq!(rows[0]["actor_failure"], reason);
+        assert!(!rows[0].to_string().contains("142603"));
+        assert!(b.actions.is_empty() && r["answer"].is_null());
+    }
+}
+
+#[test]
+fn screen_answer_has_room_for_reasoning_and_keeps_the_short_read_only_format() {
+    for goal in [
+        "What is the verification code on screen?",
+        "画面に表示されている確認コードは何？",
+    ] {
+        let mut b = Fake {
+            mode: Some(Mode::Guide),
+            voice_goal: Some(goal),
+            lines: vec!["CODE-142603".into()],
+            ..Default::default()
+        };
+        let (r, rows) = simulate(&mut b, false, vec![actor(r#"done "CODE-142603""#)], 1, 1);
+        assert_eq!(r["answer"], "CODE-142603");
+        assert_eq!(r["frames_sent"], 0);
+        assert_eq!(rows[0]["actor_max_output_tokens"], 512);
+        assert!(b.actions.is_empty());
+    }
+}
+
+#[test]
+fn selected_tab_requires_a_read_only_answer_even_when_goal_score_is_high_or_low() {
+    for (goal, score, recovery) in [
+        (
+            "Switch to the Billing tab and tell me the current balance.",
+            0.58,
+            "continue",
+        ),
+        (
+            "請求タブに切り替えて、現在の残高を教えて",
+            0.9421,
+            "continue",
+        ),
+        (
+            "Switch to the Billing tab and tell me the current balance.",
+            0.4693,
+            "reground_visual",
+        ),
+    ] {
+        let mut b = Fake {
+            voice_goal: Some(goal),
+            change: Some("tab"),
+            ..Default::default()
+        };
+        let mut check = landed();
+        check["answers"]["goal_done"]["noul"] = json!(0.14);
+        check["answers"]["recovery"]["choice"] = json!(recovery);
+        let mut ask = decision();
+        ask["answers"]["goal_done"]["noul"] = json!(score);
+        ask["answers"]["pick_action"] =
+            json!({"choice":"ask_actor","confidence":0.91,"probabilities":{"ask_actor":0.93}});
+        let (r, rows) = simulate(
+            &mut b,
+            false,
+            vec![decision(), check, ask, actor(r#"done "¥123456""#)],
+            2,
+            3,
+        );
+        assert_eq!(r["answer"], "¥123456", "{r} {rows:?}");
+        assert_eq!(rows[1]["lane"], "answer");
+        assert_eq!(b.actions, [Command::Press(1)]);
+        assert!(r["clocks_ns"]["answer"].is_number());
+    }
+}
+
+#[test]
+fn tab_readout_cannot_return_an_old_amount_or_trigger_more_input() {
+    for (change, reply) in [
+        ("missed_tab", r#"done "¥123459""#),
+        ("wrong_tab", r#"done "¥123456""#),
+        ("tab", r#"done "¥123459""#),
+        ("tab", "press #1"),
+    ] {
+        let mut b = Fake {
+            voice_goal: Some("Switch to the Billing tab and tell me the current balance."),
+            change: Some(change),
+            ..Default::default()
+        };
+        let (r, _) = simulate(
+            &mut b,
+            false,
+            vec![decision(), landed(), decision(), actor(reply)],
+            2,
+            3,
+        );
+        assert_ne!(r["status"], "answered", "{r}");
+        assert!(r["answer"].is_null());
+        assert_eq!(b.actions, [Command::Press(1)]);
     }
 }
 

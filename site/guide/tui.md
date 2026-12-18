@@ -111,6 +111,8 @@ hrns --preset full --access full --config /operator/hrns.json --extensions +desk
 
 macOS の Full では、音声を使わずに同じ操作を直接指定できます。たとえば TextEdit で書類を開き、`hrns --preset full --access full --extensions +desktop_use --desktop-text com.apple.TextEdit -p '下にスクロールして'` を実行すると、対象の書類を実際にスクロールします。確認が必要な操作は `confirmation_required` で停止します。
 
+Clef・Jev で「請求タブに切り替えて、現在の残高を教えて」と頼むと、操作後に指定のタブが選択されているか確認し、表示中のテキストから該当する1行を返します。回答に失敗した場合はステップ記録の `actor_failure` で原因を確認できます。初回のポインター描画が時間切れになると、入力を送る前に `overlay_ready_timeout` で停止します。
+
 「下にスクロール」「検索バーを開いて」「元に戻して」は、既定では背面のスクロール領域やメニューを操作します。`"desktop_allow_drive": true` の場合は、従来どおり最前面の対象にキーを送ります。「戻って」「進んで」「再読み込み」「新しいタブ」は対応ブラウザに限ります。連続認識ではこれらの指示を先に判定します。
 
 「`operate_desktop` で TextEdit の本文にフォーカスする操作をプレビューして」と頼むと、既定の `dry-run` では入力せずに候補を返します。`guide` は画面上にヒントを表示し、入力は送りません。
