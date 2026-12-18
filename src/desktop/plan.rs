@@ -1,5 +1,5 @@
 //! The chat route joins the safety judgment and its exact DSL command on one line.
-use super::{decider, policy::*, run::View, spoken};
+use super::{decider, gate, policy::*, run::View, spoken};
 use crate::{
     config::Config,
     error::{Context, Result},
@@ -13,10 +13,28 @@ pub(super) fn request(config: &Config, grammar: &str, state: &Value) -> Result<V
     if serde_json::to_vec(state)?.len() > 64 * 1024 {
         bail!("decision_failed")
     }
-    Ok(
-        json!({"messages":[{"role":"system","content":format!("{PREFIX}{grammar}")},
-        {"role":"user","content":state.to_string()}],"options":decider::options(config, 256, true)}),
-    )
+    // The native stream transport authenticates a fixed warm-up prefix.
+    // Direct chat needs only the current line protocol.
+    let prefix = if config.broker_socket.is_some() || config.broker_stdio {
+        PREFIX
+    } else {
+        ""
+    };
+    let prompt = format!(
+        r#"{prefix}Use this binary line format in place of any earlier header and examples.
+Plan only the user's goal. Return up to four newline-separated commands. Each line must start with a JSON array, one space, then the command. No prose.
+["more" or "last" or "replan", goal_already_done, plan_stale, action_probability, action_confidence, risk_confidence, non_consequential, consequential] command
+Numbers are probabilities from 0 to 1. The final two sum to 1. Assess each command independently. {} {} {}
+Report stale on unexpected modals, errors or lost focus. Use "more" only for a predictable next step with unchanged controls, "last" if this effect would finish the goal, "replan" to inspect new content. Prefer AX IDs. Never repeat a landed action.
+["more",0,0,1,1,1,1,0] set #1 "sample"
+["last",0,0,1,1,1,1,0] press #2
+{grammar}"#,
+        gate::SAFE,
+        gate::RISK,
+        gate::JUDGE
+    );
+    Ok(json!({"messages":[{"role":"system","content":prompt},
+        {"role":"user","content":state.to_string()}],"options":decider::options(config, 256, true)}))
 }
 
 #[derive(PartialEq, Clone, Copy, Debug)]
@@ -38,8 +56,7 @@ pub(super) fn parse(input: &str) -> Option<Line> {
     }
     let (header, command) = input.split_once("] ")?;
     let a = crate::controller::json::parse_bounded(format!("{header}]").as_bytes(), 256).ok()?;
-    let [flow, done, stale, pick, confidence, risk, rev, edit, cons] = a.as_array()?.as_slice()
-    else {
+    let [flow, done, stale, pick, confidence, risk, rev, cons] = a.as_array()?.as_slice() else {
         return None;
     };
     let flow = match flow.as_str()? {
@@ -51,8 +68,7 @@ pub(super) fn parse(input: &str) -> Option<Line> {
     for v in [done, stale, pick, confidence, risk] {
         probability(v)?;
     }
-    let score = probability(edit)? + 2. * probability(cons)?;
-    if (probability(rev)? + probability(edit)? + probability(cons)? - 1.).abs() > 1e-6 {
+    if (probability(rev)? + probability(cons)? - 1.).abs() > 1e-6 {
         return None;
     }
     let command = Command::parse(command).ok()?;
@@ -65,7 +81,7 @@ pub(super) fn parse(input: &str) -> Option<Line> {
         scores: json!({
             "goal_done":{"noul":done},"plan_stale":{"noul":stale},
             "pick_action":{"probability":pick,"confidence":confidence},
-            "risk_level":{"score":score,"confidence":risk,"probabilities":[rev,edit,cons]}
+            "risk_level":{"score":cons,"confidence":risk,"probabilities":[rev,cons]}
         }),
     })
 }
@@ -119,6 +135,12 @@ impl Stream {
             self.count += 1;
             if self.count > MAX_LINES {
                 bail!("decision_failed")
+            }
+            if line
+                .split_once("] ")
+                .is_some_and(|(_, cmd)| gate::blocked_submit(cmd))
+            {
+                bail!("confirmation_required")
             }
             if !emit(parse(line).context("decision_failed")?)? {
                 break;

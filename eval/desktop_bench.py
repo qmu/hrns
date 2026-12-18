@@ -114,11 +114,15 @@ def replies(row, point):
             "choice": "continue", "confidence": 1, "probabilities": {
                 "continue": 1, "reground_visual": 0, "replan_actor": 0, "blocked_external": 0}}}))
 
-    def press(n):
-        return f'["last",0,0,1,1,1,1,0,0] press #{n}'
+    def press(n, unsure=False):
+        rating = "0.1,0.73,0.27" if unsure else "1,1,0"
+        return f'["last",0,0,1,1,{rating}] press #{n}'
+
+    def review():
+        return actor(json.dumps(dict(consequential=False, reason="Local filter or search")))
 
     def edit(n, text):
-        return f'["more",0,0,1,1,1,0,1,0] set #{n} "{text}"\n'
+        return f'["more",0,0,1,1,1,1,0] set #{n} "{text}"\n'
 
     task = row["scenario"]
     if task in ("L1-1", "L1-3", "L1-4"):
@@ -129,18 +133,18 @@ def replies(row, point):
         return [actor(f'done "CODE-{row["seed"]}"')]
     if task == "L1-6":
         query = "りんご" if row["locale"] == "ja-JP" else "apple"
-        return [actor(edit(1, query) + press(2)), check(1)]
+        return [actor(edit(1, query) + press(2, unsure=True)), review(), check(1)]
     if task == "L2-1":
-        return [actor(edit(1, "Sato") + edit(2, "3") + press(3)), check(1)]
+        return [actor(edit(1, "Sato") + edit(2, "3") + press(3, unsure=True)), review(), check(1)]
     if task in ("L2-2", "L2-4"):
         x, y = point
-        select = actor(f'["replan",0,0,1,1,1,1,0,0] click {x} {y}')
+        select = actor(f'["replan",0,0,1,1,1,1,0] click {x} {y}')
         if task == "L2-2":
             return [select, check(0), actor(press(1)), check(1)]
-        return [select, check(0), actor(f'["last",1,0,1,1,1,1,0,0] done "¥{row["seed"]}"')]
+        return [select, check(0), actor(f'["last",1,0,1,1,1,1,0] done "¥{row["seed"]}"')]
     if task == "L2-3":
         # The expanded menu's AX items come first in the next observation.
-        return [actor('["replan",0,0,1,1,1,1,0,0] press #1'), check(0), actor(press(3)), check(1)]
+        return [actor('["replan",0,0,1,1,1,1,0] press #1'), check(0), actor(press(3)), check(1)]
     if task == "L2-5":
         return [actor(edit(1, "Q4 Summary") + press(2)), check(1)]
     if task == "L2-6":
@@ -310,7 +314,8 @@ def trial(base, app_info, opts, row, voice):
         wav, row["speech_ms"] = speech(base, voice, row["phrase"])
     work = base / "work"
     work.mkdir()
-    config = dict(model="fixture", desktop_decider="chat") if opts.offline else json.loads(opts.config.read_text())
+    config = (dict(model="fixture", desktop_decider="chat", desktop_decider_model="fixture-planner",
+                   elastic=dict(models=["fixture-planner"])) if opts.offline else json.loads(opts.config.read_text()))
     config.update(desktop_allow_drive=opts.drive, desktop_unattended=True)
     if not text:
         config.update(voice_locale=row["locale"], voice_mode="push-to-talk", voice_target_app=bundle)
@@ -642,6 +647,24 @@ def run(opts):
                 app = build_ladder(base, opts.drive, opts.ladder, opts.canary)
             except (OSError, subprocess.SubprocessError) as exc:
                 error = "fixture build failed " + type(exc).__name__
+        if app and opts.vm_revision and not opts.drive:
+            # A fresh guest activates the first launch of the fixture (measured: the first
+            # trial of every VM pass began with the fixture in front, before hrns acted).
+            # Launch it once the same way as a trial, ungraded, before any trial.
+            warm = base / "warmup"
+            warm.mkdir()
+            try:
+                proc = subprocess.Popen([app[0], "--bench", warm, "L1-1", "en-US", "1"])
+                try:
+                    await_file(warm / "ready", proc)
+                finally:
+                    stop_process(proc)
+                subprocess.run(["open", "-a", "Calculator"], check=False)
+                time.sleep(2)
+                meta["warmup"] = "fixture launched once before trials"
+            except (OSError, subprocess.SubprocessError, TimeoutError) as exc:
+                meta["warmup"] = "failed " + type(exc).__name__
+            (evidence / "conditions.json").write_text(json.dumps(meta, indent=2) + "\n")
         index = 0
         for scenario, phrases in SCENARIOS.items():
             for (locale, voice), phrase in zip(LOCALES, phrases):

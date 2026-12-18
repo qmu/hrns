@@ -105,7 +105,7 @@ class Desktop(unittest.TestCase):
             dict(role="assistant", tool_calls=[call]),
             dict(answers=dict(goal_done=dict(noul=0), plan_stale=dict(noul=0),
                               pick_action=dict(choice="c1", confidence=.95, probabilities=dict(c1=.95)),
-                              risk_level=dict(score=.05, confidence=.98, probabilities=[.95, .05, 0]))),
+                              consequential=dict(score=.05, confidence=.98, probabilities=[.95, .05]))),
             dict(role="assistant", content="Preview finished")]))
         proc = subprocess.run(self.args + ["--access", "full", "--fixture", fixture, "--config", config,
                                            "-p", "Preview Next"], env=self.env, capture_output=True, timeout=30)

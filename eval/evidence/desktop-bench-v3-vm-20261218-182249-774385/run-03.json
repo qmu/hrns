@@ -1,0 +1,150 @@
+{
+  "seed": 414229,
+  "route": "offline",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 3,
+  "scenario": "L1-2",
+  "locale": "en-US",
+  "voice": null,
+  "phrase": "Click the button that advances to the following page.",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": 532.575,
+    "pointer": 1232.284,
+    "action": 1453.764,
+    "answer": null,
+    "done": 1933.203
+  },
+  "feedback_ms": 532.575,
+  "pointer_ms": 1232.284,
+  "action_ms": 1453.764,
+  "decision_calls": 0,
+  "actor_calls": 0,
+  "frames_sent": 2,
+  "success": true,
+  "status": "pass",
+  "submitted_ns": 35950164000,
+  "stop": "answered",
+  "chat_decider_calls": 2,
+  "decider": "chat",
+  "steps": [
+    {
+      "act_ms": 109,
+      "action": "press #1",
+      "action_ms": 1130,
+      "actor_ms": 0,
+      "after_frame": "available",
+      "ax_changed": true,
+      "ax_reverified": true,
+      "controls": 2,
+      "decide_ms": 0,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0
+          },
+          "pick_action": {
+            "confidence": 1,
+            "probability": 1
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              1,
+              0
+            ],
+            "score": 0
+          }
+        },
+        "B": {
+          "effect_landed": {
+            "noul": 1
+          },
+          "goal_done": {
+            "noul": 1
+          },
+          "recovery": {
+            "choice": "continue",
+            "confidence": 1,
+            "probabilities": {
+              "blocked_external": 0,
+              "continue": 1,
+              "reground_visual": 0,
+              "replan_actor": 0
+            }
+          }
+        }
+      },
+      "dispatch": "ax",
+      "dispatch_ms": 109,
+      "feedback_ms": 209,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_layer": "decider",
+      "gate_ms": 251,
+      "gate_reason": "safe",
+      "image_counts": {
+        "A": 0,
+        "B": 2
+      },
+      "lane": "planner",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 0,
+          "first_token_ms": null,
+          "total_ms": 0,
+          "ttfb_ms": null
+        },
+        "B": {
+          "elapsed_ms": 0,
+          "first_token_ms": null,
+          "total_ms": 0,
+          "ttfb_ms": null
+        }
+      },
+      "observe_ms": 154,
+      "outcome": "answered",
+      "pixels_changed": true,
+      "plan_step": 1,
+      "pointer_ms": 909,
+      "pointer_speed": "normal",
+      "self_reported": true,
+      "settle_ms": 427,
+      "step": 1,
+      "submit_key": false,
+      "target_feedback_us": 20623
+    }
+  ],
+  "fixture": {
+    "selections": [],
+    "find_bar_visible": true,
+    "keys": [],
+    "presses": [
+      "next"
+    ],
+    "became_active": false,
+    "field": "",
+    "page_index": 2,
+    "message": "Page 2/3",
+    "scroll_y": 0
+  },
+  "canary": {
+    "pasteboard_changed": false,
+    "posters": {},
+    "synthetic_events": 0,
+    "synthetic_by_type": {},
+    "front_apps": [
+      "com.apple.calculator"
+    ],
+    "front_at_start": 768,
+    "front_at_end": 768
+  }
+}

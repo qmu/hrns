@@ -94,6 +94,8 @@ On macOS 14.2 or later, grant Accessibility and Screen Recording access. By defa
 
 To use TypeSafe Jev, store your key with `hrns control login-openrouter`. In the parent config, set `"desktop_decider":"jev"`, grant `{"jev":"openrouter"}` in `elastic.decision.models` and set a positive `elastic.decision.max_calls` limit. OpenRouter receives the questions and any window images needed for the decision.
 
+For [VM trials with Clef-2 or Jev](https://github.com/qmu/hrns/blob/main/docs/desktop-use.md#vm-text-benchmark), sign in on the host. The driver sets the guest's `decision_base_url` and the host proxy adds credentials. Keep keys and account IDs out of the config file.
+
 ```sh
 hrns --preset full --access full --config /operator/hrns.json --extensions +desktop_use
 ```
@@ -107,6 +109,8 @@ The system locale is the default. Set `"voice_locale": "en-US"` to choose US Eng
 Set `"voice_target_app": "com.apple.TextEdit"` or another exact name or bundle ID to dedicate voice turns to one app and enable real actions. “Press Next” and “type Hello into Draft” skip model calls in push-to-talk mode when one control matches. Sending or deleting still requires on-screen approval. “What does this say?” sends no input. The session model may receive the window image and text to answer.
 
 On macOS Full, use `--desktop-text APP -p TEXT` to issue the same direct commands without speech. For example, open a document in TextEdit and run `hrns --preset full --access full --extensions +desktop_use --desktop-text com.apple.TextEdit -p 'Scroll down.'` to scroll it. This enables real actions. Actions requiring approval stop with `confirmation_required`.
+
+With Clef or Jev, try “Switch to the Billing tab and tell me the current balance.” After the action, hrns checks that the named tab is selected and returns a line of text from the current view. For failed answers, check `actor_failure` in the step log. If the first glide times out, `overlay_ready_timeout` stops the action before input.
 
 “Scroll down”, “find” and “undo” use background scroll areas and menu items by default. With `"desktop_allow_drive": true` they send keys to a focused target in front. Back, forward, reload and new tab are restricted to supported browsers. Open listening filters these commands first.
 

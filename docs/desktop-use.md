@@ -156,6 +156,11 @@ into the operator config and open a test document first.
   or if more context is needed, the session actor receives bounded AX text.
   It also gets an image for visual questions or insufficient AX text. Only an answer or refusal is accepted. No input is sent.
   The TUI speaks short answers through the existing Mac synthesizer.
+- With Clef or Jev, try “Switch to the Billing tab and tell me the current
+  balance” or 「請求タブに切り替えて、現在の残高を教えて」. After the action,
+  the worker checks the named tab's selection in a fresh AX observation.
+  The actor can only quote a current static text line or decline. A high
+  goal score alone cannot supply the answer.
 - The local paths skip planning and Call B. Open listening still incurs its
   initial filtering call. The worker highlights the target before a separate
   actor safety decision or human approval. Consequential labels still require
@@ -257,6 +262,9 @@ Safety review can overlap this time. At 500 points, `slow`, `normal` (default),
 `fast` and `instant` take approximately 600, 350, 150 and 0 ms to glide.
 For a nonzero distance, the duration scales between half and 1.5 times
 these values. Even `instant` keeps the highlight and ripple.
+The first glide shares a one-second startup allowance across its draw
+acknowledgements. Each draw normally has 150 ms. If the helper times out
+during startup, `overlay_ready_timeout` stops the action before dispatch.
 
 During a desktop run, say “slower” or “faster” (「ゆっくり」「速く」) as a
 standalone utterance. At the next steer check, the worker changes speed
@@ -349,6 +357,11 @@ conversation. The Web worker retains its existing restriction on desktop tools.
   `first_token_ms`, `total_ms` and worker-side `elapsed_ms`. Unavailable
   milestones are null. Total time falls back to worker elapsed time without
   provider timing. A shared planner call appears on its first step.
+  Screen answers have the same output allowance as other actor calls
+  (up to 512 tokens within the parent limit) and a 180-character answer
+  limit. The row records `actor_max_output_tokens` and, on failure, a
+  fixed `actor_failure` code such as `length`, `refusal`, `empty_content`,
+  `invalid_command` or `http`. It omits the response body.
   Each step measures `feedback_ms` at the acknowledged target highlight,
   `pointer_ms` at the end of the glide and `action_ms` at the first successful
   AX action or posted input. These are elapsed milliseconds since step start.
@@ -460,12 +473,58 @@ Event and Post Event grants. Canary still runs `--check-access` in background
 trials. Since `open` does not relay the child's output or exit status, the host
 collects `runner.stdout`, `runner.stderr` and `runner.exit` alongside the reports.
 
-Use a dedicated live config with `model`, `desktop_decider` set to `chat` and
-an explicit HTTPS Chat Completions `base_url`. Only the host proxy adds the
-Bearer header. The guest uses a temporary loopback URL with a dummy token in
-the path over SSH. hrns forbids authenticated HTTP even on loopback.
-Native broker connections and Cloudflare Clef / OpenRouter Jev decision
-endpoints have no suitable override and are unsupported.
+Every live run needs a vision-capable Chat Completions actor. Set its
+`model` and HTTPS `base_url` in a dedicated host JSON file and supply its
+key on the host as above. Omit `desktop_decider` and `elastic.decision` for
+chat-only trials. Native broker connections are unsupported.
+
+For Clef-2, run `hrns control login-cloudflare` on the host and enter the
+account ID and API token at the prompts. Save the following as
+`/operator/vm-clef.json`, replacing the actor URL and model.
+
+```json
+{
+  "base_url": "https://chat.example/v1",
+  "model": "your-vision-model",
+  "desktop_decider": "clef-2",
+  "elastic": {"decision": {"models": {"clef-2": "cloudflare"}, "max_calls": 24}}
+}
+```
+
+```sh
+python3 eval/vm_bench.py --live --config /operator/vm-clef.json --seed 42
+```
+
+For Jev, run `hrns control login-openrouter` on the host and enter the API
+key. Use the same actor settings in `/operator/vm-jev.json`.
+
+```json
+{
+  "base_url": "https://chat.example/v1",
+  "model": "your-vision-model",
+  "desktop_decider": "jev",
+  "elastic": {"decision": {"models": {"jev": "openrouter"}, "max_calls": 24}}
+}
+```
+
+```sh
+python3 eval/vm_bench.py --live --config /operator/vm-jev.json --seed 42
+```
+
+Grant only the selected decider and set `max_calls` to 1–256 per trial.
+Questions and any required frames go to the selected provider. The host
+reads only the selected login from `~/.local/share/hrns-control/auth`.
+Keep keys, account IDs and `decision_base_url` out of the operator JSON.
+The driver sets the guest's `base_url` and, for named decisions,
+`decision_base_url` to a temporary loopback URL with a random dummy token
+in its path over SSH. The proxy substitutes the host account for the dummy
+Cloudflare account and adds the appropriate Bearer header over HTTPS.
+
+In a direct Full HTTP configuration, `decision_base_url` accepts HTTPS or
+HTTP on exactly `127.0.0.1` or `localhost`, with an optional port and path
+prefix. It appends the provider path and sends no API key. Use only a trusted
+proxy. Leaving it unset preserves the normal broker requirement for named
+decisions. Brokered requests always use the controller's own endpoints.
 
 Each trial uses the original phrase with `--desktop-text APP -p TEXT` and the
 same direct command policy, seeds, fixtures and grading as voice. Timings

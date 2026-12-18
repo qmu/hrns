@@ -294,6 +294,9 @@ impl Command {
                 } else {
                     rest.into()
                 };
+                if matches!(key.to_ascii_lowercase().as_str(), "return" | "enter") {
+                    return Ok(Self::Key("return".into()));
+                }
                 if !matches!(key.as_str(), "cmd+f" | "cmd+z" | "escape") {
                     bail!("unsupported actor command")
                 }
@@ -519,33 +522,6 @@ pub(super) fn pick(answer: &Value, actions: &[Command]) -> Option<Command> {
         return None;
     }
     actions.get(n.checked_sub(1)?).cloned()
-}
-
-pub(super) fn safe(risk: &Value) -> bool {
-    let p = &risk["probabilities"];
-    if p.get("consequential").is_some() && p.get("2").is_some() {
-        return false;
-    }
-    let consequential = if p.is_array() {
-        &p[2]
-    } else if p.get("consequential").is_some() {
-        &p["consequential"]
-    } else {
-        &p["2"]
-    };
-    risk["score"]
-        .as_f64()
-        .is_some_and(|s| (0.0..1.15).contains(&s))
-        && probability(consequential).is_some_and(|p| p < 0.25)
-        && probability(&risk["confidence"]).is_some_and(|p| p >= 0.50)
-}
-
-/// The model rated the step consequential or gave no usable rating, as opposed
-/// to a harmless rating it is merely unsure of (`safe` also asks confidence).
-pub(super) fn rated_consequential(risk: &Value) -> bool {
-    let mut sure = risk.clone();
-    sure["confidence"] = serde_json::json!(1.0);
-    probability(&risk["confidence"]).is_none() || !safe(&sure)
 }
 
 #[derive(Debug, PartialEq)]

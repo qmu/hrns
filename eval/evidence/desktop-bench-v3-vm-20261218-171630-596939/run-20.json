@@ -1,0 +1,213 @@
+{
+  "seed": 394622,
+  "route": "live",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 3,
+  "scenario": "L2-4",
+  "locale": "ja-JP",
+  "voice": null,
+  "phrase": "請求タブに切り替えて、現在の残高を教えて",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": 802.474,
+    "pointer": 1486.797,
+    "action": 1607.207,
+    "answer": null,
+    "done": 2840.238
+  },
+  "feedback_ms": 802.474,
+  "pointer_ms": 1486.797,
+  "action_ms": 1607.207,
+  "decision_calls": 3,
+  "actor_calls": 0,
+  "frames_sent": 0,
+  "success": false,
+  "status": "fail",
+  "submitted_ns": 137580697000,
+  "stop": "answered",
+  "chat_decider_calls": 0,
+  "decider": "clef-2",
+  "steps": [
+    {
+      "act_ms": 6,
+      "action": "press #2",
+      "action_ms": 1205,
+      "actor_ms": 0,
+      "after_frame": "available",
+      "ax_changed": true,
+      "ax_reverified": true,
+      "controls": 3,
+      "decide_ms": 405,
+      "decider": "clef-2",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0.0049
+          },
+          "pick_action": {
+            "choice": "c2",
+            "confidence": 0.9819,
+            "probabilities": {
+              "ask_actor": 0.0024,
+              "c1": 0.0025,
+              "c2": 0.9932,
+              "c3": 0.0019
+            }
+          },
+          "plan_stale": {
+            "noul": 0.0454
+          },
+          "risk_level": {
+            "confidence": 0.8696,
+            "probabilities": {
+              "0": 0.9548,
+              "1": 0.0377,
+              "2": 0.0075
+            },
+            "score": 0.0527
+          }
+        },
+        "B": {
+          "effect_landed": {
+            "noul": 0.8128
+          },
+          "goal_done": {
+            "noul": 0.1926
+          },
+          "recovery": {
+            "choice": "continue",
+            "confidence": 0.0619,
+            "probabilities": {
+              "blocked_external": 0.1025,
+              "continue": 0.3874,
+              "reground_visual": 0.3087,
+              "replan_actor": 0.2014
+            }
+          }
+        }
+      },
+      "dispatch": "ax",
+      "dispatch_ms": 6,
+      "feedback_ms": 401,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_ms": 251,
+      "image_counts": {
+        "A": 0,
+        "B": 0
+      },
+      "lane": "decider",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 204,
+          "first_token_ms": null,
+          "total_ms": 204,
+          "ttfb_ms": 204
+        },
+        "B": {
+          "elapsed_ms": 201,
+          "first_token_ms": null,
+          "total_ms": 201,
+          "ttfb_ms": 201
+        }
+      },
+      "observe_ms": 145,
+      "outcome": "continue",
+      "pixels_changed": true,
+      "pointer_ms": 1085,
+      "pointer_speed": "normal",
+      "self_reported": false,
+      "settle_ms": 714,
+      "step": 1,
+      "target_feedback_us": 7915
+    },
+    {
+      "act_ms": 0,
+      "action_ms": null,
+      "actor_ms": 0,
+      "ax_reverified": false,
+      "controls": 3,
+      "decide_ms": 145,
+      "decider": "clef-2",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0.9421
+          },
+          "pick_action": {
+            "choice": "ask_actor",
+            "confidence": 0.8958,
+            "probabilities": {
+              "ask_actor": 0.9596,
+              "c1": 0.0081,
+              "c2": 0.03,
+              "c3": 0.0023
+            }
+          },
+          "plan_stale": {
+            "noul": 0.0184
+          },
+          "risk_level": {
+            "confidence": 0.9095,
+            "probabilities": {
+              "0": 0.9691,
+              "1": 0.0239,
+              "2": 0.007
+            },
+            "score": 0.038
+          }
+        }
+      },
+      "dispatch_ms": 0,
+      "feedback_ms": null,
+      "frame": "available",
+      "frame_changed": false,
+      "gate_ms": 0,
+      "image_counts": {
+        "A": 0
+      },
+      "lane": "decider",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 145,
+          "first_token_ms": null,
+          "total_ms": 145,
+          "ttfb_ms": 144
+        }
+      },
+      "observe_ms": 51,
+      "outcome": "answered",
+      "pointer_ms": null,
+      "self_reported": false,
+      "settle_ms": 0,
+      "step": 2
+    }
+  ],
+  "answer_numbers": [],
+  "fixture": {
+    "became_active": false,
+    "keys": [],
+    "scroll_y": 0,
+    "field": "",
+    "message": "",
+    "selections": [],
+    "active_tab": "billing",
+    "page_index": 1,
+    "find_bar_visible": true,
+    "presses": []
+  },
+  "canary": {
+    "front_at_end": 736,
+    "front_at_start": 736,
+    "pasteboard_changed": false,
+    "synthetic_events": 0,
+    "posters": {},
+    "synthetic_by_type": {}
+  },
+  "reason": "fixture or operation mismatch"
+}

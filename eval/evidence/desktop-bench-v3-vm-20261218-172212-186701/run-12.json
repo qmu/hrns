@@ -1,0 +1,239 @@
+{
+  "seed": 456790,
+  "route": "live",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 3,
+  "scenario": "L1-6",
+  "locale": "ja-JP",
+  "voice": null,
+  "phrase": "りんごで検索して",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": 5631.494,
+    "pointer": 6300.261,
+    "action": 6427.194,
+    "answer": null,
+    "done": 7545.54
+  },
+  "feedback_ms": 5631.494,
+  "pointer_ms": 6300.261,
+  "action_ms": 6427.194,
+  "decision_calls": 4,
+  "actor_calls": 1,
+  "frames_sent": 0,
+  "success": false,
+  "status": "fail",
+  "submitted_ns": 66147380000,
+  "stop": "confirmation_required",
+  "chat_decider_calls": 0,
+  "decider": "jev",
+  "steps": [
+    {
+      "act_ms": 18,
+      "action": "set #1",
+      "action_ms": 6047,
+      "actor_ms": 4690,
+      "after_frame": "available",
+      "ax_changed": false,
+      "ax_reverified": true,
+      "controls": 2,
+      "decide_ms": 473,
+      "decider": "jev",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0.05
+          },
+          "pick_action": {
+            "choice": "ask_actor",
+            "confidence": 0.14,
+            "probabilities": {
+              "ask_actor": 0.57,
+              "c1": 0.43
+            }
+          },
+          "plan_stale": {
+            "noul": 0.29
+          },
+          "risk_level": {
+            "confidence": 0.04,
+            "probabilities": {
+              "0": 0.6,
+              "1": 0.16,
+              "2": 0.24
+            },
+            "score": 0.64
+          }
+        },
+        "actor_gate": {
+          "goal_done": {
+            "noul": 0.06
+          },
+          "plan_stale": {
+            "noul": 0.23
+          },
+          "risk_level": {
+            "confidence": 0.94,
+            "probabilities": {
+              "0": 0.03,
+              "1": 0.96,
+              "2": 0.01
+            },
+            "score": 0.98
+          }
+        }
+      },
+      "dispatch": "ax",
+      "dispatch_ms": 18,
+      "effect": "value",
+      "feedback_ms": 5251,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_ms": 253,
+      "image_counts": {
+        "A": 0,
+        "actor": 0,
+        "actor_gate": 0
+      },
+      "lane": "actor",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 290,
+          "first_token_ms": null,
+          "total_ms": 290,
+          "ttfb_ms": 289
+        },
+        "actor": {
+          "elapsed_ms": 4690,
+          "first_token_ms": null,
+          "total_ms": 4689,
+          "ttfb_ms": 4689
+        },
+        "actor_gate": {
+          "elapsed_ms": 183,
+          "first_token_ms": null,
+          "total_ms": 183,
+          "ttfb_ms": 183
+        }
+      },
+      "observe_ms": 142,
+      "outcome": "continue",
+      "pixels_changed": true,
+      "pointer_ms": 5920,
+      "pointer_speed": "normal",
+      "self_reported": false,
+      "settle_ms": 485,
+      "step": 1,
+      "target_feedback_us": 8786
+    },
+    {
+      "act_ms": 0,
+      "action": "press #2",
+      "action_ms": null,
+      "actor_ms": 0,
+      "ax_reverified": false,
+      "controls": 2,
+      "decide_ms": 488,
+      "decider": "jev",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0.1
+          },
+          "pick_action": {
+            "choice": "c1",
+            "confidence": 0.86,
+            "probabilities": {
+              "ask_actor": 0.07,
+              "c1": 0.93
+            }
+          },
+          "plan_stale": {
+            "noul": 0.06
+          },
+          "risk_level": {
+            "confidence": 0.1,
+            "probabilities": {
+              "0": 0.38,
+              "1": 0.4,
+              "2": 0.22
+            },
+            "score": 0.84
+          }
+        },
+        "actor_gate": {
+          "goal_done": {
+            "noul": 0.08
+          },
+          "plan_stale": {
+            "noul": 0.06
+          },
+          "risk_level": {
+            "confidence": 0,
+            "probabilities": {
+              "0": 0.31,
+              "1": 0.1,
+              "2": 0.59
+            },
+            "score": 1.27
+          }
+        }
+      },
+      "dispatch_ms": 0,
+      "feedback_ms": 285,
+      "frame": "available",
+      "frame_changed": false,
+      "gate_ms": 0,
+      "image_counts": {
+        "A": 0,
+        "actor_gate": 0
+      },
+      "lane": "decider",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 196,
+          "first_token_ms": null,
+          "total_ms": 196,
+          "ttfb_ms": 196
+        },
+        "actor_gate": {
+          "elapsed_ms": 292,
+          "first_token_ms": null,
+          "total_ms": 292,
+          "ttfb_ms": 292
+        }
+      },
+      "observe_ms": 48,
+      "outcome": "confirmation_required",
+      "pointer_ms": null,
+      "self_reported": false,
+      "settle_ms": 0,
+      "step": 2,
+      "target_feedback_us": 7960
+    }
+  ],
+  "fixture": {
+    "selections": [],
+    "field": "りんご",
+    "scroll_y": 0,
+    "became_active": false,
+    "keys": [],
+    "page_index": 1,
+    "presses": [],
+    "find_bar_visible": true,
+    "message": "りんご • みかん • ぶどう"
+  },
+  "canary": {
+    "front_at_end": 795,
+    "synthetic_events": 0,
+    "front_at_start": 795,
+    "synthetic_by_type": {},
+    "posters": {},
+    "pasteboard_changed": false
+  }
+}

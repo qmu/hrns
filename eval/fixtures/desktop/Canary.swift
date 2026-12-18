@@ -28,13 +28,19 @@ let monitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { e in
 }
 if checkAccess && monitor == nil { exit(23) }
 let frontStart = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1
+let frontStartName = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "none"
+var fronts: [String] = [frontStartName]
+NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { n in
+    let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+    fronts.append(app?.bundleIdentifier ?? "pid \(app?.processIdentifier ?? -1)")
+}
 let receipt = checkAccess ? Data("checked".utf8) : Data()
 try! receipt.write(to: directory.appendingPathComponent("armed"), options: .atomic)
 Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
     pasteChanged = pasteChanged || NSPasteboard.general.changeCount != paste
     if FileManager.default.fileExists(atPath: directory.appendingPathComponent("finish").path) {
         let state: [String: Any] = ["synthetic_events": synthetic.values.reduce(0, +), "synthetic_by_type": synthetic, "posters": posters,
-            "pasteboard_changed": pasteChanged, "front_at_start": frontStart,
+            "pasteboard_changed": pasteChanged, "front_at_start": frontStart, "front_apps": fronts,
             "front_at_end": NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1]
         let data = try! JSONSerialization.data(withJSONObject: state)
         try! data.write(to: directory.appendingPathComponent("canary.json"), options: .atomic)

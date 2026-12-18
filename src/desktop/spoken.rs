@@ -208,6 +208,29 @@ pub(super) fn question(text: &str) -> bool {
         || matches!(s, "これは何" | "これを読んで" | "何て書いてある")
 }
 
+// A switch followed by a read is an action first. Never route it as a
+// question about the pane visible before the switch.
+pub(super) fn tab_read(text: &str) -> Option<String> {
+    let text = normalized(phrase(text));
+    let s = text.strip_prefix("please ").unwrap_or(&text);
+    let (label, question) = if let Some(rest) = s.strip_prefix("switch to ") {
+        rest.strip_prefix("the ")
+            .unwrap_or(rest)
+            .split_once(" tab and tell me ")?
+    } else {
+        let (label, rest) = s.split_once("タブに切り替えて")?;
+        (
+            label,
+            rest.trim_start_matches(['、', ',', ' '])
+                .strip_suffix("を教えて")?,
+        )
+    };
+    if question.trim().is_empty() {
+        return None;
+    }
+    Some(unquote(label)?.to_owned())
+}
+
 pub(super) fn read_verbatim(text: &str) -> bool {
     matches!(
         normalized(phrase(text)).as_str(),

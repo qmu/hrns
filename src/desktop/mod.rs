@@ -18,6 +18,8 @@ pub(crate) use macos::overlay_main;
 #[cfg(any(target_os = "macos", test))]
 mod decider;
 #[cfg(any(target_os = "macos", test))]
+mod gate;
+#[cfg(any(target_os = "macos", test))]
 mod plan;
 #[cfg(target_os = "macos")]
 pub(crate) const PLAN_PREFIX: &str = plan::PREFIX;
@@ -111,6 +113,9 @@ pub(crate) fn operate(
             }
             Err(_) => return stopped("blocked", "invalid_request"),
         };
+        if gate::authorization(&job.target_app) {
+            return stopped("blocked", "confirmation_required");
+        }
         if policy::denied(&job.target_app) {
             return stopped("blocked", "target_denied");
         }
@@ -127,6 +132,9 @@ pub(crate) fn operate(
             ui.session.is_some(),
         ) {
             Ok(mac) => mac,
+            Err(e) if e.to_string() == "confirmation_required" => {
+                return stopped("blocked", "confirmation_required");
+            }
             Err(e) if e.to_string() == "target_denied" => {
                 return stopped("blocked", "target_denied");
             }

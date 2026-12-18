@@ -1,0 +1,149 @@
+{
+  "seed": 518958,
+  "route": "live",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 3,
+  "scenario": "L1-2",
+  "locale": "ja-JP",
+  "voice": null,
+  "phrase": "次のページへ進むボタンをクリックして",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": 868.604,
+    "pointer": 1568.16,
+    "action": 1795.843,
+    "answer": null,
+    "done": 2804.671
+  },
+  "feedback_ms": 868.604,
+  "pointer_ms": 1568.16,
+  "action_ms": 1795.843,
+  "decision_calls": 2,
+  "actor_calls": 0,
+  "frames_sent": 2,
+  "success": true,
+  "status": "pass",
+  "submitted_ns": 39248140000,
+  "stop": "answered",
+  "chat_decider_calls": 0,
+  "decider": "clef-2",
+  "steps": [
+    {
+      "act_ms": 114,
+      "action": "press #1",
+      "action_ms": 1431,
+      "actor_ms": 0,
+      "after_frame": "available",
+      "ax_changed": true,
+      "ax_reverified": true,
+      "controls": 2,
+      "decide_ms": 769,
+      "decider": "clef-2",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0.7796
+          },
+          "pick_action": {
+            "choice": "c1",
+            "confidence": 0.9852,
+            "probabilities": {
+              "ask_actor": 0.0023,
+              "c1": 0.9951,
+              "c2": 0.0026
+            }
+          },
+          "plan_stale": {
+            "noul": 0.1643
+          },
+          "risk_level": {
+            "confidence": 0.5669,
+            "probabilities": {
+              "0": 0.8353,
+              "1": 0.0761,
+              "2": 0.0886
+            },
+            "score": 0.2534
+          }
+        },
+        "B": {
+          "effect_landed": {
+            "noul": 0.9816
+          },
+          "goal_done": {
+            "noul": 0.9895
+          },
+          "recovery": {
+            "choice": "continue",
+            "confidence": 0.8782,
+            "probabilities": {
+              "blocked_external": 0.009,
+              "continue": 0.9528,
+              "reground_visual": 0.0258,
+              "replan_actor": 0.0124
+            }
+          }
+        }
+      },
+      "dispatch": "ax",
+      "dispatch_ms": 114,
+      "feedback_ms": 504,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_ms": 251,
+      "image_counts": {
+        "A": 0,
+        "B": 2
+      },
+      "lane": "decider",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 278,
+          "first_token_ms": null,
+          "total_ms": 278,
+          "ttfb_ms": 278
+        },
+        "B": {
+          "elapsed_ms": 491,
+          "first_token_ms": null,
+          "total_ms": 491,
+          "ttfb_ms": 490
+        }
+      },
+      "observe_ms": 149,
+      "outcome": "answered",
+      "pixels_changed": true,
+      "pointer_ms": 1204,
+      "pointer_speed": "normal",
+      "self_reported": false,
+      "settle_ms": 471,
+      "step": 1,
+      "target_feedback_us": 9743
+    }
+  ],
+  "fixture": {
+    "field": "",
+    "page_index": 2,
+    "became_active": false,
+    "selections": [],
+    "presses": [
+      "next"
+    ],
+    "find_bar_visible": true,
+    "scroll_y": 0,
+    "keys": [],
+    "message": "Page 2/3"
+  },
+  "canary": {
+    "synthetic_events": 0,
+    "pasteboard_changed": false,
+    "front_at_start": 736,
+    "synthetic_by_type": {},
+    "front_at_end": 736,
+    "posters": {}
+  }
+}
