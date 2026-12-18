@@ -435,6 +435,10 @@ def run_guest(opts, stage_dir, evidence, vm, ip, forward):
     command(*ssh, f"umask 077 && mkdir -p /Users/admin/bench && mkdir {remote}")
     command("scp", *options, "-r", *sorted(stage_dir.iterdir()), f"{target}:{remote}/", timeout=300)
     command(*ssh, f"cd {remote} && /bin/zsh ./grant.sh")
+    # A person's app is frontmost on a real Mac. In a freshly booted guest nothing is,
+    # and macOS would activate the next app launched (the fixture), which the canary
+    # then reports as hrns taking the front. Put a stand-in app in front first.
+    command(*ssh, f"{GUI} open -a Calculator && sleep 2")
     revision = command("git", "rev-parse", "HEAD", capture_output=True, text=True).stdout.strip()
     try:
         command("ssh", *options, *forward, target, launch_command(opts, remote, revision),
