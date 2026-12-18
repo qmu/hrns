@@ -47,7 +47,7 @@ pub(super) struct Drive {
 impl Drive {
     pub fn new() -> Result<Self> {
         if !unsafe { CGPreflightPostEventAccess() } {
-            bail!("Accessibility permission required")
+            bail!("Event posting permission required")
         }
         let mut bytes = [0; 8];
         getrandom::getrandom(&mut bytes).context("event nonce unavailable")?;

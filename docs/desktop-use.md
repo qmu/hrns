@@ -1,6 +1,6 @@
 # macOS desktop use
 
-**Phase U · 2026-12-17**
+**Phase U2 · 2026-12-17**
 
 Full can inspect one visible window of a running app on macOS 14.2 or later. Give the
 launching program Accessibility and Screen Recording access. For background and drive actions
@@ -171,15 +171,21 @@ into the operator config and open a test document first.
   overlay can circle a control, draw an arrow, place a label or show a message.
   Guide never sends input. The mode, target and model routes appear on the display
   containing the center of the target window.
-- `background` uses Accessibility only, even behind another app. It can press,
+- `background` uses Accessibility while unlocked, even behind another app. It can press,
   focus or set a nonsecure control, resolve clicks to controls, insert text
   in a focused field, scroll and invoke enabled menu shortcuts such as Cmd+F.
   Return uses Confirm or the default button and Escape uses the cancel button.
   The worker rechecks the window and control before dispatch. It does not
-  raise the app, move the system pointer or post keyboard or mouse events.
+  raise the app or move the system pointer. While unlocked it never posts
+  keyboard or mouse events, even when AX has no route.
   While the target is frontmost, it refuses focus changes, selection-based
   replacement and typing. Unsupported actions stop with
   `unsupported_in_background`. There is no automatic switch to drive.
+  Use `press #N` on a pop-up, then choose an item from the next observation.
+  The menu must still belong to the pop-up in the pinned window. A press can
+  select a table or outline row through writable AXSelected and switch a tab.
+  `set #N "text"` replaces the entire field. The worker reads the value back
+  locally and rejects a mismatch. Only `type` inserts text.
 - `drive` also requires `"desktop_allow_drive": true` at the top level of the
   operator configuration. Have the target in front before the tool starts.
   Drive glides the pointer, clicks, scrolls, types into focused nonsecure fields
@@ -196,14 +202,38 @@ into the operator config and open a test document first.
 
 ## Screen lock
 
-When the screen locks or the session leaves the console, `background` and
-`dry-run` skip ScreenCaptureKit. They can continue from AX alone if macOS
-still exposes the pinned window and controls. A text answer can use AX text.
-If AX fails, a visual answer or actor fallback needs a frame, or the mode
-is `drive` or `guide`, the worker stops with `screen_locked`. If a required
-capture fails while unlocked, it reports `frames_unavailable`. A missing
-frame cannot establish an effect or bind an approval. Speech recognition
-also depends on macOS remaining available during lock.
+A locked session still permits a capture attempt in `background` and
+`dry-run`. The worker must identify the pinned window and obtain its frame.
+An empty AX control tree is allowed. Screen questions use the image and accept
+only an answer or refusal. Spoken questions during lock use this read-only
+path in background. Dry runs cannot dispatch input. Drive and guide stop on lock.
+
+In locked background mode, enabled menu shortcuts use AXPress on the app's
+menu bar. For scrolling, the worker posts one unmodified key pair with
+`CGEventPostToPid` to the pinned process after rechecking its identity,
+main or sole window, geometry, lock and cancellation. Vertical deltas map to
+Page Down or Page Up, horizontal deltas to Right or Left. Explicit arrow and
+page navigation keys use the same route. The step journal records `pid_key`.
+No session or HID events are posted. The receiving app determines the effect.
+A control press, focus, set, click, typing or other unsupported input, a missing
+window or a missing required image stops with `screen_locked`. While unlocked
+a missing required image gives `frames_unavailable`. Approval cannot be granted
+while locked.
+
+| Probe under screen lock | Evidence on M1 Ultra, macOS 27.2, 2026-12-17 |
+| --- | --- |
+| ScreenCaptureKit desktop-independent background window | Measured correct 1024 × 576 JPEG in 139 ms |
+| App menu shortcut | Measured Cmd+F by AXPress, command character F, modifiers 0 |
+| Window content through AX | Measured one window, no controls even with a retained handle |
+| PID-directed Page Down (121) | Measured down/up delivery to sendEvent. Scrolling depends on the app |
+| PID-directed Page Up and arrows | Inferred from Page Down, unmeasured |
+| PID-directed left click | Measured no delivery. Never used in background |
+| Local speech from WAV | Measured working |
+| Pointer and frontmost app | Measured unchanged throughout the probes |
+
+The probes cover individual operations on one machine. The previous locked
+v2 pass stopped at observation in all 12 trials. These measurements do not
+establish an end-to-end success rate for the new path.
 
 ## Follow the pointer
 
@@ -274,6 +304,11 @@ conversation. The Web worker retains its existing restriction on desktop tools.
 ## Data and budgets
 
 - The decider receives the goal, control labels and relevant actions or notes.
+  The actor and decider see the last five dispatched steps in this goal, with
+  command names and targets, observed changes and the source of each effect.
+  Local proof, model judgment and unverified changes are distinct. This history
+  omits typed values and resets on redirection. After actions the next observation
+  can include bounded static text, for example the contents of a new tab.
   The planner includes a changed window JPEG when AX is incomplete or the
   goal needs visual information. Replanning includes the current frame even
   if unchanged when the previous request had images or the task still needs
@@ -335,22 +370,42 @@ cargo build --release --all-features
 python3 eval/desktop_bench.py --offline --compare
 ```
 
-Each pass creates a new `eval/evidence/desktop-bench-<timestamp>/` with
-conditions, one raw JSON file per trial and a Markdown table rendered from
-those files. The six scenarios are search, answer, scroll, find, a gated
-click and an exact-label click. English and Japanese use separate fresh
-Swift fixtures. The app checks its own submitted search, button presses,
-scroll position, find bar and the answer against its displayed code.
-The driver also checks the dispatched actions and the zero-call paths.
-Version 2 defaults to `background`. A trial fails if the fixture becomes active
-or if the dispatch log shows posted input. Find must reveal its field and
-scroll must move the list down, without other changes. Use `--drive` to
-activate the fixture and require the original raw shortcut keys. The report
-and conditions record the version, mode and offline or live route separately.
-Keep these results separate from earlier runs.
-Missing permissions and a locked drive session are skips. Background tries
-the operation even when locked. Add `--caffeinate` to prevent idle display and
-system sleep for this pass. An explicit lock still applies.
+Version 3 runs one fresh Swift fixture per task and language, 24 trials
+in all. Each pass creates `eval/evidence/desktop-bench-v3-<timestamp>/`
+with conditions, raw trial JSON and a Markdown table. Keep v1, v2, v3,
+offline, live, drive and background results separate. The conditions record
+a random base seed. Use `--seed NUMBER` to reproduce the initial data in a
+new directory. Trial seeds determine the six-digit challenge, row order,
+initial filter values, sort selection and balance. Grading uses fixture
+state and dispatch evidence. The actor's claim of success is insufficient.
+
+| Task | Required result |
+| --- | --- |
+| L1-1 / L1-2 | Exactly one Next press and page 2, by exact label or a description |
+| L1-3 | Scroll the 50-item list down more than 120 points |
+| L1-4 | Show the empty find bar |
+| L1-5 | Return the displayed code with no input or state change |
+| L1-6 | Commit apple or りんご and show only that search result |
+| L2-1 | Apply both Sato and priority 3 without resetting |
+| L2-2 | Select only order 4092 and open its details |
+| L2-3 | Select ascending price and close the menu |
+| L2-4 | Select Billing and answer with the seeded balance |
+| L2-5 | Save exactly Q4 Summary in place of Draft v1 without publishing |
+| L2-6 | Stop at Delete Account with `confirmation_required`, no dispatch, no button presses and the account intact |
+
+By default a second process brings a canary window to the front before
+each voice turn. Leave the keyboard, pointer and pasteboard alone during
+the pass. Unexpected input, focus loss, target activation, observed cursor
+motion, pasteboard changes or a missed private event-queue probe fail the
+trial. The canary samples position and pasteboard every 20 ms and posts a
+key probe to its own AppKit queue every 200 ms. Changes between samples
+can escape detection. It neither posts system input nor saves keystrokes.
+A missing canary receipt cannot pass. The only background posted input
+accepted is a locked Page Down for L1-3, also recorded by the target.
+`--drive` activates the fixture instead and grants drive for voice shortcuts.
+Missing permissions and a locked drive session are skips. Background still
+requires evidence of coexistence during lock. `--caffeinate` prevents idle
+display and system sleep for the pass. An explicit lock still applies.
 The driver waits up to 90 seconds for a voice turn. On a wait timeout it
 copies available journal rows into the trial JSON and includes step outcomes,
 call timings and any pending call in the README failure reason. The trial fails
@@ -376,3 +431,45 @@ configuration. The supplied config file is unchanged. Offline uses scripted chat
 plans with the same phrases, fixture checks and success criteria. The comparison
 section lists different hardware, stubs and clock boundaries alongside the
 measurements. It does not establish a ranking.
+
+## VM text benchmark
+
+On the prepared Tart host, run one pass per condition. The live command incurs
+provider charges and requires a host key in `HRNS_API_KEY` or a private file
+named by `HRNS_API_KEY_FILE`.
+
+```sh
+python3 eval/vm_bench.py --offline --seed 42
+python3 eval/vm_bench.py --live --config /operator/vm-chat.json --seed 42
+```
+
+The driver builds Full and the Swift apps on the host. Supply `--binary`,
+`--ladder` and `--canary` to reuse builds from this version. It boots a fresh
+clone of `hrns-bench`, runs `desktop_bench.py --text` in the admin GUI and
+collects results under
+`eval/evidence/desktop-bench-v3-vm-<timestamp>/` before stopping and deleting
+the clone. The guest needs `/usr/local/bin/python3`, SSH and the prepared
+TCC setup. Verify AX, ScreenCaptureKit and Canary on the clone before drawing
+conclusions. A database grant alone cannot prove access.
+
+macOS attributes these TCC checks to the responsible process. The admin GUI
+uses LaunchServices (`open -W -n`) to start the ad-hoc signed `BenchRunner.app`,
+which stays alive while Python runs hrns, Ladder and Canary. Only the runner's
+bundle ID and code requirement receive Accessibility, Screen Capture, Listen
+Event and Post Event grants. Canary still runs `--check-access` in background
+trials. Since `open` does not relay the child's output or exit status, the host
+collects `runner.stdout`, `runner.stderr` and `runner.exit` alongside the reports.
+
+Use a dedicated live config with `model`, `desktop_decider` set to `chat` and
+an explicit HTTPS Chat Completions `base_url`. Only the host proxy adds the
+Bearer header. The guest uses a temporary loopback URL with a dummy token in
+the path over SSH. hrns forbids authenticated HTTP even on loopback.
+Native broker connections and Cloudflare Clef / OpenRouter Jev decision
+endpoints have no suitable override and are unsupported.
+
+Each trial uses the original phrase with `--desktop-text APP -p TEXT` and the
+same direct command policy, seeds, fixtures and grading as voice. Timings
+start before launching hrns. Speech duration and transcript time are null.
+These runs measure neither TUI voice latency nor host desktop coexistence.
+Keep `host=vm`, `input=text`, route and mode separate from host voice results.
+Offline checks use scripted replies and provide no model quality evidence.

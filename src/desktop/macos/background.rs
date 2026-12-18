@@ -1,4 +1,4 @@
-//! AX-only dispatch. No event source, global hit test, raise or activation.
+//! AX dispatch and locked scroll targeting. Never raise or activate a window.
 use super::*;
 
 const UNSUPPORTED: &str = "unsupported_in_background";
@@ -26,7 +26,7 @@ impl Owned {
         unsafe { CFEqual(self.0, other.0) != 0 }
     }
 
-    fn number(&self, key: &str) -> Option<f64> {
+    pub(super) fn number(&self, key: &str) -> Option<f64> {
         let value = self.attr(key)?;
         let mut n: f64 = 0.;
         unsafe {
@@ -67,6 +67,12 @@ fn scroll_axis(cmd: &Command) -> Option<(&'static str, i32)> {
     }
 }
 
+// AppKit reports AXEnabled false on the scroll bar of a window that is not key,
+// yet its AXValue stays writable and setting it scrolls (measured 2026-12-18).
+fn bar_usable(role: Option<&str>, disabled: bool, writable: bool) -> bool {
+    role == Some("AXScrollBar") && (!disabled || writable)
+}
+
 fn scroll_value(current: f64, amount: i32, viewport: f64, content: Option<f64>) -> f64 {
     let step = content.map_or(0.4, |size| {
         (amount.abs() as f64 / (size - viewport).max(viewport)).clamp(0.15, 0.85)
@@ -79,6 +85,23 @@ impl Mac {
         e.belongs(self.target.pid) && e.attr("AXWindow").is_some_and(|w| w.same(window))
     }
 
+    pub(super) fn popup_owner(&self, item: &Owned, window: &Owned) -> Option<Owned> {
+        let menu = item.attr("AXParent")?;
+        if !item.belongs(self.target.pid)
+            || !menu.belongs(self.target.pid)
+            || menu.text("AXRole")? != "AXMenu"
+        {
+            return None;
+        }
+        let button = menu.attr("AXParent")?;
+        (self.in_window(&button, window)
+            && button.text("AXRole")? == "AXPopUpButton"
+            && button.flag("AXEnabled")
+            && button.children(16).iter().any(|m| m.same(&menu))
+            && menu.children(96).iter().any(|i| i.same(item)))
+        .then_some(button)
+    }
+
     fn require_background(&self) -> Result<()> {
         let pid = unsafe { desktop_frontmost_pid() };
         if pid <= 0 || pid == self.target.pid || self.app.flag("AXFrontmost") {
@@ -89,11 +112,7 @@ impl Mac {
 
     // Menus are app-level objects. Do not redirect first responder by changing
     // AXMain. Require the pinned main window or a single-window app.
-    pub(super) fn menu(&self, window: &Owned, key: &str) -> Result<(Owned, Element)> {
-        let ch = key.strip_prefix("cmd+").context(UNSUPPORTED)?;
-        if key_code(key).is_none() || ch.len() != 1 {
-            bail!("unsupported_in_background")
-        }
+    fn check_main(&self, window: &Owned) -> Result<()> {
         if let Some(main) = self.app.attr("AXMainWindow") {
             if !main.same(window) {
                 bail!("target_changed")
@@ -105,6 +124,15 @@ impl Mac {
         }) {
             bail!("target_changed")
         }
+        Ok(())
+    }
+
+    pub(super) fn menu(&self, window: &Owned, key: &str) -> Result<(Owned, Element)> {
+        let ch = key.strip_prefix("cmd+").context(UNSUPPORTED)?;
+        if key_code(key).is_none() || ch.len() != 1 {
+            bail!("unsupported_in_background")
+        }
+        self.check_main(window)?;
         let mut stack = vec![(self.app.attr("AXMenuBar").context(UNSUPPORTED)?, 0)];
         let start = Instant::now();
         for visited in 1..=400 {
@@ -141,6 +169,7 @@ impl Mac {
                         rect,
                         enabled: true,
                         focused: false,
+                        selected: None,
                         press: true,
                         focus: false,
                         set: false,
@@ -183,6 +212,25 @@ impl Mac {
         let w = self.window()?;
         if self.sheet(&w) {
             bail!("target_changed")
+        }
+        if locked() && !cmd.locked_menu() {
+            let key = cmd.locked_scroll().context("screen_locked")?;
+            self.check_main(&w)?;
+            return Ok((
+                w,
+                Element {
+                    id: key.into(),
+                    role: "AXWindow".into(),
+                    label: key.into(),
+                    rect: view.window,
+                    enabled: true,
+                    focused: false,
+                    selected: None,
+                    press: false,
+                    focus: false,
+                    set: false,
+                },
+            ));
         }
         let index = if scroll_axis(cmd).is_some() {
             // AX controls are collected breadth first. The last enclosing
@@ -254,6 +302,19 @@ impl Mac {
         cmd: &Command,
         target: &Element,
     ) -> Result<()> {
+        if target.role == "AXWindow" {
+            if !locked()
+                || !w.same(e)
+                || w.rect() != Some(target.rect)
+                || cmd.locked_scroll() != Some(target.id.as_str())
+            {
+                bail!("target_changed")
+            }
+            return self.check_main(w);
+        }
+        if locked() && !cmd.locked_menu() {
+            bail!("screen_locked")
+        }
         if let Command::Key(k) = cmd {
             if k.starts_with("cmd+") {
                 let (item, current) = self.menu(w, k)?;
@@ -274,11 +335,18 @@ impl Mac {
         {
             bail!("target_changed")
         }
+        // A pop-up menu can have a separate AX window. Bind its item
+        // through the live menu and pop-up in the pinned window instead.
+        let owned = if target.role == "AXMenuItem" {
+            self.popup_owner(e, w).is_some()
+        } else {
+            self.in_window(e, w)
+        };
         if !contains(w.rect().context("target_changed")?, cmd.point(target))
             || !unchanged(
                 target,
                 e.describe_for_read(target.id.clone(), None, true).as_ref(),
-                self.in_window(e, w),
+                owned,
             )
         {
             bail!("target_changed")
@@ -327,11 +395,15 @@ impl Mac {
         };
         let bar = area.attr(axis);
         if let Some(bar) = &bar {
+            let disabled = bar
+                .attr("AXEnabled")
+                .is_some_and(|v| unsafe { CFEqual(v.0, kCFBooleanFalse) != 0 });
             if !self.in_window(bar, w)
-                || bar.text("AXRole").as_deref() != Some("AXScrollBar")
-                || bar
-                    .attr("AXEnabled")
-                    .is_some_and(|v| unsafe { CFEqual(v.0, kCFBooleanFalse) != 0 })
+                || !bar_usable(
+                    bar.text("AXRole").as_deref(),
+                    disabled,
+                    bar.writable("AXValue"),
+                )
             {
                 bail!("invalid_target")
             }
@@ -432,8 +504,27 @@ impl Mac {
             return self.scroll(e, target, cmd, axis, live, first);
         }
         match cmd {
-            Command::Press(_) => e.perform("AXPress"),
-            Command::Click(_) if target.press => e.perform("AXPress"),
+            Command::Press(_) | Command::Click(_) if target.press => {
+                if matches!(target.role.as_str(), "AXRow" | "AXTab") && e.writable("AXSelected") {
+                    if !live() {
+                        bail!("cancelled")
+                    }
+                    e.set_attr("AXSelected", unsafe { kCFBooleanTrue })
+                } else if target.role == "AXPopUpButton"
+                    && !e.pressable()
+                    && e.supports("AXShowMenu")
+                {
+                    if !live() {
+                        bail!("cancelled")
+                    }
+                    e.perform("AXShowMenu")
+                } else {
+                    if !live() {
+                        bail!("cancelled")
+                    }
+                    e.perform("AXPress")
+                }
+            }
             Command::Focus(_) | Command::Click(_) => {
                 self.require_background()?;
                 if !live() {
@@ -481,7 +572,13 @@ impl Mac {
             }
             Command::Set(_, text) => {
                 let value = Owned::string(text);
-                let old = e.field_value();
+                let old = e.field_value().context(UNSUPPORTED)?;
+                let verify = || -> Result<()> {
+                    if !e.field_value().is_some_and(|v| v.same(&value)) {
+                        bail!("effect_not_observed")
+                    }
+                    Ok(())
+                };
                 // Prefer a direct replacement, which does not require moving focus.
                 if e.writable("AXValue") {
                     if !live() {
@@ -489,14 +586,14 @@ impl Mac {
                     }
                     e.set_attr("AXValue", value.0)?;
                     first.get_or_insert_with(|| Input::Ax(super::super::run::clock_ns()));
-                    let Some(after) = e.field_value() else {
-                        return Ok(());
-                    };
-                    if after.same(&value) || !old.as_ref().is_some_and(|v| v.same(&after)) {
+                    let after = e.field_value().context("effect_not_observed")?;
+                    if after.same(&value) {
                         return Ok(());
                     }
+                    if !old.same(&after) {
+                        bail!("effect_not_observed")
+                    }
                 }
-                let old = old.context(UNSUPPORTED)?;
                 if !e.writable("AXSelectedTextRange") || !e.writable("AXSelectedText") {
                     bail!("unsupported_in_background")
                 }
@@ -525,7 +622,8 @@ impl Mac {
                 if !live() {
                     bail!("cancelled")
                 }
-                e.set_attr("AXSelectedText", value.0)
+                e.set_attr("AXSelectedText", value.0)?;
+                verify()
             }
             _ => bail!("unsupported_in_background"),
         }
@@ -546,4 +644,14 @@ fn scroll_matches_quartz_and_clamps_to_viewport() {
     assert_eq!(scroll_value(1., -360, 200., None), 1.);
     assert_eq!(scroll_value(0.5, 360, 200., Some(400.)), 0.);
     assert_eq!(scroll_value(0., -360, 200., None), 0.4);
+}
+
+#[test]
+fn an_inactive_window_scroll_bar_is_usable_when_its_value_is_writable() {
+    // Measured on the ladder fixture: AXEnabled 0, AXValue settable, setting it scrolled.
+    assert!(bar_usable(Some("AXScrollBar"), true, true));
+    assert!(bar_usable(Some("AXScrollBar"), false, false));
+    assert!(!bar_usable(Some("AXScrollBar"), true, false));
+    assert!(!bar_usable(Some("AXButton"), false, true));
+    assert!(!bar_usable(None, false, true));
 }

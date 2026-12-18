@@ -241,6 +241,8 @@ fn entry() -> Result<()> {
     }
     let mut config = Config::load(&args)?;
     check_startup(&args, &config)?;
+    #[cfg(all(feature = "full", target_os = "macos"))]
+    desktop::check_text(&args, &config)?;
     #[cfg(feature = "full")]
     if args.web {
         return web::run(args, config);
@@ -645,7 +647,7 @@ fn prepare_prompt(args: &mut Args, config: &Config, has_task: bool,
     input.attachments.extend(stdin_attachment);
     #[cfg(feature = "full")]
     #[cfg(target_os = "macos")]
-    if args.voice_turn { return Ok(Some(input)); }
+    if args.voice_turn || args.desktop_text.is_some() { return Ok(Some(input)); }
     #[cfg(feature = "full")]
     if !has_task { args.mcp_mentions = expand_turn_mentions(mcp, args, &mut input)?; }
     Ok(Some(input))

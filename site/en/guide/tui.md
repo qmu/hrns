@@ -106,6 +106,8 @@ The system locale is the default. Set `"voice_locale": "en-US"` to choose US Eng
 
 Set `"voice_target_app": "com.apple.TextEdit"` or another exact name or bundle ID to dedicate voice turns to one app and enable real actions. “Press Next” and “type Hello into Draft” skip model calls in push-to-talk mode when one control matches. Sending or deleting still requires on-screen approval. “What does this say?” sends no input. The session model may receive the window image and text to answer.
 
+On macOS Full, use `--desktop-text APP -p TEXT` to issue the same direct commands without speech. For example, open a document in TextEdit and run `hrns --preset full --access full --extensions +desktop_use --desktop-text com.apple.TextEdit -p 'Scroll down.'` to scroll it. This enables real actions. Actions requiring approval stop with `confirmation_required`.
+
 “Scroll down”, “find” and “undo” use background scroll areas and menu items by default. With `"desktop_allow_drive": true` they send keys to a focused target in front. Back, forward, reload and new tab are restricted to supported browsers. Open listening filters these commands first.
 
 Ask the parent to use `operate_desktop` to preview focusing the document in TextEdit. The default `dry-run` returns a proposed action without sending input. Use `guide` for an on-screen hint without input.
@@ -118,6 +120,8 @@ Grant Input Monitoring for `background` Accessibility actions and for `drive`. D
 
 You can keep typing and moving the mouse in another app during `background` actions. Feedback sits just above the target window. Two separate unmodified Esc presses within one second cancel even unattended runs.
 
-While locked, `background` and `dry-run` skip capture and continue when Accessibility alone suffices. Missing access or a required image stops the operation with `screen_locked`. Drive and guide stop immediately on lock. A required image missing while unlocked gives `frames_unavailable`.
+In supported apps, background can choose pop-up items, select table and outline rows, and switch tabs. Field replacement checks the entire resulting value. The model can see the last five actions and their effects, plus static text after an action.
+
+While locked, `background` and `dry-run` still capture the target window. Screen questions use that image. Background can invoke AX menu shortcuts and scroll using Page Up, Page Down or arrow keys sent only to the target process. While unlocked, background uses AX alone. Window controls under lock, a missing locked capture, drive and guide stop with `screen_locked`. A required image missing while unlocked gives `frames_unavailable`.
 
 When consequences are significant or risk is uncertain, choose **Deny** on the Mac or **Allow once** after three seconds. A changed target or frame invalidates approval. Headless `-p` stops with `confirmation_required`. Mid-run notes go to the decision model and can stop the run or replace its goal between steps.

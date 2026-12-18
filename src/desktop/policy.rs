@@ -118,6 +118,8 @@ pub(super) struct Element {
     pub label: String,
     pub enabled: bool,
     pub focused: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected: Option<bool>,
     pub rect: [f64; 4],
     pub press: bool,
     pub focus: bool,
@@ -186,6 +188,29 @@ impl Element {
 }
 
 impl Command {
+    // Only unmodified navigation keys may cross the locked PID boundary.
+    pub fn locked_scroll(&self) -> Option<&str> {
+        match self {
+            Self::Key(k)
+                if matches!(
+                    k.as_str(),
+                    "pageup" | "pagedown" | "left" | "right" | "up" | "down"
+                ) =>
+            {
+                Some(k)
+            }
+            Self::Scroll(_, dx, dy) if dx.abs() > dy.abs() => {
+                Some(if *dx < 0 { "right" } else { "left" })
+            }
+            Self::Scroll(_, _, dy) if *dy != 0 => Some(if *dy < 0 { "pagedown" } else { "pageup" }),
+            _ => None,
+        }
+    }
+
+    pub fn locked_menu(&self) -> bool {
+        matches!(self, Self::Key(k) if k.starts_with("cmd+") && key_code(k).is_some())
+    }
+
     pub fn point(&self, target: &Element) -> Point {
         match self {
             Self::Click(p) | Self::Scroll(p, ..) => *p,

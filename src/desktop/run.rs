@@ -71,6 +71,7 @@ pub(super) fn clock_ns() -> u64 {
 pub(super) enum Input {
     Ax(u64),
     Events(u64),
+    PidKey(u64),
 }
 
 pub(super) trait Backend {
@@ -109,11 +110,8 @@ pub(super) trait Backend {
     fn locked(&self) -> bool;
     fn capture(&mut self) -> Vec<u8>;
     fn frame(&mut self) -> (FrameState, Vec<u8>) {
-        if self.locked() {
-            return (FrameState::ScreenLocked, vec![]);
-        }
         let jpeg = self.capture();
-        if self.locked() {
+        if jpeg.is_empty() && self.locked() {
             (FrameState::ScreenLocked, vec![])
         } else if jpeg.is_empty() {
             (FrameState::Unavailable, jpeg)
@@ -249,6 +247,30 @@ struct Proposal {
     flow: Option<plan::Flow>,
 }
 
+// Keep only redacted command descriptions in memory. A changed image
+// is a delta, never a positive verification on its own.
+#[derive(Default, serde::Serialize)]
+struct History(std::collections::VecDeque<Value>);
+
+impl History {
+    fn push(&mut self, step: u64, cmd: &Command, target: &Element, row: &Value) {
+        if self.0.len() == 5 {
+            self.0.pop_front();
+        }
+        self.0.push_back(json!({
+            "step":step, "action":cmd.action(), "target":target.label,
+            "ax_changed":row["ax_changed"], "pixels_changed":row["pixels_changed"],
+            "effect":"unverified"
+        }));
+    }
+
+    fn effect(&mut self, evidence: &str) {
+        if let Some(last) = self.0.back_mut() {
+            last["effect"] = json!(evidence);
+        }
+    }
+}
+
 struct Runner<'a> {
     job: &'a Job,
     root: &'a Path,
@@ -280,7 +302,7 @@ struct Runner<'a> {
     misses: u8,
     replan: bool,
     done_recheck: bool,
-    recent: Value,
+    recent: History,
 }
 
 impl Runner<'_> {
@@ -471,7 +493,7 @@ impl Runner<'_> {
             }
             state["ax"] = json!(current.ax);
             state["step"] = json!(self.steps);
-            state["recent"] = self.recent.clone();
+            state["recent"] = json!(self.recent);
             let cmd = line.command;
             let target = cmd.target(&current.ax).map(|(_, e)| e.clone());
             let result = self.apply(
@@ -564,7 +586,8 @@ impl Runner<'_> {
             {"role":"user","content":state.to_string()}],
             "options":decider::options(self.config, if read.is_some() {128} else {512}, false)});
         let phase = if read.is_some() { "answer" } else { "actor" };
-        let frames = encode(read.filter(|img| !img.is_empty()));
+        let image = read.or_else(|| self.backend.locked().then_some(self.last_image.as_slice()));
+        let frames = encode(image.filter(|img| !img.is_empty()));
         let config = self.config;
         let r = self.model_call(phase, frames.len(), |model, call| {
             call.send(config, true, |end| model.desktop_chat(body, &frames, end))
@@ -600,7 +623,7 @@ impl Runner<'_> {
                 err!("observation_failed")
             }
         })?;
-        if matches!(self.job.mode, Mode::Drive | Mode::Guide) {
+        if self.backend.locked() || matches!(self.job.mode, Mode::Drive | Mode::Guide) {
             view.frame.require()?;
         }
         self.check()?;
@@ -688,13 +711,13 @@ impl Runner<'_> {
                         .ok()
                         .context("steer_unavailable")?;
                     self.row["goal_redirected"] = json!(true);
-                    self.ui.voice = false; // a redirected goal is never the original final transcript
+                    self.ui.direct = false; // a redirected goal is never the original direct request
                     self.goal = text;
                     self.landed = false;
                     self.misses = 0;
                     self.replan = false;
                     self.done_recheck = false;
-                    self.recent = Value::Null;
+                    self.recent = History::default();
                     self.last_image.clear();
                     self.last_sent.clear();
                     redirected = true;
@@ -713,6 +736,7 @@ impl Runner<'_> {
             self.clean(line)?;
         }
         let answer = if let [line] = lines
+            && !self.backend.locked()
             && spoken::read_verbatim(&self.goal)
             && self.backend.complete_tree()
             && line.chars().count() <= 180
@@ -744,12 +768,13 @@ impl Runner<'_> {
     }
 
     fn visual(&self, view: &View) -> bool {
-        plan::visual(
-            &self.goal,
-            view,
-            self.backend.complete_tree(),
-            !self.backend.static_text().is_empty(),
-        )
+        self.backend.locked()
+            || plan::visual(
+                &self.goal,
+                view,
+                self.backend.complete_tree(),
+                !self.backend.static_text().is_empty(),
+            )
     }
 
     fn planning_frame<'a>(&mut self, view: &'a View, changed: bool) -> Option<&'a [u8]> {
@@ -757,7 +782,8 @@ impl Runner<'_> {
             return None;
         }
         // A replan has no message history, even when the pixels are identical.
-        if (self.replan && !self.last_sent.is_empty())
+        if self.backend.locked()
+            || (self.replan && !self.last_sent.is_empty())
             || ((self.replan || changed) && self.visual(view))
         {
             self.last_sent.clone_from(&view.jpeg);
@@ -803,10 +829,26 @@ impl Runner<'_> {
             "mode":self.job.mode,"ax":view.ax,"recent":self.recent,"frame_changed":changed});
         self.row["controls"] = json!(view.ax.len());
         self.row["frame_changed"] = json!(changed);
+        if self.backend.locked() {
+            state["screen_locked"] = json!(true);
+            self.row["screen_locked"] = json!(true);
+        }
+        if !self.recent.0.is_empty() {
+            // New content after a tab switch may be static text only.
+            let lines = self.backend.static_text();
+            for line in lines {
+                self.clean(line)?;
+            }
+            state["static_text"] = json!(lines);
+        }
         if spoken::question(&self.goal) {
             return self.read(&view, &mut state);
         }
-        let local_cmd = if self.ui.voice && !self.landed && !self.replan {
+        // A redirect cannot turn a read-only voice question into an action.
+        if spoken::question(&self.job.goal) && self.job.mode == Mode::Background {
+            bail!("invalid_redirect")
+        }
+        let local_cmd = if self.ui.direct && !self.landed && !self.replan {
             let key = if matches!(self.job.mode, Mode::Drive | Mode::Background) {
                 let key = spoken::shortcut(&self.goal, self.backend.browser());
                 if key.is_none() && spoken::shortcut(&self.goal, true).is_some() {
@@ -833,7 +875,7 @@ impl Runner<'_> {
             view.frame.require()?;
         }
         if !local && self.config.desktop_decider() == "chat" {
-            self.ui.voice = false;
+            self.ui.direct = false;
             return self.chat_plan(step_ns, view, state);
         }
         let (cmd, model_confirmation, model_risky, fallback, done) = if let Some(cmd) = local_cmd {
@@ -847,7 +889,7 @@ impl Runner<'_> {
             }
             (cmd, false, false, false, 0.)
         } else {
-            self.ui.voice = false; // Never pick up an exact label midway through a model plan.
+            self.ui.direct = false; // Never pick up an exact label midway through a model plan.
             self.row["lane"] = json!("decider");
             let (criteria, actions) = candidates(&view.ax, self.job.mode);
             let images = self
@@ -973,6 +1015,13 @@ impl Runner<'_> {
         }
 
         self.check()?;
+        if self.backend.locked()
+            && self.job.mode == Mode::Background
+            && !cmd.locked_menu()
+            && cmd.locked_scroll().is_none()
+        {
+            bail!("screen_locked")
+        }
         let decision = clock_ns();
         let target = self.backend.prepare(&cmd, &view)?;
         self.clean(&target.label)?;
@@ -1082,6 +1131,7 @@ impl Runner<'_> {
                 let (kind, now) = match input {
                     Input::Ax(t) => ("ax", t),
                     Input::Events(t) => ("events", t),
+                    Input::PidKey(t) => ("pid_key", t),
                 };
                 self.row["dispatch"] = json!(kind);
                 self.action_ns.get_or_insert(now);
@@ -1107,7 +1157,6 @@ impl Runner<'_> {
         }
         result?;
         self.row["ax_reverified"] = json!(true);
-        self.recent = json!({"step":step,"action":cmd.action()});
         let start = Instant::now();
         let complete = self.backend.complete_tree();
         let visual = self.visual(&view);
@@ -1118,13 +1167,20 @@ impl Runner<'_> {
         self.row["after_frame"] = json!(after.frame);
         self.row["pixels_changed"] = json!(pixels);
         self.row["ax_changed"] = json!(view.ax != after.ax || view.surface != after.surface);
+        self.recent.push(step, &cmd, &target, &self.row);
         if local {
+            if self.job.mode == Mode::Background && matches!(cmd, Command::Set(..)) {
+                if view.surface.generation != after.surface.generation
+                    || !self.backend.value_matches(&cmd, &target)
+                {
+                    bail!("effect_not_observed")
+                }
+                self.row["effect"] = json!("value");
+                return Ok("answered");
+            }
             // No inference, including on a miss. Never repeat a possibly landed edit.
-            let ax_effect = self.job.mode == Mode::Background
-                && (view.surface.content != after.surface.content
-                    || (matches!(cmd, Command::Set(..))
-                        && view.surface.generation == after.surface.generation
-                        && self.backend.value_matches(&cmd, &target)));
+            let ax_effect =
+                self.job.mode == Mode::Background && view.surface.content != after.surface.content;
             if !pixels && view.ax == after.ax && !ax_effect {
                 bail!("effect_not_observed")
             }
@@ -1133,7 +1189,7 @@ impl Runner<'_> {
         let proof = plan::effect(&cmd, &target, &view, &after, self.backend);
         if let Some(proof) = proof {
             self.row["effect"] = json!(proof);
-            self.recent["effect"] = json!(proof);
+            self.recent.effect(proof);
             self.misses = 0;
             self.landed = true;
             self.last_image.clone_from(&after.jpeg);
@@ -1216,8 +1272,10 @@ impl Runner<'_> {
         if probability(&b["effect_landed"]["noul"]).context("invalid_effect_score")? < 0.60
             || recovery == "reground_visual"
         {
+            self.recent.effect("model_miss");
             return self.miss();
         }
+        self.recent.effect("model_landed");
         self.misses = 0;
         self.landed = true;
         self.replan = recovery == "replan_actor";
@@ -1289,7 +1347,7 @@ pub(super) fn execute(
         misses: 0,
         replan: false,
         done_recheck: false,
-        recent: Value::Null,
+        recent: History::default(),
     };
     let mut reason = String::from("step_limit");
     while r.steps < r.limit() {
@@ -1348,4 +1406,39 @@ pub(super) fn execute(
             "cumulative_token_overflow":after["cumulative_token_overflow"]},
         "log_path":format!(".hrns/desktop-use/{id}/steps.jsonl")}),
     )
+}
+
+#[test]
+fn recent_actions_are_bounded_redacted_and_distinguish_model_judgments() {
+    let mut recent = History::default();
+    let target = Element {
+        id: "#1".into(),
+        label: "Title".into(),
+        role: "AXTextField".into(),
+        rect: [0.; 4],
+        enabled: true,
+        focused: false,
+        selected: None,
+        set: true,
+        press: false,
+        focus: true,
+    };
+    for step in 1..=7 {
+        recent.push(
+            step,
+            &Command::Set(1, "private".into()),
+            &target,
+            &json!({"pixels_changed":true}),
+        );
+        if step < 7 {
+            recent.effect(if step == 6 { "model_landed" } else { "value" });
+        }
+    }
+    let state = json!(recent);
+    assert_eq!(state.as_array().unwrap().len(), 5);
+    assert_eq!(state[0]["step"], 3);
+    assert_eq!(state[0]["effect"], "value");
+    assert_eq!(state[3]["effect"], "model_landed");
+    assert_eq!(state[4]["effect"], "unverified");
+    assert!(!state.to_string().contains("private"));
 }

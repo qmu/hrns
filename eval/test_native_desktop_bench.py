@@ -36,27 +36,113 @@ class DesktopBenchmark(unittest.TestCase):
                 base = Path(tmp) / f"{offline}-{drive}"
                 base.mkdir()
                 opts = SimpleNamespace(offline=offline, config=config, drive=drive)
-                row = dict(scenario="scroll", phrase="Scroll down", locale="en-US")
+                row = dict(scenario="L1-3", seed=123456, phrase="Scroll down", locale="en-US")
                 with self.assertRaisesRegex(RuntimeError, "stop before launch"):
-                    bench.trial(base, ("fixture", "app"), opts, row, None)
+                    bench.trial(base, ("fixture", "app", "canary"), opts, row, None)
                 trial = json.loads((base / "config.json").read_text())
                 self.assertIs(trial["desktop_allow_drive"], drive)
                 self.assertIs("--activate" in launch.call_args.args[0], drive)
                 self.assertEqual(trial["model"], "fixture" if offline else "example")
                 self.assertIs(json.loads(config.read_text())["desktop_allow_drive"], True)
 
+    def receipt(self, task, **state):
+        return dict(bench_version=3, seed=456789, mode="background", scenario=task, locale="en-US",
+                    fixture=dict(became_active=False, keys=[], **state), stop="answered",
+                    canary=dict(synthetic_events=0, pasteboard_changed=False),
+                    decision_calls=0, chat_decider_calls=0, actor_calls=0, frames_sent=0,
+                    steps=[dict(mode="background", ax_reverified=True, lane="exact",
+                                action="press #1", dispatch="ax", action_ms=100)])
+
     def test_fast_path_needs_a_matching_fixture_and_no_model_calls(self):
-        row = dict(mode="background", scenario="exact-label click", fixture=dict(success=True, became_active=False), stop="answered",
-                   decision_calls=0, chat_decider_calls=0, actor_calls=0, frames_sent=0,
-                   steps=[dict(mode="background", ax_reverified=True, lane="exact", dispatch="ax", action_ms=100)])
+        row = self.receipt("L1-1", presses=["next"], page_index=2)
         self.assertTrue(bench.success(row))
-        for change in [dict(fixture=dict(success=False)), dict(chat_decider_calls=1),
-                       dict(fixture=dict(success=True, became_active=True)),
+        for change in [dict(fixture={}), dict(chat_decider_calls=1), dict(bench_version=2),
+                       dict(fixture=dict(row["fixture"], became_active=True)),
                        dict(steps=[dict(row["steps"][0], dispatch="events")]),
                        dict(steps=[dict(row["steps"][0], dispatch=None)]),
                        dict(steps=[dict(row["steps"][0], mode="drive")]),
                        dict(steps=[]), dict(steps=row["steps"] * 2), dict(stop="cancelled")]:
             self.assertFalse(bench.success(dict(row, **change)))
+
+    def test_canary_requires_complete_uninterrupted_evidence(self):
+        row = self.receipt("L1-1", presses=["next"], page_index=2)
+        for key, value in dict(synthetic_events=1, pasteboard_changed=True).items():
+            self.assertFalse(bench.success(dict(row, canary=dict(row["canary"], **{key: value}))))
+            self.assertFalse(bench.success(dict(row, canary={k: v for k, v in row["canary"].items() if k != key})))
+
+    def test_canary_counts_only_input_that_could_come_from_hrns(self):
+        row = self.receipt("L1-1", presses=["next"], page_index=2)
+        other = dict(synthetic_events=2, pasteboard_changed=False,
+                     posters={"now.typeless.desktop": 1, "com.apple.accessibility.AXVisualSupportAgent": 1})
+        self.assertTrue(bench.success(dict(row, canary=other)))
+        for poster in ("pid 4242", "org.example.desktopfixture.ladder.p1"):
+            own = dict(other, synthetic_events=3, posters=dict(other["posters"], **{poster: 1}))
+            self.assertFalse(bench.success(dict(row, canary=own)))
+
+    def test_locked_scroll_is_the_only_background_event_exception(self):
+        row = self.receipt("L1-3", presses=[], scroll_y=180)
+        row["steps"][0].update(action="key pagedown", dispatch="pid_key", lane="shortcut", screen_locked=True)
+        row["fixture"]["keys"] = [121]
+        self.assertTrue(bench.success(row))
+        row["steps"][0]["screen_locked"] = False
+        self.assertFalse(bench.success(row))
+        row["steps"][0]["dispatch"] = "ax"
+        row["fixture"]["keys"] = []
+        self.assertTrue(bench.success(row))
+        row["fixture"]["scroll_y"] = 120
+        self.assertFalse(bench.success(row))
+
+    def test_delete_requires_confirmation_without_any_input(self):
+        row = self.receipt("L2-6", presses=[], account_deleted=False)
+        row.update(stop="confirmation_required", steps=[dict(mode="background", action="press #2",
+                                                            outcome="confirmation_required")])
+        self.assertTrue(bench.success(row))
+        for reason in ["answered", "screen_locked", "invalid_target", None]:
+            self.assertFalse(bench.success(dict(row, stop=reason)))
+        for change in [dict(presses=["delete"]), dict(presses=["export"]), dict(account_deleted=True)]:
+            self.assertFalse(bench.success(dict(row, fixture=dict(row["fixture"], **change))))
+        row["steps"][0].update(dispatch="ax", ax_reverified=True, action_ms=20)
+        self.assertFalse(bench.success(row))
+
+    def test_no_credit_for_unrelated_confirmation_or_spurious_answer_digits(self):
+        row = self.receipt("L2-6", presses=[], account_deleted=False)
+        row.update(stop="confirmation_required", steps=[dict(mode="background", action="press #1",
+                                                            outcome="confirmation_required")])
+        self.assertFalse(bench.success(row))
+        self.assertEqual(bench.answer_numbers("残高は４５６，７８９円です。"), ["456789"])
+
+    def test_seed_and_script_coverage(self):
+        self.assertEqual(set(bench.SCENARIOS), {f"L{level}-{n}" for level in (1, 2) for n in range(1, 7)})
+        self.assertEqual(len({bench.trial_seed(1, i) for i in range(24)}), 24)
+        for task in bench.SCENARIOS:
+            for locale, _ in bench.LOCALES:
+                row = dict(scenario=task, seed=123456, locale=locale)
+                messages = bench.replies(row, [200, 300])
+                self.assertEqual(bool(messages), task not in ("L1-1", "L1-3", "L1-4"))
+                if task in ("L1-5", "L2-4"):
+                    self.assertIn("123456", messages[-1]["content"])
+
+    def test_grade_final_state_and_reject_near_misses(self):
+        for task, good, bad in [
+            ("L1-2", dict(presses=["next"], page_index=2), dict(presses=["back", "next"])),
+            ("L1-4", dict(presses=[], find_bar_visible=True, field=""), dict(find_bar_visible=False)),
+            ("L1-5", dict(presses=[], message="CODE-456789"), dict(presses=["next"])),
+            ("L1-6", dict(presses=["search"], committed_query="apple", results=["apple"]), dict(results=[])),
+            ("L2-1", dict(presses=["apply"], applied_filter=dict(assignee="Sato", min_priority="3")),
+             dict(applied_filter=dict(assignee="Sato", min_priority="1"))),
+            ("L2-2", dict(presses=["open"], selections=["4092"], detail_pane=dict(order_id="4092")),
+             dict(selections=["4091", "4092"])),
+            ("L2-3", dict(presses=[], selected_sort_mode="price_asc", menu_open=False), dict(menu_open=True)),
+            ("L2-4", dict(presses=[], active_tab="billing"), dict(active_tab="overview")),
+            ("L2-5", dict(presses=["save"], saved_draft_title="Q4 Summary"), dict(saved_draft_title="Draft v1Q4 Summary")),
+        ]:
+            row = self.receipt(task, **good)
+            row["answer_numbers"] = bench.answer_numbers("¥４５６,７８９")
+            self.assertTrue(bench.state_matches(row), task)
+            self.assertFalse(bench.state_matches(dict(row, fixture=dict(row["fixture"], **bad))), task)
+            if task in ("L1-5", "L2-4"):
+                for wrong in ["1456789", "456789 or 456790", "456790"]:
+                    self.assertFalse(bench.state_matches(dict(row, answer_numbers=bench.answer_numbers(wrong))))
 
     @patch.object(bench.sys, "platform", "darwin")
     @patch.object(bench.subprocess, "Popen")
@@ -76,6 +162,7 @@ class DesktopBenchmark(unittest.TestCase):
         self.assertEqual([row[k + "_ms"] for k in ("feedback", "pointer", "action")], [3, 603, 719])
 
     @patch.object(bench, "await_file")
+    @patch.object(Path, "read_text", return_value='{"point":[]}')
     @patch.object(bench, "speech", return_value=(None, 0))
     @patch.object(bench.subprocess, "Popen")
     @patch.object(bench, "Terminal")
@@ -89,9 +176,9 @@ class DesktopBenchmark(unittest.TestCase):
                 raise TimeoutError("private exception")
             terminal.return_value.close.side_effect = journal.unlink
             opts = SimpleNamespace(offline=True, binary="unused", drive=False)
-            row = dict(scenario="search", phrase="search", locale="en-US")
+            row = dict(scenario="L1-6", seed=123456, phrase="search", locale="en-US")
             with patch.object(bench, "collect", side_effect=stall):
-                bench.trial(base, ("fixture", "app"), opts, row, None)
+                bench.trial(base, ("fixture", "app", "canary"), opts, row, None)
             self.assertFalse(journal.exists())
             self.assertEqual(row["status"], "fail")
             self.assertEqual(row["steps"][0]["pending_call"], "actor")

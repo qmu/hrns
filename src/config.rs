@@ -72,6 +72,8 @@ pub struct Args {
     #[cfg(feature = "full")]
     pub voice: bool,
     #[cfg(all(feature = "full", target_os = "macos"))]
+    pub desktop_text: Option<String>,
+    #[cfg(all(feature = "full", target_os = "macos"))]
     pub voice_file: Option<PathBuf>,
     #[cfg(all(feature = "full", target_os = "macos"))]
     pub voice_times: Option<[u64; 2]>,
@@ -183,6 +185,8 @@ impl Args {
             #[cfg(feature = "full")]
             voice: false,
             #[cfg(all(feature = "full", target_os = "macos"))]
+            desktop_text: None,
+            #[cfg(all(feature = "full", target_os = "macos"))]
             voice_file: None,
             #[cfg(all(feature = "full", target_os = "macos"))]
             voice_times: None,
@@ -266,6 +270,8 @@ impl Args {
                     if text.len() > 16 * 1024 { bail!("--append-system-prompt is limited to 16 KiB"); }
                     a.append_system_prompt = Some(text);
                 }
+                #[cfg(all(feature = "full", target_os = "macos"))]
+                "--desktop-text" => a.desktop_text = Some(value()?),
                 #[cfg(all(feature = "full", target_os = "macos"))]
                 "--voice-file" => {
                     a.voice_file = Some(value()?.into());

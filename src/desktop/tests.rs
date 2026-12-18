@@ -13,6 +13,7 @@ fn element(n: usize) -> Element {
         label: "Next".into(),
         enabled: true,
         focused: false,
+        selected: None,
         rect: [10., 20., 30., 40.],
         press: true,
         focus: true,
@@ -188,7 +189,7 @@ impl Backend for Fake {
             return Ok(view.ax[0].clone());
         }
         if matches!(cmd, Command::Key(_)) {
-            return Ok(view.ax[1].clone());
+            return Ok(view.ax.get(1).cloned().unwrap_or_else(|| element(1)));
         }
         cmd.target(&view.ax)
             .map(|(_, e)| e.clone())
@@ -339,6 +340,9 @@ impl Backend for Fake {
                 ..ax[1].clone()
             });
         }
+        if self.change == Some("no_controls") {
+            ax.clear();
+        }
         let (frame, jpeg) = self.frame();
         Ok(View {
             surface,
@@ -405,6 +409,8 @@ impl Backend for Fake {
         self.sequence.push("act");
         *first_input = Some(if self.mode == Some(Mode::Drive) {
             run::Input::Events(run::clock_ns())
+        } else if self.locked && action.locked_scroll().is_some() {
+            run::Input::PidKey(run::clock_ns())
         } else {
             run::Input::Ax(run::clock_ns())
         });
@@ -468,7 +474,7 @@ fn simulate(
         crate::steer::append(&root, "test", note).unwrap();
     }
     let ui = Interaction {
-        voice: backend.voice_goal.is_some(),
+        direct: backend.voice_goal.is_some(),
         session: backend.interactive.then_some("test"),
         prompt: "fixture",
     };
@@ -1342,8 +1348,18 @@ fn spoken_edit_preserves_the_literal_and_rejects_secrets() {
 #[test]
 fn spoken_questions_stay_read_only_without_the_drive_grant() {
     for phrase in ["What is the code on the screen", "画面のコードは何"] {
-        assert_eq!(spoken::request(phrase, "Fixture", false)["mode"], "guide");
-        assert_eq!(spoken::request(phrase, "Fixture", true)["mode"], "guide");
+        assert_eq!(
+            spoken::request(phrase, "Fixture", false, true)["mode"],
+            "background"
+        );
+        assert_eq!(
+            spoken::request(phrase, "Fixture", false, false)["mode"],
+            "guide"
+        );
+        assert_eq!(
+            spoken::request(phrase, "Fixture", true, false)["mode"],
+            "guide"
+        );
     }
 }
 
@@ -1360,9 +1376,12 @@ fn spoken_shortcuts_are_one_key_and_browser_scoped() {
         ("new tab", "新しいタブを開いて", "cmd+t", true),
     ] {
         for phrase in [en, ja] {
-            assert_eq!(spoken::request(phrase, "Fixture", true)["mode"], "drive");
             assert_eq!(
-                spoken::request(phrase, "Fixture", false)["mode"],
+                spoken::request(phrase, "Fixture", true, false)["mode"],
+                "drive"
+            );
+            assert_eq!(
+                spoken::request(phrase, "Fixture", false, false)["mode"],
                 "background"
             );
             assert_eq!(
@@ -1395,6 +1414,7 @@ fn local_voice_action_requires_change_and_never_repeats() {
         ] {
             let mut b = Fake {
                 voice_goal: Some(goal),
+                effects: !unchanged && matches!(cmd, Command::Set(..)),
                 unchanged,
                 moved,
                 ..Default::default()
@@ -1469,6 +1489,37 @@ fn screen_questions_have_no_input_capability() {
         assert_eq!(r["actor_calls"], 1);
         assert!(b.actions.is_empty());
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn explicit_text_uses_desktop_policy_without_speech_or_parent_inference() {
+    static CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let dir = crate::supervisor::scoped::Directory::new().unwrap();
+    let fixture = dir.0.join("fixture.json");
+    fs::write(&fixture, "[]").unwrap();
+    let mut args = Args::parse_from(
+        [
+            "--preset", "full", "--root", dir.0.to_str().unwrap(), "--access", "full",
+            "--extensions", "+desktop_use", "--fixture", fixture.to_str().unwrap(),
+            "--desktop-text", "Terminal", "-p", "次へを押して",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    )
+    .unwrap()
+    .unwrap();
+    let config = Config::default();
+    args.parent_pid_marker = true;
+    assert!(check_text(&args, &config).is_err());
+    args.parent_pid_marker = false;
+    check_text(&args, &config).unwrap();
+    let r = crate::runtime::Runtime::new(&args, config, &CANCEL).unwrap();
+    let result = r.run("次へを押して").unwrap();
+    assert!(result.contains("target_denied"), "{result}");
+    let journal = fs::read_to_string(dir.0.join(".hrns/main.jsonl")).unwrap();
+    assert!(journal.contains("desktop_text_result"));
+    assert!(!journal.contains("desktop_voice"));
 }
 
 #[cfg(target_os = "macos")]
@@ -2074,7 +2125,7 @@ fn stalled_call(phase: &str) -> (Value, Vec<Value>, Vec<Value>) {
             &job,
             &mut backend,
             Interaction {
-                voice: false,
+                direct: false,
                 session: None,
                 prompt: "fixture",
             },
@@ -2250,7 +2301,6 @@ fn background_voice_shortcuts_do_not_need_drive() {
     for goal in ["scroll down", "検索バーを開いて"] {
         let mut b = Fake {
             voice_goal: Some(goal),
-            locked: true,
             change: Some("notification"),
             unattended: true,
             ..Default::default()
@@ -2259,14 +2309,53 @@ fn background_voice_shortcuts_do_not_need_drive() {
         assert_eq!(r["stop_reason"], "answered");
         assert_eq!(rows[0]["lane"], "shortcut");
         assert_eq!(rows[0]["dispatch"], "ax");
-        assert_eq!(b.captures, 0);
+        assert!(b.captures > 0);
         assert_eq!(r["decision_calls"], 0);
         assert_eq!(b.actions, [spoken::shortcut(goal, false).unwrap()]);
     }
 }
 
 #[test]
-fn locked_session_uses_only_ax_and_stops_when_it_cannot() {
+fn locked_session_allows_frames_menu_and_scroll_without_controls() {
+    for goal in ["scroll down", "scroll up", "検索バーを開いて"] {
+        let mut b = Fake {
+            locked: true,
+            change: Some("no_controls"),
+            voice_goal: Some(goal),
+            ..Default::default()
+        };
+        let (r, rows) = simulate(&mut b, false, vec![], 1, 1);
+        assert_eq!(r["stop_reason"], "answered", "{r}");
+        assert_eq!(rows[0]["controls"], 0);
+        assert_eq!(
+            rows[0]["dispatch"],
+            if goal.starts_with("scroll") {
+                "pid_key"
+            } else {
+                "ax"
+            }
+        );
+        assert_eq!(rows[0]["frame"], "available");
+        assert!(b.captures >= 2);
+        assert_eq!(b.actions, [spoken::shortcut(goal, false).unwrap()]);
+    }
+    for goal in ["What color is on the screen?", "Read this"] {
+        let mut b = Fake {
+            locked: true,
+            change: Some("no_controls"),
+            voice_goal: Some(goal),
+            lines: vec!["stale".into()],
+            ..Default::default()
+        };
+        let (r, _) = simulate(&mut b, false, vec![actor(r#"done "blue""#)], 1, 1);
+        assert_eq!(r["answer"], "blue");
+        assert_eq!(r["frames_sent"], 1);
+        assert!(b.actions.is_empty());
+    }
+}
+
+#[test]
+fn locked_session_blocks_controls_even_if_exposed() {
     for mode in [Mode::Drive, Mode::Guide] {
         let mut b = Fake {
             mode: Some(mode),
@@ -2277,56 +2366,26 @@ fn locked_session_uses_only_ax_and_stops_when_it_cannot() {
         assert_eq!(r["stop_reason"], "screen_locked");
         assert_eq!(b.observations, 0);
     }
-    for (goal, cmd, change) in [
-        ("Press Next", Command::Press(1), Some("notification")),
-        (
-            "Type apple into Draft",
-            Command::Set(2, "apple".into()),
-            None,
-        ),
-    ] {
+    for goal in ["Press Next", "Type apple into Draft"] {
         let mut b = Fake {
             locked: true,
-            change,
-            effects: true,
             voice_goal: Some(goal),
             ..Default::default()
         };
-        let (r, rows) = simulate(&mut b, false, vec![], 1, 1);
-        assert_eq!(r["stop_reason"], "answered", "{r}");
-        assert_eq!(rows[0]["frame"], "screen_locked");
-        assert!(rows[0]["observe_ms"].as_u64().unwrap() < 50);
-        assert_eq!(b.captures, 0);
-        assert_eq!(b.actions, [cmd]);
+        let (r, _) = simulate(&mut b, false, vec![], 1, 1);
+        assert_eq!(r["stop_reason"], "screen_locked");
+        assert!(b.actions.is_empty());
     }
-    let mut b = Fake {
-        locked: true,
-        change: Some("notification"),
-        ..Default::default()
-    };
-    let (r, _) = simulate(&mut b, false, vec![decision(), landed()], 1, 2);
-    assert_eq!(r["stop_reason"], "answered");
-    assert_eq!(r["frames_sent"], 0);
-    assert_eq!(b.captures, 0);
-    let mut ask = decision();
-    ask["answers"]["pick_action"] =
-        json!({"choice":"ask_actor","confidence":1,"probabilities":{"ask_actor":1}});
-    for (change, goal) in [
-        (Some("no_window"), None),
-        (None, None),
-        (None, Some("What color is on the screen?")),
-    ] {
+    for change in ["no_window", "empty"] {
         let mut b = Fake {
             locked: true,
-            change,
-            voice_goal: goal,
+            change: Some(change),
+            voice_goal: Some("What color is on the screen?"),
             ..Default::default()
         };
-        let (r, _) = simulate(&mut b, false, vec![ask.clone()], 1, 2);
-        assert_eq!(r["stop_reason"], "screen_locked", "{r}");
+        let (r, _) = simulate(&mut b, false, vec![], 1, 1);
+        assert_eq!(r["stop_reason"], "screen_locked");
         assert_eq!(r["actor_calls"], 0);
-        assert!(b.actions.is_empty());
-        assert_eq!(b.captures, 0);
     }
     let mut b = Fake {
         locked: true,
@@ -2334,7 +2393,8 @@ fn locked_session_uses_only_ax_and_stops_when_it_cannot() {
     };
     let (r, _) = simulate(&mut b, true, vec![decision()], 1, 1);
     assert_eq!(r["stop_reason"], "dry-run");
-    assert_eq!(b.captures, 0);
+    assert_eq!(b.captures, 1);
+    assert!(b.actions.is_empty());
 }
 
 #[test]
@@ -2356,14 +2416,72 @@ fn background_menu_gates_and_drive_actor_scope() {
 }
 
 #[test]
-fn locked_chat_plan_edits_and_presses_without_capture() {
-    let mut b = Fake { locked: true, chat: true, effects: true, ..Default::default() };
-    let plan = actor("[\"more\",0,0,1,1,1,0,1,0] set #2 \"apple\"\n[\"last\",0,0,1,1,1,1,0,0] press #1");
-    let check = actor(r#"{"effect_landed":{"noul":1},"goal_done":{"noul":1},"recovery":{"choice":"continue","confidence":1,"probabilities":{"continue":1,"reground_visual":0,"replan_actor":0,"blocked_external":0}}}"#);
-    let (r,rows) = simulate(&mut b,false,vec![plan,check],2,3);
-    assert_eq!(r["stop_reason"],"answered","{r}");
-    assert_eq!(b.actions,[Command::Set(2,"apple".into()),Command::Press(1)]);
-    assert_eq!(b.captures,0);
-    assert_eq!(r["frames_sent"],0);
-    assert!(rows.iter().all(|s|s["dispatch"]=="ax"));
+fn locked_chat_plan_cannot_dispatch_window_input() {
+    for cmd in [
+        "press #1",
+        "focus #2",
+        r#"set #2 "apple""#,
+        "click 25 40",
+        r#"type "a""#,
+        "key return",
+        "key escape",
+        "key delete",
+        "key tab",
+    ] {
+        let mut b = Fake {
+            locked: true,
+            chat: true,
+            change: Some("no_controls"),
+            ..Default::default()
+        };
+        let plan = actor(&format!(r#"["last",0,0,1,1,1,1,0,0] {cmd}"#));
+        let (r, _) = simulate(&mut b, false, vec![plan], 1, 3);
+        assert_eq!(r["stop_reason"], "screen_locked", "{cmd}: {r}");
+        assert!(b.actions.is_empty());
+        assert_eq!(r["frames_sent"], 1);
+    }
+}
+
+#[test]
+fn locked_scroll_posts_only_navigation() {
+    for (dx, dy, key) in [
+        (0, -100, "pagedown"),
+        (0, 100, "pageup"),
+        (20, 1, "left"),
+        (-20, 0, "right"),
+    ] {
+        assert_eq!(Command::Scroll([25, 40], dx, dy).locked_scroll(), Some(key));
+    }
+    for key in ["up", "down", "left", "right", "pageup", "pagedown"] {
+        assert_eq!(Command::Key(key.into()).locked_scroll(), Some(key));
+        assert_eq!(key_code(key).unwrap().1, 0);
+    }
+    for key in ["cmd+f", "cmd+a", "return", "tab", "delete", "escape"] {
+        assert!(Command::Key(key.into()).locked_scroll().is_none());
+    }
+}
+
+#[test]
+fn background_set_requires_a_whole_value_match_even_if_pixels_changed() {
+    let mut b = Fake {
+        voice_goal: Some("Type Q4 Summary into Draft"),
+        effects: false, // readback differs, e.g. "Draft v1Q4 Summary"
+        ..Default::default()
+    };
+    let (r, _) = simulate(&mut b, false, vec![], 1, 1);
+    assert_eq!(r["stop_reason"], "effect_not_observed");
+    assert_eq!(b.actions, [Command::Set(2, "Q4 Summary".into())]);
+}
+
+#[test]
+fn a_japanese_question_whose_final_word_was_dropped_stays_read_only() {
+    // Live speech recognition turned 「…確認コードは何？」 into 「…確認コードは」 (2026-12-18).
+    // A Japanese sentence that ends at the topic particle asks about its topic.
+    for phrase in ["画面に表示される確認コードは", "画面のコードは？"] {
+        assert!(spoken::question(phrase), "{phrase}");
+        assert_eq!(spoken::request(phrase, "Fixture", false, false)["mode"], "guide");
+    }
+    for phrase in ["次へを押して", "下にスクロールして", "りんごで検索して"] {
+        assert!(!spoken::question(phrase), "{phrase}");
+    }
 }

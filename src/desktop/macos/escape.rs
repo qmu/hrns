@@ -136,8 +136,12 @@ pub(in crate::desktop) struct Tap {
 }
 
 impl Tap {
+    pub(super) fn has_access() -> bool {
+        unsafe { CGPreflightListenEventAccess() }
+    }
+
     pub fn start(nonce: Option<i64>) -> Option<Self> {
-        if !unsafe { CGPreflightListenEventAccess() } {
+        if !Self::has_access() {
             return None;
         }
         let stop = Arc::new(AtomicBool::new(false));

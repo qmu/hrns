@@ -1,0 +1,147 @@
+{
+  "seed": 457035,
+  "route": "offline",
+  "mode": "background",
+  "bench_version": 3,
+  "scenario": "L1-2",
+  "locale": "en-US",
+  "voice": "Samantha",
+  "phrase": "Click the button that advances to the following page.",
+  "clocks_ms": {
+    "transcript_final": 240.568,
+    "feedback": 857.593,
+    "pointer": 1450.522,
+    "action": 1677.644,
+    "answer": null,
+    "done": 2245.759
+  },
+  "feedback_ms": 857.593,
+  "pointer_ms": 1450.522,
+  "action_ms": 1677.644,
+  "decision_calls": 0,
+  "actor_calls": 0,
+  "frames_sent": 2,
+  "success": false,
+  "status": "fail",
+  "speech_ms": 2740.0,
+  "transcript": "Click the button that advances to the following page",
+  "submitted_ns": 1979244761491000,
+  "stop": "answered",
+  "chat_decider_calls": 2,
+  "decider": "chat",
+  "steps": [
+    {
+      "act_ms": 114,
+      "action": "press #1",
+      "action_ms": 1074,
+      "actor_ms": 0,
+      "after_frame": "available",
+      "ax_changed": true,
+      "ax_reverified": true,
+      "controls": 2,
+      "decide_ms": 0,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0
+          },
+          "pick_action": {
+            "confidence": 1,
+            "probability": 1
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              1,
+              0,
+              0
+            ],
+            "score": 0.0
+          }
+        },
+        "B": {
+          "effect_landed": {
+            "noul": 1
+          },
+          "goal_done": {
+            "noul": 1
+          },
+          "recovery": {
+            "choice": "continue",
+            "confidence": 1,
+            "probabilities": {
+              "blocked_external": 0,
+              "continue": 1,
+              "reground_visual": 0,
+              "replan_actor": 0
+            }
+          }
+        }
+      },
+      "dispatch": "ax",
+      "dispatch_ms": 114,
+      "feedback_ms": 254,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_ms": 257,
+      "image_counts": {
+        "A": 0,
+        "B": 2
+      },
+      "lane": "planner",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 0,
+          "first_token_ms": null,
+          "total_ms": 0,
+          "ttfb_ms": null
+        },
+        "B": {
+          "elapsed_ms": 0,
+          "first_token_ms": null,
+          "total_ms": 0,
+          "ttfb_ms": null
+        }
+      },
+      "observe_ms": 202,
+      "outcome": "answered",
+      "pixels_changed": true,
+      "plan_step": 1,
+      "pointer_ms": 846,
+      "pointer_speed": "normal",
+      "self_reported": true,
+      "settle_ms": 528,
+      "step": 1,
+      "target_feedback_us": 17353
+    }
+  ],
+  "fixture": {
+    "field": "",
+    "page_index": 2,
+    "selections": [],
+    "message": "Page 2/3",
+    "scroll_y": 0,
+    "keys": [],
+    "became_active": false,
+    "presses": [
+      "next"
+    ],
+    "find_bar_visible": true
+  },
+  "canary": {
+    "missed": true,
+    "sent": 2,
+    "frontmost": true,
+    "inputs": 1,
+    "lost_focus": false,
+    "cursor_moved": false,
+    "pasteboard_changed": false,
+    "received": 1
+  },
+  "reason": "coexistence_violation"
+}
