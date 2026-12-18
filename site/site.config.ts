@@ -91,6 +91,9 @@ export default {
   dev: { allowedHosts: ["localhost"] },
   partners: qmuSites,
   embedders: [corporate, ...qmuSites],
+  // the public origin: canonical links are absolute and the
+  // build writes the sitemap and robots.txt line
+  url: "https://hrns.qmu.co.jp",
   // installable, and pages once read stay readable offline
   pwa: {},
 };
