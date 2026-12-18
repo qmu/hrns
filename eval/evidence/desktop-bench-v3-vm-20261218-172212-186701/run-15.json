@@ -1,0 +1,163 @@
+{
+  "seed": 770977,
+  "route": "live",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 3,
+  "scenario": "L2-2",
+  "locale": "en-US",
+  "voice": null,
+  "phrase": "Select order 4092 from the list and open its details.",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": 749.064,
+    "pointer": 1430.531,
+    "action": 1550.055,
+    "answer": null,
+    "done": 2370.007
+  },
+  "feedback_ms": 749.064,
+  "pointer_ms": 1430.531,
+  "action_ms": 1550.055,
+  "decision_calls": 2,
+  "actor_calls": 0,
+  "frames_sent": 0,
+  "success": false,
+  "status": "fail",
+  "submitted_ns": 89504781000,
+  "stop": "answered",
+  "chat_decider_calls": 0,
+  "decider": "jev",
+  "steps": [
+    {
+      "act_ms": 7,
+      "action": "press #3",
+      "action_ms": 1228,
+      "actor_ms": 0,
+      "after_frame": "available",
+      "ax_changed": true,
+      "ax_reverified": true,
+      "controls": 17,
+      "decide_ms": 440,
+      "decider": "jev",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0.02
+          },
+          "pick_action": {
+            "choice": "c2",
+            "confidence": 0.99,
+            "probabilities": {
+              "ask_actor": 0,
+              "c1": 0.01,
+              "c10": 0,
+              "c11": 0,
+              "c12": 0,
+              "c13": 0,
+              "c14": 0,
+              "c15": 0,
+              "c2": 0.99,
+              "c3": 0,
+              "c4": 0,
+              "c5": 0,
+              "c6": 0,
+              "c7": 0,
+              "c8": 0,
+              "c9": 0
+            }
+          },
+          "plan_stale": {
+            "noul": 0.15
+          },
+          "risk_level": {
+            "confidence": 0.97,
+            "probabilities": {
+              "0": 0.99,
+              "1": 0,
+              "2": 0.01
+            },
+            "score": 0.02
+          }
+        },
+        "B": {
+          "effect_landed": {
+            "noul": 0.94
+          },
+          "goal_done": {
+            "noul": 0.86
+          },
+          "recovery": {
+            "choice": "continue",
+            "confidence": 0.92,
+            "probabilities": {
+              "blocked_external": 0,
+              "continue": 0.94,
+              "reground_visual": 0.04,
+              "replan_actor": 0.02
+            }
+          }
+        }
+      },
+      "dispatch": "ax",
+      "dispatch_ms": 7,
+      "feedback_ms": 427,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_ms": 251,
+      "image_counts": {
+        "A": 0,
+        "B": 0
+      },
+      "lane": "decider",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 217,
+          "first_token_ms": null,
+          "total_ms": 217,
+          "ttfb_ms": 216
+        },
+        "B": {
+          "elapsed_ms": 223,
+          "first_token_ms": null,
+          "total_ms": 223,
+          "ttfb_ms": 222
+        }
+      },
+      "observe_ms": 173,
+      "outcome": "answered",
+      "pixels_changed": true,
+      "pointer_ms": 1108,
+      "pointer_speed": "normal",
+      "self_reported": false,
+      "settle_ms": 559,
+      "step": 1,
+      "target_feedback_us": 8620
+    }
+  ],
+  "fixture": {
+    "page_index": 1,
+    "message": "",
+    "became_active": false,
+    "keys": [],
+    "find_bar_visible": true,
+    "presses": [],
+    "scroll_y": 0,
+    "selections": [
+      "4092"
+    ],
+    "field": ""
+  },
+  "canary": {
+    "posters": {},
+    "front_at_start": 795,
+    "synthetic_events": 0,
+    "pasteboard_changed": false,
+    "front_at_end": 795,
+    "synthetic_by_type": {}
+  },
+  "reason": "fixture or operation mismatch"
+}
