@@ -9,6 +9,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import plistlib
 import secrets
 import shlex
 import shutil
@@ -37,6 +38,10 @@ ENV = {k: os.environ[k] for k in ("HOME", "PATH", "TMPDIR", "LANG", "CARGO_HOME"
 
 class BenchError(Exception):
     """Only fixed diagnostics and public run identifiers may be printed."""
+
+    def __init__(self, message, exit_code=1):
+        super().__init__(message)
+        self.exit_code = exit_code
 
 
 def host_key():
@@ -174,12 +179,25 @@ def command(*args, timeout=120, **kwargs):
     return subprocess.run(args, cwd=ROOT, env=ENV, check=True, timeout=timeout, **kwargs)
 
 
+def build_runner(directory):
+    app = directory / "BenchRunner.app"
+    contents = app / "Contents"
+    (contents / "MacOS").mkdir(parents=True)
+    (contents / "Info.plist").write_bytes(plistlib.dumps(dict(
+        CFBundleIdentifier="org.qmu.hrns.BenchRunner", CFBundleName="BenchRunner",
+        CFBundleExecutable="BenchRunner", CFBundlePackageType="APPL", LSBackgroundOnly=True)))
+    command("swiftc", ROOT / "eval/vm_guest/BenchRunner.swift", "-o", contents / "MacOS/BenchRunner",
+            timeout=180)
+    command("codesign", "--force", "--sign", "-", app)
+
+
 def stage(directory, opts):
     binary = opts.binary
     if not binary:
         command("cargo", "build", "--release", "--all-features", timeout=1800)
         binary = ROOT / "target/release/hrns"
     shutil.copy(binary, directory / "hrns")
+    build_runner(directory)
     for name, path in (("Ladder", opts.ladder), ("Canary", opts.canary)):
         if name == "Canary" and opts.drive:
             continue
@@ -226,6 +244,33 @@ def wait_gui(ssh):
     command(*ssh, f"{GUI} {PYTHON} --version")
 
 
+def launch_command(opts, remote, revision):
+    args = [PYTHON, "eval/desktop_bench.py", "--text", "--vm-revision", revision,
+            "--binary", "./hrns", "--ladder", "Ladder.app", "--caffeinate"]
+    args += ["--offline"] if opts.offline else ["--live", "--config", "guest.json"]
+    args += ["--drive"] if opts.drive else ["--canary", "Canary.app"]
+    if opts.seed is not None:
+        args += ["--seed", str(opts.seed)]
+    return GUI + " " + shlex.join(["open", "-W", "-n", f"{remote}/BenchRunner.app", "--args", *args])
+
+
+def check_results(evidence):
+    # open -W waits for the app but does not return the Python exit status.
+    for name in ("runner.stdout", "runner.stderr", "runner.exit"):
+        if not (evidence / name).is_file():
+            raise BenchError(f"BenchRunner missing {name}")
+    raw = (evidence / "runner.exit").read_bytes()
+    if not (2 <= len(raw) <= 4 and raw.endswith(b"\n") and raw[:-1].isdigit() and int(raw) <= 255):
+        raise BenchError("BenchRunner invalid exit status")
+    code = int(raw)
+    if code:
+        raise BenchError(f"VM benchmark exit {code}. See the retained results.", code)
+    rows = [json.loads(p.read_text()) for p in evidence.glob("run-*.json")]
+    if len(rows) != len(bench.SCENARIOS) * len(bench.LOCALES) or any(
+            r.get("status") != "pass" or r.get("input") != "text" or r.get("host") != "vm" for r in rows):
+        raise BenchError("Incomplete, skipped or failed VM trials. See the retained results.")
+
+
 def run_guest(opts, stage_dir, evidence, vm, ip, forward):
     remote = f"/Users/admin/bench/{vm}"
     target = "admin@" + ip
@@ -238,24 +283,22 @@ def run_guest(opts, stage_dir, evidence, vm, ip, forward):
     command("scp", *options, "-r", *sorted(stage_dir.iterdir()), f"{target}:{remote}/", timeout=300)
     command(*ssh, f"cd {remote} && /bin/zsh ./grant.sh")
     revision = command("git", "rev-parse", "HEAD", capture_output=True, text=True).stdout.strip()
-    args = [PYTHON, "eval/desktop_bench.py", "--text", "--vm-revision", revision,
-            "--binary", "./hrns", "--ladder", "Ladder.app", "--caffeinate"]
-    args += ["--offline"] if opts.offline else ["--live", "--config", "guest.json"]
-    args += ["--drive"] if opts.drive else ["--canary", "Canary.app"]
-    if opts.seed is not None:
-        args += ["--seed", str(opts.seed)]
     try:
-        command("ssh", *options, *forward, target, f"cd {remote} && {GUI} {shlex.join(args)}",
+        command("ssh", *options, *forward, target, launch_command(opts, remote, revision),
                 timeout=3600, stdout=subprocess.DEVNULL)
     finally:
         # Keep partial reports even when the guest command failed or timed out.
-        command("scp", *options, f"{target}:{remote}/results/*", evidence, timeout=300)
+        try:
+            command("scp", *options, f"{target}:{remote}/runner.*", f"{target}:{remote}/results/*",
+                    evidence, timeout=300)
+        except subprocess.CalledProcessError:
+            # Python may have failed before creating results/*. Prefer its
+            # recorded failure, but never accept a failed transfer as a pass.
+            check_results(evidence)
+            raise
         if (evidence / "README.md").exists():
             print((evidence / "README.md").read_text())
-    rows = [json.loads(p.read_text()) for p in evidence.glob("run-*.json")]
-    if len(rows) != len(bench.SCENARIOS) * len(bench.LOCALES) or any(
-            r.get("status") != "pass" or r.get("input") != "text" or r.get("host") != "vm" for r in rows):
-        raise BenchError("Incomplete, skipped or failed VM trials. See the retained results.")
+    check_results(evidence)
 
 
 def main():
@@ -293,6 +336,7 @@ if __name__ == "__main__":
     try:
         main()
     except BenchError as exc:
-        sys.exit(str(exc))
+        print(exc, file=sys.stderr)
+        sys.exit(exc.exit_code)
     except Exception as exc:
         sys.exit(f"VM bench failed ({type(exc).__name__})")

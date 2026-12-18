@@ -3,6 +3,8 @@ import io
 import json
 from email.message import Message
 from pathlib import Path
+import plistlib
+import shlex
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -88,6 +90,66 @@ class TextTrials(unittest.TestCase):
             self.assertIn("Screen Recording permission required", report)
 
 
+class Launcher(unittest.TestCase):
+    def test_offline_drive_runs_through_launch_services(self):
+        opts = SimpleNamespace(offline=True, drive=True, seed=None)
+        remote = "/Users/admin/bench/a path"
+        self.assertEqual(shlex.split(vm.launch_command(opts, remote, "abc")), [
+            *vm.GUI.split(), "open", "-W", "-n", remote + "/BenchRunner.app", "--args",
+            vm.PYTHON, "eval/desktop_bench.py", "--text", "--vm-revision", "abc",
+            "--binary", "./hrns", "--ladder", "Ladder.app", "--caffeinate", "--offline", "--drive"])
+
+    @patch.object(vm, "wait_gui")
+    @patch.object(vm, "command")
+    def test_early_exit_before_results_directory_is_preserved(self, command, wait_gui):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def invoke(*cmd, **kwargs):
+                if cmd[0] == "git":
+                    return SimpleNamespace(stdout="abc")
+                if cmd[0] == "scp" and "-r" not in cmd:
+                    (root / "runner.stdout").touch()
+                    (root / "runner.stderr").write_text("launch failed")
+                    (root / "runner.exit").write_text("127\n")
+                    # The second scp source, results/*, does not exist yet.
+                    raise vm.subprocess.CalledProcessError(1, cmd)
+
+            command.side_effect = invoke
+            opts = SimpleNamespace(offline=True, drive=False, seed=0)
+            with self.assertRaises(vm.BenchError) as error:
+                vm.run_guest(opts, root, root, "hrns-trial-123", "192.0.2.1", [])
+            self.assertEqual(error.exception.exit_code, 127)
+
+    def test_requires_runner_files_and_passing_rows_independently(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence = Path(tmp)
+            for index in range(len(bench.SCENARIOS) * len(bench.LOCALES)):
+                path = evidence / f"run-{index:02d}.json"
+                path.write_text('{"status":"pass","input":"text","host":"vm"}')
+            for name in ("runner.stdout", "runner.stderr"):
+                (evidence / name).write_bytes(b"test output")
+            status = evidence / "runner.exit"
+            with self.assertRaisesRegex(vm.BenchError, "missing"):
+                vm.check_results(evidence)
+            for value in (b"", b"0\n1\n", b"256\n", b"\xff"):
+                status.write_bytes(value)
+                with self.assertRaisesRegex(vm.BenchError, "invalid"):
+                    vm.check_results(evidence)
+            status.write_text("21\n")
+            with self.assertRaisesRegex(vm.BenchError, "exit 21"):
+                vm.check_results(evidence)
+            status.write_text("0\n")
+            vm.check_results(evidence)
+            (evidence / "runner.stderr").unlink()
+            with self.assertRaisesRegex(vm.BenchError, "missing"):
+                vm.check_results(evidence)
+            (evidence / "runner.stderr").touch()
+            path.write_text('{"status":"skip","input":"text","host":"vm"}')
+            with self.assertRaisesRegex(vm.BenchError, "Incomplete"):
+                vm.check_results(evidence)
+
+
 class HostOnlyProxy(unittest.TestCase):
     @patch.object(vm, "LocalProxy")
     @patch.object(vm.subprocess, "Popen")
@@ -114,11 +176,18 @@ class HostOnlyProxy(unittest.TestCase):
                     self.assertIn("StrictHostKeyChecking=accept-new", cmd)
                     self.assertTrue(any(str(c).startswith("UserKnownHostsFile=" + tmp) for c in cmd))
                 if cmd[0] == "scp" and "-r" in cmd:
+                    app, = [p for p in cmd if isinstance(p, Path) and p.name == "BenchRunner.app"]
+                    info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+                    self.assertEqual(info["CFBundleIdentifier"], "org.qmu.hrns.BenchRunner")
+                    self.assertEqual(info["CFBundleExecutable"], "BenchRunner")
+                    command.assert_any_call("codesign", "--force", "--sign", "-", app)
                     guest, = [p for p in cmd if isinstance(p, Path) and p.name == "guest.json"]
                     self.assertEqual(json.loads(guest.read_text()), {
                         "model": "chat-model", "base_url": "http://127.0.0.1:12345/dummy"})
                 if cmd[0] == "ssh" and "--text" in cmd[-1]:
-                    self.assertIn(vm.GUI, cmd[-1])
+                    self.assertTrue(cmd[-1].startswith(vm.GUI + " open -W -n "))
+                    self.assertIn("/BenchRunner.app --args " + vm.PYTHON, cmd[-1])
+                    self.assertIn("--live --config guest.json --canary Canary.app", cmd[-1])
                     self.assertIn("--seed 123", cmd[-1])
                     self.assertIn("-R", cmd)
                     self.assertIn("127.0.0.1:12345:127.0.0.1:12345", cmd)
@@ -136,6 +205,7 @@ class HostOnlyProxy(unittest.TestCase):
                 stage.assert_called_once()
             copy, stop, delete = command.call_args_list[-3:]
             self.assertEqual(copy.args[0], "scp")
+            self.assertTrue(copy.args[-3].endswith("/runner.*"))
             self.assertTrue(copy.args[-2].endswith("/results/*"))
             self.assertEqual(stop.args[:2], ("tart", "stop"))
             self.assertEqual(delete.args[:2], ("tart", "delete"))

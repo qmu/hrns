@@ -445,12 +445,20 @@ python3 eval/vm_bench.py --live --config /operator/vm-chat.json --seed 42
 
 The driver builds Full and the Swift apps on the host. Supply `--binary`,
 `--ladder` and `--canary` to reuse builds from this version. It boots a fresh
-clone of `hrns-bench`, grants access to the copied binaries, runs
-`desktop_bench.py --text` in the admin GUI and collects results under
+clone of `hrns-bench`, runs `desktop_bench.py --text` in the admin GUI and
+collects results under
 `eval/evidence/desktop-bench-v3-vm-<timestamp>/` before stopping and deleting
 the clone. The guest needs `/usr/local/bin/python3`, SSH and the prepared
 TCC setup. Verify AX, ScreenCaptureKit and Canary on the clone before drawing
 conclusions. A database grant alone cannot prove access.
+
+macOS attributes these TCC checks to the responsible process. The admin GUI
+uses LaunchServices (`open -W -n`) to start the ad-hoc signed `BenchRunner.app`,
+which stays alive while Python runs hrns, Ladder and Canary. Only the runner's
+bundle ID and code requirement receive Accessibility, Screen Capture, Listen
+Event and Post Event grants. Canary still runs `--check-access` in background
+trials. Since `open` does not relay the child's output or exit status, the host
+collects `runner.stdout`, `runner.stderr` and `runner.exit` alongside the reports.
 
 Use a dedicated live config with `model`, `desktop_decider` set to `chat` and
 an explicit HTTPS Chat Completions `base_url`. Only the host proxy adds the
