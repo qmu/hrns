@@ -29,7 +29,26 @@ mod run;
 #[cfg(any(target_os = "macos", test))]
 mod spoken;
 #[cfg(target_os = "macos")]
-pub(crate) fn voice_request(text: &str, app: &str, allow_drive: bool) -> Value {
+pub(crate) fn check_text(args: &Args, config: &Config) -> crate::error::Result<()> {
+    let Some(app) = &args.desktop_text else { return Ok(()) };
+    if !enabled(args, config)
+        || !args.print
+        || args.prompt.as_deref().is_none_or(|p| p.trim().is_empty())
+        || args.stdin_append
+        || args.tui_ask_worker
+        || args.launched_by_hrns
+        || args.resume
+        || args.rpc
+        || app.trim().is_empty()
+        || app.len() > 256
+        || app.chars().any(char::is_control)
+    {
+        bail!("--desktop-text APP requires a local Full desktop_use parent and -p TEXT")
+    }
+    Ok(())
+}
+#[cfg(target_os = "macos")]
+pub(crate) fn direct_request(text: &str, app: &str, allow_drive: bool) -> Value {
     spoken::request(text, app, allow_drive, macos::locked())
 }
 #[cfg(any(target_os = "macos", test))]
@@ -64,7 +83,7 @@ fn stopped(status: &str, reason: &str) -> Value {
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) struct Interaction<'a> {
-    pub voice: bool,
+    pub direct: bool,
     pub session: Option<&'a str>,
     pub prompt: &'a str,
 }

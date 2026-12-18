@@ -474,7 +474,7 @@ fn simulate(
         crate::steer::append(&root, "test", note).unwrap();
     }
     let ui = Interaction {
-        voice: backend.voice_goal.is_some(),
+        direct: backend.voice_goal.is_some(),
         session: backend.interactive.then_some("test"),
         prompt: "fixture",
     };
@@ -1493,6 +1493,37 @@ fn screen_questions_have_no_input_capability() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn explicit_text_uses_desktop_policy_without_speech_or_parent_inference() {
+    static CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let dir = crate::supervisor::scoped::Directory::new().unwrap();
+    let fixture = dir.0.join("fixture.json");
+    fs::write(&fixture, "[]").unwrap();
+    let mut args = Args::parse_from(
+        [
+            "--preset", "full", "--root", dir.0.to_str().unwrap(), "--access", "full",
+            "--extensions", "+desktop_use", "--fixture", fixture.to_str().unwrap(),
+            "--desktop-text", "Terminal", "-p", "次へを押して",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    )
+    .unwrap()
+    .unwrap();
+    let config = Config::default();
+    args.parent_pid_marker = true;
+    assert!(check_text(&args, &config).is_err());
+    args.parent_pid_marker = false;
+    check_text(&args, &config).unwrap();
+    let r = crate::runtime::Runtime::new(&args, config, &CANCEL).unwrap();
+    let result = r.run("次へを押して").unwrap();
+    assert!(result.contains("target_denied"), "{result}");
+    let journal = fs::read_to_string(dir.0.join(".hrns/main.jsonl")).unwrap();
+    assert!(journal.contains("desktop_text_result"));
+    assert!(!journal.contains("desktop_voice"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn voice_worker_routes_final_before_any_parent_model_call() {
     static CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let dir = crate::supervisor::scoped::Directory::new().unwrap();
@@ -2094,7 +2125,7 @@ fn stalled_call(phase: &str) -> (Value, Vec<Value>, Vec<Value>) {
             &job,
             &mut backend,
             Interaction {
-                voice: false,
+                direct: false,
                 session: None,
                 prompt: "fixture",
             },

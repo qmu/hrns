@@ -34,23 +34,23 @@ h.tool {
   end,
 }
 
--- Only the authenticated voice worker receives this binding. Use the normal
--- tool policy and finish/history lifecycle without a model round trip to
--- copy the transcript into a tool call, or another to paraphrase its result.
-if host.desktop_voice_request then
-  local request, model = host.desktop_voice_request, h.model
+-- A final voice turn or an explicit local --desktop-text request uses the
+-- normal tool policy and history without a parent model round trip.
+if host.desktop_voice_request or host.desktop_text_request then
+  local request, model = host.desktop_voice_request or host.desktop_text_request, h.model
+  local source = host.desktop_text_request and "text" or "voice"
   function h.model(state, body, conversation, allowed, ...)
     if not conversation or (state.depth or 0) ~= 0 then
       return model(state, body, conversation, allowed, ...)
     end
-    assert(request, "voice operation already consumed")
+    assert(request, "desktop operation already consumed")
     local args = request
     request = nil
     local name = "operate_desktop"
-    local call = {id="voice", type="function", ["function"]={name=name,arguments=h.encode(args)}}
-    h.emit(state, {type="desktop_voice_start", times=host.desktop_voice_times})
+    local call = {id=source, type="function", ["function"]={name=name,arguments=h.encode(args)}}
+    h.emit(state, {type="desktop_" .. source .. "_start", times=host.desktop_voice_times})
     local raw, failed = h.execute(call, state, allowed)
-    h.emit(state, {type="desktop_voice_result", result=raw, is_error=failed})
+    h.emit(state, {type="desktop_" .. source .. "_result", result=raw, is_error=failed})
     local ok, result = pcall(h.decode, raw)
     local text = "Desktop operation failed"
     if ok and type(result) == "table" then

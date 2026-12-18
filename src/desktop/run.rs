@@ -711,7 +711,7 @@ impl Runner<'_> {
                         .ok()
                         .context("steer_unavailable")?;
                     self.row["goal_redirected"] = json!(true);
-                    self.ui.voice = false; // a redirected goal is never the original final transcript
+                    self.ui.direct = false; // a redirected goal is never the original direct request
                     self.goal = text;
                     self.landed = false;
                     self.misses = 0;
@@ -848,7 +848,7 @@ impl Runner<'_> {
         if spoken::question(&self.job.goal) && self.job.mode == Mode::Background {
             bail!("invalid_redirect")
         }
-        let local_cmd = if self.ui.voice && !self.landed && !self.replan {
+        let local_cmd = if self.ui.direct && !self.landed && !self.replan {
             let key = if matches!(self.job.mode, Mode::Drive | Mode::Background) {
                 let key = spoken::shortcut(&self.goal, self.backend.browser());
                 if key.is_none() && spoken::shortcut(&self.goal, true).is_some() {
@@ -875,7 +875,7 @@ impl Runner<'_> {
             view.frame.require()?;
         }
         if !local && self.config.desktop_decider() == "chat" {
-            self.ui.voice = false;
+            self.ui.direct = false;
             return self.chat_plan(step_ns, view, state);
         }
         let (cmd, model_confirmation, model_risky, fallback, done) = if let Some(cmd) = local_cmd {
@@ -889,7 +889,7 @@ impl Runner<'_> {
             }
             (cmd, false, false, false, 0.)
         } else {
-            self.ui.voice = false; // Never pick up an exact label midway through a model plan.
+            self.ui.direct = false; // Never pick up an exact label midway through a model plan.
             self.row["lane"] = json!("decider");
             let (criteria, actions) = candidates(&view.ax, self.job.mode);
             let images = self

@@ -106,6 +106,8 @@ The system locale is the default. Set `"voice_locale": "en-US"` to choose US Eng
 
 Set `"voice_target_app": "com.apple.TextEdit"` or another exact name or bundle ID to dedicate voice turns to one app and enable real actions. “Press Next” and “type Hello into Draft” skip model calls in push-to-talk mode when one control matches. Sending or deleting still requires on-screen approval. “What does this say?” sends no input. The session model may receive the window image and text to answer.
 
+On macOS Full, use `--desktop-text APP -p TEXT` to issue the same direct commands without speech. For example, open a document in TextEdit and run `hrns --preset full --access full --extensions +desktop_use --desktop-text com.apple.TextEdit -p 'Scroll down.'` to scroll it. This enables real actions. Actions requiring approval stop with `confirmation_required`.
+
 “Scroll down”, “find” and “undo” use background scroll areas and menu items by default. With `"desktop_allow_drive": true` they send keys to a focused target in front. Back, forward, reload and new tab are restricted to supported browsers. Open listening filters these commands first.
 
 Ask the parent to use `operate_desktop` to preview focusing the document in TextEdit. The default `dry-run` returns a proposed action without sending input. Use `guide` for an on-screen hint without input.

@@ -457,7 +457,10 @@ impl Mac {
             .transpose()?;
         let tap = escape::Tap::start(drive.as_ref().map(|d| d.nonce));
         if matches!(job.mode, Mode::Background | Mode::Drive) && tap.is_none() {
-            bail!("Input Monitoring permission and an active Esc-Esc listener are required")
+            if !escape::Tap::has_access() {
+                bail!("Input Monitoring permission required")
+            }
+            bail!("Esc-Esc listener unavailable")
         }
         let overlay = if job.mode != Mode::DryRun {
             Some(

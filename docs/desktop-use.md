@@ -431,3 +431,37 @@ configuration. The supplied config file is unchanged. Offline uses scripted chat
 plans with the same phrases, fixture checks and success criteria. The comparison
 section lists different hardware, stubs and clock boundaries alongside the
 measurements. It does not establish a ranking.
+
+## VM text benchmark
+
+On the prepared Tart host, run one pass per condition. The live command incurs
+provider charges and requires a host key in `HRNS_API_KEY` or a private file
+named by `HRNS_API_KEY_FILE`.
+
+```sh
+python3 eval/vm_bench.py --offline --seed 42
+python3 eval/vm_bench.py --live --config /operator/vm-chat.json --seed 42
+```
+
+The driver builds Full and the Swift apps on the host. Supply `--binary`,
+`--ladder` and `--canary` to reuse builds from this version. It boots a fresh
+clone of `hrns-bench`, grants access to the copied binaries, runs
+`desktop_bench.py --text` in the admin GUI and collects results under
+`eval/evidence/desktop-bench-v3-vm-<timestamp>/` before stopping and deleting
+the clone. The guest needs `/usr/local/bin/python3`, SSH and the prepared
+TCC setup. Verify AX, ScreenCaptureKit and Canary on the clone before drawing
+conclusions. A database grant alone cannot prove access.
+
+Use a dedicated live config with `model`, `desktop_decider` set to `chat` and
+an explicit HTTPS Chat Completions `base_url`. Only the host proxy adds the
+Bearer header. The guest uses a temporary loopback URL with a dummy token in
+the path over SSH. hrns forbids authenticated HTTP even on loopback.
+Native broker connections and Cloudflare Clef / OpenRouter Jev decision
+endpoints have no suitable override and are unsupported.
+
+Each trial uses the original phrase with `--desktop-text APP -p TEXT` and the
+same direct command policy, seeds, fixtures and grading as voice. Timings
+start before launching hrns. Speech duration and transcript time are null.
+These runs measure neither TUI voice latency nor host desktop coexistence.
+Keep `host=vm`, `input=text`, route and mode separate from host voice results.
+Offline checks use scripted replies and provide no model quality evidence.

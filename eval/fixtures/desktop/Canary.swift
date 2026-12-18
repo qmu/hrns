@@ -13,7 +13,12 @@ var pasteChanged = false
 let mask: NSEvent.EventTypeMask = [.keyDown, .keyUp, .flagsChanged, .scrollWheel,
     .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown,
     .otherMouseUp, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .mouseMoved]
-NSEvent.addGlobalMonitorForEvents(matching: mask) { e in
+let checkAccess = CommandLine.arguments.contains("--check-access")
+if checkAccess {
+    guard AXIsProcessTrusted() else { exit(21) }
+    guard CGPreflightListenEventAccess() else { exit(22) }
+}
+let monitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { e in
     guard let pid = e.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID), pid != 0, pid != me else { return }
     synthetic["\(e.type.rawValue)", default: 0] += 1
     // Name the poster so an unrelated app is not mistaken for hrns.
@@ -21,8 +26,10 @@ NSEvent.addGlobalMonitorForEvents(matching: mask) { e in
         ?? "pid \(pid)"
     posters[name, default: 0] += 1
 }
+if checkAccess && monitor == nil { exit(23) }
 let frontStart = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1
-try! Data().write(to: directory.appendingPathComponent("armed"), options: .atomic)
+let receipt = checkAccess ? Data("checked".utf8) : Data()
+try! receipt.write(to: directory.appendingPathComponent("armed"), options: .atomic)
 Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
     pasteChanged = pasteChanged || NSPasteboard.general.changeCount != paste
     if FileManager.default.fileExists(atPath: directory.appendingPathComponent("finish").path) {

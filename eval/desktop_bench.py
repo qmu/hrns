@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One pass through macOS Speech, Full TUI, desktop policy and a fresh AppKit app."""
+"""One pass with voice or explicit text through desktop policy and a fresh AppKit app."""
 import argparse
 import array
 import ctypes
@@ -12,6 +12,7 @@ import platform
 import plistlib
 import re
 import secrets
+import shutil
 import unicodedata
 import subprocess
 import sys
@@ -148,7 +149,7 @@ def replies(row, point):
     raise ValueError("unknown task")
 
 
-def build_app(base, name="Fixture"):
+def build_app(base, name="Fixture", binary=None, env=None):
     contents = base / (name + ".app") / "Contents"
     exe = contents / "MacOS" / name
     exe.parent.mkdir(parents=True)
@@ -156,14 +157,24 @@ def build_app(base, name="Fixture"):
     (contents / "Info.plist").write_bytes(plistlib.dumps(dict(
         CFBundleName=name, CFBundleExecutable=name, CFBundlePackageType="APPL",
         CFBundleIdentifier=bundle)))
-    subprocess.run(["swiftc", ROOT / f"eval/fixtures/desktop/{name}.swift", "-o", exe],
-                   check=True, timeout=180)
+    if binary:
+        shutil.copy(binary, exe)
+    else:
+        subprocess.run(["swiftc", ROOT / f"eval/fixtures/desktop/{name}.swift", "-o", exe],
+                       check=True, timeout=180, env=env)
     return exe, bundle
 
 
-def build_ladder(base, drive=False):
-    exe, bundle = build_app(base, "Ladder")
-    return exe, bundle, None if drive else build_app(base, "Canary")[0]
+def build_ladder(base, drive=False, ladder=None, canary=None):
+    def app(name, path):
+        if path and path.suffix == ".app":
+            contents = path.resolve() / "Contents"
+            info = plistlib.loads((contents / "Info.plist").read_bytes())
+            return contents / "MacOS" / name, info["CFBundleIdentifier"]
+        return build_app(base, name, path)
+
+    exe, bundle = app("Ladder", ladder)
+    return exe, bundle, None if drive else app("Canary", canary)[0]
 
 
 def await_file(path, app):
@@ -210,6 +221,33 @@ def collect(terminal, work, row):
     raise TimeoutError("voice turn")
 
 
+def text_turn(opts, work, config_path, fixture, bundle, row):
+    args = [opts.binary, "--preset", "full", "--root", work, "--access", "full",
+            "--extensions", "+desktop_use", "--config", config_path, "--session", "main",
+            "--desktop-text", bundle, "-p", row["phrase"]]
+    if fixture:
+        args.extend(["--fixture", fixture])
+    env = dict(PATH="", HOME=str(work.parent), TMPDIR=str(work.parent), HRNS_NO_UPDATE_CHECK="1")
+    if not opts.offline and row["host"] != "vm":
+        env.update(HOME=str(Path.home()), PATH=os.environ.get("PATH", ""))
+        for key in ("HRNS_API_KEY", "HRNS_API_KEY_FILE"):
+            if key in os.environ:
+                env[key] = os.environ[key]
+    # Match desktop::run::clock_ns on Darwin. Include cold process launch.
+    row["submitted_ns"] = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+    try:
+        subprocess.run(args, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, check=True, timeout=90)
+    except subprocess.TimeoutExpired:
+        raise TimeoutError("text turn") from None
+    events = [json.loads(line) for line in (work / ".hrns/main.jsonl").read_bytes().splitlines()]
+    results = [event for event in events if event.get("type") == "desktop_text_result"]
+    if (len(results) != 1 or not any(e.get("type") == "done" for e in events)
+            or [e["text"] for e in events if e.get("type") == "user"] != [row["phrase"]]):
+        raise RuntimeError("missing text turn receipt")
+    return record_result(row, work, json.loads(results[0]["result"]))
+
+
 def record_result(row, work, result):
     for name, stamp in result.get("clocks_ns", {}).items():
         if stamp is not None and name in CLOCKS:
@@ -245,7 +283,7 @@ def record_timeout(row, work):
                 steps.append(step)
     if steps:
         row["steps"] = steps
-    reason = "TimeoutError during voice or fixture wait"
+    reason = f"TimeoutError during {row.get('input', 'voice')} or fixture wait"
     if row.get("steps"):
         details = []
         for step in row["steps"]:
@@ -267,12 +305,15 @@ def stop_process(proc):
 def trial(base, app_info, opts, row, voice):
     exe, bundle, canary_exe = app_info
     scenario = row["scenario"]
-    wav, row["speech_ms"] = speech(base, voice, row["phrase"])
+    text = row.get("input") == "text"
+    if not text:
+        wav, row["speech_ms"] = speech(base, voice, row["phrase"])
     work = base / "work"
     work.mkdir()
     config = dict(model="fixture", desktop_decider="chat") if opts.offline else json.loads(opts.config.read_text())
-    config.update(desktop_allow_drive=opts.drive, desktop_unattended=True, voice_locale=row["locale"],
-                  voice_mode="push-to-talk", voice_target_app=bundle)
+    config.update(desktop_allow_drive=opts.drive, desktop_unattended=True)
+    if not text:
+        config.update(voice_locale=row["locale"], voice_mode="push-to-talk", voice_target_app=bundle)
     config_path = base / "config.json"
     config_path.touch(mode=0o600)
     config_path.write_text(json.dumps(config))
@@ -289,20 +330,35 @@ def trial(base, app_info, opts, row, voice):
             point = json.loads((base / "ready").read_text()).get("point", [])
             fixture.write_text(json.dumps(replies(row, point)))
         if not opts.drive:
-            canary = subprocess.Popen([canary_exe, base])
-            await_file(base / "armed", canary)
-        terminal = Terminal(work, fixture, ["--config", config_path, "--voice-file", wav],
-                            binary=opts.binary, access="full", extensions="+desktop_use",
-                            home=None if opts.offline else Path.home(),
-                            path="" if opts.offline else os.environ.get("PATH", ""),
-                            extra_env={"HRNS_NO_UPDATE_CHECK": "1"})
-        try:
-            answer = collect(terminal, work, row)
-        except TimeoutError:
-            record_timeout(row, work)
-            return
-        finally:
-            terminal.close()
+            vm = row.get("host") == "vm"
+            canary = subprocess.Popen([canary_exe, base] + (["--check-access"] if vm else []))
+            try:
+                await_file(base / "armed", canary)
+            except TimeoutError:
+                if vm and canary.poll() in (21, 22, 23):
+                    row["reason"] = {21: "Canary Accessibility permission required",
+                                     22: "Canary Input Monitoring permission required",
+                                     23: "Canary global event monitor unavailable"}[canary.returncode]
+                    return
+                raise
+            if vm and (base / "armed").read_bytes() != b"checked":
+                row["reason"] = "Canary permission receipt missing"
+                return
+        if text:
+            answer = text_turn(opts, work, config_path, fixture, bundle, row)
+        else:
+            terminal = Terminal(work, fixture, ["--config", config_path, "--voice-file", wav],
+                                binary=opts.binary, access="full", extensions="+desktop_use",
+                                home=None if opts.offline else Path.home(),
+                                path="" if opts.offline else os.environ.get("PATH", ""),
+                                extra_env={"HRNS_NO_UPDATE_CHECK": "1"})
+            try:
+                answer = collect(terminal, work, row)
+            except TimeoutError:
+                record_timeout(row, work)
+                return
+            finally:
+                terminal.close()
         if row["status"] == "skip":
             return
         if scenario in ("L1-5", "L2-4"):
@@ -441,17 +497,21 @@ def success(row):
 def render(directory, compare):
     meta = json.loads((directory / "conditions.json").read_text())
     rows = [json.loads(path.read_text()) for path in sorted(directory.glob("run-*.json"))]
-    lines = [f"# hrns desktop voice v{meta['bench_version']} · {meta['mode']} · {meta['route']} · {meta['date']}", "",
+    source = meta.get("input", "voice")
+    boundary = ("Clocks start just before launching hrns with the original text. Speech and transcription are unmeasured."
+                if source == "text" else
+                "All clocks are milliseconds from submitting the endpoint-trimmed WAV to on-device Speech. "
+                "The last voiced 20 ms block has peak amplitude ≥256 in 16-bit PCM. "
+                "File recognition processes the complete utterance after that point. "
+                "There is no live microphone, streaming overlap or silence detector.")
+    lines = [f"# hrns desktop {source} v{meta['bench_version']} · {meta['mode']} · {meta['route']} · "
+             f"{meta.get('host', 'local')} · {meta['date']}", "",
              "Background v3 trials require an inactive fixture, no session-wide synthetic input and an unchanged pasteboard (the canary watches without taking the front). Find and scroll grade "
              "the visible field and list position. Drive retains the raw key checks. Keep versions and modes separate.",
              "",
-             f"{meta['hardware']} · {meta['system']} · {meta['revision']} (working tree build)",
+             f"{meta['hardware']} · {meta['system']} · driver revision {meta['revision']}",
              f"Binary SHA-256 `{meta['sha256']}`", "",
-             "One cold trial per language and scenario, including skips and failures. "
-             "All clocks are milliseconds from submitting the endpoint-trimmed WAV to on-device Speech. "
-             "The last voiced 20 ms block has peak amplitude ≥256 in 16-bit PCM. "
-             "File recognition processes the complete utterance after that point. "
-             "There is no live microphone, streaming overlap or silence detector.",
+             "One cold trial per language and scenario, including skips and failures. " + boundary,
              "", "Feedback marks the first target ring and label, pointer the completed glide, "
              "and answer the written reply. These are AppKit draw acknowledgements. "
              "Physical refresh and audible speech are unmeasured. Action marks the first "
@@ -472,7 +532,7 @@ def render(directory, compare):
     for reason in sorted({row.get("reason") or row.get("stop") or "fixture mismatch"
                           for row in rows if row["status"] != "pass"}):
         lines.extend(["", f"- {reason}"])
-    if compare:
+    if compare and source == "voice":
         lines += ["", "## Published comparisons", "",
                   "Different clocks, workloads and hardware prevent a speed ranking. "
                   "hrns shows individual English / Japanese trials. Freefall shows quiet-screen "
@@ -510,12 +570,20 @@ def main():
     parser.add_argument("--seed", type=int, help="replay deterministic fixture inputs in a new pass")
     parser.add_argument("--config", type=Path, help="parent JSON config for live models")
     parser.add_argument("--compare", action="store_true")
+    parser.add_argument("--text", action="store_true", help="submit the phrase directly without Speech")
+    parser.add_argument("--ladder", type=Path, help="prebuilt Ladder.app or executable")
+    parser.add_argument("--canary", type=Path, help="prebuilt Canary.app or executable")
+    parser.add_argument("--vm-revision", help="host driver revision supplied by vm_bench.py")
     parser.add_argument("--drive", action="store_true", help="activate the fixture and grant drive for shortcuts")
     parser.add_argument("--caffeinate", action="store_true", help="prevent idle display and system sleep for this pass")
     parser.add_argument("--binary", type=Path, default=Path(os.getenv("HRNS_DESKTOP_BIN", ROOT / "target/release/hrns")))
     opts = parser.parse_args()
     if opts.live and not opts.config:
         parser.error("--live needs --config")
+    if opts.text and opts.compare:
+        parser.error("--compare is for voice trials only")
+    if opts.vm_revision and not (opts.text and opts.ladder and (opts.drive or opts.canary)):
+        parser.error("VM trials require text and prebuilt apps")
     opts.binary = opts.binary.resolve()
     if opts.caffeinate:
         if sys.platform != "darwin":
@@ -531,7 +599,9 @@ def main():
 
 def run(opts):
     now = datetime.now().astimezone()
-    evidence = ROOT / "eval/evidence" / now.strftime("desktop-bench-v3-%Y%m%d-%H%M%S-%f")
+    prefix = "desktop-bench-v3-text-" if opts.text else "desktop-bench-v3-"
+    evidence = (ROOT / "results" if opts.vm_revision else
+                ROOT / "eval/evidence" / now.strftime(prefix + "%Y%m%d-%H%M%S-%f"))
     evidence.mkdir(parents=True, exist_ok=False)
     hardware = platform.machine()
     if sys.platform == "darwin":
@@ -540,13 +610,14 @@ def run(opts):
         hardware = chip.stdout.strip() or hardware
     seed = opts.seed if opts.seed is not None else secrets.randbelow(900000)
     meta = dict(seed=seed, date=now.isoformat(), bench_version=BENCH_VERSION, mode="drive" if opts.drive else "background",
+                input="text" if opts.text else "voice", host="vm" if opts.vm_revision else "local",
                 route="offline" if opts.offline else "live", caffeinate=opts.caffeinate,
                 desktop_allow_drive=opts.drive, desktop_unattended=True,
                 hardware=hardware, system=platform.platform(),
-                revision=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
+                revision=opts.vm_revision or subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
                 sha256=hashlib.sha256(opts.binary.read_bytes()).hexdigest() if opts.binary.exists() else None,
                 models="Offline fixture replies, 0 ms injected delay for both actor and decider. "
-                       "Real macOS Speech and AppKit when available. No model quality claim."
+                       "No model quality claim."
                        if opts.offline else "Live configured models, no injected delay.")
     (evidence / "conditions.json").write_text(json.dumps(meta, indent=2) + "\n")
     failed = False
@@ -554,17 +625,21 @@ def run(opts):
         base = Path(tmp)
         app = None
         error = None
-        reason = unavailable(opts.drive)
+        # Python has no TCC grants on the clone. hrns and Canary check their own access.
+        reason = None if opts.vm_revision else unavailable(opts.drive)
         if not reason:
             try:
-                app = build_ladder(base, opts.drive)
+                app = build_ladder(base, opts.drive, opts.ladder, opts.canary)
             except (OSError, subprocess.SubprocessError) as exc:
                 error = "fixture build failed " + type(exc).__name__
         index = 0
         for scenario, phrases in SCENARIOS.items():
             for (locale, voice), phrase in zip(LOCALES, phrases):
                 index += 1
-                row = dict(seed=trial_seed(seed, index), route=meta["route"], mode=meta["mode"], bench_version=BENCH_VERSION, scenario=scenario, locale=locale, voice=voice, phrase=phrase,
+                row = dict(seed=trial_seed(seed, index), route=meta["route"], mode=meta["mode"],
+                           input=meta["input"], host=meta["host"], speech_ms=None,
+                           bench_version=BENCH_VERSION, scenario=scenario, locale=locale,
+                           voice=None if opts.text else voice, phrase=phrase,
                            clocks_ms=dict.fromkeys(CLOCKS), feedback_ms=None, pointer_ms=None, action_ms=None,
                            decision_calls=None, actor_calls=None,
                            frames_sent=None, success=None, status="skip")

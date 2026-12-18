@@ -2594,13 +2594,17 @@ impl Runtime {
             let root = workspace.root.clone();
             let session = args.tui_ask_worker.then(|| args.session.clone());
             #[cfg(target_os="macos")]
-            let spoken = if args.voice_turn && session.is_some() {
-                args.prompt.as_deref().zip(config.voice_target_app.as_deref())
-                    .map(|(text,app)| crate::desktop::voice_request(text,app,config.desktop_allow_drive))
-            } else { None };
+            let direct = {
+                let target = if args.voice_turn && session.is_some() {
+                    config.voice_target_app.as_deref()
+                } else { args.desktop_text.as_deref() };
+                args.prompt.as_deref().zip(target)
+                    .map(|(text,app)| crate::desktop::direct_request(text,app,config.desktop_allow_drive))
+            };
             #[cfg(target_os="macos")]
-            if let Some(request) = &spoken {
-                host.set("desktop_voice_request", lua.to_value(request)?)?;
+            if let Some(request) = &direct {
+                let binding = if args.desktop_text.is_some() { "desktop_text_request" } else { "desktop_voice_request" };
+                host.set(binding, lua.to_value(request)?)?;
                 if let Some(times) = args.voice_times { host.set("desktop_voice_times", lua.to_value(&times)?)?; }
             }
             host.set("operate_desktop", lua.create_function(move |lua, (input, prompt): (String, String)| {
@@ -2608,11 +2612,11 @@ impl Runtime {
                 #[cfg(target_os="macos")]
                 if session.is_some() { println!("{}", json!({"type":"tui_desktop","active":true})); }
                 #[cfg(target_os="macos")]
-                let voice = spoken.as_ref().is_some_and(|request| serde_json::from_str::<Value>(&input).as_ref().ok() == Some(request));
+                let is_direct = direct.as_ref().is_some_and(|request| serde_json::from_str::<Value>(&input).as_ref().ok() == Some(request));
                 #[cfg(not(target_os="macos"))]
-                let voice = false;
+                let is_direct = false;
                 let result = crate::desktop::operate(&root, &config, &mut model.borrow_mut(),
-                    &input, crate::desktop::Interaction { voice, session: session.as_deref(), prompt: &prompt }, secrets.as_deref(), &|| {
+                    &input, crate::desktop::Interaction { direct: is_direct, session: session.as_deref(), prompt: &prompt }, secrets.as_deref(), &|| {
                         !cancelled.load(Ordering::Relaxed) && claim.check().is_ok() && claim.check_ready().is_ok()
                     });
                 #[cfg(target_os="macos")]

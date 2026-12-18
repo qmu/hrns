@@ -107,6 +107,8 @@ hrns --preset full --access full --config /operator/hrns.json --extensions +desk
 
 設定に `"voice_target_app": "com.apple.TextEdit"` のように対象を指定すると、発話はそのアプリ専用になり、実際に操作します。「次へを押して」「下書きに『テスト』と入力」のように操作できる項目が一つに定まると、通常の音声入力ではモデルを呼ばずに操作します。送信や削除は画面での承認が必要です。「画面を読んで」では入力を送らず、必要に応じて対象ウィンドウの画像とテキストを主モデルに渡します。
 
+macOS の Full では、音声を使わずに同じ操作を直接指定できます。たとえば TextEdit で書類を開き、`hrns --preset full --access full --extensions +desktop_use --desktop-text com.apple.TextEdit -p '下にスクロールして'` を実行すると、対象の書類を実際にスクロールします。確認が必要な操作は `confirmation_required` で停止します。
+
 「下にスクロール」「検索バーを開いて」「元に戻して」は、既定では背面のスクロール領域やメニューを操作します。`"desktop_allow_drive": true` の場合は、従来どおり最前面の対象にキーを送ります。「戻って」「進んで」「再読み込み」「新しいタブ」は対応ブラウザに限ります。連続認識ではこれらの指示を先に判定します。
 
 「`operate_desktop` で TextEdit の本文にフォーカスする操作をプレビューして」と頼むと、既定の `dry-run` では入力せずに候補を返します。`guide` は画面上にヒントを表示し、入力は送りません。
