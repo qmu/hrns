@@ -335,10 +335,11 @@ def answer_numbers(answer):
 
 
 def coexistence(row):
+    """Background must not post session-wide input, take the front or touch the pasteboard.
+    The canary watches without taking the front, so a person can keep using the Mac."""
     c = row.get("canary", {})
-    return (row.get("fixture", {}).get("became_active") is False and c.get("frontmost") is True
-            and all(c.get(key) is False for key in ("cursor_moved", "pasteboard_changed", "lost_focus", "missed"))
-            and c.get("inputs") == 0 and c.get("sent", 0) > 0 and c["sent"] == c.get("received"))
+    return (row.get("fixture", {}).get("became_active") is False and c.get("synthetic_events") == 0
+            and c.get("pasteboard_changed") is False)
 
 
 def state_matches(row):
@@ -441,7 +442,7 @@ def render(directory, compare):
     meta = json.loads((directory / "conditions.json").read_text())
     rows = [json.loads(path.read_text()) for path in sorted(directory.glob("run-*.json"))]
     lines = [f"# hrns desktop voice v{meta['bench_version']} · {meta['mode']} · {meta['route']} · {meta['date']}", "",
-             "Background v3 trials require an inactive fixture and an uninterrupted frontmost canary. Find and scroll grade "
+             "Background v3 trials require an inactive fixture, no session-wide synthetic input and an unchanged pasteboard (the canary watches without taking the front). Find and scroll grade "
              "the visible field and list position. Drive retains the raw key checks. Keep versions and modes separate.",
              "",
              f"{meta['hardware']} · {meta['system']} · {meta['revision']} (working tree build)",

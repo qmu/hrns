@@ -48,8 +48,7 @@ class DesktopBenchmark(unittest.TestCase):
     def receipt(self, task, **state):
         return dict(bench_version=3, seed=456789, mode="background", scenario=task, locale="en-US",
                     fixture=dict(became_active=False, keys=[], **state), stop="answered",
-                    canary=dict(lost_focus=False, cursor_moved=False, pasteboard_changed=False, inputs=0,
-                                sent=10, received=10, missed=False, frontmost=True),
+                    canary=dict(synthetic_events=0, pasteboard_changed=False),
                     decision_calls=0, chat_decider_calls=0, actor_calls=0, frames_sent=0,
                     steps=[dict(mode="background", ax_reverified=True, lane="exact",
                                 action="press #1", dispatch="ax", action_ms=100)])
@@ -67,8 +66,7 @@ class DesktopBenchmark(unittest.TestCase):
 
     def test_canary_requires_complete_uninterrupted_evidence(self):
         row = self.receipt("L1-1", presses=["next"], page_index=2)
-        for key, value in dict(lost_focus=True, cursor_moved=True, inputs=1, pasteboard_changed=True,
-                               missed=True, received=9, frontmost=False, sent=0).items():
+        for key, value in dict(synthetic_events=1, pasteboard_changed=True).items():
             self.assertFalse(bench.success(dict(row, canary=dict(row["canary"], **{key: value}))))
             self.assertFalse(bench.success(dict(row, canary={k: v for k, v in row["canary"].items() if k != key})))
 

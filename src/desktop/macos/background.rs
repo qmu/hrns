@@ -67,6 +67,12 @@ fn scroll_axis(cmd: &Command) -> Option<(&'static str, i32)> {
     }
 }
 
+// AppKit reports AXEnabled false on the scroll bar of a window that is not key,
+// yet its AXValue stays writable and setting it scrolls (measured 2026-12-18).
+fn bar_usable(role: Option<&str>, disabled: bool, writable: bool) -> bool {
+    role == Some("AXScrollBar") && (!disabled || writable)
+}
+
 fn scroll_value(current: f64, amount: i32, viewport: f64, content: Option<f64>) -> f64 {
     let step = content.map_or(0.4, |size| {
         (amount.abs() as f64 / (size - viewport).max(viewport)).clamp(0.15, 0.85)
@@ -389,11 +395,15 @@ impl Mac {
         };
         let bar = area.attr(axis);
         if let Some(bar) = &bar {
+            let disabled = bar
+                .attr("AXEnabled")
+                .is_some_and(|v| unsafe { CFEqual(v.0, kCFBooleanFalse) != 0 });
             if !self.in_window(bar, w)
-                || bar.text("AXRole").as_deref() != Some("AXScrollBar")
-                || bar
-                    .attr("AXEnabled")
-                    .is_some_and(|v| unsafe { CFEqual(v.0, kCFBooleanFalse) != 0 })
+                || !bar_usable(
+                    bar.text("AXRole").as_deref(),
+                    disabled,
+                    bar.writable("AXValue"),
+                )
             {
                 bail!("invalid_target")
             }
@@ -634,4 +644,14 @@ fn scroll_matches_quartz_and_clamps_to_viewport() {
     assert_eq!(scroll_value(1., -360, 200., None), 1.);
     assert_eq!(scroll_value(0.5, 360, 200., Some(400.)), 0.);
     assert_eq!(scroll_value(0., -360, 200., None), 0.4);
+}
+
+#[test]
+fn an_inactive_window_scroll_bar_is_usable_when_its_value_is_writable() {
+    // Measured on the ladder fixture: AXEnabled 0, AXValue settable, setting it scrolled.
+    assert!(bar_usable(Some("AXScrollBar"), true, true));
+    assert!(bar_usable(Some("AXScrollBar"), false, false));
+    assert!(!bar_usable(Some("AXScrollBar"), true, false));
+    assert!(!bar_usable(Some("AXButton"), false, true));
+    assert!(!bar_usable(None, false, true));
 }
