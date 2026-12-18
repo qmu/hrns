@@ -14,6 +14,7 @@ use std::{
 mod background;
 mod drive;
 pub(super) mod escape;
+mod screen;
 mod warm;
 pub(crate) use warm::{prefetch, receive_frame};
 #[cfg(test)]
@@ -147,6 +148,9 @@ impl Target {
         }
         for field in [&t.name, &t.bundle, &t.executable] {
             let value = unsafe { CStr::from_ptr(field.as_ptr()) }.to_str()?;
+            if super::gate::authorization(value) {
+                bail!("confirmation_required")
+            }
             if !value.is_empty() && denied(value) {
                 bail!("target_denied")
             }
@@ -408,6 +412,7 @@ pub(super) struct Mac {
     mode: Mode,
     overlay: Option<overlay::Overlay>,
     prepared: Option<Owned>,
+    prepared_screen: Option<super::gate::Screen>,
     interactive: bool,
 }
 
@@ -489,6 +494,7 @@ impl Mac {
             complete: false,
             overlay,
             prepared: None,
+            prepared_screen: None,
             interactive,
             name,
             target,
@@ -965,7 +971,21 @@ impl Backend for Mac {
             .draw(msg)
     }
 
+    fn gate_screen(&self, _: &Element) -> Result<super::gate::Screen> {
+        self.prepared_screen.clone().context("target_changed")
+    }
+
     fn prepare(&mut self, cmd: &Command, view: &View) -> Result<Element> {
+        // Existing sheet occlusion and secure-field exclusions stay absolute.
+        if view.surface.sheet
+            || (matches!(cmd, Command::Key(_) | Command::Type(_))
+                && self
+                    .app
+                    .attr("AXFocusedUIElement")
+                    .is_some_and(|e| e.belongs(self.target.pid) && e.secure()))
+        {
+            bail!("confirmation_required")
+        }
         let (handle, target) = if self.mode == Mode::Background {
             self.background_target(cmd, view)?
         } else if self.drive.is_some()
@@ -975,6 +995,9 @@ impl Backend for Mac {
             )
         {
             let handle = self.drive_target(cmd, None)?;
+            if handle.secure() {
+                bail!("confirmation_required")
+            }
             let index = self
                 .elements
                 .iter()
@@ -1012,6 +1035,7 @@ impl Backend for Mac {
         if self.mode == Mode::Background && !cmd.locked_menu() {
             self.recheck(&handle, cmd, &target)?;
         }
+        self.prepared_screen = Some(self.screen_for(&handle, &target)?);
         self.prepared = Some(handle);
         Ok(target)
     }
@@ -1041,6 +1065,9 @@ impl Backend for Mac {
         first_input: &mut Option<Input>,
     ) -> Result<()> {
         let element = self.prepared.take().context("target_changed")?;
+        if self.prepared_screen.take() != Some(self.screen_for(&element, expected)?) {
+            bail!("target_changed")
+        }
         let pid_scroll = self.mode == Mode::Background
             && expected.role == "AXWindow"
             && cmd.locked_scroll().is_some();
