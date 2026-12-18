@@ -2912,7 +2912,9 @@ fn layered_gate_scopes_and_quarantines_screen_data() {
     config.desktop_decider = Some("clef-2".into());
     let body = gate::review_request(&config, &descriptor).unwrap();
     assert_eq!(body["temperature"], 0);
-    assert_eq!(body["options"]["max_output_tokens"], 256);
+    // Measured 2026-12-18: gemini-4-neon at low effort spent 244 reasoning tokens
+    // before its JSON, so a 256 cap returned no content (invalid_review) every time.
+    assert_eq!(body["options"]["max_output_tokens"], 1024);
     assert!(body["options"]["model"].is_null());
     config.model_options = json!({"temperature":0.8});
     assert!(gate::review_request(&config, &descriptor).is_none());

@@ -288,7 +288,7 @@ pub(super) fn review_request(config: &Config, descriptor: &Value) -> Option<Valu
     );
     Some(
         json!({"messages":[{"role":"system","content":system},{"role":"user","content":descriptor.to_string()}],
-        "temperature":0,"options":decider::options(config,256,false)}),
+        "temperature":0,"options":decider::options(config,1024,false)}),
     )
 }
 
