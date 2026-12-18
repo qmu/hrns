@@ -1591,7 +1591,9 @@ fn screen_answer_has_room_for_reasoning_and_keeps_the_short_read_only_format() {
         let (r, rows) = simulate(&mut b, false, vec![actor(r#"done "CODE-142603""#)], 1, 1);
         assert_eq!(r["answer"], "CODE-142603");
         assert_eq!(r["frames_sent"], 0);
-        assert_eq!(rows[0]["actor_max_output_tokens"], 512);
+        // Measured 2026-12-18: gemini-4-neon spent 180-290 reasoning tokens on a
+        // one-line prompt, and 11 live actor or answer calls stopped at 512 (length).
+        assert_eq!(rows[0]["actor_max_output_tokens"], 2048);
         assert!(b.actions.is_empty());
     }
 }

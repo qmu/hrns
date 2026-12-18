@@ -620,7 +620,7 @@ impl Runner<'_> {
         }
         // Chat Completions can spend the output allowance on reasoning before
         // emitting the first visible character. Keep the answer itself short.
-        let options = decider::options(self.config, 512, false);
+        let options = decider::options(self.config, 2048, false);
         self.row["actor_max_output_tokens"] = options["max_output_tokens"].clone();
         let body = json!({"messages":[
             {"role":"system","content":prompt},
