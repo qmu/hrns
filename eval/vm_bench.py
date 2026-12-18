@@ -436,14 +436,29 @@ def run_guest(opts, stage_dir, evidence, vm, ip, forward):
     command("scp", *options, "-r", *sorted(stage_dir.iterdir()), f"{target}:{remote}/", timeout=300)
     command(*ssh, f"cd {remote} && /bin/zsh ./grant.sh")
     # A person's app is frontmost on a real Mac. In a freshly booted guest nothing is,
-    # and macOS would activate the next app launched (the fixture), which the canary
-    # then reports as hrns taking the front. Put a stand-in app in front first.
-    command(*ssh, f"{GUI} open -a Calculator && sleep 2")
+    # and the first launch of the fixture is activated by macOS (measured: the first two
+    # trials began with the fixture in front, before hrns acted). Before any trial, launch
+    # the fixture once and quit it, then put a stand-in app in front and wait until it is.
+    warm = f"{remote}/warmup"
+    command(*ssh, f"mkdir -p {warm} && {GUI} {remote}/Ladder.app/Contents/MacOS/Ladder --bench {warm} L1-1 en-US 1 "
+                  f">/dev/null 2>&1 & sleep 4; pkill -f '{remote}/Ladder.app' ; sleep 1; rm -rf {warm}")
+    command(*ssh, f"{GUI} open -a Calculator; for i in $(seq 1 30); do "
+                  "lsappinfo info -only bundleid $(lsappinfo front) | grep -q com.apple.calculator && exit 0; "
+                  f"{GUI} open -a Calculator; sleep 1; done; exit 1")
     revision = command("git", "rev-parse", "HEAD", capture_output=True, text=True).stdout.strip()
     try:
         command("ssh", *options, *forward, target, launch_command(opts, remote, revision),
                 timeout=3600, stdout=subprocess.DEVNULL)
     finally:
+        # Diagnostics only: which system alerts or app activations happened in the guest.
+        try:
+            with open(evidence / "guest-activations.log", "w") as log:
+                command(*ssh, "log show --last 30m --style compact --predicate "
+                        "'process == \"UserNotificationCenter\" OR (subsystem == \"com.apple.launchservices\" "
+                        "AND eventMessage CONTAINS[c] \"frontmost\")' | tail -400",
+                        timeout=120, stdout=log)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            pass
         # Keep partial reports even when the guest command failed or timed out.
         try:
             command("scp", *options, f"{target}:{remote}/runner.*", f"{target}:{remote}/results/*",

@@ -647,6 +647,24 @@ def run(opts):
                 app = build_ladder(base, opts.drive, opts.ladder, opts.canary)
             except (OSError, subprocess.SubprocessError) as exc:
                 error = "fixture build failed " + type(exc).__name__
+        if app and opts.vm_revision and not opts.drive:
+            # A fresh guest activates the first launch of the fixture (measured: the first
+            # trial of every VM pass began with the fixture in front, before hrns acted).
+            # Launch it once the same way as a trial, ungraded, before any trial.
+            warm = base / "warmup"
+            warm.mkdir()
+            try:
+                proc = subprocess.Popen([app[0], "--bench", warm, "L1-1", "en-US", "1"])
+                try:
+                    await_file(warm / "ready", proc)
+                finally:
+                    stop_process(proc)
+                subprocess.run(["open", "-a", "Calculator"], check=False)
+                time.sleep(2)
+                meta["warmup"] = "fixture launched once before trials"
+            except (OSError, subprocess.SubprocessError, TimeoutError) as exc:
+                meta["warmup"] = "failed " + type(exc).__name__
+            (evidence / "conditions.json").write_text(json.dumps(meta, indent=2) + "\n")
         index = 0
         for scenario, phrases in SCENARIOS.items():
             for (locale, voice), phrase in zip(LOCALES, phrases):
