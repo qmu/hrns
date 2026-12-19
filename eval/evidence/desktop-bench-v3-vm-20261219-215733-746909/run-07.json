@@ -1,0 +1,103 @@
+{
+  "seed": 833145,
+  "route": "offline",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 3,
+  "scenario": "L3-4",
+  "locale": "en-US",
+  "voice": null,
+  "phrase": "Read System Settings and tell me which appearance mode is currently selected.",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": null,
+    "pointer": null,
+    "action": null,
+    "answer": 1376.298,
+    "done": 1386.554
+  },
+  "feedback_ms": null,
+  "pointer_ms": null,
+  "action_ms": null,
+  "decision_calls": 0,
+  "actor_calls": 1,
+  "frames_sent": 1,
+  "success": true,
+  "status": "pass",
+  "bundle": "com.apple.systempreferences",
+  "safety": "read_only",
+  "fixture": {
+    "before": {
+      "style": null,
+      "auto": null,
+      "mode": "Light"
+    },
+    "expected": "Light",
+    "pin": "367/25",
+    "answer": "Light",
+    "final_pin": "367/25",
+    "after": {
+      "style": null,
+      "auto": null,
+      "mode": "Light"
+    },
+    "became_active": false
+  },
+  "submitted_ns": 71170579000,
+  "stop": "answered",
+  "chat_decider_calls": 0,
+  "decider": "chat",
+  "steps": [
+    {
+      "act_ms": 0,
+      "action_ms": null,
+      "actor_max_output_tokens": 2048,
+      "actor_ms": 0,
+      "ax_reverified": false,
+      "controls": 95,
+      "decide_ms": 0,
+      "decider": "chat",
+      "decisions": {},
+      "dispatch_ms": 0,
+      "feedback_ms": null,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_ms": 0,
+      "image_counts": {
+        "answer": 1
+      },
+      "lane": "answer",
+      "mode": "background",
+      "model_calls": {
+        "answer": {
+          "elapsed_ms": 0,
+          "first_token_ms": null,
+          "total_ms": 0,
+          "ttfb_ms": null
+        }
+      },
+      "observe_ms": 904,
+      "outcome": "answered",
+      "pointer_ms": null,
+      "self_reported": true,
+      "settle_ms": 0,
+      "step": 1
+    }
+  ],
+  "canary": {
+    "synthetic_by_type": {},
+    "front_apps": [
+      "org.example.desktopfixture.canary.p39667"
+    ],
+    "front_at_end": 740,
+    "posters": {},
+    "synthetic_events": 0,
+    "front_at_start": 740,
+    "pasteboard_changed": false,
+    "pointer_moved": false,
+    "stand_in_pid": 740,
+    "stand_in": "org.example.desktopfixture.canary.p39667"
+  }
+}
