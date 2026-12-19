@@ -141,8 +141,15 @@ implicit form submission are blocked. A draft save can proceed, while a proposed
 Send stops with `confirmation_required` if the control is in scope. An out-of-scope
 control stops with `target_denied`.
 
+For a table or log, the actor can extract individual values and fill fields
+across tabs. It receives up to 32 lines (4 KiB) of static text per app from
+the first observation, including the last snapshot of other visited apps.
+Explicitly read field values also go to the actor or chat planner as untrusted
+data. Only use source windows you can share with that provider. If a button
+moves, a retry must match a unique role and label in the same pinned app.
+
 In multi-app runs, a literal and a memory slot use the same field replacement.
-For a web text area, a changed control list invalidates the remaining plan.
+For a web text field or area, a changed control list invalidates the remaining plan.
 Read-back can still confirm the edit if the same AX handle and field metadata
 survive every observation and the entire value matches. A new number is used
 only for verification. Multiline copies require a writable `AXValue` on an
@@ -453,8 +460,9 @@ conversation. The Web worker retains its existing restriction on desktop tools.
 ## Data and budgets
 
 - The decider receives the goal, control labels and relevant actions or notes.
-  The actor and decider see the last five dispatched steps in this goal, with
-  command names and targets, observed changes and the source of each effect.
+  The actor and decider see the last five dispatched steps for one app or
+  the last twelve with app names and indices for multiple apps. Each entry includes
+  the command name, target, observed changes and source of the effect.
   Local proof, model judgment and unverified changes are distinct. This history
   omits typed values and resets on redirection. After actions the next observation
   can include bounded static text, for example the contents of a new tab.

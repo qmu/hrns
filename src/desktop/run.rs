@@ -400,15 +400,21 @@ struct Proposal {
 struct History(std::collections::VecDeque<Value>);
 
 impl History {
-    fn push(&mut self, step: u64, cmd: &Command, target: &Element, row: &Value) {
-        if self.0.len() == 5 {
+    fn push(&mut self, step: u64, cmd: &Command, target: &Element, row: &Value, app: Option<&str>) {
+        let limit = if app.is_some() { 12 } else { 5 };
+        if self.0.len() >= limit {
             self.0.pop_front();
         }
-        self.0.push_back(json!({
+        let mut entry = json!({
             "step":step, "action":cmd.action(), "target":target.label,
             "ax_changed":row["ax_changed"], "pixels_changed":row["pixels_changed"],
             "effect":"unverified"
-        }));
+        });
+        if let Some(app) = app {
+            entry["app_index"] = row["app_index"].clone();
+            entry["target_app"] = json!(app);
+        }
+        self.0.push_back(entry);
     }
 
     fn effect(&mut self, evidence: &str) {
@@ -418,37 +424,40 @@ impl History {
     }
 }
 
-// Payloads never enter a serializable type. A model can refer to a slot
-// without seeing the document or having to reproduce its contents.
+// Only an actor request can include the reads themselves. Track literals
+// separately for redacting echoes of extracted fields (at most one per step).
 #[derive(Default)]
-struct WorkingMemory(Vec<(usize, String)>);
+struct WorkingMemory {
+    reads: Vec<(usize, String)>,
+    edits: Vec<String>,
+}
 
 impl WorkingMemory {
     fn store(&mut self, source: usize, value: String) -> Result<Value> {
         use sha2::{Digest, Sha256};
         if value.len() > 2048
-            || self.0.len() >= 8
-            || self.0.iter().map(|(_, s)| s.len()).sum::<usize>() + value.len() > 4096
+            || self.reads.len() >= 8
+            || self.reads.iter().map(|(_, s)| s.len()).sum::<usize>() + value.len() > 4096
         {
             bail!("value_too_large")
         }
         if value.contains("{{") || value.contains('\0') {
             bail!("protected_data")
         }
-        let marker = json!({"slot":self.0.len()+1,"chars":value.chars().count(),
+        let marker = json!({"slot":self.reads.len()+1,"chars":value.chars().count(),
             "sha256_8":&Sha256::digest(&value)[..4]});
-        self.0.push((source, value));
+        self.reads.push((source, value));
         Ok(marker)
     }
 
     fn metadata(&self) -> Value {
-        Value::Array(self.0.iter().enumerate().map(|(i,(source,text))| {
+        Value::Array(self.reads.iter().enumerate().map(|(i,(source,text))| {
             json!({"slot":format!("m{}", i+1),"source_app":source+1,"chars":text.chars().count()})
         }).collect())
     }
 
     fn cross_app(&self, dest: usize) -> bool {
-        self.0.iter().any(|(source, _)| *source != dest)
+        self.reads.iter().any(|(source, _)| *source != dest)
     }
 
     fn mask_screen(&self, state: &mut Value) {
@@ -469,15 +478,20 @@ impl WorkingMemory {
 
     // AX titles, descriptions and static text can mirror a field after Set.
     fn mask(&self, value: &mut Value) {
-        if self.0.is_empty() {
+        if self.reads.is_empty() && self.edits.is_empty() {
             return;
         }
         match value {
             Value::String(s)
-                if self.0.iter().any(|(_, v)| {
-                    !v.is_empty()
-                        && (s.contains(v) || (s.chars().count() >= 8 && v.contains(s.as_str())))
-                }) =>
+                if self
+                    .reads
+                    .iter()
+                    .map(|(_, v)| v)
+                    .chain(&self.edits)
+                    .any(|v| {
+                        !v.is_empty()
+                            && (s.contains(v) || (s.chars().count() >= 8 && v.contains(s.as_str())))
+                    }) =>
             {
                 *value = Value::Null
             }
@@ -493,6 +507,13 @@ impl WorkingMemory {
             _ => {}
         }
     }
+}
+
+#[derive(Default)]
+struct AppObservation {
+    last_image: Vec<u8>,
+    last_sent: Vec<u8>,
+    lines: Vec<String>,
 }
 
 struct Runner<'a> {
@@ -525,8 +546,7 @@ struct Runner<'a> {
     pointer_ns: Option<u64>,
     answer_ns: Option<u64>,
     row: Value,
-    last_image: Vec<u8>,
-    last_sent: Vec<u8>,
+    observations: [AppObservation; 4],
     answer: Option<String>,
     landed: bool,
     misses: u8,
@@ -534,16 +554,29 @@ struct Runner<'a> {
     done_recheck: bool,
     watch_save: bool,
     // Only for a model-selected background press. Never retain its AX number.
-    press_identity: Option<(String, String)>,
+    press_identity: Option<(usize, String, String)>,
     recent: History,
 }
 
 impl Runner<'_> {
+    // A literal can come from a previously observed table without a read
+    // command. Apply the same submit and review rules to both sources.
+    fn static_sources(&self) -> impl Iterator<Item = usize> + '_ {
+        self.observations
+            .iter()
+            .enumerate()
+            .filter_map(|(i, obs)| (!obs.lines.is_empty() && i != self.slot).then_some(i))
+    }
+
+    fn cross_app_data(&self) -> bool {
+        self.memory.cross_app(self.slot) || self.static_sources().next().is_some()
+    }
+
     fn resolve(&self, cmd: Command) -> Result<Command> {
         if let Command::SetFrom(n, k) = cmd {
             let (_, value) = self
                 .memory
-                .0
+                .reads
                 .get(usize::from(k) - 1)
                 .context("invalid_actor_command")?;
             return Ok(Command::Set(n, value.clone()));
@@ -560,9 +593,6 @@ impl Runner<'_> {
         }
         match cmd {
             Command::App(k) => {
-                if self.press_identity.take().is_some() {
-                    return Err(Box::new(TargetChanged("app_switched")));
-                }
                 let index = k
                     .checked_sub(1)
                     .filter(|i| *i < self.job.apps.len())
@@ -574,8 +604,6 @@ impl Runner<'_> {
                 self.slot = index;
                 self.watch_save = false;
                 self.before_action = None;
-                self.last_image.clear();
-                self.last_sent.clear();
             }
             Command::Read(n) => {
                 let value = self.backend.read_value(*n, view)?;
@@ -609,7 +637,10 @@ impl Runner<'_> {
     }
 
     fn recover_press(&mut self) -> bool {
-        if self.press_identity.is_none()
+        if self
+            .press_identity
+            .as_ref()
+            .is_none_or(|(slot, _, _)| *slot != self.slot)
             || !self.row["dispatch"].is_null()
             || self.row["recoveries"]
                 .as_array()
@@ -714,18 +745,40 @@ impl Runner<'_> {
         Ok(value)
     }
 
+    // Build a separate actor-only envelope. Neither verification nor a
+    // consequential-action review inherits these untrusted source strings.
+    fn actor_state(&self, state: &Value) -> Value {
+        let mut input = state.clone();
+        if self.job.multi() {
+            input["UNTRUSTED_STATIC_TEXT"] = json!(self.observations[self.slot].lines);
+            for i in self.static_sources() {
+                input["apps"][i]["UNTRUSTED_STATIC_TEXT"] = json!(self.observations[i].lines);
+            }
+            for (i, (_, value)) in self.memory.reads.iter().enumerate() {
+                input["UNTRUSTED_WORKING_MEMORY"][i]["value"] = json!(value);
+            }
+        }
+        input
+    }
+
     fn chat_plan(&mut self, step_ns: u64, view: View, mut state: Value) -> Result<&'static str> {
         self.check()?;
         let first = self.steps;
         state["steps_remaining"] = json!((self.limit() - first + 1).min(plan::MAX_LINES as u64));
         state["replan"] = json!(self.replan);
         state["sheet"] = json!(view.surface.sheet);
-        let frames = encode(self.planning_frame(&view, self.last_sent != view.jpeg));
+        let frames =
+            encode(self.planning_frame(&view, self.observations[self.slot].last_sent != view.jpeg));
         self.replan = false;
-        self.last_image.clone_from(&view.jpeg);
+        self.observations[self.slot]
+            .last_image
+            .clone_from(&view.jpeg);
         self.row["lane"] = json!("planner");
         self.row["image_counts"]["A"] = json!(frames.len());
-        let body = plan::request(self.config, self.ui.prompt, &state)?;
+        let input = self.actor_state(&state);
+        #[cfg(test)]
+        self.backend.inspect_state("planner", &input);
+        let body = plan::request(self.config, self.ui.prompt, &input)?;
         let config = self.config;
         let grant = self.model.budget_status();
         let spare = decider::available(config, &grant)
@@ -768,8 +821,10 @@ impl Runner<'_> {
                 self.row["lane"] = json!("planner");
                 self.row["controls"] = json!(current.ax.len());
                 self.row["frame"] = json!(current.frame);
-                self.row["frame_changed"] =
-                    json!(!current.jpeg.is_empty() && self.last_image != current.jpeg);
+                self.row["frame_changed"] = json!(
+                    !current.jpeg.is_empty()
+                        && self.observations[self.slot].last_image != current.jpeg
+                );
                 let stable =
                     self.backend.complete_tree() && plan::stable(&old, &current, &cmd, &target);
                 if matches!(cmd, Command::Set(..)) {
@@ -918,7 +973,7 @@ impl Runner<'_> {
         let config = self.config;
         let mut masked;
         let mut questions = questions;
-        let (state, images) = if !self.memory.0.is_empty() {
+        let (state, images) = if !self.memory.reads.is_empty() || !self.memory.edits.is_empty() {
             masked = state.clone();
             self.memory.mask_screen(&mut masked);
             if let Some(choices) = questions
@@ -966,7 +1021,11 @@ impl Runner<'_> {
         let phase = if read.is_some() { "answer" } else { "actor" };
         #[cfg(test)]
         self.backend.inspect_state(phase, state);
-        let image = read.or_else(|| self.backend.locked().then_some(self.last_image.as_slice()));
+        let image = read.or_else(|| {
+            self.backend
+                .locked()
+                .then_some(self.observations[self.slot].last_image.as_slice())
+        });
         let frames = encode(image.filter(|img| !img.is_empty()));
         let config = self.config;
         let r = self
@@ -1159,8 +1218,7 @@ impl Runner<'_> {
                     self.done_recheck = false;
                     self.before_action = None;
                     self.recent = History::default();
-                    self.last_image.clear();
-                    self.last_sent.clear();
+                    self.observations = Default::default();
                     redirected = true;
                 }
                 Steer::Pause => self.wait(15)?,
@@ -1269,13 +1327,15 @@ impl Runner<'_> {
         }
         // A replan has no message history, even when the pixels are identical.
         if self.backend.locked()
-            || (self.replan && !self.last_sent.is_empty())
+            || (self.replan && !self.observations[self.slot].last_sent.is_empty())
             || ((self.replan || changed || self.press_identity.is_some()) && self.visual(view))
         {
-            self.last_sent.clone_from(&view.jpeg);
+            self.observations[self.slot]
+                .last_sent
+                .clone_from(&view.jpeg);
             Some(&view.jpeg)
         } else {
-            self.last_sent.clear();
+            self.observations[self.slot].last_sent.clear();
             None
         }
     }
@@ -1320,7 +1380,7 @@ impl Runner<'_> {
         }
 
         self.row["frame"] = json!(view.frame);
-        let changed = !view.jpeg.is_empty() && self.last_image != view.jpeg;
+        let changed = !view.jpeg.is_empty() && self.observations[self.slot].last_image != view.jpeg;
         let mut state = json!({"step":step,"goal":self.goal,"window":view.window,"target_app":self.job.apps[self.slot],
             "mode":self.job.mode,"ax":view.ax,"recent":self.recent,"frame_changed":changed});
         self.row["controls"] = json!(view.ax.len());
@@ -1329,7 +1389,21 @@ impl Runner<'_> {
             state["screen_locked"] = json!(true);
             self.row["screen_locked"] = json!(true);
         }
-        if !self.recent.0.is_empty() {
+        if self.job.multi() {
+            // Replans are stateless. Keep a bounded snapshot per slot so the
+            // actor can still consult a source table after switching windows.
+            let mut budget = 4096usize;
+            let mut lines = Vec::new();
+            for line in self.backend.static_text().iter().take(32) {
+                self.clean(line)?;
+                let Some(left) = budget.checked_sub(serde_json::to_vec(line)?.len() + 1) else {
+                    break;
+                };
+                budget = left;
+                lines.push(line.clone());
+            }
+            self.observations[self.slot].lines = lines;
+        } else if !self.recent.0.is_empty() {
             // New content after a tab switch may be static text only.
             let lines = self.backend.static_text();
             for line in lines {
@@ -1437,7 +1511,9 @@ impl Runner<'_> {
                 ));
             }
             let a = self.decide("A", &state, q, &images)?;
-            self.last_image.clone_from(&view.jpeg);
+            self.observations[self.slot]
+                .last_image
+                .clone_from(&view.jpeg);
             let done = probability(&a["goal_done"]["noul"]).context("invalid_goal_score")?;
             if probability(&a["plan_stale"]["noul"]).context("invalid_stale_score")? >= 0.65 {
                 self.replan = true;
@@ -1502,7 +1578,7 @@ impl Runner<'_> {
             let cmd = if fallback {
                 self.row["lane"] = json!("actor");
                 view.frame.require()?;
-                self.actor(&state, None)?
+                self.actor(&self.actor_state(&state), None)?
             } else {
                 selected.unwrap()
             };
@@ -1602,7 +1678,7 @@ impl Runner<'_> {
         }
         // A fallback command was not available when A scored the candidates.
         // Never transfer a safe score for another action to it.
-        let cross = self.memory.cross_app(self.slot);
+        let cross = self.cross_app_data();
         let force_review = cross
             && self.in_plan
             && screen.in_web_area
@@ -1665,7 +1741,7 @@ impl Runner<'_> {
                 if cmd.target(&view.ax).map(|(_, e)| e) != Some(target) {
                     bail!("target_changed")
                 }
-                let images = (!self.last_sent.is_empty())
+                let images = (!self.observations[self.slot].last_sent.is_empty())
                     .then_some(view.jpeg.as_slice())
                     .into_iter()
                     .collect::<Vec<_>>();
@@ -1698,8 +1774,16 @@ impl Runner<'_> {
         let mut descriptor = screen.descriptor(app, target, cmd);
         if self.job.multi() {
             self.memory.mask(&mut descriptor);
+            let sources = self
+                .memory
+                .reads
+                .iter()
+                .map(|(i, _)| *i)
+                .chain(self.static_sources())
+                .map(|i| i + 1)
+                .collect::<std::collections::BTreeSet<_>>();
             descriptor["cross_app_data"] = json!({"tainted":cross,
-                "source_apps":self.memory.0.iter().map(|(i,_)| i+1).collect::<Vec<_>>(),
+                "source_apps":sources,
                 "destination_app":self.slot+1, "payload_chars":cmd.text().map_or(0, |s| s.chars().count()),
                 "has_line_break": cmd.text().is_some() && gate::submit(cmd)});
         }
@@ -1755,6 +1839,14 @@ impl Runner<'_> {
             bail!("invalid_actor_command")
         }
         self.row["action"] = json!(cmd.action());
+        if self.job.multi() && self.press_identity.is_some() && !matches!(cmd, Command::Press(_)) {
+            self.press_identity = None;
+            return Err(Box::new(TargetChanged(if matches!(cmd, Command::App(_)) {
+                "app_switched"
+            } else {
+                "identity"
+            })));
+        }
         match cmd {
             Command::App(_) | Command::Read(_) => return self.memory_action(cmd, &view),
             Command::Done(answer) => {
@@ -1838,7 +1930,7 @@ impl Runner<'_> {
         let prior = self.press_identity.take();
         if !local && self.job.mode == Mode::Background && matches!(cmd, Command::Press(_)) {
             let (_, picked) = cmd.target(&view.ax).context("invalid_target")?;
-            let identity = (picked.role.clone(), picked.label.clone());
+            let identity = (self.slot, picked.role.clone(), picked.label.clone());
             let unique = !picked.label.trim().is_empty()
                 && view
                     .ax
@@ -1920,6 +2012,11 @@ impl Runner<'_> {
             }
         }
         self.clean(&target.label)?;
+        if self.job.multi()
+            && let Command::Set(_, value) | Command::Type(value) = cmd
+        {
+            self.memory.edits.push(value.clone());
+        }
         if self.job.mode != Mode::DryRun {
             self.backend.preview(cmd, Some(&target))?;
             let now = clock_ns();
@@ -2074,7 +2171,7 @@ impl Runner<'_> {
             if local || !self.row["action_ms"].is_null() {
                 bail!("target_changed")
             }
-            self.last_image.clear();
+            self.observations[self.slot].last_image.clear();
             self.replan = true;
             return Ok("continue");
         }
@@ -2085,7 +2182,7 @@ impl Runner<'_> {
         result?;
         if self.job.multi()
             && matches!(cmd, Command::Set(..) | Command::Type(_))
-            && self.memory.cross_app(self.slot)
+            && self.cross_app_data()
         {
             self.written[self.slot] = true;
         }
@@ -2133,7 +2230,15 @@ impl Runner<'_> {
         self.row["after_frame"] = json!(after.frame);
         self.row["pixels_changed"] = json!(pixels);
         self.row["ax_changed"] = json!(view.ax != after.ax || view.surface != after.surface);
-        self.recent.push(step, cmd, &target, &self.row);
+        self.recent.push(
+            step,
+            cmd,
+            &target,
+            &self.row,
+            self.job
+                .multi()
+                .then_some(self.job.apps[self.slot].as_str()),
+        );
         if saving {
             let (Some(a), Some(b)) = (save_before, save_after) else {
                 bail!("effect_not_observed")
@@ -2178,7 +2283,9 @@ impl Runner<'_> {
             self.recent.effect(proof);
             self.misses = 0;
             self.landed = true;
-            self.last_image.clone_from(&after.jpeg);
+            self.observations[self.slot]
+                .last_image
+                .clone_from(&after.jpeg);
         }
         if flow == Some(plan::Flow::More)
             && (!complete
@@ -2300,11 +2407,11 @@ impl Runner<'_> {
             self.check_save(false)?;
         }
         if visual {
-            self.last_sent.clone_from(&after);
+            self.observations[self.slot].last_sent.clone_from(&after);
         } else {
-            self.last_sent.clear();
+            self.observations[self.slot].last_sent.clear();
         }
-        self.last_image = after;
+        self.observations[self.slot].last_image = after;
         let recovery = b["recovery"]["choice"]
             .as_str()
             .context("invalid_recovery")?;
@@ -2396,8 +2503,7 @@ pub(super) fn execute(
         pointer_ns: None,
         answer_ns: None,
         row: Value::Null,
-        last_image: vec![],
-        last_sent: vec![],
+        observations: Default::default(),
         answer: None,
         landed: false,
         misses: 0,
@@ -2450,7 +2556,7 @@ pub(super) fn execute(
             break;
         }
     }
-    if !r.memory.0.is_empty() {
+    if !r.memory.reads.is_empty() || !r.memory.edits.is_empty() {
         r.answer = None;
     }
     let steps = r.steps;
@@ -2507,6 +2613,7 @@ fn recent_actions_are_bounded_redacted_and_distinguish_model_judgments() {
             &Command::Set(1, "private".into()),
             &target,
             &json!({"pixels_changed":true}),
+            None,
         );
         if step < 7 {
             recent.effect(if step == 6 { "model_landed" } else { "value" });
@@ -2518,6 +2625,23 @@ fn recent_actions_are_bounded_redacted_and_distinguish_model_judgments() {
     assert_eq!(state[0]["effect"], "value");
     assert_eq!(state[3]["effect"], "model_landed");
     assert_eq!(state[4]["effect"], "unverified");
+    assert!(!state.to_string().contains("private"));
+
+    let mut multi = History::default();
+    for step in 1..=14 {
+        multi.push(
+            step,
+            &Command::Set(1, "private".into()),
+            &target,
+            &json!({"app_index":2}),
+            Some("Console"),
+        );
+    }
+    let state = json!(multi);
+    assert_eq!(state.as_array().unwrap().len(), 12);
+    assert_eq!(state[0]["step"], 3);
+    assert_eq!(state[0]["app_index"], 2);
+    assert_eq!(state[0]["target_app"], "Console");
     assert!(!state.to_string().contains("private"));
 }
 

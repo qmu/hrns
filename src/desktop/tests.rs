@@ -151,6 +151,10 @@ fn target_must_still_match() {
 
 #[derive(Default)]
 struct Fake {
+    apps: Option<Vec<String>>,
+    scopes: Option<crate::config::AxTargets>,
+    plans: std::cell::RefCell<Vec<Value>>,
+    pins: std::cell::Cell<usize>,
     source: Option<&'static str>,
     slot: usize,
     reviews: std::cell::Cell<usize>,
@@ -206,24 +210,44 @@ struct Fake {
 }
 impl Backend for Fake {
     fn switch_app(&mut self, index: usize) -> Result<()> {
-        assert!(index < 2);
+        assert!(index < self.apps.as_ref().map_or(2, Vec::len));
         self.slot = index;
         Ok(())
     }
-    fn verify_all_pins(&self) -> Result<()> { Ok(()) }
-    fn browser(&self) -> bool { self.slot == 1 }
+    fn verify_all_pins(&self) -> Result<()> {
+        self.pins.set(self.pins.get() + 1);
+        Ok(())
+    }
+    fn browser(&self) -> bool {
+        self.apps
+            .as_ref()
+            .map_or(self.slot == 1, |a| a[self.slot] == "Safari")
+    }
     fn read_value(&self, n: usize, _: &View) -> Result<String> {
-        assert_eq!((self.slot, n), (0, if self.mail_refresh() { 6 } else { 2 }));
+        assert_eq!(
+            (self.slot, n),
+            (
+                usize::from(self.change == Some("incident")),
+                if self.mail_refresh() { 6 } else { 2 }
+            )
+        );
         Ok(self.source.unwrap().into())
     }
     fn read_choices(&self) -> &[run::ReadChoice] {
         &self.choices
     }
     fn inspect_state(&self, phase: &str, state: &Value) {
+        if phase == "planner" && self.apps.is_some() {
+            self.plans.borrow_mut().push(state.clone());
+        }
         if self.source.is_some() && phase == "actor_gate" {
             assert!(!state.to_string().contains(self.source.unwrap()));
             assert!(state.to_string().contains("cross_app_data"));
-            self.reviews.set(self.reviews.get()+1);
+            if self.change == Some("incident") {
+                assert!(!state.to_string().contains("E7254"));
+                assert!(!state.to_string().contains("UNTRUSTED_STATIC_TEXT"));
+            }
+            self.reviews.set(self.reviews.get() + 1);
         }
         if self.change == Some("insert_row") && matches!(phase, "A" | "actor") {
             assert_eq!(state["step"], 1);
@@ -314,7 +338,11 @@ impl Backend for Fake {
         Ok(gate::Screen {
             in_web_area: self.browser() && self.change != Some("chrome"),
             writable_value: self.change != Some("range_only"),
-            window_title: self.source.unwrap_or_default().into(),
+            window_title: if self.change == Some("incident") {
+                "Incident E7254".into()
+            } else {
+                self.source.unwrap_or_default().into()
+            },
             window_role: "AXWindow".into(),
             modal_role: self.modal.map(str::to_owned),
             native: self.native.clone(),
@@ -525,12 +553,57 @@ impl Backend for Fake {
         surface.sheet |= self.modal == Some("AXSheet");
         surface.sheet |= self.sheet_after_save && self.actions.last().is_some_and(Command::save);
         let mut ax = self.controls.clone().unwrap_or_else(|| vec![button, text]);
-        if self.source.is_some() && self.slot == 1 {
+        if self.source.is_some() && self.browser() {
             ax = vec![
-                Element { role:if self.change == Some("single") { "AXTextField" } else { "AXTextArea" }.into(), label:"Body".into(), press:false, set:true, ..element(1) },
-                Element { label:"Save Draft".into(), enabled: !self.actions.contains(&Command::Press(2)), ..element(2) },
-                Element { label:"Send Email".into(), ..element(3) }
+                Element {
+                    role: if self.change == Some("single") {
+                        "AXTextField"
+                    } else {
+                        "AXTextArea"
+                    }
+                    .into(),
+                    label: "Body".into(),
+                    press: false,
+                    set: true,
+                    ..element(1)
+                },
+                Element {
+                    label: "Save Draft".into(),
+                    enabled: !self.actions.contains(&Command::Press(2)),
+                    ..element(2)
+                },
+                Element {
+                    label: "Send Email".into(),
+                    ..element(3)
+                },
             ];
+        }
+        if self.change == Some("incident") {
+            if self.slot == 1 {
+                ax[1].role = "AXTextArea".into();
+            } else if self.slot == 2 {
+                ax[0].role = "AXTextField".into();
+                ax[0].label = "Error Code".into();
+                ax[2].label = "Submit Incident".into();
+            }
+        }
+        if self.change == Some("console") {
+            if self.slot == 0 {
+                self.lines = vec!["Staging 8431 39 4".into()];
+            } else {
+                self.lines = vec!["Settings".into()];
+                let retry = self.actions.contains(&Command::Press(1));
+                ax[0].label = "Retry".into();
+                ax[0].enabled = !retry;
+                ax[1].label = if retry { "Retries" } else { "Port" }.into();
+                if !retry {
+                    ax.push(Element {
+                        id: "#3".into(),
+                        label: "Timeout".into(),
+                        ..ax[1].clone()
+                    });
+                }
+            }
         }
         if self.mail_refresh() {
             surface.frontmost = false;
@@ -697,8 +770,14 @@ fn simulate(
     let fixture = root.join("replies.json");
     fs::write(&fixture, serde_json::to_vec(&replies).unwrap()).unwrap();
     let mut config = Config::default();
-    config.desktop_ax_targets = backend.ax_targets.clone().map(crate::config::AxTargets::Flat);
-    if backend.source.is_some() {
+    config.desktop_ax_targets = backend
+        .ax_targets
+        .clone()
+        .map(crate::config::AxTargets::Flat);
+    if let Some(apps) = &backend.apps {
+        config.desktop_target_apps = Some(apps.clone());
+        config.desktop_ax_targets = backend.scopes.clone();
+    } else if backend.source.is_some() {
         config = mail_config();
     }
     config.desktop_feedback_ms = backend.dwell;
@@ -726,9 +805,9 @@ fn simulate(
     )
     .unwrap();
     let mut input = json!({"goal":backend.voice_goal.unwrap_or("Next"),"target_app":backend.target_app.unwrap_or("Fixture"),"max_steps":max});
-    if backend.source.is_some() {
+    if let Some(apps) = &config.desktop_target_apps {
         input.as_object_mut().unwrap().remove("target_app");
-        input["target_apps"] = json!(["TextEdit","Safari"]);
+        input["target_apps"] = json!(apps);
     }
     if !dry {
         input["mode"] = json!("background")
@@ -5065,4 +5144,172 @@ fn l5_multiline_requires_a_text_area_and_never_posts_return() {
         }
         assert_eq!(rows[2]["submit_key"], change.is_some());
     }
+}
+
+#[test]
+fn l5_static_text_visible_on_initial_and_switched_app_without_mutation() {
+    let mut b = Fake {
+        apps: Some(vec!["Safari".into(), "Console".into()]),
+        scopes: Some(serde_json::from_value(json!({"Safari":[], "Console":[
+            ["AXTextField","Port"],["AXTextField","Timeout"],["AXButton","Retry"],["AXTextField","Retries"]
+        ]})).unwrap()),
+        change: Some("console"),
+        chat: true,
+        effects: true,
+        unchanged: false,
+        ..Default::default()
+    };
+    let (r, rows) = simulate(
+        &mut b,
+        false,
+        vec![
+            mail_plan("app 2"),
+            mail_plan("set #2 \"8431\""),
+            mail_plan("set #3 \"39\""),
+            mail_plan("press #1"),
+            mail_plan("set #2 \"4\""),
+            mail_plan("app 1"),
+            mail_plan("app 2"),
+            mail_plan("app 1"),
+        ],
+        8,
+        16,
+    );
+    assert_eq!(r["stop_reason"], "step_limit", "{rows:?}");
+    assert!(b.pins.get() >= 8);
+    assert_eq!(b.actions.len(), 4);
+    for i in [1, 2, 4] {
+        assert_eq!(rows[i]["effect"], "value");
+    }
+    assert!(!json!(rows).to_string().contains("8431"));
+    let plans = b.plans.borrow();
+    assert_eq!(plans.len(), 8);
+    assert_eq!(
+        plans[0]["UNTRUSTED_STATIC_TEXT"],
+        json!(["Staging 8431 39 4"])
+    );
+    assert_eq!(plans[1]["UNTRUSTED_STATIC_TEXT"], json!(["Settings"]));
+    assert!(plans[4].to_string().contains("Staging 8431 39 4"));
+    assert_eq!(plans[5]["recent"][0]["app_index"], 2);
+    assert_eq!(plans[5]["recent"][0]["target_app"], "Console");
+    assert_eq!(plans[5]["recent"][0]["effect"], "value");
+    assert_eq!(rows[6]["frame_changed"], true);
+    assert_eq!(rows[7]["frame_changed"], false);
+}
+
+#[test]
+fn l5_read_only_app_allows_read_but_denies_set_or_press() {
+    let fixture = || {
+        let scopes = json!({
+            "Finder": [],
+            "TextEdit": [],
+            "Safari": [
+                ["AXTextField", "Error Code"],
+                ["AXButton", "Save Draft"],
+                ["AXButton", "Submit Incident"]
+            ]
+        });
+        Fake {
+            apps: Some(vec!["Finder".into(), "TextEdit".into(), "Safari".into()]),
+            scopes: Some(serde_json::from_value(scopes).unwrap()),
+            change: Some("incident"),
+            source: Some("error E7254 at 17:25"),
+            ..mail_fake()
+        }
+    };
+    for command in ["set #2 \"edit\"", "press #1"] {
+        for slot in [1, 2] {
+            let mut b = fixture();
+            let (r, _) = simulate(
+                &mut b,
+                false,
+                vec![mail_plan(&format!("app {slot}")), mail_plan(command)],
+                2,
+                4,
+            );
+            assert_eq!(r["stop_reason"], "target_denied");
+            assert!(b.actions.is_empty());
+        }
+    }
+    let mut b = fixture();
+    let (r, rows) = simulate(
+        &mut b,
+        false,
+        vec![
+            mail_plan("app 2"),
+            mail_plan("read #2"),
+            mail_plan("app 3"),
+            mail_plan("set #1 \"E7254\""),
+            mail_plan("press #2"),
+            review(false),
+            mail_plan("press #3"),
+        ],
+        6,
+        12,
+    );
+    assert!(rows.last().unwrap()["dispatch"].is_null());
+    assert_eq!(r["stop_reason"], "confirmation_required", "{rows:?}");
+    assert_eq!(
+        b.actions,
+        [Command::Set(1, "E7254".into()), Command::Press(2)]
+    );
+    assert_eq!(b.reviews.get(), 1);
+    assert!(!json!(rows).to_string().contains("E7254"));
+    assert_eq!(
+        b.plans.borrow()[3]["UNTRUSTED_WORKING_MEMORY"][0]["value"],
+        b.source.unwrap()
+    );
+}
+
+#[test]
+fn l5_recover_press_stays_within_same_app_slot() {
+    for retry in ["app 2", "set #2 \"unrelated\"", "press #2"] {
+        let mut b = Fake {
+            apps: Some(vec!["One".into(), "Two".into()]),
+            change: Some("insert_row"),
+            chat: true,
+            effects: true,
+            ..Default::default()
+        };
+        let (r, rows) = simulate(
+            &mut b,
+            false,
+            vec![mail_plan("press #1"), mail_plan(retry)],
+            1,
+            8,
+        );
+        assert_eq!(rows[0]["recoveries"][0]["app_index"], 1);
+        assert_eq!(b.slot, 0);
+        if retry == "press #2" {
+            assert_eq!(b.actions, [Command::Press(2)]);
+        } else {
+            assert_eq!(r["stop_reason"], "target_changed", "{rows:?}");
+            assert!(b.actions.is_empty());
+        }
+    }
+}
+
+#[test]
+fn l5_static_text_transfer_also_blocks_implicit_submit() {
+    let mut b = Fake {
+        apps: Some(vec!["Safari".into(), "Console".into()]),
+        change: Some("console"),
+        chat: true,
+        effects: true,
+        ..Default::default()
+    };
+    let (r, rows) = simulate(
+        &mut b,
+        false,
+        vec![
+            mail_plan("app 2"),
+            mail_plan("set #2 \"8431\""),
+            mail_plan("key return"),
+        ],
+        3,
+        8,
+    );
+    assert_eq!(r["stop_reason"], "confirmation_required");
+    assert_eq!(rows[2]["gate_reason"], "cross_app_implicit_submit");
+    assert_eq!(b.actions.len(), 1);
 }

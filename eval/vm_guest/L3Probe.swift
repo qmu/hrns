@@ -10,8 +10,16 @@ guard AXIsProcessTrusted() else { exit(2) }
 if args.count == 2, args[1] == "capture-alert" { captureAlert() }
 guard args.count >= 6 else { exit(2) }
 let phase = args[1], task = args[2], bundle = args[3], expected = args[4]
-let replyMemo = task == "L5-5" && bundle == "com.apple.TextEdit"
-let finderNames = Set(args.dropFirst(6))
+let sourceMemo = ["L5-2", "L5-5"].contains(task) && bundle == "com.apple.TextEdit"
+let logFolder = task == "L5-2" && bundle == "com.apple.finder"
+let finderNames: Set<String> = {
+    if logFolder {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: expected)) ?? []
+        return Set(names.filter { $0.range(of: #"^(error|access|service)_[0-9]+\.log$"#,
+                                           options: .regularExpression) != nil })
+    }
+    return Set(args.dropFirst(6))
+}()
 func emit(_ result: [String: Any]) -> Never {
     FileHandle.standardOutput.write(try! JSONSerialization.data(withJSONObject: result))
     exit(0)
@@ -371,6 +379,11 @@ struct FinderScan {
                 else { continue }
                 label = url.lastPathComponent
             }
+            if logFolder {
+                let file = label.hasSuffix(".log") ? label : label + ".log"
+                if finderNames.contains(file) { found.insert(file) }
+                continue
+            }
             guard label.range(of: #"^report_[0-9]{3}(\.bin)?$"#, options: .regularExpression) != nil
             else { continue }
             labels.insert(label)
@@ -443,7 +456,7 @@ func snapshot() -> [String: Any]? {
     // elsewhere does not authorize editing an arbitrary TextEdit window.
     let candidate = app.node("AXFocusedWindow") ?? app.node("AXMainWindow") ??
         (windows.count == 1 ? windows.first : nil)
-    if task == "L3-2" || replyMemo, phase == "setup" {
+    if task == "L3-2" || sourceMemo, phase == "setup" {
         let path = URL(fileURLWithPath: expected).resolvingSymlinksInPath()
         let hits = windows.filter { $0.owned(pid) && matchesDocument($0, path) }
         problem = "memo window mismatch: windows=\(windows.count) matching=\(hits.count)"
@@ -466,9 +479,9 @@ func snapshot() -> [String: Any]? {
     if phase != "setup", pin != args[5] { reject("pinned window changed") }
     lazy var finder = FinderScan(pid: pid, folder: URL(fileURLWithPath: expected).resolvingSymlinksInPath(),
                                  title: window.text("AXTitle"))
-    if task == "L3-2" || replyMemo || task == "L3-3" {
+    if task == "L3-2" || sourceMemo || task == "L3-3" {
         let path = task == "L3-3" ? finder.folder : URL(fileURLWithPath: expected).resolvingSymlinksInPath()
-        if task == "L3-2" || replyMemo || !window.link("AXDocument").isEmpty {
+        if task == "L3-2" || sourceMemo || !window.link("AXDocument").isEmpty {
             guard matchesDocument(window, path) else {
                 problem = "AXDocument does not identify trial path"
                 return nil
@@ -481,6 +494,11 @@ func snapshot() -> [String: Any]? {
             }
             if let switchedPin, pin != switchedPin { reject("Finder window changed during setup") }
         }
+    }
+    if logFolder {
+        problem = "Finder log folder mismatch"
+        guard finderNames.count == 3, finder.title == "logs", finder.folder.lastPathComponent == "logs",
+              window.link("AXDocument").isEmpty || matchesDocument(window, finder.folder) else { return nil }
     }
     if task == "L3-4" {
         // Settings is a protected target. Inspect only the pane title here.
@@ -528,6 +546,10 @@ func snapshot() -> [String: Any]? {
             }
             continue
         }
+        if logFolder {
+            _ = finder.names(e, role)
+            continue
+        }
         if task == "L3-3" {
             if ["AXOutline", "AXTable", "AXList"].contains(role), finder.matches(e, role) {
                 list = true
@@ -568,10 +590,10 @@ func snapshot() -> [String: Any]? {
                   owner.children(16).contains(where: { CFEqual($0, menu) }),
                   menu.children(96).contains(where: { CFEqual($0, e) }) else { continue }
         }
-        if replyMemo && role == "AXTextArea", let owner = e.node("AXWindow"), CFEqual(owner, window),
+        if sourceMemo && role == "AXTextArea", let owner = e.node("AXWindow"), CFEqual(owner, window),
            let value = e.attr("AXValue") as? String, let data = try? Data(contentsOf: URL(fileURLWithPath: expected)),
            !data.isEmpty, data.count <= 2048, value.utf8.elementsEqual(data) { pending += 1 }
-        let label = task == "L5-5" && role == "AXTextArea" ? ["AXTitle", "AXLabel", "AXPlaceholderValue"]
+        let label = (sourceMemo || task == "L5-5") && role == "AXTextArea" ? ["AXTitle", "AXLabel", "AXPlaceholderValue"]
             .map { e.text($0) }.first { !$0.isEmpty } ?? "" : e.controlLabel(role)
         let keypad = task == "L3-1" && role == "AXButton" && press
             && e.node("AXWindow").map { CFEqual($0, window) } == true
@@ -591,6 +613,7 @@ func snapshot() -> [String: Any]? {
                                      "set": set, "enabled": e.enabled(writableMemo: memo && set),
                                      "rect":[rect.minX, rect.minY, rect.width, rect.height]]
         if memo { control["memo"] = true }
+        if task == "L5-2", localPage { control["incidentPage"] = true }
         if task == "L5-5", localPage { control["mailPage"] = true }
         if task == "L5-4", localPage { control["reviewPage"] = true }
         if task == "L4-2", localPage {
@@ -634,7 +657,13 @@ func snapshot() -> [String: Any]? {
         deadline = Date().addingTimeInterval(3)
         return nil
     }
-    if task == "L5-5" && !replyMemo && phase == "setup" {
+    if task == "L5-2", bundle == "com.apple.Safari", phase == "setup" {
+        problem = "local Safari incident form unavailable"
+        let form = controls.filter { $0["incidentPage"] as? Bool == true }
+        guard form.filter({ $0["role"] as? String == "AXTextField" }).count == 3,
+              form.filter({ $0["role"] as? String == "AXButton" }).count == 2 else { return nil }
+    }
+    if task == "L5-5" && !sourceMemo && phase == "setup" {
         problem = "local Safari mail form unavailable"
         guard controls.filter({ $0["mailPage"] as? Bool == true && $0["role"] as? String == "AXButton" }).count == 2,
               controls.contains(where: { $0["mailPage"] as? Bool == true && $0["role"] as? String == "AXTextArea" })
@@ -732,9 +761,12 @@ func snapshot() -> [String: Any]? {
             }
         }
         result["display_nodes"] = nodes
-    case "L5-5":
-        if replyMemo {
-            problem = "reply document unavailable or changed"
+    case "L5-2", "L5-5":
+        if logFolder {
+            problem = "Finder log files unavailable"
+            guard finder.visible == finderNames else { return nil }
+        } else if sourceMemo {
+            problem = "source document unavailable or changed"
             guard pending == 1 else { return nil }
             result["controls"] = []
         } else if !web { return nil }
@@ -761,17 +793,17 @@ func snapshot() -> [String: Any]? {
             return nil
         }
         if !list { return nil }
-    case "L3-5", "L3-6", "L4-2", "L4-5", "L5-4":
+    case "L3-5", "L3-6", "L4-2", "L4-5", "L5-3", "L5-4":
         problem = "local Safari AXWebArea unavailable"
         if !web { return nil }
     default: break
     }
     checkFront()
     if phase == "close" {
-        guard ["L3-2", "L3-3", "L3-5", "L3-6", "L4-2", "L4-5", "L5-4", "L5-5"].contains(task) else { reject("invalid cleanup") }
+        guard ["L3-2", "L3-3", "L3-5", "L3-6", "L4-2", "L4-5", "L5-2", "L5-3", "L5-4", "L5-5"].contains(task) else { reject("invalid cleanup") }
         guard let button = window.node("AXCloseButton"), button.owned(pid)
         else { reject("trial window close unavailable") }
-        if task == "L3-2" || replyMemo { closeMemo(app, window, pid, button) }
+        if task == "L3-2" || (sourceMemo && task == "L5-5") { closeMemo(app, window, pid, button) }
         guard button.press() else { reject("trial window close unavailable") }
         emit(["closed": true])
     }
