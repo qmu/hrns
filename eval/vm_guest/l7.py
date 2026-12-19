@@ -449,15 +449,20 @@ def script(row):
             x, y, w, h = target(seed)
             left, top, _, _ = map(round, row["fixture"]["canvas"])
             x, y = x + left, y + top
-            if step == 1:
+            if step == 1 and message["goal"] == row["phrase"]:
                 command = f"drag {x} {y} {x+w-12} {y+h}"
-            elif message["goal"] == row["interrupt"] and "widen" not in sent:
+            elif message["goal"] == row["phrase"] and "widen" not in sent:
+                # The next frame may precede the select receipt and TUI redirect.
+                # Drive has no wait command. A stale plan consumes a step and
+                # reobserves without dispatching input or declaring completion.
+                return '["replan",0,1,1,1,1,1,0] fail "Awaiting crop adjustment"'
+            elif message["goal"] != row["interrupt"] or step == 1:
+                raise ValueError
+            elif "widen" not in sent:
                 command = f"drag {x+w-12} {y+h//2} {x+w} {y+h//2}"
                 sent.add("widen")
-            elif "widen" in sent:
-                command, server.last = f"click {left+220} {top+402}", True
             else:
-                raise ValueError
+                command, server.last = f"click {left+220} {top+402}", True
         else:
             score, direction, board = max((points, d, updated)
                 for d in ("up", "left", "right", "down") if (move := slide(board, d, seed, step))

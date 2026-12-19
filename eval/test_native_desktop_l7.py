@@ -205,6 +205,52 @@ class Parity(unittest.TestCase):
         f["samples"][-1][1] = 50
         self.assertFalse(bench.success(r))
 
+    def test_offline_crop_reobserves_until_the_goal_is_redirected(self):
+        for lang, (locale, _) in enumerate(bench.LOCALES):
+            with self.subTest(locale=locale):
+                goal, note = m.SCENARIOS["L7-4"][lang], m.INTERRUPTS["L7-4"][lang]
+                seed = bench.trial_seed(42, 7 + lang)
+                row = dict(scenario="L7-4", locale=locale, seed=seed, phrase=goal, interrupt=note,
+                           fixture=dict(canvas=[216, 90, 440, 440], posts=[]))
+                handler = object.__new__(m.Script)
+                handler.server = SimpleNamespace(plan=m.script(row), check=bench.check)
+
+                def reply(message, frames=1):
+                    content = json.dumps(message)
+                    if frames:
+                        image = dict(type="image_url", image_url=dict(url="data:image/jpeg;base64,/9j/"))
+                        content = [dict(type="text", text=content)] + [image] * frames
+                    return handler.respond_to(dict(messages=[{}, dict(role="user", content=content)]))["content"]
+
+                def verify(step):
+                    questions = dict(effect_landed={}, goal_done={}, recovery={})
+                    check = reply(dict(state=dict(step=step), questions=questions), frames=2)
+                    return json.loads(check)["goal_done"]["noul"]
+
+                x, y, w, h = m.target(seed)
+                x, y = x + 216, y + 90
+                state = dict(step=1, goal=goal, mode="drive")
+                self.assertTrue(reply(state).endswith(f" drag {x} {y} {x+w-12} {y+h}"))
+                self.assertEqual(verify(1), 0)
+                # A second visual plan can arrive before WebKit and the TUI deliver the note.
+                for step in (2, 3):
+                    pending = reply(dict(state, step=step))
+                    header, command = pending.split("] ", 1)
+                    self.assertEqual(json.loads(header + "]")[:3], ["replan", 0, 1])
+                    self.assertTrue(command.startswith('fail "'))
+                    self.assertFalse(handler.server.last)
+                self.assertEqual(row["fixture"]["posts"], [])
+                intent = dict(criteria=dict(redirect_goal="", stop_now="", approve_pending="", ignore=""))
+                route = reply(dict(state=dict(goal=goal, note=note), questions=dict(intent=intent, for_agent={})), 0)
+                self.assertEqual(json.loads(route)["intent"]["choice"], "redirect_goal")
+                state.update(step=4, goal=note)
+                self.assertTrue(reply(state).endswith(f" drag {x+w-12} {y+h//2} {x+w} {y+h//2}"))
+                self.assertEqual(verify(4), 0)
+                with self.assertRaises(ValueError):
+                    reply(dict(state, step=5, goal="unexpected"))
+                self.assertTrue(reply(dict(state, step=5)).endswith(" click 436 492"))
+                self.assertEqual(verify(5), 1)
+
     def test_crop_requires_steered_widen_apply_and_no_chrome_input(self):
         r = trial("L7-4")
         self.assertEqual(m.iou([0, 0, 3, 4], [0, 0, 4, 4]), .75)
@@ -355,3 +401,7 @@ class Parity(unittest.TestCase):
         r = trial("L7-4")
         r["fixture"]["posts"][-1][0] = r["done_ns"] + NS
         self.assertFalse(bench.success(r))
+
+
+if __name__ == "__main__":
+    unittest.main()
