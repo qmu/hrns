@@ -141,6 +141,14 @@ implicit form submission are blocked. A draft save can proceed, while a proposed
 Send stops with `confirmation_required` if the control is in scope. An out-of-scope
 control stops with `target_denied`.
 
+In multi-app runs, a literal and a memory slot use the same field replacement.
+For a web text area, a changed control list invalidates the remaining plan.
+Read-back can still confirm the edit if the same AX handle and field metadata
+survive every observation and the entire value matches. A new number is used
+only for verification. Multiline copies require a writable `AXValue` on an
+`AXTextArea`. They never fall back to typing Return or replacing a selection.
+If verification fails, the run stops before the next action.
+
 ## Speak in the Full TUI
 
 Start with `--voice` or type `/voice` to enable voice for this session.

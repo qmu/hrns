@@ -6,6 +6,8 @@ struct Field {
     memo: bool,
     value: String,
     direct: bool,
+    delayed: Option<&'static str>,
+    reads: std::cell::Cell<usize>,
     focused: bool,
     app_focus: Option<bool>,
     web_area: bool,
@@ -58,6 +60,14 @@ impl SetBackend for Field {
         Ok(())
     }
     fn value(&self) -> Result<Owned> {
+        if let Some(value) = self.delayed
+            && !self.actions.is_empty()
+        {
+            self.reads.set(self.reads.get() + 1);
+            if self.reads.get() == 3 {
+                return Ok(Owned::string(value));
+            }
+        }
         Ok(Owned::string(&self.value))
     }
     fn set_ax_value(&mut self, value: &Owned) -> Result<()> {
@@ -158,6 +168,39 @@ fn set_does_not_fail_target_changed_when_only_ax_focused_flips() {
     b.recheck().unwrap();
     assert_eq!(b.actions, ["value"]);
     assert_eq!(b.value, "Draft");
+}
+
+#[test]
+fn l5_webkit_delayed_multiline_value_never_types_or_repeats_the_write() {
+    let text = "first\nsecond";
+    for delayed in [Some(text), Some("first"), None] {
+        let mut b = Field {
+            web_area: true,
+            delayed,
+            ..Default::default()
+        };
+        let result = replace(&mut b, text);
+        assert_eq!(result.is_ok(), delayed == Some(text));
+        assert_eq!(b.actions, ["value"]);
+        assert!(b.sent.is_empty());
+    }
+}
+
+#[test]
+fn l5_webkit_printable_reply_checks_the_canary_before_the_remaining_chunks() {
+    let reply = "0123456789abcdef".repeat(4) + "z";
+    for dropped in [None, Some(1), Some(4)] {
+        let mut b = Field {
+            web_area: true,
+            dropped,
+            ..Default::default()
+        };
+        let result = replace(&mut b, &reply);
+        assert_eq!(result.is_ok(), dropped.is_none());
+        assert_eq!(b.actions[..2], ["value", "focus"]);
+        assert_eq!(b.sent[0], "0");
+        assert_eq!(b.sent.len(), if dropped == Some(1) { 1 } else { 5 });
+    }
 }
 
 #[test]

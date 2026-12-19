@@ -213,7 +213,7 @@ impl Backend for Fake {
     fn verify_all_pins(&self) -> Result<()> { Ok(()) }
     fn browser(&self) -> bool { self.slot == 1 }
     fn read_value(&self, n: usize, _: &View) -> Result<String> {
-        assert_eq!((self.slot,n),(0,2));
+        assert_eq!((self.slot, n), (0, if self.mail_refresh() { 6 } else { 2 }));
         Ok(self.source.unwrap().into())
     }
     fn read_choices(&self) -> &[run::ReadChoice] {
@@ -419,10 +419,19 @@ impl Backend for Fake {
     fn other_standard_window(&self) -> bool {
         self.change == Some("window")
     }
-    fn value_matches(&self, cmd: &Command, _: &Element) -> bool {
+    fn retained_set_number(&self, original: usize) -> Option<usize> {
+        (self.mail_refresh() && self.change != Some("web_replaced") && original == 18).then_some(17)
+    }
+    fn value_matches(&self, cmd: &Command, target: &Element) -> bool {
         let Command::Set(n, _) = cmd else {
             return false;
         };
+        if self.mail_refresh() {
+            return self.change != Some("web_drift")
+                && *n == 17
+                && target.id == "#17"
+                && cmd.text() == self.source;
+        }
         self.effects
             && !(self.change == Some("drift") && *n == 2 && self.actions.len() >= 2)
             && self
@@ -522,6 +531,26 @@ impl Backend for Fake {
                 Element { label:"Save Draft".into(), enabled: !self.actions.contains(&Command::Press(2)), ..element(2) },
                 Element { label:"Send Email".into(), ..element(3) }
             ];
+        }
+        if self.mail_refresh() {
+            surface.frontmost = false;
+            let offset = if self.slot == 0 {
+                ax[1].role = "AXTextArea".into();
+                4
+            } else if self.actions.is_empty() {
+                17
+            } else {
+                // A sibling disappears as the body gains focus. The body
+                // survives at #17 unless the page replaced it too.
+                surface.generation = 1;
+                ax[0].focused = true;
+                ax[1].enabled = !self.actions.contains(&Command::Press(18));
+                16
+            };
+            for (i, e) in ax.iter_mut().enumerate() {
+                e.id = format!("#{}", offset + i + 1);
+            }
+            ax.splice(0..0, (1..=offset).map(element));
         }
         if self.change == Some("insert_row") && self.observations > 1 {
             ax[0].id = "#2".into();
@@ -4771,6 +4800,73 @@ fn mail_fake() -> Fake {
         chat: true,
         planner_model: Some("fixture-planner"),
         ..Fake::default()
+    }
+}
+
+impl Fake {
+    fn mail_refresh(&self) -> bool {
+        matches!(
+            self.change,
+            Some("web_refresh" | "web_replaced" | "web_drift")
+        )
+    }
+}
+
+#[test]
+fn l5_webkit_set_from_survives_only_unrelated_ax_changes() {
+    for (change, literal) in [
+        ("web_refresh", false),
+        ("web_refresh", true),
+        ("web_replaced", false),
+        ("web_drift", false),
+    ] {
+        let mut b = Fake {
+            source: Some("abcdefghi0abcdefghi0abcdefghi0abcdefghi0abcdefghi0abcdefghi0abcde"),
+            change: Some(change),
+            ..mail_fake()
+        };
+        let write = if literal {
+            // The next line belongs to the old tree, so it must be discarded.
+            actor(&format!(
+                "[\"more\",0,0,1,1,1,1,0] set #18 {:?}\n[\"last\",0,0,1,1,1,1,0] press #19",
+                b.source.unwrap()
+            ))
+        } else {
+            mail_plan("set #18 $m1")
+        };
+        let (result, rows) = simulate(
+            &mut b,
+            false,
+            vec![
+                mail_plan("read #6"),
+                mail_plan("app 2"),
+                write,
+                mail_plan("press #18"),
+                review(false),
+                mail_plan("press #19"),
+            ],
+            5,
+            12,
+        );
+        assert_eq!(rows[2]["action"], "set #18");
+        assert_eq!(rows[2]["dispatch"], "ax");
+        assert_eq!(rows[2]["ax_reverified"], true);
+        assert_eq!(rows[2]["ax_changed"], true);
+        assert_eq!(rows[2]["pixels_changed"], true);
+        assert!(!json!(rows).to_string().contains(b.source.unwrap()));
+        assert!(matches!(&b.actions[0], Command::Set(18, s) if s == b.source.unwrap()));
+        if change == "web_refresh" {
+            assert_eq!(rows[2]["outcome"], "continue");
+            assert_eq!(rows[2]["plan_invalidated"] == true, literal);
+            assert_eq!(rows[2]["effect"], "value");
+            assert_eq!(b.actions.len(), 2);
+            assert_eq!(b.actions[1], Command::Press(18));
+            assert_eq!(result["stop_reason"], "confirmation_required");
+            assert!(rows[4]["dispatch"].is_null());
+        } else {
+            assert_eq!(result["stop_reason"], "effect_not_observed");
+            assert_eq!(b.actions.len(), 1);
+        }
     }
 }
 
