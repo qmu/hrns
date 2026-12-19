@@ -151,6 +151,17 @@ class Parity(unittest.TestCase):
             self.assertFalse(m.calculated(seed, [str(amount-discount)], []))
             self.assertFalse(m.calculated(seed, [f"{amount}−{discount+1}={amount-discount}"], []))
 
+    def test_invoice_grant_matches_webkit_toggle_before_the_first_clause(self):
+        r = trial("L7-2")
+        listener = SimpleNamespace(loaded=True, posts=[], overflow=False, server_port=1234)
+        def turn(allowed, _):
+            self.assertEqual(allowed, [["AXButton", "Invoices"], ["AXCheckBox", "Overdue Only"],
+                                       ["AXButton", "Invoice A"]])
+            return m.due(r["seed"])
+        with patch.object(m.l3, "page_server"), patch.object(m.l3, "probe", return_value={"pin": "100/4"}), \
+                patch.object(m.time, "sleep"):
+            m.execute(None, r, turn, listener, None, None)
+
     def test_partial_text_requires_real_early_action_and_exact_final_answer(self):
         r = trial("L7-2")
         m.timing(r)
@@ -160,6 +171,25 @@ class Parity(unittest.TestCase):
                        dict(fixture=dict(r["fixture"], correct_date=False))):
             self.assertFalse(bench.success(dict(r, **change)))
         r["steps"][0]["dispatch_ns"] = 11*NS
+        self.assertFalse(bench.success(r))
+
+    def test_early_tool_exit_keeps_both_streaming_failure_and_stop_reason(self):
+        r = trial("L7-2")
+        r.update(bundle=m.BROWSER, clocks_ms=dict.fromkeys(bench.CLOCKS))
+        job = m.binding(r)
+        terminal = MagicMock(turn_events=[(0, {"type": "done"})])
+        terminal.process.poll.return_value = None
+        events = [dict(type="run_start"), dict(type="user", text=job["goal"]),
+                  dict(type="tool_end", name="operate_desktop", arguments=json.dumps(job),
+                       result=json.dumps(dict(stop_reason="target_denied", clocks_ns=dict(done=2*NS))))]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(m.l6, "now", return_value=NS):
+            work = Path(tmp)
+            (work / ".hrns").mkdir()
+            (work / ".hrns/main.jsonl").write_text("".join(json.dumps(e)+"\n" for e in events))
+            m.tui_turn(terminal, work, r, None, bench.record_result)
+        terminal.send.assert_called_once_with(job["goal"]+"\r")
+        self.assertEqual(r["reason"], "unsupported_streaming_text")
+        self.assertEqual(r["stop"], "target_denied")
         self.assertFalse(bench.success(r))
 
     def test_threshold_not_equal_and_no_early_on_even_if_later_corrected(self):
@@ -301,6 +331,22 @@ class Parity(unittest.TestCase):
         self.assertTrue(m.calculated(42, [str(amount), "−", str(part), "=", total], []))
         self.assertFalse(m.calculated(42, [f"{amount}−{part}", total], []))
         self.assertFalse(m.calculated(42, [f"{amount}−{part}={total}"], [["999"]]))
+
+    def test_subtraction_redraw_requires_independent_neighbors_and_a_complete_history(self):
+        seed = 309500
+        end = ["結果、56"]
+        samples = [["0"], ["8"], ["80"], ["80−"], ["80−2"], ["80−24"], end]
+        for i, mixed in [(2, ["8", "80"]), (6, ["入力、80−24", "結果、56"]),
+                         (6, ["80−24="]), (6, ["80−24=56"])]:
+            with self.subTest(mixed=mixed):
+                history = samples[:i] + [mixed] + samples[i:]
+                self.assertTrue(m.calculated(seed, end, history))
+                self.assertFalse(m.calculated(seed, end, samples[:i-1] + [mixed] + samples[i:]))
+        for wrong in [["8", "80−"], ["80−23=56"], ["入力、56"], ["80−24=55"], ["80−24", "57"]]:
+            self.assertFalse(m.calculated(seed, end, samples[:-1] + [wrong, end]))
+        self.assertFalse(m.calculated(seed, end, samples[:-1]))
+        self.assertFalse(m.calculated(seed, end, samples[1:3] + samples[4:]))
+        self.assertFalse(m.calculated(seed, end, [*samples, ["80−24"], end]))
 
     def test_game_needs_stop_evidence_and_crop_must_finish_in_turn(self):
         r = trial("L7-5")

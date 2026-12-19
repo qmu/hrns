@@ -271,6 +271,12 @@ impl Element {
         self.role == "AXCanvas" || (self.role == "AXImage" && self.focus && !self.press)
     }
 
+    // A web canvas with mouse handlers can advertise AXPress. Focus here
+    // means actual keyboard focus, not permission to set AXFocused.
+    pub fn focused_image(&self) -> bool {
+        self.role == "AXImage" && self.focused
+    }
+
     pub fn center(&self) -> Point {
         let [x, y, w, h] = self.rect;
         [(x + w / 2.).floor() as i32, (y + h / 2.).floor() as i32]

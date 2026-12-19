@@ -1459,9 +1459,13 @@ impl Runner<'_> {
         Ok("answered")
     }
 
+    fn canvas_candidate(&self, e: &Element) -> bool {
+        e.canvas() || (e.focused_image() && self.backend.browser())
+    }
+
     fn visual(&self, view: &View) -> bool {
         self.backend.locked()
-            || (self.job.mode == Mode::Drive && view.ax.iter().any(Element::canvas))
+            || (self.job.mode == Mode::Drive && view.ax.iter().any(|e| self.canvas_candidate(e)))
             || plan::visual(
                 &self.goal,
                 view,
@@ -2001,10 +2005,14 @@ impl Runner<'_> {
         if self.job.mode == Mode::Background
             && match cmd {
                 Command::Drag(..) => true,
-                Command::Click(p) => view.ax.iter().any(|e| e.canvas() && contains(e.rect, *p)),
-                Command::Key(k) if matches!(k.as_str(), "left" | "right" | "up" | "down") => {
-                    view.ax.iter().any(|e| e.canvas() && e.focused)
-                }
+                Command::Click(p) => view
+                    .ax
+                    .iter()
+                    .any(|e| self.canvas_candidate(e) && contains(e.rect, *p)),
+                Command::Key(k) if matches!(k.as_str(), "left" | "right" | "up" | "down") => view
+                    .ax
+                    .iter()
+                    .any(|e| e.focused && self.canvas_candidate(e)),
                 _ => false,
             }
         {
@@ -2028,8 +2036,18 @@ impl Runner<'_> {
         }
         match cmd {
             Command::Wait => {
-                // A bounded observation cycle. Discard the rest of this batch.
-                self.wait(10)?;
+                // Wake for new instructions, but route them only on the next
+                // step, after dropping this plan and observing the same job.
+                for _ in 0..10 {
+                    self.wait(1)?;
+                    if let Some(session) = self.ui.session
+                        && crate::steer::desktop_pending(self.root, session, self.notes)
+                            .ok()
+                            .context("steer_unavailable")?
+                    {
+                        break;
+                    }
+                }
                 self.waited = true;
                 self.replan = true;
                 return Ok("continue");
@@ -2125,10 +2143,14 @@ impl Runner<'_> {
                 }
             }
         })?;
-        if let Command::Drag(start, end) = cmd
-            && (!target.canvas() || !contains(target.rect, *start) || !contains(target.rect, *end))
-        {
-            bail!("invalid_target")
+        if let Command::Drag(start, end) = cmd {
+            let surface = target.canvas()
+                || (target.focused_image()
+                    && self.backend.browser()
+                    && self.backend.gate_screen(&target)?.in_web_area);
+            if !surface || !contains(target.rect, *start) || !contains(target.rect, *end) {
+                bail!("invalid_target")
+            }
         }
         let multi_screen = if self.job.multi() {
             let mut screen = self.backend.gate_screen(&target)?;

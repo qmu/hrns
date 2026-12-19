@@ -595,6 +595,21 @@ impl Mac {
         cmd: &Command,
     ) -> Result<Screen> {
         let mut screen = self.screen_for(handle, target)?;
+        if matches!(cmd, Command::Drag(..)) && target.focused_image() && !target.canvas() {
+            // WebKit may expose an opaque canvas as a pressable image. Require
+            // the focused leaf itself, directly in web content (no enclosing
+            // link or button). action_screen is checked again before dispatch.
+            screen.in_web_area = self.browser()
+                && handle.bounded_list("AXChildren", 0).is_some()
+                && self
+                    .app
+                    .attr("AXFocusedUIElement")
+                    .is_some_and(|e| e.same(handle))
+                && handle.attr("AXParent").is_some_and(|parent| {
+                    parent.belongs(self.target.pid)
+                        && parent.text("AXRole").as_deref() == Some("AXWebArea")
+                });
+        }
         if self.apps.len() > 1 && matches!(cmd, Command::Set(..)) && super::super::gate::submit(cmd)
         {
             screen.writable_value = handle.writable("AXValue");

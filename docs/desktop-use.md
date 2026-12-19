@@ -277,8 +277,10 @@ into the operator config and open a test document first.
   replacement and typing. Unsupported actions stop with
   `unsupported_in_background`. There is no automatic switch to drive.
   Direct canvas manipulation stops with `mode_escalation_required`. The
-  background actor can use `wait` to observe again after one second. Each
-  wait consumes a step and remains subject to cancellation and the deadline.
+  background actor can use `wait` to observe again after one second. A new
+  TUI note ends the wait early. The next step checks the note against the
+  same app and control permissions. Each wait consumes a step and remains
+  subject to cancellation and the deadline. A note cannot reopen a finished turn.
   Use `press #N` on a pop-up, then choose an item from the next observation.
   The menu must still belong to the pop-up in the pinned window. A press can
   select a table or outline row through writable AXSelected and switch a tab.
@@ -294,8 +296,11 @@ into the operator config and open a test document first.
   with y increasing downward. A target must resolve to an enabled AX control
   in the pinned window. An unrecognized surface cannot receive input.
   For `drag x1 y1 x2 y2` both ends must hit the same retained canvas or
-  focusable, non-pressable image. The pointer moves to the start and the
-  pinned process receives a mouse-down, drag and release as one gesture.
+  focusable, non-pressable image. Some web canvases expose `AXPress` on an
+  `AXImage`. The browser must identify that image as the focused element,
+  with no children and an `AXWebArea` parent. The worker checks this again
+  before dispatch. The pointer moves to the start and the pinned process
+  receives a mouse-down, drag and release as one gesture.
   Drive also accepts `press #N`, `focus #N` and `set #N "text"` and can match
   a unique spoken label. The control under its center must match the original
   AX handle before motion and again at dispatch. A set clicks the field,
