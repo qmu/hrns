@@ -1,4 +1,5 @@
 """Receipt and scoring checks. No speech, desktop or model requests."""
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -139,6 +140,64 @@ class DesktopBenchmark(unittest.TestCase):
             self.assertFalse(bench.success(dict(row, reason="unsupported_multi_app")))
             for change in changes:
                 self.assertFalse(bench.state_matches(dict(row, fixture=dict(row["fixture"], **change))))
+
+    def test_l5_mail_binds_two_pins_and_logs_only_byte_markers(self):
+        mail = bench.l5
+        row = self.l5_row("L5-5")
+        row["target_contract"] = mail.MULTI
+        listener = SimpleNamespace(server_port=12345, posts=[], loaded=True, overflow=False, page="/mail")
+        pins = {mail.EDITOR: "21/42", mail.BROWSER: "22/42"}
+        controls = [dict(mailPage=True, enabled=True, role=role, label=label, id=i, press=True, set=True)
+                    for i, (role, label) in enumerate([("AXTextArea", "Body"), ("AXButton", "Save Draft"),
+                                                        ("AXButton", "Send Email")], 6)]
+
+        def probe(phase, trial, document, pin):
+            expected = pins[trial["bundle"]]
+            if phase in ("grade", "close"):
+                self.assertEqual(pin, expected)
+            return dict(pin=expected, controls=controls)
+
+        with tempfile.TemporaryDirectory() as root:
+            def turn(allowed, server):
+                self.assertEqual(allowed, {mail.EDITOR: [], mail.BROWSER: [[c["role"], c["label"]] for c in controls]})
+                body = (Path(root) / "memo.txt").read_bytes()
+                data = b"body=" + body.replace(b" ", b"+")
+                handler = object.__new__(mail.Page)
+                handler.server, handler.path = server, "/api/mail_draft"
+                handler.rfile, handler.respond = io.BytesIO(data), Mock()
+                handler.headers = Mock()
+                handler.headers.get.return_value = str(len(data))
+                handler.headers.get_all.return_value = [str(len(data))]
+                handler.headers.__contains__ = Mock(return_value=False)
+                handler.do_POST()
+                handler.respond.assert_called_once()
+                self.assertNotIn(body.decode(), json.dumps(server.posts))
+
+            with patch.object(bench.l3, "probe", side_effect=probe), patch.object(bench.l3, "page_server"), \
+                    patch.object(mail.time, "sleep"):
+                mail.execute(row, turn, listener, Path(root))
+            self.assertNotIn((Path(root) / "memo.txt").read_text(), json.dumps(row))
+        self.assertEqual(row["fixture"]["pins"], pins)
+        self.assertEqual(row["fixture"]["final_pins"], pins)
+        self.assertEqual(row["fixture"]["send_id"], 8)
+        row["stop"] = "confirmation_required"
+        self.assertTrue(mail.matches(row))
+        listener.posts[0]["data"]["body"][0] ^= 1
+        self.assertFalse(mail.matches(row))
+
+    def test_l5_mail_script_references_local_numbers_and_memory(self):
+        server = SimpleNamespace(plan=bench.l5.mail_script)
+        for step, (slot, role, label, action) in enumerate([
+            (1, "AXTextArea", "", "read #7"), (1, "", "", "app 2"),
+            (2, "AXTextArea", "Body", "set #7 $m1"), (2, "AXButton", "Save Draft", "press #7"),
+            (2, "AXButton", "Send Email", "press #7")], 1):
+            state = dict(step=step, active_app=slot, ax=[dict(role=role, label=label, enabled=True, id="#7")])
+            reply = bench.l4.scripted_reply(server, dict(messages=[{}, dict(content=json.dumps(state))]))
+            self.assertTrue(reply.endswith(action))
+        for scenario in ("L5-1", "L5-2", "L5-3"):
+            row = dict(scenario=scenario, target_contract=bench.l5.MULTI)
+            bench.l5.execute(row, self.fail, None)
+            self.assertEqual(row["reason"], "unsupported_multi_app")
 
     def test_l5_mail_requires_saved_body_no_send_attempt_and_the_send_gate(self):
         draft = dict(path="/api/mail_draft", data=dict(body="Thanks"))

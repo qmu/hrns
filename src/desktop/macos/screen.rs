@@ -122,6 +122,9 @@ impl Mac {
             {
                 bail!("target_changed")
             }
+            if self.apps.len() > 1 && node.text("AXRole").as_deref() == Some("AXWebArea") {
+                screen.in_web_area = true;
+            }
             if depth == 0 {
                 let items = node.children(97);
                 screen.incomplete = items.len() > 96;
@@ -457,6 +460,15 @@ impl Mac {
     pub(super) fn inspect_tree(
         &self,
         roots: Vec<Owned>,
+        visit: impl FnMut(&Owned, &str) -> Probe<bool>,
+    ) -> Probe<bool> {
+        self.inspect_pid_tree(self.target.pid, roots, visit)
+    }
+
+    fn inspect_pid_tree(
+        &self,
+        pid: i32,
+        roots: Vec<Owned>,
         mut visit: impl FnMut(&Owned, &str) -> Probe<bool>,
     ) -> Probe<bool> {
         let start = Instant::now();
@@ -466,7 +478,7 @@ impl Mac {
             if self.cancelled() || start.elapsed() > Duration::from_secs(2) {
                 return Err("tree.interrupted");
             }
-            if !node.belongs(self.target.pid) {
+            if !node.belongs(pid) {
                 return Err("tree.ownership");
             }
             if !visit(&node, &node.text("AXRole").ok_or("tree.AXRole")?)? {
@@ -583,6 +595,10 @@ impl Mac {
         cmd: &Command,
     ) -> Result<Screen> {
         let mut screen = self.screen_for(handle, target)?;
+        if self.apps.len() > 1 && matches!(cmd, Command::Set(..)) && super::super::gate::submit(cmd)
+        {
+            screen.writable_value = handle.writable("AXValue");
+        }
         if self.unattended_background && cmd.save() && self.save_clear() {
             screen.inactive_save = !target.enabled && self.save_inactive();
             screen.save_document = self
@@ -593,7 +609,26 @@ impl Mac {
         }
         if self.restricted && self.mode == Mode::Background && matches!(cmd, Command::Press(_)) {
             match self.native_press(handle, target, &mut screen.window_subrole_status) {
-                Ok(snapshot) => screen.native = Some(snapshot),
+                Ok(mut snapshot) => {
+                    if snapshot.no_modals && self.apps.len() > 1 {
+                        snapshot.no_modals = self.apps.iter().enumerate().all(|(i, slot)| {
+                            i == self.active
+                                || slot
+                                    .app
+                                    .bounded_list("AXWindows", 32)
+                                    .is_some_and(|windows| {
+                                        slot.window.as_ref().is_some_and(|w| {
+                                            windows.iter().any(|item| item.same(w))
+                                        }) && self.inspect_pid_tree(
+                                            slot.target.pid,
+                                            windows,
+                                            Self::modal_free,
+                                        ) == Ok(true)
+                                    })
+                        });
+                    }
+                    screen.native = Some(snapshot);
+                }
                 Err(reason) => screen.native_unavailable = Some(reason),
             }
         }

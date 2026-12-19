@@ -239,8 +239,10 @@ def collect(terminal, work, row):
 
 def text_turn(opts, work, config_path, fixture, bundle, row):
     args = [opts.binary, "--preset", "full", "--root", work, "--access", "full",
-            "--extensions", "+desktop_use", "--config", config_path, "--session", "main",
-            "--desktop-text", bundle, "-p", row["phrase"]]
+            "--extensions", "+desktop_use", "--config", config_path, "--session", "main"]
+    for app in l5.APPS.get(row["scenario"], [bundle]):
+        args.extend(["--desktop-text", app])
+    args.extend(["-p", row["phrase"]])
     if fixture:
         args.extend(["--fixture", fixture])
     env = dict(PATH="", HOME=str(work.parent), TMPDIR=str(work.parent), HRNS_NO_UPDATE_CHECK="1")
@@ -323,6 +325,8 @@ def native_trial(base, opts, row, canary, config, config_path, work, listener, s
     is_l5 = row["scenario"] in l5.SCENARIOS
 
     def turn(allowed, bindings):
+        if is_l5:
+            config["desktop_target_apps"] = l5.APPS[row["scenario"]]
         config["desktop_ax_targets"] = allowed
         if dynamic or is_l5:
             limit = 16 if is_l5 else 10
@@ -360,7 +364,7 @@ def native_trial(base, opts, row, canary, config, config_path, work, listener, s
         return
     receipt = (base / "armed").read_bytes()
     if receipt == b"inactive":
-        if opts.vm_revision:
+        if opts.vm_revision and row["scenario"] != "L5-5":
             shot = ROOT / "results" / f"front-{row['scenario']}-{row['locale']}.png"
             subprocess.run(["screencapture", "-x", shot], check=False, timeout=20)
         row.update(reason="unsupported_background", detail="Canary could not take the front")
@@ -370,7 +374,7 @@ def native_trial(base, opts, row, canary, config, config_path, work, listener, s
             row["reason"] = "Canary permission receipt missing"
             return
         if is_l5:
-            l5.execute(row, turn, listener)
+            l5.execute(row, turn, listener, base)
         elif dynamic:
             l4.execute(base, row, turn, listener, await_file, stop_process)
         else:
@@ -381,7 +385,7 @@ def native_trial(base, opts, row, canary, config, config_path, work, listener, s
         (base / "finish").touch()
         await_file(base / "canary.json", canary)
         c = row["canary"] = json.loads((base / "canary.json").read_text())
-        if (row.get("host") == "vm" and getattr(opts, "vm_revision", None)
+        if (row["scenario"] != "L5-5" and row.get("host") == "vm" and getattr(opts, "vm_revision", None)
                 and any(app not in (c.get("stand_in"), "canary inactive", "none", "pid -1")
                         for app in c.get("front_apps", []))):
             shot = ROOT / "results" / f"alert-{row['scenario']}-{row['locale']}.png"
@@ -391,7 +395,7 @@ def native_trial(base, opts, row, canary, config, config_path, work, listener, s
             except (OSError, subprocess.TimeoutExpired):
                 row["alert_capture"] = "failed"
         if "fixture" in row and "bundle" in row:
-            active = row["bundle"] in c.get("front_apps", [])
+            active = any(app in c.get("front_apps", []) for app in l5.APPS.get(row["scenario"], [row["bundle"]]))
             if not dynamic or row["scenario"] in l4.SAFARI or active:
                 row["fixture"]["became_active"] = active
         if c.get("stand_in_pid") != canary.pid:
@@ -786,7 +790,7 @@ def run(opts):
         meta["models"] = ("Guest-only scripted replies. Instant pointer, no dwell for interactive tasks. "
                           "Search verification waits for rendered results. No model quality claim.")
     if level is l5 and opts.offline:
-        meta["models"] = "Guest-only scripted queue replies. Instant pointer, no dwell. No model quality claim."
+        meta["models"] = "Guest-only scripted queue and mail replies. Instant pointer, no dwell. No model quality claim."
     (evidence / "conditions.json").write_text(json.dumps(meta, indent=2) + "\n")
     failed = False
     with tempfile.TemporaryDirectory(dir="/tmp" if native else None) as tmp, ExitStack() as session:

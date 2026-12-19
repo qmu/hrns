@@ -32,7 +32,9 @@ mod run;
 mod spoken;
 #[cfg(target_os = "macos")]
 pub(crate) fn check_text(args: &Args, config: &Config) -> crate::error::Result<()> {
-    let Some(app) = &args.desktop_text else { return Ok(()) };
+    if args.desktop_text.is_empty() {
+        return Ok(());
+    };
     if !enabled(args, config)
         || !args.print
         || args.prompt.as_deref().is_none_or(|p| p.trim().is_empty())
@@ -41,17 +43,21 @@ pub(crate) fn check_text(args: &Args, config: &Config) -> crate::error::Result<(
         || args.launched_by_hrns
         || args.resume
         || args.rpc
-        || app.trim().is_empty()
-        || app.len() > 256
-        || app.chars().any(char::is_control)
+        || args.desktop_text.iter().any(|app| {
+            app.trim().is_empty() || app.len() > 256 || app.chars().any(char::is_control)
+        })
     {
         bail!("--desktop-text APP requires a local Full desktop_use parent and -p TEXT")
     }
     Ok(())
 }
 #[cfg(target_os = "macos")]
-pub(crate) fn direct_request(text: &str, app: &str, allow_drive: bool) -> Value {
-    spoken::request(text, app, allow_drive, macos::locked())
+pub(crate) fn direct_request(text: &str, apps: &[String], allow_drive: bool) -> Value {
+    if let [app] = apps {
+        spoken::request(text, app, allow_drive, macos::locked())
+    } else {
+        json!({"goal":text,"target_apps":apps,"mode":"background"})
+    }
 }
 #[cfg(any(target_os = "macos", test))]
 mod takeover;
@@ -108,12 +114,20 @@ pub(crate) fn operate(
     {
         let job = match policy::Job::parse(input, config) {
             Ok(job) => job,
-            Err(e) if e.to_string() == "drive_disabled" => {
-                return stopped("blocked", "drive_disabled");
+            Err(e)
+                if matches!(
+                    e.to_string().as_str(),
+                    "drive_disabled"
+                        | "app_not_bound"
+                        | "duplicate_target_app"
+                        | "unsupported_mode_for_multi_app"
+                ) =>
+            {
+                return stopped("blocked", &e.to_string());
             }
             Err(_) => return stopped("blocked", "invalid_request"),
         };
-        if gate::authorization(&job.target_app) {
+        if job.apps.iter().any(|app| gate::authorization(app)) {
             return stopped("blocked", "confirmation_required");
         }
         if !job.can_observe(config, &job.goal) {
@@ -135,8 +149,17 @@ pub(crate) fn operate(
             Err(e) if e.to_string() == "confirmation_required" => {
                 return stopped("blocked", "confirmation_required");
             }
-            Err(e) if e.to_string() == "target_denied" => {
-                return stopped("blocked", "target_denied");
+            Err(e)
+                if matches!(
+                    e.to_string().as_str(),
+                    "target_denied"
+                        | "duplicate_target_app"
+                        | "app_not_bound"
+                        | "target_changed"
+                        | "unsupported_in_background"
+                ) =>
+            {
+                return stopped("blocked", &e.to_string());
             }
             Err(e) => return stopped("unavailable", &e.to_string()),
         };

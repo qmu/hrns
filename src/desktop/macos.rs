@@ -744,7 +744,7 @@ fn l4_sheet_choices_are_not_commits() {
     ));
 }
 
-pub(super) struct Mac {
+pub(super) struct PinnedApp {
     name: CString,
     target: Target,
     birth: (u64, u64),
@@ -758,17 +758,96 @@ pub(super) struct Mac {
     lines: Vec<String>,
     read_choices: Option<Vec<ReadChoice>>,
     complete: bool,
+    settings_read: bool,
+    observed_document: Option<String>,
+    driving: bool,
+}
+
+pub(super) struct Mac {
+    apps: Vec<PinnedApp>,
+    active: usize,
     tap: Option<escape::Tap>,
     drive: Option<drive::Drive>,
     mode: Mode,
     overlay: Option<overlay::Overlay>,
     restricted: bool,
-    settings_read: bool,
     unattended_background: bool,
-    observed_document: Option<String>,
     prepared: Option<Owned>,
     prepared_screen: Option<super::gate::Screen>,
     interactive: bool,
+}
+
+// All existing AX operations address just the active slot. The input tap,
+// overlay, and pending action belong to the run and cannot be stashed in a slot.
+impl std::ops::Deref for Mac {
+    type Target = PinnedApp;
+    fn deref(&self) -> &PinnedApp {
+        &self.apps[self.active]
+    }
+}
+impl std::ops::DerefMut for Mac {
+    fn deref_mut(&mut self) -> &mut PinnedApp {
+        &mut self.apps[self.active]
+    }
+}
+
+impl PinnedApp {
+    fn open(requested: &str, job: &Job, config: &crate::config::Config) -> Result<Self> {
+        let name = CString::new(requested)?;
+        let settings_read =
+            settings_name(requested) && job.can_observe_app(config, &job.goal, requested);
+        let target = Target::find(&name, settings_read)?;
+        if ![&target.bundle, &target.name]
+            .iter()
+            .any(|field| (unsafe { CStr::from_ptr(field.as_ptr()) }) == name.as_c_str())
+        {
+            bail!("app_not_bound")
+        }
+        let pid = target.pid;
+        let own = ancestry(std::process::id() as i32)?;
+        let other = ancestry(pid)?;
+        // Also block siblings launched by the TUI that owns our turn worker.
+        let tui = own.get(1).copied().filter(|&parent| {
+            process(parent).is_ok_and(|p| p.pbi_name.map(|c| c as u8).starts_with(b"hrns"))
+        });
+        if own.contains(&pid) || other.contains(&own[0]) || tui.is_some_and(|p| other.contains(&p))
+        {
+            bail!("target_denied")
+        }
+        let p = process(pid)?;
+        if p.pbi_uid != unsafe { libc::geteuid() } {
+            bail!("target_denied")
+        }
+        let app = Owned::new(unsafe { AXUIElementCreateApplication(pid) })
+            .context("AX application unavailable")?;
+        if unsafe { AXUIElementSetMessagingTimeout(app.0, 0.3) } != 0 {
+            bail!("AX timeout unavailable")
+        }
+        Ok(Self {
+            name,
+            target,
+            birth: (p.pbi_start_tvsec, p.pbi_start_tvusec),
+            app,
+            window: None,
+            observed_sheet: None,
+            elements: vec![],
+            field_ids: vec![],
+            generation: 0,
+            lines: vec![],
+            read_choices: job.answer_only(config, &job.goal).then(Vec::new),
+            complete: false,
+            settings_read,
+            observed_document: None,
+            driving: job.mode == Mode::Drive,
+        })
+    }
+
+    fn check_background_pin(&self) -> Result<()> {
+        if self.app.attr("AXFrontmost").and_then(|v| v.binary_flag()) != Some(false) {
+            bail!("unsupported_in_background")
+        }
+        Ok(())
+    }
 }
 
 impl Mac {
@@ -790,28 +869,18 @@ impl Mac {
         if !unsafe { CGPreflightScreenCaptureAccess() } {
             bail!("Screen Recording permission required")
         }
-        let name = CString::new(job.target_app.as_str())?;
-        let settings_read = settings_name(&job.target_app) && Job::answer_only(config, &job.goal);
-        let target = Target::find(&name, settings_read)?;
-        let pid = target.pid;
-        let own = ancestry(std::process::id() as i32)?;
-        let other = ancestry(pid)?;
-        // Also block siblings launched by the TUI that owns our turn worker.
-        let tui = own.get(1).copied().filter(|&parent| {
-            process(parent).is_ok_and(|p| p.pbi_name.map(|c| c as u8).starts_with(b"hrns"))
-        });
-        if own.contains(&pid) || other.contains(&own[0]) || tui.is_some_and(|p| other.contains(&p))
-        {
-            bail!("target_denied")
-        }
-        let p = process(pid)?;
-        if p.pbi_uid != unsafe { libc::geteuid() } {
-            bail!("target_denied")
-        }
-        let app = Owned::new(unsafe { AXUIElementCreateApplication(pid) })
-            .context("AX application unavailable")?;
-        if unsafe { AXUIElementSetMessagingTimeout(app.0, 0.3) } != 0 {
-            bail!("AX timeout unavailable")
+        config.narrow_desktop_apps(&job.apps)?;
+        let mut apps = Vec::<PinnedApp>::new();
+        for requested in &job.apps {
+            let mut slot = PinnedApp::open(requested, job, config)?;
+            if apps.iter().any(|other| other.target.pid == slot.target.pid) {
+                bail!("duplicate_target_app")
+            }
+            if job.multi() {
+                slot.window = Some(slot.window().map_err(|_| err!("target_changed"))?);
+                slot.check_background_pin()?;
+            }
+            apps.push(slot);
         }
         let drive = (job.mode == Mode::Drive)
             .then(drive::Drive::new)
@@ -827,10 +896,10 @@ impl Mac {
             Some(
                 overlay::Overlay::start(
                     job.mode,
-                    &job.target_app,
+                    &job.apps[0],
                     &overlay::decision_label(config, provider),
                     &config.model,
-                    &target,
+                    &apps[0].target,
                 )
                 .map_err(|err| match err.to_string().as_str() {
                     "overlay_ready_timeout"
@@ -843,29 +912,17 @@ impl Mac {
             None
         };
         Ok(Self {
+            apps,
+            active: 0,
             drive,
+            tap,
             mode: job.mode,
-            generation: 0,
-            lines: vec![],
-            read_choices: Job::answer_only(config, &job.goal).then(Vec::new),
-            complete: false,
             overlay,
             restricted: config.desktop_ax_targets.is_some(),
-            settings_read,
             unattended_background: config.desktop_unattended && job.mode == Mode::Background,
-            observed_document: None,
             prepared: None,
             prepared_screen: None,
             interactive,
-            name,
-            target,
-            birth: (p.pbi_start_tvsec, p.pbi_start_tvusec),
-            app,
-            window: None,
-            observed_sheet: None,
-            elements: vec![],
-            field_ids: vec![],
-            tap,
         })
     }
 
@@ -1052,7 +1109,8 @@ impl Mac {
                 || unsafe { CFEqual(self.drive_target(cmd, Some(expected))?.0, element.0) != 0 });
         self.check_control(cmd, expected, element, same)
     }
-
+}
+impl PinnedApp {
     fn pinned_target(&self, window: u32) -> Result<Target> {
         let t = Target::find_window(&self.name, self.settings_read, window)?;
         let p = process(t.pid)?;
@@ -1076,7 +1134,7 @@ impl Mac {
             .or_else(|| {
                 // A window that has never been key can have neither attribute.
                 // Accept only one matching window of the already pinned process.
-                if self.drive.is_some() {
+                if self.driving {
                     return None;
                 }
                 let windows = self.app.attr("AXWindows")?;
@@ -1103,7 +1161,8 @@ impl Mac {
         }
         Ok(w)
     }
-
+}
+impl Mac {
     // AppKit can make a sheet the first CG window and AXFocusedWindow.
     // Follow only a direct attachment of the retained parent, never a
     // replacement window. Sheet presses must revalidate this attachment.
@@ -1169,6 +1228,70 @@ fn animate(
 }
 
 impl Backend for Mac {
+    fn verify_all_pins(&self) -> Result<()> {
+        for slot in &self.apps {
+            slot.window().map_err(|_| err!("target_changed"))?;
+            slot.check_background_pin()?;
+        }
+        Ok(())
+    }
+
+    fn switch_app(&mut self, index: usize) -> Result<()> {
+        let slot = self.apps.get(index).context("app_not_bound")?;
+        self.verify_all_pins()?;
+        self.prepared = None;
+        self.prepared_screen = None;
+        if let Some(overlay) = &mut self.overlay {
+            overlay.draw(
+                json!({"window":slot.target.bounds, "number":slot.target.window,
+                "pid":slot.target.pid, "app":slot.name.to_str()?}),
+            )?;
+        }
+        self.active = index;
+        Ok(())
+    }
+
+    fn read_value(&self, n: usize, view: &View) -> Result<String> {
+        let i = n.checked_sub(1).context("invalid_target")?;
+        let target = view.ax.get(i).context("invalid_target")?;
+        let handle = self.elements.get(i).context("invalid_target")?;
+        let check = || -> Result<()> {
+            let window = self.window()?;
+            if self.sheet(&window)
+                || !self.in_window(handle, &window)
+                || handle
+                    .optional_text("AXRole")
+                    .is_none_or(|v| v != target.role || v.contains("Secure"))
+                || handle
+                    .optional_text("AXSubrole")
+                    .is_none_or(|v| v.contains("Secure"))
+            {
+                bail!("target_denied")
+            }
+            self.check_control(&Command::Read(n), target, handle, true)
+        };
+        check()?;
+        let value = handle.attr("AXValue").context("invalid_target")?;
+        let mut out = [0; 2049];
+        unsafe {
+            if CFGetTypeID(value.0) != CFStringGetTypeID() {
+                bail!("invalid_target")
+            }
+            if CFStringGetCString(value.0, out.as_mut_ptr(), out.len() as isize, UTF8) == 0 {
+                bail!("value_too_large")
+            }
+        }
+        let text = unsafe { CStr::from_ptr(out.as_ptr()) }
+            .to_str()
+            .ok()
+            .context("invalid_target")?;
+        if !value.same(&Owned::string(text)) {
+            bail!("protected_data")
+        }
+        check()?;
+        Ok(text.to_owned())
+    }
+
     fn takeover_kind(&self) -> Option<&'static str> {
         self.tap.as_ref()?.takeover_kind()
     }
@@ -1274,7 +1397,7 @@ impl Backend for Mac {
         let from = match (&self.drive, overlay.cursor) {
             (None, Some(last)) => last,
             (None, None) if locked() => {
-                let [x, y, w, h] = self.target.bounds;
+                let [x, y, w, h] = self.apps[self.active].target.bounds;
                 [x + w / 2., y + h / 2.]
             }
             _ => drive::Drive::current()?,
@@ -1352,10 +1475,11 @@ impl Backend for Mac {
             if !e.belongs(self.target.pid) {
                 continue;
             }
+            let slot = &mut self.apps[self.active];
             if let Some(element) = e.describe_for_read(
                 format!("#{}", ax.len() + 1),
-                Some(&mut self.lines),
-                self.read_choices.as_mut(),
+                Some(&mut slot.lines),
+                slot.read_choices.as_mut(),
                 self.mode == Mode::Background,
             ) && ax.len() < 96
             {

@@ -1777,6 +1777,13 @@ fn register_control(ctx: &HostContext<'_>) -> Result<()> {
     let (child_root, child_preset) = (args.root.clone(), args.preset.clone());
     // Derive child settings from the loaded native config, including FD-based
     // parents, rather than re-reading an editable pathname or losing its route.
+    #[cfg(feature = "full")]
+    let mut child_config = {
+        let mut child = config.clone();
+        child.clear_desktop_authority();
+        child.to_json()
+    };
+    #[cfg(not(feature = "full"))]
     let mut child_config=config.to_json();
     child_config.as_object_mut().unwrap().remove("docker");
     child_config["elastic"]=config.elastic.clone();
@@ -2596,14 +2603,14 @@ impl Runtime {
             #[cfg(target_os="macos")]
             let direct = {
                 let target = if args.voice_turn && session.is_some() {
-                    config.voice_target_app.as_deref()
-                } else { args.desktop_text.as_deref() };
-                args.prompt.as_deref().zip(target)
+                    config.voice_target_apps.as_deref().unwrap_or(config.voice_target_app.as_slice())
+                } else { args.desktop_text.as_slice() };
+                args.prompt.as_deref().zip((!target.is_empty()).then_some(target))
                     .map(|(text,app)| crate::desktop::direct_request(text,app,config.desktop_allow_drive))
             };
             #[cfg(target_os="macos")]
             if let Some(request) = &direct {
-                let binding = if args.desktop_text.is_some() { "desktop_text_request" } else { "desktop_voice_request" };
+                let binding = if !args.desktop_text.is_empty() { "desktop_text_request" } else { "desktop_voice_request" };
                 host.set(binding, lua.to_value(request)?)?;
                 if let Some(times) = args.voice_times { host.set("desktop_voice_times", lua.to_value(&times)?)?; }
             }

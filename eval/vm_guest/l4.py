@@ -420,6 +420,8 @@ def scripted_reply(server, request):
     if isinstance(content, list):
         content = content[0]["text"]
     message = json.loads(content)
+    if callable(server.plan):
+        return server.plan(server, message)
     verifying = "questions" in message
     state = message["state"] if verifying else message
     step = state["step"]

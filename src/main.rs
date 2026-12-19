@@ -647,7 +647,7 @@ fn prepare_prompt(args: &mut Args, config: &Config, has_task: bool,
     input.attachments.extend(stdin_attachment);
     #[cfg(feature = "full")]
     #[cfg(target_os = "macos")]
-    if args.voice_turn || args.desktop_text.is_some() { return Ok(Some(input)); }
+    if args.voice_turn || !args.desktop_text.is_empty() { return Ok(Some(input)); }
     #[cfg(feature = "full")]
     if !has_task { args.mcp_mentions = expand_turn_mentions(mcp, args, &mut input)?; }
     Ok(Some(input))

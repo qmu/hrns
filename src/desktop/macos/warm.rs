@@ -43,6 +43,9 @@ pub(crate) fn prefetch(text: &str, config: &crate::config::Config) -> Option<Vec
         }
     }
     let _busy = Busy;
+    if config.voice_target_apps.is_some() {
+        return None;
+    }
     let mut buf = [0; 257];
     let text = CString::new(text).ok()?;
     let name = if let Some(app) = config.voice_target_app.as_deref() {
@@ -57,7 +60,7 @@ pub(crate) fn prefetch(text: &str, config: &crate::config::Config) -> Option<Vec
         return None;
     }
     let job = Job {
-        target_app: name.into(),
+        apps: config.narrow_desktop_apps(&[name.into()]).ok()?,
         goal: String::new(),
         mode: Mode::DryRun,
         max_steps: Some(1),
