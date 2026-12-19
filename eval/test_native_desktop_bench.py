@@ -335,6 +335,31 @@ class DesktopBenchmark(unittest.TestCase):
             with self.assertRaises(ValueError):
                 bench.l5.calculation(lines)
 
+    def test_l5_expense_transient_display_requires_both_stable_neighbors(self):
+        # Synthetic 11-snapshot reproductions. The retained row contains
+        # only a count, not the old AX values.
+        calc = bench.l5.calculation
+        expr = "76+55+37"
+        samples = [["0"]] + [[expr[:i]] for i in range(1, 9)] + [["168"]]
+        for index in range(1, len(samples)):
+            mixed = samples[index-1] + samples[index]
+            history = samples[:index] + [mixed] + samples[index:]
+            self.assertEqual(calc(["168"], history), ([76, 55, 37], "168"))
+        for intermediate in ([expr + "="], [expr + "=168"], ["Input, " + expr, "Result, 168"]):
+            self.assertEqual(calc(["168"], samples[:-1] + [intermediate, samples[-1]]),
+                             ([76, 55, 37], "168"))
+        localized = ["168", "Result, 168"]
+        for mixed in ([expr, "168"], [expr + "=168"], [expr + "="]):
+            self.assertEqual(calc(localized, samples[:-1] + [mixed, localized]), ([76, 55, 37], "168"))
+        for bad in (samples[:3] + [["76", "75"]] + samples[3:],
+                    samples[:3] + [["76", "76+"]] + samples[4:],
+                    samples[:-1] + [["75+56+37=168"], ["168"]],
+                    samples[:-1] + [[expr + "=169"], ["168"]],
+                    samples[:-1] + [[expr, "Input, 168"], ["168"]],
+                    samples[:-1] + [["168"], [expr], ["168"]]):
+            with self.assertRaises(ValueError):
+                calc(["168"], bad)
+
     def test_l5_expense_result_only_requires_observed_calculator_history(self):
         calculate = bench.l5.calculation
         # The expression disappears on Equals. Samples come from the same

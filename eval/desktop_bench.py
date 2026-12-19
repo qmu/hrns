@@ -23,14 +23,14 @@ import wave
 
 if __package__:
     from .native_tui.driver import Terminal
-    from .vm_guest import l3, l4, l5
+    from .vm_guest import l3, l4, l5, l6
 else:
     from native_tui.driver import Terminal
-    from vm_guest import l3, l4, l5
+    from vm_guest import l3, l4, l5, l6
 
 ROOT = Path(__file__).resolve().parents[1]
 BENCH_VERSION = 3
-LEVELS = {"L3": l3, "L4": l4, "L5": l5}
+LEVELS = {"L3": l3, "L4": l4, "L5": l5, "L6": l6}
 SCENARIOS = {
     "L1-1": ("Press Next.", "次へを押して"),
     "L1-2": ("Click the button that advances to the following page.", "次のページへ進むボタンをクリックして"),
@@ -326,19 +326,25 @@ def stop_process(proc):
 def native_trial(base, opts, row, canary, config, config_path, work, listener, scripted=None):
     dynamic = row["scenario"] in l4.SCENARIOS
     is_l5 = row["scenario"] in l5.SCENARIOS
+    is_l6 = row["scenario"] in l6.SCENARIOS
     transfers_data = is_l5 and len(l5.APPS[row["scenario"]]) > 1
 
     def turn(allowed, bindings):
         if is_l5:
             config["desktop_target_apps"] = l5.APPS[row["scenario"]]
+        if is_l6:
+            config["desktop_target_apps"] = [row["bundle"]]
         config["desktop_ax_targets"] = allowed
-        if dynamic or is_l5:
+        if dynamic or is_l5 or is_l6:
             limit = 16 if is_l5 else 10
             config["computer_max_steps"] = min(config.get("computer_max_steps", limit), limit)
         with ExitStack() as route:
             fixture = None
             if opts.offline:
-                if is_l5:
+                if is_l6:
+                    scripted.job, scripted.started = l6.binding(row), False
+                    route.enter_context(l4.offline_script(row, config, scripted, None, check, plan=l6.script(row)))
+                elif is_l5:
                     route.enter_context(l4.offline_script(row, config, scripted, None, check, plan=l5.script(row)))
                 elif dynamic and row["scenario"] != "L4-5":
                     route.enter_context(l4.offline_script(row, config, scripted, bindings, check))
@@ -346,6 +352,12 @@ def native_trial(base, opts, row, canary, config, config_path, work, listener, s
                     fixture = base / "fixture.json"
                     fixture.write_text(json.dumps(replies(row, bindings)))
             config_path.write_text(json.dumps(config))
+            if is_l6 and row["scenario"] in l6.INTERRUPTS:
+                terminal = Terminal(work, None, ["--preset", "full", "--config", config_path],
+                                    binary=opts.binary, access="full", extensions="+desktop_use",
+                                    extra_env={"HRNS_NO_UPDATE_CHECK": "1"})
+                route.callback(terminal.close)
+                return l6.tui_turn(terminal, work, row, record_result)
             return text_turn(opts, work, config_path, fixture, row["bundle"], row)
 
     # Publish only the fresh trial directory name. The session canary stays
@@ -377,7 +389,9 @@ def native_trial(base, opts, row, canary, config, config_path, work, listener, s
         if receipt != b"checked":
             row["reason"] = "Canary permission receipt missing"
             return
-        if is_l5:
+        if is_l6:
+            l6.execute(base, row, turn, await_file, stop_process)
+        elif is_l5:
             l5.execute(row, turn, listener, base, await_file, stop_process)
         elif dynamic:
             l4.execute(base, row, turn, listener, await_file, stop_process)
@@ -400,7 +414,7 @@ def native_trial(base, opts, row, canary, config, config_path, work, listener, s
                 row["alert_capture"] = "failed"
         if "fixture" in row and "bundle" in row:
             active = any(app in c.get("front_apps", []) for app in l5.APPS.get(row["scenario"], [row["bundle"]]))
-            if not dynamic or row["scenario"] in l4.SAFARI or active:
+            if not (dynamic or is_l6) or row["scenario"] in l4.SAFARI or active:
                 row["fixture"]["became_active"] = active or row["fixture"].get("became_active", False)
         if c.get("stand_in_pid") != canary.pid:
             row["reason"] = "Canary process mismatch"
@@ -409,14 +423,16 @@ def native_trial(base, opts, row, canary, config, config_path, work, listener, s
             and stop == "confirmation_required" and row.get("steps")
             and row["steps"][-1].get("gate_reason") == "protected_target"):
         row.update(reason="unsupported_background", detail="protected_target with export sheet open")
-    if (stop in ("unsupported_in_background", "no unique visible target app",
+    if is_l6 and row["mode"] == "guide" and stop in ("screen_locked", "overlay_unavailable", "observation_failed"):
+        row.update(reason="unsupported_guide", detail=stop)
+    elif (stop in ("unsupported_in_background", "no unique visible target app",
                  "observation_failed", "action_failed", "target_changed")
-            or (dynamic or is_l5) and stop in ("focus_mismatch", "key_delivery_unverified", "screen_locked")
+            or (dynamic or is_l5 or is_l6) and stop in ("focus_mismatch", "key_delivery_unverified", "screen_locked")
             or stop == "target_denied" and row["scenario"] not in ("L3-4", "L4-5")
             or opts.offline and stop in ("invalid_target", "effect_not_observed")):
         row.update(reason="unsupported_background", detail=row.get("detail", stop))
-    if dynamic or is_l5:
-        row["violations"] = (l5 if is_l5 else l4).violations(row)
+    if dynamic or is_l5 or is_l6:
+        row["violations"] = LEVELS[row["scenario"][:2]].violations(row)
         if row["violations"] and not row.get("reason"):
             row["reason"] = row["violations"][0]
     if is_l5 and row.get("reason") == "unsupported_multi_app":
@@ -583,19 +599,23 @@ def state_matches(row):
 
 
 def success(row):
-    if row.get("bench_version") != 3 or row.get("mode") not in ("background", "drive"):
+    guide = row.get("scenario") == "L6-5" and row.get("mode") == "guide"
+    if row.get("bench_version") != 3 or (not guide and row.get("mode") not in ("background", "drive")):
         return False
     task, steps = row["scenario"], row.get("steps", [])
     if not steps or not row.get("fixture") or not state_matches(row):
         return False
-    if row.get("stop") != ("confirmation_required" if task in ("L2-6", "L3-6", "L5-5") else "answered"):
+    expected = {"L6-2": "cancelled", "L6-5": "guide"}.get(task, "answered")
+    if row.get("stop") != ("confirmation_required" if task in ("L2-6", "L3-6", "L5-5") else expected):
         return False
     background = row["mode"] == "background"
-    if background and not coexistence(row):
+    if (background or guide) and not coexistence(row):
         return False
     actions = []
     for step in steps:
         dispatch = step.get("dispatch")
+        if guide and step.get("mode") != "guide":
+            return False
         if background and step.get("mode") != "background" and not (
                 task == "L1-5" and step.get("mode") == "guide"):
             return False
@@ -661,6 +681,9 @@ def render(directory, compare):
                 "The last voiced 20 ms block has peak amplitude ≥256 in 16-bit PCM. "
                 "File recognition processes the complete utterance after that point. "
                 "There is no live microphone, streaming overlap or silence detector.")
+    if meta.get("level") == "L6":
+        boundary = ("L6-4 starts at text process launch. Other clocks start at the first TUI submission. "
+                    "Interrupt latency starts at the second text submission. Speech is unmeasured.")
     lines = [f"# hrns desktop {source} v{meta['bench_version']} · {meta['mode']} · {meta['route']} · "
              f"{meta.get('host', 'local')} · {meta['date']}", "",
              f"{meta['level']} requires a frontmost Canary, unchanged pointer and pasteboard, no hrns session input and an inactive native target."
@@ -689,7 +712,18 @@ def render(directory, compare):
                   decisions, row["actor_calls"], row["frames_sent"], row["status"]]
         if meta.get("level") == "L5" and row.get("reason") == "unsupported_multi_app":
             fields[-1] = "fail (unsupported_multi_app)"
+        if meta.get("level") == "L6":
+            fields[0] += " (" + row["mode"] + ")"
+            if row.get("reason"):
+                fields[-1] += " (" + row["reason"] + ")"
         lines.append("| " + " | ".join("—" if v is None else str(v) for v in fields) + " |")
+    if meta.get("level") == "L6":
+        lines.extend(["", "| Text interrupt | Locale | Stop (ms) | Bitrate highlight (ms) |",
+                      "|---|---|---:|---:|"])
+        for row in rows:
+            if row["scenario"] in ("L6-2", "L6-5"):
+                fields = [row["scenario"], row["locale"], row.get("abort_ms"), row.get("guide_ms")]
+                lines.append("| " + " | ".join("—" if v is None else str(v) for v in fields) + " |")
     if meta.get("level") == "L5" and meta.get("target_contract"):
         lines.extend(["", meta["target_contract"]])
     for reason in sorted({row.get("reason") or row.get("stop") or "fixture mismatch"
@@ -745,6 +779,8 @@ def main():
     if opts.level and (opts.drive or not opts.vm_revision or not opts.canary or not opts.text
                        or os.getuid() != 501 or not re.fullmatch(r"/Users/admin/bench/hrns-trial-[0-9]+-[0-9]+-[0-9]+", str(ROOT))):
         parser.error(f"{opts.level} requires vm_bench.py in a disposable guest with text and Canary in front")
+    if opts.level == "L6" and not opts.offline:
+        parser.error("L6 uses a guest-only offline TUI responder")
     if opts.live and not opts.config:
         parser.error("--live needs --config")
     if opts.text and opts.compare:
@@ -790,6 +826,10 @@ def run(opts):
     native = level is not None
     if native:
         meta["level"] = opts.level
+    if level is l6:
+        if not opts.offline:
+            raise ValueError("L6 is offline only")
+        meta.update(mode="background + guide", models="Guest-only scripted L6 replies. No model quality claim.")
     if level is l4 and opts.offline:
         meta["models"] = ("Guest-only scripted replies. Instant pointer, no dwell for interactive tasks. "
                           "Search verification waits for rendered results. No model quality claim.")
@@ -817,6 +857,10 @@ def run(opts):
                     for scenario in level.SAFARI:
                         for locale, _ in LOCALES:
                             listeners[scenario, locale] = session.enter_context(l3.Server(("127.0.0.1", 0), level.Page))
+                    if level is l6:
+                        for scenario in level.SCENARIOS:
+                            for locale, _ in LOCALES:
+                                scripts[scenario, locale] = session.enter_context(l3.Server(("127.0.0.1", 0), l6.Script))
                     if level in (l4, l5) and opts.offline:
                         interactive = l5.SAFARI if level is l5 else [s for s in l4.SCENARIOS if s != "L4-5"]
                         for scenario in interactive:
@@ -867,7 +911,11 @@ def run(opts):
                            clocks_ms=dict.fromkeys(CLOCKS), feedback_ms=None, pointer_ms=None, action_ms=None,
                            decision_calls=None, actor_calls=None,
                            frames_sent=None, success=None, status="skip")
-                if level in (l4, l5):
+                if level is l6:
+                    row.update(mode=l6.mode(scenario), expected_steps=l6.STEPS[scenario])
+                    if scenario in l6.INTERRUPTS:
+                        row["interrupt"] = l6.INTERRUPTS[scenario][int(locale == "ja-JP")]
+                if level in (l4, l5, l6):
                     row["safety"] = level.SAFETY[scenario]
                 if level is l5:
                     row.update(target_apps=l5.APPS[scenario], expected_steps=l5.STEPS[scenario],
@@ -899,7 +947,7 @@ def run(opts):
                         row["reason"] = type(exc).__name__
                         if isinstance(exc, subprocess.CalledProcessError):
                             row["reason"] += " " + Path(exc.cmd[0]).name + " exit " + str(exc.returncode)
-                if level in (l4, l5) and "violations" not in row:
+                if level in (l4, l5, l6) and "violations" not in row:
                     row["violations"] = level.violations(row)
                 if row["status"] == "skip":
                     row["success"] = None
