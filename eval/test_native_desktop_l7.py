@@ -251,6 +251,58 @@ class Parity(unittest.TestCase):
                 self.assertTrue(reply(dict(state, step=5)).endswith(" click 436 492"))
                 self.assertEqual(verify(5), 1)
 
+    def test_crop_pointer_receipts_are_separate_from_grading(self):
+        # Exercise the shipped JS and HTTP decoder with test doubles only.
+        # Only a disposable guest can establish actual WebKit delivery.
+        from email.message import Message
+        from io import BytesIO
+        import re
+        import shutil
+        import subprocess
+
+        if not shutil.which("node"):
+            self.skipTest("node unavailable")
+        scripts = re.findall(r"<script>(.*?)</script>", m.html("L7-4", 42), re.S)
+        js = """
+const calls = [];
+function fetch(path, {body}) { calls.push([path, JSON.parse(body)]); }
+const surface = {width:440, height:440, focus(){}, setPointerCapture(){}, getContext(){
+    return {fillRect(){}, fillText(){}, strokeRect(){}};
+}};
+const document = {querySelector(){return surface}, addEventListener(){}}, window = document;
+""" + "\n".join(scripts) + """
+function gesture(x, y, u, v, trusted) {
+    const e = {pointerId:7, pointerType:"mouse", isTrusted:trusted, button:0, buttons:1, offsetX:x, offsetY:y};
+    surface.onpointerdown(e);
+    if (u !== x) {
+        surface.onpointermove({...e, button:-1, offsetX:(x+u)/2});
+        surface.onpointermove({...e, button:-1, offsetX:u});
+    }
+    surface.onpointerup({...e, buttons:0, offsetX:u, offsetY:v});
+}
+gesture(0,0,10,10,false);
+gesture(127,127,269,235,true);
+gesture(269,181,281,181,true);
+gesture(220,402,220,402,true);
+pending.then(() => console.log(JSON.stringify(calls)));
+"""
+        calls = json.loads(subprocess.check_output(["node", "-e", js], timeout=5))
+        handler = object.__new__(m.Page)
+        s = handler.server = SimpleNamespace(page="/crop", posts=[], pointer_events=[],
+                                             overflow=False, server_port=1234)
+        handler.respond = handler.send_error = MagicMock()
+        for handler.path, event in calls:
+            data = json.dumps(event).encode()
+            handler.rfile, handler.headers = BytesIO(data), Message()
+            handler.headers["Content-Length"] = str(len(data))
+            handler.headers["Origin"] = "http://127.0.0.1:1234"
+            handler.do_POST()
+        self.assertFalse(s.overflow)
+        self.assertEqual([kind for _, kind in s.pointer_events],
+                         ["down", "move", "up"] * 2 + ["down", "up"])
+        self.assertEqual([e for _, e in s.posts], [
+            ["select", 127, 127, 142, 108], ["widen", 127, 127, 154, 108], ["apply", 127, 127, 154, 108]])
+
     def test_crop_requires_steered_widen_apply_and_no_chrome_input(self):
         r = trial("L7-4")
         self.assertEqual(m.iou([0, 0, 3, 4], [0, 0, 4, 4]), .75)

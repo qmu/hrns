@@ -130,8 +130,8 @@ def iou(a, b):
 
 POST = """<script>
 let pending = Promise.resolve();
-function post(data) {
-    pending = pending.then(() => fetch("/event",{method:"POST",body:JSON.stringify(data)}));
+function post(data, path="/event") {
+    pending = pending.then(() => fetch(path,{method:"POST",body:JSON.stringify(data)}));
 }
 </script>"""
 
@@ -184,13 +184,20 @@ class Page(l4.Page):
     def do_POST(self):
         s = self.server
         length = self.headers.get("Content-Length", "")
-        if (len(s.posts) >= 64 or self.path != "/event" or "Transfer-Encoding" in self.headers
+        pointer = self.path == "/pointer" and s.page == "/crop"
+        if ((len(s.pointer_events) if pointer else len(s.posts)) >= 64
+                or (not pointer and self.path != "/event") or "Transfer-Encoding" in self.headers
                 or self.headers.get("Origin") != f"http://127.0.0.1:{s.server_port}"
                 or self.headers.get_all("Content-Length") != [length] or not re.fullmatch("[1-9][0-9]{0,2}", length)):
             s.overflow = True
             return self.send_error(400)
         try:
             event = json.loads(self.rfile.read(int(length)))
+            if pointer:
+                if event not in (["down"], ["move"], ["up"], ["cancel"]):
+                    raise ValueError
+                s.pointer_events.append([l6.now(), event[0]])
+                return self.respond("ok", "text/plain")
             if (not isinstance(event, list) or not 1 <= len(event) <= 20
                     or any(not (type(v) is int and 0 <= v <= 1_000_000 or
                                 isinstance(v, str) and v in ("select", "widen", "apply", "move", "invalid",
@@ -280,6 +287,9 @@ def execute(base, row, turn, listener, await_file, stop_process):
         policy.write_text("\n".join(f"{name} {rate}%" for name, rate in order(seed)[2].items()))
         documents.update({EDITOR: policy, CALC: ""})
     if task in SAFARI:
+        if task == "L7-4":
+            # Diagnostic only. Never trigger a redirect or grade from raw input.
+            listener.pointer_events = f["pointer_events"] = []
         listener.html = html(task, seed)
         documents[BROWSER] = f"http://127.0.0.1:{listener.server_port}{SAFARI[task]}"
 

@@ -148,6 +148,8 @@ Grant Input Monitoring for `background` Accessibility actions and for `drive`. D
 
 A canvas drag in background mode stops with `mode_escalation_required`. The agent cannot switch modes on its own. In `drive`, both ends of a drag must lie on the same canvas or the same focusable image without a press action. If a browser exposes a canvas as a pressable image, the image must have keyboard focus, have no children and sit directly under the web area.
 
+The agent checks that each drag point stays on the same canvas. If the canvas looks unchanged after the drag, the run stops with `effect_not_observed`. Three consecutive steps without an action stop the run with `no_action`. An explicit wait counts as an action.
+
 Each one-second wait for a screen change in the background uses one step. Type a follow-up and press Enter to end the wait early. The same app and control permissions apply. A follow-up cannot reopen a finished turn.
 
 You can keep typing and moving the mouse in another app during `background` actions. Feedback sits just above the target window. Two separate unmodified Esc presses within one second cancel even unattended runs.

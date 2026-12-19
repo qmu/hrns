@@ -97,7 +97,8 @@ unsafe extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
     fn desktop_frontmost_pid() -> i32;
     fn desktop_window(name: *const c_char, out: *mut Target, pinned: u32) -> bool;
-    fn desktop_capture(pid: i32, id: u32, bytes: *mut u8, size: usize) -> usize;
+    fn desktop_capture(pid: i32, id: u32, bytes: *mut u8, size: usize, canvas: *const f64)
+    -> usize;
 }
 
 fn document_path(document: &str) -> Option<String> {
@@ -174,8 +175,14 @@ fn ancestry(mut pid: i32) -> Result<Vec<i32>> {
 
 impl Target {
     fn capture(&self) -> Result<Vec<u8>> {
+        self.capture_region(None)
+    }
+
+    fn capture_region(&self, canvas: Option<[f64; 4]>) -> Result<Vec<u8>> {
         let mut jpeg = vec![0; 256 * 1024];
-        let size = unsafe { desktop_capture(self.pid, self.window, jpeg.as_mut_ptr(), jpeg.len()) };
+        let rect = canvas.as_ref().map_or(ptr::null(), |r| r.as_ptr());
+        let size =
+            unsafe { desktop_capture(self.pid, self.window, jpeg.as_mut_ptr(), jpeg.len(), rect) };
         if size == 0 || size > jpeg.len() {
             bail!("window capture failed")
         }
@@ -978,14 +985,33 @@ impl Mac {
                 }
                 let system = Owned::new(unsafe { AXUIElementCreateSystemWide() })
                     .context("target_changed")?;
-                let mut item = ptr::null();
-                if unsafe {
-                    AXUIElementCopyElementAtPosition(system.0, p[0] as f32, p[1] as f32, &mut item)
-                } != 0
-                {
-                    bail!("target_changed")
+                let hit = |[x, y]: [f64; 2]| -> Result<Owned> {
+                    let mut item = ptr::null();
+                    if unsafe {
+                        AXUIElementCopyElementAtPosition(system.0, x as f32, y as f32, &mut item)
+                    } != 0
+                    {
+                        bail!("target_changed")
+                    }
+                    Owned::new(item).context("target_changed")
+                };
+                let target = hit(p.map(f64::from))?;
+                if let Command::Drag(start, end) = cmd {
+                    if !contains(window.rect().context("target_changed")?, *end) {
+                        bail!("invalid_target")
+                    }
+                    // Reject an intervening control even when both ends hit the canvas.
+                    let samples = drive::drag_samples(*start, *end);
+                    for &(_, point) in &samples[1..samples.len() - 1] {
+                        if !hit(point)?.same(&target) {
+                            bail!("target_changed")
+                        }
+                    }
+                    if !self.app.flag("AXFrontmost") || !self.window()?.same(&window) {
+                        bail!("target_changed")
+                    }
                 }
-                Owned::new(item).context("target_changed")?
+                target
             }
             Command::Type(_) | Command::Key(_) => self
                 .app
@@ -993,14 +1019,6 @@ impl Mac {
                 .context("invalid_target")?,
             _ => bail!("invalid_target"),
         };
-        if let Command::Drag(_, end) = cmd {
-            // Both ends must still hit the same retained opaque surface.
-            // Never allow a drop on another control, window or application.
-            let drop = self.drive_target(&Command::Click(*end), None)?;
-            if !drop.same(&target) {
-                bail!("target_changed")
-            }
-        }
         if !target.belongs(self.target.pid)
             || !target
                 .attr("AXWindow")
@@ -1484,6 +1502,9 @@ impl Backend for Mac {
 
     fn locked(&self) -> bool {
         locked()
+    }
+    fn canvas_frame(&mut self, rect: [f64; 4]) -> Option<Vec<u8>> {
+        self.target.capture_region(Some(rect)).ok()
     }
     fn capture(&mut self) -> Vec<u8> {
         self.target.capture().unwrap_or_default()
@@ -1980,6 +2001,9 @@ impl Backend for Mac {
                     self.send_ax(&element, cmd, expected, &live, first_input)?;
                 }
                 return Ok(());
+            }
+            if let Command::Drag(start, end) = cmd {
+                return drive.drag(pid, *start, *end, &validate, &live, first_input);
             }
             return drive.send(pid, cmd, &validate, first_input);
         }

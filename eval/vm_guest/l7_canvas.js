@@ -31,14 +31,42 @@ if (setup.target) {
         label(applied ? "Cropped" : "Apply crop", 220, 413, 20);
     }
     draw();
-    canvas.onmousedown = e => {
-        start = [e.offsetX, e.offsetY];
-        if (applied || e.button !== 0) post(["invalid"]);
+    // Only WebKit-delivered mouse pointers can change the crop. Keep a
+    // separate trace even if a down never reaches a matching release.
+    const mouse = e => e.isTrusted && e.pointerType === "mouse";
+    const inside = e => e.offsetX >= 0 && e.offsetX < canvas.width &&
+                         e.offsetY >= 0 && e.offsetY < canvas.height;
+    canvas.onpointerdown = e => {
+        if (!mouse(e)) return;
+        post(["down"], "/pointer");
+        if (applied || start || e.button !== 0 || e.buttons !== 1 || !inside(e))
+            return post(["invalid"]);
+        start = {id:e.pointerId, x:Math.floor(e.offsetX), y:Math.floor(e.offsetY), moved:false};
+        canvas.setPointerCapture(e.pointerId);
     };
-    canvas.onmouseup = e => {
-        if (!start) return post(["invalid"]);
-        const [a,b] = start, u = e.offsetX, v = e.offsetY;
+    canvas.onpointermove = e => {
+        if (!mouse(e) || !start || e.pointerId !== start.id) return;
+        if (!inside(e) || e.buttons !== 1) {
+            start = null;
+            return post(["invalid"]);
+        }
+        if (!start.moved) post(["move"], "/pointer");
+        start.moved = true;
+    };
+    canvas.onpointercancel = e => {
+        if (!mouse(e) || !start || e.pointerId !== start.id) return;
         start = null;
+        post(["cancel"], "/pointer");
+        post(["invalid"]);
+    };
+    canvas.onpointerup = e => {
+        if (!mouse(e)) return;
+        post(["up"], "/pointer");
+        const down = start;
+        start = null;
+        if (!down || e.pointerId !== down.id || e.button !== 0 || e.buttons !== 0 || !inside(e))
+            return post(["invalid"]);
+        const {x:a, y:b} = down, u = Math.floor(e.offsetX), v = Math.floor(e.offsetY);
         if (b >= 370 && v >= 370 && box) {
             applied = true;
             post(["apply", ...box]);

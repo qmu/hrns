@@ -299,8 +299,13 @@ into the operator config and open a test document first.
   focusable, non-pressable image. Some web canvases expose `AXPress` on an
   `AXImage`. The browser must identify that image as the focused element,
   with no children and an `AXWebArea` parent. The worker checks this again
-  before dispatch. The pointer moves to the start and the pinned process
-  receives a mouse-down, drag and release as one gesture.
+  before dispatch, including all intermediate points. After moving the
+  pointer to the start, it posts a left-button press, eight drag samples
+  and a release to the pinned process at 12 ms intervals. On interruption
+  it releases at the last point sent. The worker compares local images
+  of the canvas before and after the gesture. If no change is visible
+  there, it stops with `effect_not_observed` before another model call.
+  A visible change still requires review.
   Drive also accepts `press #N`, `focus #N` and `set #N "text"` and can match
   a unique spoken label. The control under its center must match the original
   AX handle before motion and again at dispatch. A set clicks the field,
@@ -320,6 +325,11 @@ For example, ask “What does the screen say?” with System Settings as the
 voice target. Presses, focus, edits, clicks, keys, scrolling and menu actions
 remain blocked even if the model proposes them. Other protected apps remain
 unavailable for reading.
+
+Three consecutive steps without an action, including decisions that
+discard their own plan as stale, stop the run with `no_action`. An explicit
+background `wait` counts as an action. An empty or malformed chat plan
+fails immediately with `decision_failed`.
 
 To narrow input to particular controls, supply up to 96 exact Accessibility
 role and label pairs, for example
@@ -732,7 +742,10 @@ The invoice trial submits four text clauses at 0, 3, 7 and 10 seconds to one
 TUI turn. It requires a tab switch before the final clause and an answer within
 1.8 seconds of that clause. The live metrics panel records the first reading
 above 5% and every toggle. The two canvas pages report crop bounds or tile
-moves. A correction follows the first selection. A typed stop follows the
+moves. The crop page separately records trusted mouse pointer events in
+`fixture.pointer_events` (down, first held move, up or cancel). These are
+server receipt times. Only the crop state in `fixture.posts` triggers
+the correction and supplies the rectangles for grading. A typed stop follows the
 sixth move and must terminate the desktop loop within 300 ms, with no extra
 input. In interactive trials a fixed parent selects one tool and binds the
 target and mode. Live desktop model calls still use the host proxy.
