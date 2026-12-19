@@ -12,6 +12,7 @@ guard args.count >= 6 else { exit(2) }
 let phase = args[1], bundle = args[3], expected = args[4]
 // Use the same bounded Basic Calculator reset and current-display scan.
 let expenseCalculator = args[2] == "L5-1" && bundle == "com.apple.calculator"
+let watchingCalculator = expenseCalculator && phase == "history"
 let task = expenseCalculator ? "L3-1" : args[2]
 let sourceMemo = ["L5-1", "L5-2", "L5-5"].contains(task) && bundle == "com.apple.TextEdit"
 let logFolder = task == "L5-2" && bundle == "com.apple.finder"
@@ -457,6 +458,7 @@ func snapshot() -> [String: Any]? {
     guard apps.count == 1, let running = apps.first else { return nil }
     if running.isActive { reject("target became active") }
     let pid = running.processIdentifier
+    if watchingCalculator && !args[5].hasPrefix("\(pid)/") { reject("pinned window changed") }
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.3)
     guard let windows = app.attr("AXWindows") as? [AXUIElement] else { return nil }
@@ -477,13 +479,20 @@ func snapshot() -> [String: Any]? {
                                                 kCGNullWindowID) as? [[String: Any]],
           let info = infos.first(where: { $0["kCGWindowOwnerPID"] as? pid_t == pid &&
                                           $0["kCGWindowLayer"] as? Int == 0 }),
-          let number = info["kCGWindowNumber"] as? UInt32,
-          let raw = info["kCGWindowBounds"] as? [String: Any],
+          let number = info["kCGWindowNumber"] as? UInt32 else { return nil }
+    let pin = "\(pid)/\(number)"
+    // A changed pin must not look like a transient AX/CG bounds mismatch.
+    if watchingCalculator && pin != args[5] { reject("pinned window changed") }
+    guard let raw = info["kCGWindowBounds"] as? [String: Any],
           let cg = CGRect(dictionaryRepresentation: raw as CFDictionary),
           abs(bounds.minX - cg.minX) <= 1, abs(bounds.minY - cg.minY) <= 1,
           abs(bounds.width - cg.width) <= 1, abs(bounds.height - cg.height) <= 1
     else { return nil }
-    let pin = "\(pid)/\(number)"
+    if watchingCalculator {
+        // Reacquire AX handles on every sample. Overlapping windows must
+        // never let a different AX window stand in for the pinned CG ID.
+        guard windows.count == 1, CFEqual(windows[0], window) else { return nil }
+    }
     if console {
         problem = "console window not ready"
         guard pin == args[5], window.text("AXTitle") == "Service Console",
@@ -839,9 +848,20 @@ if expenseCalculator && phase == "history" {
     deadline = Date().addingTimeInterval(95)
     var input = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
     var history = [[[String: String]]]()
+    var misses = 0
     while Date() < deadline {
-        guard let result = snapshot(), let nodes = result["display_nodes"] as? [[String: String]],
-              !nodes.isEmpty, nodes.count <= 16 else { reject("calculator sample unavailable") }
+        let result = snapshot()
+        if let result, result["pin"] as? String != args[5] { reject("pinned window changed") }
+        guard let nodes = result?["display_nodes"] as? [[String: String]], !nodes.isEmpty else {
+            // SwiftUI can temporarily remove the display during a redraw.
+            // Re-read the same pin without discarding or inventing a sample.
+            guard misses < 2 else { reject("calculator sample unavailable") }
+            misses += 1
+            RunLoop.current.run(until: Date().addingTimeInterval(0.025))
+            continue
+        }
+        misses = 0
+        guard nodes.count <= 16 else { reject("calculator sample unavailable") }
         if history.last != nodes {
             guard history.count < 32 else { reject("calculator history overflow") }
             history.append(nodes)

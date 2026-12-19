@@ -243,6 +243,61 @@ class DesktopBenchmark(unittest.TestCase):
                 self.assertTrue(reply.endswith(action))
                 self.assertEqual(reply.startswith('["last"'), step == len(plan))
 
+    def test_l5_console_repeated_table_cells_and_current_tab_controls(self):
+        m = bench.l5
+        source = ["Production: Port 8111, Timeout 20, Retries 2",
+                  "Staging: Port 8431, Timeout 39, Retries 4"]
+        for role in ("AXRadioButton", "AXTab"):
+            row = dict(scenario="L5-3")
+            server = SimpleNamespace(plan=m.script(row))
+            apps = [dict(target_app=m.BROWSER, UNTRUSTED_STATIC_TEXT=source * 2), dict(target_app=m.CONSOLE)]
+            for step, command in enumerate(['set #4 "8431"', 'set #5 "39"', "press #3",
+                                            'set #4 "4"', "press #1"], 2):
+                fields = ["Port", "Timeout"] if step < 5 else ["Retries"]
+                ax = [dict(id="#1", role="AXButton", label="Apply", press=True, enabled=True),
+                      dict(id="#2", role=role, label="Connection", press=True, enabled=True),
+                      dict(id="#3", role=role, label="Retry", press=True, enabled=True)]
+                ax.extend(dict(id=f"#{i}", role="AXTextField", label=name, set=True, enabled=True)
+                          for i, name in enumerate(fields, 4))
+                state = dict(step=step, active_app=2, apps=apps, ax=ax, UNTRUSTED_STATIC_TEXT=fields)
+                reply = bench.l4.scripted_reply(server, dict(messages=[{}, dict(content=json.dumps(state))]))
+                self.assertTrue(reply.endswith(command))
+            self.assertNotIn("decision_failure", row)
+
+    def test_l5_console_failure_kinds_do_not_record_table_or_control_text(self):
+        m = bench.l5
+        line = "Staging: Port 8431, Timeout 39, Retries 4"
+        port = dict(id="#4", role="AXTextField", label="Port", enabled=True, set=True)
+        for lines, controls, kind in [
+            ([], [port], "staging_missing"),
+            (["Staging: Port 8431", "private"], [port], "staging_incomplete"),
+            ([line, line.replace("8431", "8432")], [port], "staging_conflict"),
+            ([line], [dict(port, label="private")], "control_missing"),
+            ([line], [dict(port, set=False)], "control_unavailable"),
+            ([line], [port, dict(port, id="#5")], "control_ambiguous"),
+        ]:
+            row = dict(scenario="L5-3")
+            apps = [dict(UNTRUSTED_STATIC_TEXT=lines) if lines else {}, {}]
+            state = dict(step=2, active_app=2, apps=apps, ax=controls)
+            with self.assertRaises(ValueError):
+                m.script(row)(SimpleNamespace(), state)
+            self.assertEqual(row, dict(scenario="L5-3", decision_failure=kind))
+
+    def test_l5_console_result_keeps_the_most_specific_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            result = dict(stop_reason="decision_failed", log_path="steps.jsonl")
+            for script_kind, step_kind in [(None, "invalid_plan"), ("staging_missing", "http")]:
+                row = dict(scenario="L5-3", clocks_ms=dict.fromkeys(bench.CLOCKS))
+                if script_kind:
+                    row["decision_failure"] = script_kind
+                step = dict(app_index=2, lane="planner", outcome="decision_failed", decision_failure=step_kind)
+                (work / "steps.jsonl").write_text(json.dumps(step))
+                bench.record_result(row, work, result)
+                self.assertEqual(row.get("decision_failure"), script_kind or step_kind)
+                self.assertEqual(row["steps"], [step])
+                self.assertEqual(row["stop"], "decision_failed")
+
     def test_l5_expense_needs_complete_calculator_equation(self):
         m = bench.l5
         for line in ("Input, 12+25+39=, Result, 76", "入力、12 + 25 + 39=、結果、76", "12+25+39=76"):
@@ -317,6 +372,21 @@ class DesktopBenchmark(unittest.TestCase):
             with m.calculator_watch("41/21") as mismatched:
                 pass
         self.assertEqual(mismatched, [])
+
+    @patch.object(bench.l5.subprocess, "Popen")
+    def test_l5_expense_observer_distinguishes_unreadable_display_from_changed_pin(self, launch):
+        m = bench.l5
+        observer = launch.return_value.__enter__.return_value
+        observer.returncode = 0
+        for error, reason in [("calculator sample unavailable", "sample unavailable"),
+                              ("pinned window changed", "pinned window changed"),
+                              ("private display", "observer unavailable")]:
+            observer.communicate.return_value = (json.dumps(dict(error=error)), None)
+            with self.assertRaisesRegex(bench.l3.Unsupported, reason) as caught:
+                with m.calculator_watch("41/20") as history:
+                    pass
+            self.assertNotIn("private", str(caught.exception))
+            self.assertEqual(history, [])
 
     @patch.object(bench.l5.subprocess, "Popen")
     def test_l5_expense_three_pins_history_and_private_post(self, launch):
