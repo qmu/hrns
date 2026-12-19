@@ -164,6 +164,11 @@ pub(super) trait Backend {
     fn value_matches(&self, _cmd: &Command, _target: &Element) -> bool {
         false
     }
+    // For read-back only. The exact field must have survived every
+    // observation since dispatch, even if other controls were renumbered.
+    fn retained_set_number(&self, _original: usize) -> Option<usize> {
+        None
+    }
     fn other_standard_window(&self) -> bool {
         false
     }

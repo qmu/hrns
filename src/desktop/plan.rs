@@ -211,6 +211,16 @@ pub(super) fn effect(
     let same = before.surface.generation == after.surface.generation;
     match cmd {
         Command::Set(..) if same && backend.value_matches(cmd, target) => Some("value"),
+        Command::Set(n, text) if !same && !after.surface.sheet && !after.surface.frontmost => {
+            // A changed tree still invalidates the batch in stable(). Never
+            // dispatch against this number or infer delivery from pixels.
+            let current = backend.retained_set_number(*n)?;
+            let mut field = target.clone();
+            field.id = format!("#{current}");
+            backend
+                .value_matches(&Command::Set(current, text.clone()), &field)
+                .then_some("value")
+        }
         Command::Focus(_)
             if same
                 && !target.focused

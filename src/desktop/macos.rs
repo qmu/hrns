@@ -774,6 +774,8 @@ pub(super) struct Mac {
     unattended_background: bool,
     prepared: Option<Owned>,
     prepared_screen: Option<super::gate::Screen>,
+    // Original and current AX numbers of a multi-app web text area.
+    web_set: Option<(usize, usize)>,
     interactive: bool,
 }
 
@@ -922,6 +924,7 @@ impl Mac {
             unattended_background: config.desktop_unattended && job.mode == Mode::Background,
             prepared: None,
             prepared_screen: None,
+            web_set: None,
             interactive,
         })
     }
@@ -1241,6 +1244,7 @@ impl Backend for Mac {
         self.verify_all_pins()?;
         self.prepared = None;
         self.prepared_screen = None;
+        self.web_set = None;
         if let Some(overlay) = &mut self.overlay {
             overlay.draw(
                 json!({"window":slot.target.bounds, "number":slot.target.window,
@@ -1324,6 +1328,10 @@ impl Backend for Mac {
                 && w.attr("AXModal")
                     .is_some_and(|v| unsafe { CFEqual(v.0, kCFBooleanFalse) != 0 })
         })
+    }
+    fn retained_set_number(&self, original: usize) -> Option<usize> {
+        let (sent, current) = self.web_set?;
+        (sent == original && self.check_background_pin().is_ok()).then_some(current)
     }
     fn value_matches(&self, cmd: &Command, target: &Element) -> bool {
         let Command::Set(n, text) = cmd else {
@@ -1537,6 +1545,20 @@ impl Backend for Mac {
         let has_sheet = sheet.is_some() || current_sheet.is_some();
         self.observed_sheet =
             sheet.filter(|s| current_sheet.as_ref().is_some_and(|now| s.same(now)));
+        if let Some((sent, number)) = self.web_set {
+            self.web_set = if has_sheet {
+                None
+            } else {
+                follow_field(
+                    number,
+                    &previous,
+                    &previous_ids,
+                    &self.elements,
+                    &self.field_ids,
+                )
+                .map(|current| (sent, current))
+            };
+        }
         let window = self
             .window
             .as_ref()
@@ -1662,6 +1684,7 @@ impl Backend for Mac {
     }
 
     fn prepare(&mut self, cmd: &Command, view: &View) -> Result<Element> {
+        self.web_set = None;
         if self.settings_read {
             bail!("target_denied")
         }
@@ -1871,9 +1894,65 @@ impl Backend for Mac {
             return drive.send(pid, cmd, &validate, first_input);
         }
         self.send_ax(&element, cmd, expected, &live, first_input)?;
+        if self.apps.len() > 1
+            && let Command::Set(n, _) = cmd
+            && expected.role == "AXTextArea"
+            && prepared.in_web_area
+            && self.browser()
+        {
+            self.web_set = Some((*n, *n));
+        }
         first_input.get_or_insert_with(|| Input::Ax(super::run::clock_ns()));
         Ok(())
     }
+}
+
+// Observation replaces the whole AX vector. Follow only the same handle
+// with the same stable name, subrole and DOM ID, never a lookalike.
+fn follow_field(
+    number: usize,
+    previous: &[Owned],
+    previous_ids: &[std::result::Result<FieldId, &'static str>],
+    elements: &[Owned],
+    ids: &[std::result::Result<FieldId, &'static str>],
+) -> Option<usize> {
+    let i = number.checked_sub(1)?;
+    let handle = previous.get(i)?;
+    let identity = previous_ids.get(i)?.as_ref().ok()?;
+    let mut matches = elements.iter().enumerate().filter(|(_, e)| handle.same(e));
+    let (j, _) = matches.next()?;
+    (matches.next().is_none() && ids.get(j)?.as_ref().ok()? == identity).then_some(j + 1)
+}
+
+#[test]
+fn l5_webkit_readback_requires_one_continuous_handle_and_field_identity() {
+    let body = || Owned::string("body-handle");
+    let other = || Owned::string("other-handle");
+    let id = |dom: &str| {
+        Ok(FieldId {
+            label: "Body".into(),
+            subrole: String::new(),
+            dom_id: dom.into(),
+        })
+    };
+    let follow = |elements: &[Owned], ids: &[_]| {
+        follow_field(
+            2,
+            &[other(), body()],
+            &[Err("not_settable"), id("body")],
+            elements,
+            ids,
+        )
+    };
+    assert_eq!(follow(&[body()], &[id("body")]), Some(1));
+    assert_eq!(
+        follow(&[other(), body()], &[id("new"), id("body")]),
+        Some(2)
+    );
+    assert_eq!(follow(&[other()], &[id("body")]), None);
+    assert_eq!(follow(&[body()], &[id("new")]), None);
+    assert_eq!(follow(&[body()], &[Err("AXSubrole")]), None);
+    assert_eq!(follow(&[body(), body()], &[id("body"), id("body")]), None);
 }
 
 fn control_selection(role: &str, attr: impl Fn(&str) -> Option<Owned>) -> Option<bool> {
