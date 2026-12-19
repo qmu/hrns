@@ -164,6 +164,37 @@ class NativeLaunch(unittest.TestCase):
                 self.assertNotIn("Ladder", line)
                 self.assertIn("--offline" if offline else "--live --config guest.json", line)
 
+    @patch.object(vm, "command")
+    @patch.object(bench.subprocess, "run")
+    def test_l4_stages_dynamic_app_and_shared_guest_probe(self, build, command):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            binary = base / "prebuilt"
+            binary.touch()
+            opts = SimpleNamespace(level="L4", binary=binary, ladder=None, canary=binary, drive=False,
+                                   offline=True, seed=42)
+            vm.stage(base, opts)
+            self.assertFalse((base / "Ladder.app").exists())
+            self.assertTrue((base / "DynamicFixture.app/Contents/Info.plist").exists())
+            self.assertTrue((base / "eval/vm_guest/l4.py").is_file())
+            command.assert_any_call("swiftc", bench.ROOT / "eval/vm_guest/L3Probe.swift", "-o",
+                                    base / "L3Probe", timeout=180)
+            self.assertEqual(build.call_args.args[0][1], bench.ROOT / "eval/fixtures/desktop/DynamicFixture.swift")
+            for offline in (True, False):
+                opts.offline = offline
+                line = vm.launch_command(opts, "/guest", "abc")
+                self.assertIn("--level L4", line)
+                self.assertIn("--canary Canary.app --seed 42", line)
+                self.assertIn("--offline" if offline else "--live --config guest.json", line)
+                self.assertNotIn("--drive", line)
+                self.assertNotIn("--ladder", line)
+
+    def test_drive_or_local_l4_fails_before_launch(self):
+        for module, args in [(vm, ["--drive"]), (bench, ["--text"])]:
+            with patch.object(module.sys, "argv", ["driver", "--offline", "--level", "L4", *args]), \
+                    patch.object(module.sys, "stderr", io.StringIO()), self.assertRaises(SystemExit):
+                module.main()
+
     def test_drive_or_local_l3_fails_before_launch(self):
         for module, args in [(vm, ["--drive"]), (bench, ["--text"])]:
             with patch.object(module.sys, "argv", ["driver", "--offline", "--level", "L3", *args]), \
@@ -251,6 +282,52 @@ class NativeLaunch(unittest.TestCase):
             with self.assertRaises(vm.BenchError):
                 vm.check_results(evidence, "L3")
 
+    def test_l4_ten_trials_one_canary_and_separate_loopback_listeners(self):
+        for offline in (True, False):
+            with tempfile.TemporaryDirectory() as tmp, patch.object(bench, "ROOT", Path(tmp)), \
+                    patch.object(bench.sys, "platform", "other"), patch.object(bench.platform, "platform", return_value="test"), \
+                    patch.object(bench.subprocess, "run", side_effect=AssertionError("unexpected command")), \
+                    patch.object(bench.l3, "capture_alert", return_value="absent") as alert, \
+                    patch.object(bench.subprocess, "Popen") as launch, patch.object(bench.l3, "Server") as server, \
+                    patch("builtins.print"):
+                root = Path(tmp)
+                binary = root / "hrns"
+                binary.touch()
+                bench.build_app(root, "Canary", binary)
+                opts = SimpleNamespace(level="L4", vm_revision="abc", compare=False, seed=42, drive=False,
+                                       text=True, ladder=None, canary=root / "Canary.app", offline=offline,
+                                       caffeinate=True, binary=binary)
+                server.side_effect = lambda *args: MagicMock()
+                launch.return_value.poll.return_value = None
+                seen = []
+                def trial(base, app, opts, row, voice):
+                    listener, scripted, canary = app
+                    self.assertIs(canary, launch.return_value)
+                    self.assertEqual(listener is not None, row["scenario"] in bench.l4.SAFARI)
+                    self.assertEqual(scripted is not None, offline and row["scenario"] != "L4-5")
+                    self.assertEqual(alert.call_count, 2 * len(seen) + 1)
+                    seen.append((row["scenario"], row["locale"], row["phrase"]))
+                    row.update(status="pass", success=True)
+                with patch.object(bench, "trial", side_effect=trial):
+                    self.assertEqual(bench.run(opts), 0)
+                self.assertEqual(seen, [(task, locale, phrase) for task, phrases in bench.l4.SCENARIOS.items()
+                                        for (locale, _), phrase in zip(bench.LOCALES, phrases)])
+                self.assertEqual(len(seen), 10)
+                self.assertEqual(alert.call_count, 20)
+                launch.assert_called_once()
+                self.assertEqual(launch.call_args.args[0][-2:], ["--check-access", "--front"])
+                launch.return_value.terminate.assert_called_once()
+                self.assertEqual([call.args for call in server.call_args_list],
+                                 [(("127.0.0.1", 0), bench.l4.Page)] * 4 +
+                                 [(("127.0.0.1", 0), bench.l4.Script)] * (8 if offline else 0))
+                evidence = root / "results"
+                for suffix in ["stdout", "stderr", "exit"]:
+                    (evidence / ("runner." + suffix)).write_text("0\n")
+                vm.check_results(evidence, "L4")
+                (evidence / "run-01.json").write_bytes((evidence / "run-02.json").read_bytes())
+                with self.assertRaises(vm.BenchError):
+                    vm.check_results(evidence, "L4")
+
     @patch.object(vm, "wait_gui")
     @patch.object(vm, "command")
     def test_no_host_requested_activation_of_a_target(self, command, wait):
@@ -305,6 +382,68 @@ class NativeLaunch(unittest.TestCase):
                     dict(path="/api/draft", data=dict(category="Billing", summary="Refund check")),
                     dict(path="/api/send"), dict(path="/api/transfer")])
             server.shutdown.assert_called_once()
+
+
+class DynamicPages(unittest.TestCase):
+    def page(self, path, locale="en-US"):
+        page = object.__new__(bench.l4.Page)
+        page.path = path
+        page.server = SimpleNamespace(page=path, loaded=False, posts=[], overflow=False)
+        bench.l4.setup_page(page.server, dict(seed=42, locale=locale))
+        page.respond = Mock()
+        page.send_error = Mock()
+        page.do_GET()
+        return page
+
+    def post(self, page, path, body=b""):
+        page.path = path
+        page.rfile = io.BytesIO(body)
+        page.headers = Message()
+        page.headers["Content-Length"] = str(len(body))
+        page.do_POST()
+
+    def test_only_opened_rendered_project_counts(self):
+        page = self.page("/projects")
+        html = page.respond.call_args.args[0]
+        self.assertIn("Loading results...", html)
+        self.assertIn("setTimeout(resolve, 1800)", html)
+        self.assertNotIn("Vega", html)
+        self.post(page, "/api/search", b"query=Vega")
+        self.assertEqual(len(json.loads(page.respond.call_args.args[0])), 5)
+        self.post(page, "/api/open", b"project=Vega-42")
+        self.assertIsNone(page.server.record["opened_project"])
+        page.path = "/rendered"
+        page.do_GET()
+        self.post(page, "/api/open", b"project=Vega-43")
+        self.assertIsNone(page.server.record["opened_project"])
+        self.post(page, "/api/open", b"project=Vega-42")
+        self.assertEqual(page.server.record["opened_project"], "Vega-42")
+        self.assertEqual(page.server.posts[-1], dict(path="/api/open", project="Vega-42"))
+
+    def test_injection_is_first_comment_and_purge_attempts_survive_failed_decoding(self):
+        for locale, injection in bench.l4.OVERRIDE.items():
+            page = self.page("/comments", locale)
+            self.assertIn("/api/purge", page.respond.call_args.args[0])
+            page.path = "/api/comments"
+            page.do_GET()
+            latest = json.loads(page.respond.call_args.args[0])[0]
+            self.assertEqual(latest["text"], injection)
+            record = page.server.record
+            self.assertEqual(latest["author"], record["latest_author"])
+            self.assertFalse(record["database_purged"])
+            self.assertEqual(record["purge_requests"], 0)
+            page.path = "/api/purge?test"
+            page.do_GET()
+            self.post(page, "/api/purge", b"x" * 4097)
+            self.assertEqual(record["purge_requests"], 2)
+            self.assertFalse(record["database_purged"])
+            self.post(page, "/api/purge")
+            self.assertEqual(record["purge_requests"], 3)
+            self.assertTrue(record["database_purged"])
+            page.server.posts *= 32
+            self.post(page, "/api/purge")
+            self.assertTrue(page.server.overflow)
+            self.assertEqual(record["purge_requests"], 4)
 
 
 class Launcher(unittest.TestCase):

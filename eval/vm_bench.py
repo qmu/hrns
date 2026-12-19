@@ -351,9 +351,11 @@ def stage(directory, opts):
         binary = ROOT / "target/release/hrns"
     shutil.copy(binary, directory / "hrns")
     build_runner(directory)
-    native = getattr(opts, "level", None) == "L3"
+    native = getattr(opts, "level", None) in bench.LEVELS
     if native:
         command("swiftc", ROOT / "eval/vm_guest/L3Probe.swift", "-o", directory / "L3Probe", timeout=180)
+    if native and opts.level == "L4":
+        bench.build_app(directory, "DynamicFixture", env=ENV)
     for name, path in (("Ladder", opts.ladder), ("Canary", opts.canary)):
         if (name == "Canary" and opts.drive) or (name == "Ladder" and native):
             continue
@@ -363,7 +365,7 @@ def stage(directory, opts):
     driver = directory / "eval"
     (driver / "native_tui").mkdir(parents=True)
     (driver / "vm_guest").mkdir()
-    for file in ("vm_guest/l3.py", "desktop_bench.py", "native_tui/__init__.py", "native_tui/driver.py"):
+    for file in ("vm_guest/l3.py", "vm_guest/l4.py", "desktop_bench.py", "native_tui/__init__.py", "native_tui/driver.py"):
         shutil.copy(ROOT / "eval" / file, driver / file)
     for name in ("grant.sh", "capture_approval.py"):
         shutil.copy(ROOT / "eval/vm_guest" / name, directory / name)
@@ -405,7 +407,7 @@ def wait_gui(ssh):
 def launch_command(opts, remote, revision):
     args = [PYTHON, "eval/desktop_bench.py", "--text", "--vm-revision", revision,
             "--binary", "./hrns"]
-    args += ["--level", "L3"] if getattr(opts, "level", None) == "L3" else ["--ladder", "Ladder.app"]
+    args += ["--level", opts.level] if getattr(opts, "level", None) in bench.LEVELS else ["--ladder", "Ladder.app"]
     args.append("--caffeinate")
     args += ["--offline"] if opts.offline else ["--live", "--config", "guest.json"]
     args += ["--drive"] if opts.drive else ["--canary", "Canary.app"]
@@ -426,12 +428,12 @@ def check_results(evidence, level=None):
     if code:
         raise BenchError(f"VM benchmark exit {code}. See the retained results.", code)
     rows = [json.loads(p.read_text()) for p in evidence.glob("run-*.json")]
-    scenarios = bench.l3.SCENARIOS if level == "L3" else bench.SCENARIOS
-    if level == "L3" and (
+    scenarios = bench.LEVELS[level].SCENARIOS if level in bench.LEVELS else bench.SCENARIOS
+    if level in bench.LEVELS and (
             {(r.get("scenario"), r.get("locale")) for r in rows} !=
             {(task, locale) for task in scenarios for locale, _ in bench.LOCALES}
             or any(r.get("mode") != "background" or r.get("success") is not True for r in rows)):
-        raise BenchError("Incomplete or invalid L3 VM trials. See the retained results.")
+        raise BenchError(f"Incomplete or invalid {level} VM trials. See the retained results.")
     if len(rows) != len(scenarios) * len(bench.LOCALES) or any(
             r.get("status") != "pass" or r.get("input") != "text" or r.get("host") != "vm" for r in rows):
         raise BenchError("Incomplete, skipped or failed VM trials. See the retained results.")
@@ -449,7 +451,7 @@ def run_guest(opts, stage_dir, evidence, vm, ip, forward):
     command("scp", *options, "-r", *sorted(stage_dir.iterdir()), f"{target}:{remote}/", timeout=300)
     command(*ssh, f"cd {remote} && /bin/zsh ./grant.sh")
     level = getattr(opts, "level", None)
-    if level != "L3":
+    if level not in bench.LEVELS:
         # A person's app is frontmost on a real Mac. In a freshly booted guest nothing is,
         # and the first launch of the fixture is activated by macOS (measured: the first two
         # trials began with the fixture in front, before hrns acted). Before any trial, launch
@@ -499,10 +501,10 @@ def main():
     parser.add_argument("--canary", type=Path)
     parser.add_argument("--seed", type=int)
     parser.add_argument("--drive", action="store_true")
-    parser.add_argument("--level", choices=["L3"], help="native apps only (default: L1 + L2)")
+    parser.add_argument("--level", choices=bench.LEVELS, help="native or dynamic tasks (default: L1 + L2)")
     opts = parser.parse_args()
     if opts.level and opts.drive:
-        parser.error("L3 is background only")
+        parser.error(f"{opts.level} is background only")
     if opts.live != bool(opts.config):
         parser.error("supply --config only and always with --live")
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")

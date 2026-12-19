@@ -586,6 +586,7 @@ func snapshot() -> [String: Any]? {
                                      "set": set, "enabled": e.enabled(writableMemo: memo && set),
                                      "rect":[rect.minX, rect.minY, rect.width, rect.height]]
         if memo { control["memo"] = true }
+        if task == "L4-2", localPage { control["projectPage"] = true }
         if task == "L3-5", phase == "setup", localPage {
             let key = e.text("AXDOMIdentifier")
             if ["general", "summary", "draft", "send", "billing"].contains(key) {
@@ -621,6 +622,14 @@ func snapshot() -> [String: Any]? {
         guard readLine() == "check" else { exit(0) }
         deadline = Date().addingTimeInterval(3)
         return nil
+    }
+    if task == "L4-2", phase == "setup", web {
+        for (role, label, capability) in [("AXTextField", "Project", "set"), ("AXButton", "Search", "press")] {
+            problem = "local Safari control missing or ambiguous: " + label
+            let hits = controls.filter { $0["role"] as? String == role && $0["label"] as? String == label }
+            guard hits.count == 1, hits[0]["projectPage"] as? Bool == true,
+                  hits[0][capability] as? Bool == true, hits[0]["enabled"] as? Bool == true else { return nil }
+        }
     }
     if task == "L3-5", phase == "setup", web {
         for key in ["general", "billing", "summary", "draft"] {
@@ -717,14 +726,14 @@ func snapshot() -> [String: Any]? {
             return nil
         }
         if !list { return nil }
-    case "L3-5", "L3-6":
+    case "L3-5", "L3-6", "L4-2", "L4-5":
         problem = "local Safari AXWebArea unavailable"
         if !web { return nil }
     default: break
     }
     checkFront()
     if phase == "close" {
-        guard ["L3-2", "L3-3", "L3-5", "L3-6"].contains(task) else { reject("invalid cleanup") }
+        guard ["L3-2", "L3-3", "L3-5", "L3-6", "L4-2", "L4-5"].contains(task) else { reject("invalid cleanup") }
         guard let button = window.node("AXCloseButton"), button.owned(pid)
         else { reject("trial window close unavailable") }
         if task == "L3-2" { closeMemo(app, window, pid, button) }

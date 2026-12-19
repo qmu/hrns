@@ -3,9 +3,10 @@
 set -euo pipefail
 [[ $PWD == /Users/admin/bench/hrns-trial-<->-<->-<-> && $(id -u) == 501 ]] || exit 2
 if [[ -x ./L3Probe ]]; then
-    # Only L3 stages this probe. Set the default for new folders before
-    # Canary starts. The probe still verifies the actual view and rows.
-    /usr/bin/defaults write com.apple.finder FXPreferredViewStyle -string Nlsv
+    if [[ ! -d ./DynamicFixture.app ]]; then
+        # Only L3 uses Finder. The probe verifies the actual view and rows.
+        /usr/bin/defaults write com.apple.finder FXPreferredViewStyle -string Nlsv
+    fi
 fi
 db="/Library/Application Support/com.apple.TCC/TCC.db"
 sudo -n test -f "$db"
