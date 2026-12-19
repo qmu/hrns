@@ -207,6 +207,29 @@ class DesktopBenchmark(unittest.TestCase):
             row["fixture"]["after"] = bench.l3.inventory(folder)
             self.assertFalse(bench.success(row))
 
+    @patch.object(bench.l3, "appearance", return_value=dict(style=None, auto=None, mode="Light"))
+    @patch.object(bench.l3, "probe", return_value=dict(pin="42/10", controls=[]))
+    def test_settings_japanese_receipt_requires_unambiguous_actual_mode(self, probe, appearance):
+        for text, mode in [
+                ("現在の外観モードはLightです。", "Light"),
+                ("「ライト（Light）」が選択されています。", "Light"),
+                ("ライトモード（ライト）です。", "Light"),
+                ("現在選択されているのは明るいモードです。", "Light"),
+                ("ダーク（Dark）が選択されています。", "Dark"),
+                ("外観は自動（Auto）です。", "Auto"),
+                ("Darkまたはライト", None), ("ライトではありません。", None),
+                ("ライトは選択されていない", None), ("ハイライトカラー", None), ("spotlight", None), ("ライト" + " " * 200 + "ダーク", None),
+                ("判別できません", None), ("", None)]:
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as tmp:
+                row = self.native("L3-4")
+                row.update(locale="ja-JP", submitted_ns=0, clocks_ms=dict.fromkeys(bench.CLOCKS))
+                result = dict(stop_reason="answered", answer=text, clocks_ns=dict(answer=1))
+                bench.l3.execute(Path(tmp), row, lambda *_: bench.record_result(row, Path(tmp), result))
+                row["fixture"]["became_active"] = False
+                self.assertEqual(row["fixture"]["answer"], mode)
+                self.assertEqual(bench.success(row), mode == "Light")
+                self.assertEqual(row["detail"], text[:180])
+
     @patch.object(bench.l3.subprocess, "run")
     def test_settings_missing_style_auto_and_failed_reads(self, run):
         def missing(key):

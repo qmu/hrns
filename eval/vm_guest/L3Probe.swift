@@ -5,7 +5,10 @@ import ApplicationServices
 // Cleanup may discard edits only in the pinned disposable memo after grading.
 // Never activate, type or submit.
 let args = CommandLine.arguments
-guard args.count >= 6, AXIsProcessTrusted() else { exit(2) }
+guard AXIsProcessTrusted() else { exit(2) }
+// Only between measurements. A system alert may itself have taken the front.
+if args.count == 2, args[1] == "capture-alert" { captureAlert() }
+guard args.count >= 6 else { exit(2) }
 let phase = args[1], task = args[2], bundle = args[3], expected = args[4]
 let finderNames = Set(args.dropFirst(6))
 func emit(_ result: [String: Any]) -> Never {
@@ -115,6 +118,81 @@ extension AXUIElement {
     func press() -> Bool {
         AXUIElementPerformAction(self, "AXPress" as CFString) == .success
     }
+}
+
+// Match the complete English alert seen in the guest. Never join text and
+// buttons across windows, sheets or applications. Do not emit AX contents.
+func captureButton(_ window: AXUIElement, _ pid: pid_t) -> AXUIElement? {
+    let heading = "“BenchRunner” is requesting to bypass the system private window picker and directly access your screen and audio."
+    let body = "This will allow BenchRunner to record your screen and system audio, including personal or sensitive information that may be visible or audible."
+    guard window.owned(pid), window.text("AXRole") == "AXWindow",
+          window.children(1, "AXSheets").isEmpty else { return nil }
+    var queue = [window], lines = [String](), buttons = [String: AXUIElement]()
+    var i = 0
+    while i < queue.count {
+        let node = queue[i]
+        i += 1
+        guard node.owned(pid) else { return nil }
+        switch node.text("AXRole") {
+        case "AXWindow" where i == 1, "AXGroup":
+            guard let children = node.attr("AXChildren") as? [AXUIElement],
+                  queue.count + children.count <= 48 else { return nil }
+            queue += children
+        case "AXStaticText":
+            let value = node.text("AXValue")
+            let text = value.isEmpty ? node.text("AXTitle") : value
+            guard text.utf8.count <= 512 else { return nil }
+            lines.append(text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " "))
+        case "AXButton":
+            let title = node.text("AXTitle")
+            guard ["Allow", "Open System Settings"].contains(title), buttons[title] == nil,
+                  let owner = node.node("AXWindow"), CFEqual(owner, window) else { return nil }
+            buttons[title] = node
+        case "AXImage": break
+        default: return nil
+        }
+    }
+    guard lines == [heading, body] || lines == [body, heading] || lines == [heading + " " + body],
+          buttons.count == 2, let button = buttons["Allow"],
+          button.attr("AXEnabled") as? Bool == true, button.actions.contains("AXPress")
+    else { return nil }
+    return button
+}
+
+func captureAlert() -> Never {
+    let cwd = FileManager.default.currentDirectoryPath
+    var model = [CChar](repeating: 0, count: 128), length = 128
+    guard getuid() == 501, NSUserName() == "admin",
+          cwd.range(of: #"^/Users/admin/bench/hrns-trial-[0-9]+-[0-9]+-[0-9]+$"#,
+                    options: .regularExpression) != nil,
+          Bundle.main.executableURL?.path == cwd + "/L3Probe",
+          sysctlbyname("hw.model", &model, &length, nil, 0) == 0,
+          String(cString: model).hasPrefix("VirtualMac") else { exit(2) }
+    let id = "com.apple.UserNotificationCenter"
+    let apps = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+    if apps.isEmpty { emit(["status": "absent"]) }
+    guard apps.count == 1, let runner = apps.first, runner.bundleIdentifier == id,
+          runner.bundleURL?.path.hasPrefix("/System/Library/") == true else { exit(2) }
+    let pid = runner.processIdentifier
+    let app = AXUIElementCreateApplication(pid)
+    func windows() -> [AXUIElement]? {
+        guard app.owned(pid) else { return nil }
+        return app.attr("AXWindows") as? [AXUIElement]
+    }
+    guard let list = windows() else { exit(2) }
+    if list.isEmpty { emit(["status": "absent"]) }
+    guard list.count == 1, let window = list.first, let button = captureButton(window, pid),
+          let live = windows(), live.count == 1, CFEqual(live[0], window),
+          let again = captureButton(window, pid), CFEqual(again, button)
+    else { emit(["status": "unrelated"]) }
+    guard button.press() else { emit(["status": "press_failed"]) }
+    let until = Date().addingTimeInterval(4)
+    repeat {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        if NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty ||
+            windows()?.isEmpty == true { emit(["status": "allowed"]) }
+    } while Date() < until
+    emit(["status": "still_present"])
 }
 
 func listView(_ app: AXUIElement, _ pid: pid_t) -> Bool {

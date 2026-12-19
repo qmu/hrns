@@ -37,8 +37,7 @@ sudo -n killall tccd
 # "Allow", for this runner only.
 approvals="$HOME/Library/Group Containers/group.com.apple.replayd/ScreenCaptureApprovals.plist"
 mkdir -p "${approvals:h}"
-# replayd uses a dictionary per identifier (bundle ID, app URL or executable path).
-# A single NSDate at that key does not populate its last-alert timestamp.
+# Restore the three date-valued keys for the app path, executable and bundle ID.
 stamp=$(date +%s)
 /usr/local/bin/python3 capture_approval.py record "$stamp"
 killall replayd 2>/dev/null || true

@@ -112,7 +112,7 @@ On macOS Full, use `--desktop-text APP -p TEXT` to issue the same direct command
 
 Set `"desktop_ax_targets": []` in the parent config to allow answers only. The model may receive window text, an image and the selection state of radio buttons and checkboxes. Use `"desktop_ax_targets": [["AXButton", "Next"]]` to restrict background input to controls with that exact role and label. Open the desired System Settings pane first. You can ask a screen question about it or use the answer-only setting. If Accessibility leaves the selection unclear, the model also receives the target window image when available. All input to System Settings stays blocked. Other protected apps remain unavailable.
 
-With `"desktop_unattended": true`, background mode can save an existing local file using File → Save. The worker checks the document and shortcut first. It presses the menu item through Accessibility and stops if that action is unavailable. It never sends a keystroke for background Save. A sheet, dialog or alert stops the run with `confirmation_required`. The worker leaves the panel untouched.
+With `"desktop_unattended": true`, background mode can save an existing local file using File → Save. The worker checks the document and requires a single Save item with the plain Cmd+S shortcut. It presses that item through Accessibility and stops if the action is unavailable. It never sends a keystroke for background Save. A sheet, dialog or alert stops the run with `confirmation_required`. The worker leaves the panel untouched.
 
 If a background edit still shows the old value, hrns checks the same field up to three more times. It stops if the target changes or the field shows a value other than the old or requested text.
 

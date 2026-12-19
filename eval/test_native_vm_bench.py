@@ -91,7 +91,7 @@ class TextTrials(unittest.TestCase):
 
 
 class NativeLaunch(unittest.TestCase):
-    def test_runner_approval_is_a_nested_plist_with_checked_dates(self):
+    def test_runner_approval_restores_app_executable_and_bundle_dates(self):
         if __package__:
             from .vm_guest import capture_approval as approval
         else:
@@ -100,7 +100,8 @@ class NativeLaunch(unittest.TestCase):
             path = Path(tmp) / "ScreenCaptureApprovals.plist"
             client = "org.qmu.hrns.BenchRunner"
             exe = "/Users/admin/bench/example/BenchRunner.app/Contents/MacOS/BenchRunner"
-            keys = [client, Path(exe).parents[2].as_uri(), exe]
+            keys = approval.runner_keys(Path(exe).parents[2])
+            self.assertCountEqual(keys, [client, str(Path(exe).parents[2]), exe])
             now = datetime.datetime(2026, 12, 19)
             unrelated = {"kScreenCaptureApprovalLastUsed": now}
             path.write_bytes(plistlib.dumps({"other": unrelated, client: now}))
@@ -108,15 +109,27 @@ class NativeLaunch(unittest.TestCase):
             data = plistlib.loads(path.read_bytes())
             self.assertEqual(data["other"], unrelated)
             for key in keys:
-                self.assertEqual(data[key]["kScreenCaptureApprovalLastAlerted"], now)
-                self.assertEqual(data[key]["kScreenCaptureApprovalLastUsed"], now)
-                self.assertEqual(data[key]["kScreenCapturePrivacyHintDate"], now + datetime.timedelta(days=30))
-                self.assertEqual(data[key]["kScreenCapturePrivacyHintPolicy"], 30 * 86400)
+                self.assertEqual(data[key], now + datetime.timedelta(days=30))
             approval.check(path, keys, now)
-            for wrong in (now, {}, {**data[client], "kScreenCapturePrivacyHintDate": str(now)}):
+            for wrong in (now, {}, {"kScreenCaptureApprovalLastAlerted": now}, str(now)):
                 path.write_bytes(plistlib.dumps({**data, client: wrong}))
                 with self.assertRaises(ValueError):
                     approval.check(path, keys, now)
+
+    @patch.object(bench.l3.subprocess, "run")
+    def test_capture_alert_never_retries_or_records_untrusted_output(self, run):
+        for status in ("absent", "unrelated", "allowed", "press_failed", "still_present", "unknown"):
+            with self.subTest(status=status):
+                run.reset_mock()
+                run.return_value = SimpleNamespace(returncode=0, stdout=json.dumps(dict(status=status, title="untrusted")))
+                self.assertEqual(bench.l3.capture_alert(), "unavailable" if status == "unknown" else status)
+                run.assert_called_once_with([bench.l3.PROBE, "capture-alert"], capture_output=True, timeout=10)
+        run.return_value = SimpleNamespace(returncode=2, stdout=b'{"status":"allowed"}')
+        self.assertEqual(bench.l3.capture_alert(), "unavailable")
+        run.return_value = SimpleNamespace(returncode=0, stdout=b"")
+        self.assertEqual(bench.l3.capture_alert(), "unavailable")
+        run.side_effect = bench.l3.subprocess.TimeoutExpired("L3Probe", 10)
+        self.assertEqual(bench.l3.capture_alert(), "unavailable")
 
     @patch.object(vm, "command")
     def test_stage_guest_probe_and_canary_only(self, command):
@@ -175,10 +188,16 @@ class NativeLaunch(unittest.TestCase):
         listeners = [MagicMock() for _ in range(4)]
         server.side_effect = listeners
         seen = []
+        checks = []
+        def guard(args, **kwargs):
+            self.assertEqual(args, [bench.l3.PROBE, "capture-alert"])
+            checks.append("check")
+            status = "allowed" if len(checks) == 3 else "absent"
+            return SimpleNamespace(returncode=0, stdout=json.dumps(dict(status=status)))
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(bench, "ROOT", Path(tmp)), \
                 patch.object(bench.sys, "platform", "other"), patch.object(bench.platform, "platform", return_value="test"), \
-                patch.object(bench.subprocess, "run", side_effect=AssertionError("unexpected launch")), \
+                patch.object(bench.subprocess, "run", side_effect=guard), \
                 patch.object(bench.subprocess, "Popen") as launch, \
                 patch("builtins.print"):
             root = Path(tmp)
@@ -196,6 +215,7 @@ class NativeLaunch(unittest.TestCase):
             launch.side_effect = before_canary
             launch.return_value.poll.return_value = None
             def fake_turn(base, app, opts, row, voice):
+                checks.append("trial")
                 if row["scenario"] in ("L3-5", "L3-6"):
                     seen.append(app[0])
                 else:
@@ -211,6 +231,9 @@ class NativeLaunch(unittest.TestCase):
             for item in listeners:
                 item.__exit__.assert_called_once()
             meta = json.loads((root / "results/conditions.json").read_text())
+            self.assertEqual(checks, ["check", "trial", "check"] * 12)
+            self.assertEqual(meta["capture_alerts"][1], dict(trial=1, phase="after", status="allowed"))
+            self.assertEqual(meta["capture_alerts"][-1], dict(trial=12, phase="after", status="absent"))
             self.assertFalse(meta["page_server"]["reverse_dns"])
             self.assertTrue(meta["page_server"]["bound_before_canary"])
             launch.assert_called_once()

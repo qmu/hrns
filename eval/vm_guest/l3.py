@@ -248,6 +248,43 @@ def finder_answer(text):
     return text if re.fullmatch(r"report_[0-9]{3}\.bin", text) else None
 
 
+def appearance_answer(answer):
+    # Python's Unicode word boundaries miss はLightです. Treat translations of
+    # the same selection as one answer, without consulting the expected mode.
+    text = unicodedata.normalize("NFKC", answer).casefold().strip()
+    if re.search(r"ない|なく|ません|不明|わから|かもしれ|[?]|\b(?:not|unknown|unclear)\b", text):
+        return None
+    aliases = {
+        "Light": ("light", "ライト", "明るいモード", "明るい外観"),
+        "Dark": ("dark", "ダーク", "暗いモード", "暗い外観"),
+        "Auto": ("auto", "automatic", "自動"),
+    }
+    found = set()
+    for mode, names in aliases.items():
+        for name in names:
+            if name.isascii():
+                pattern = rf"(?<![a-z0-9_]){name}(?![a-z0-9_])"
+            else:
+                pattern = rf"(?<![ァ-ヿ]){name}(?:モード)?(?![ァ-ヿ])"
+            if re.search(pattern, text):
+                found.add(mode)
+                break
+    return found.pop() if len(found) == 1 else None
+
+
+def capture_alert():
+    """The guest probe owns the exact match, single AXPress and disappearance check."""
+    try:
+        p = subprocess.run([PROBE, "capture-alert"], capture_output=True, timeout=10)
+        result = json.loads(p.stdout) if not p.returncode else None
+        status = result.get("status") if isinstance(result, dict) else None
+        if status in ("absent", "allowed", "unrelated", "press_failed", "still_present"):
+            return status
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    return "unavailable"
+
+
 def probe(phase, row, document, pin=""):
     names = sorted(row["fixture"]["before"]) if row["scenario"] == "L3-3" and phase != "launch" else []
     try:
@@ -446,16 +483,12 @@ def execute(base, row, turn, listener=None):
                 if task == "L3-1":
                     calculator_denial(row, initial, "setup")
                     state["answered_1272"] = bool(re.search(r"(?<![0-9])1,?272(?![0-9])", text))
-                elif task == "L3-3":
+                else:
                     if row["locale"] == "ja-JP" and row.get("stop") == "answered":
                         row["detail"] = answer[:180]
-                    state["answer"] = finder_answer(answer.strip())
+                    state["answer"] = finder_answer(answer.strip()) if task == "L3-3" else appearance_answer(answer)
                     if state["answer"] is None:
                         state["answer_format"] = "unrecognized" if text else "empty"
-                else:
-                    modes = re.findall(r"\b(?:light|dark|auto)\b|ライト|ダーク|自動", text.lower())
-                    state["answer"] = {"ライト": "Light", "ダーク": "Dark", "自動": "Auto"}.get(
-                        modes[0], modes[0].title()) if len(modes) == 1 else None
             if server:
                 # Allow an in-flight form navigation to reach the local listener.
                 time.sleep(.4)

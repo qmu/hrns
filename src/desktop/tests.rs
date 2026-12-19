@@ -3926,6 +3926,40 @@ fn l3fix10_native_probe_failure_is_logged_and_keeps_review() {
 }
 
 #[test]
+fn l3fix12_textedit_set_then_local_save_in_background() {
+    let mut b = save_fixture("Save");
+    b.effects = true;
+    b.target_app = Some("com.apple.TextEdit");
+    b.voice_goal = Some("Change the text to Status: Approved and save the file.");
+    let controls = b.controls.as_mut().unwrap();
+    controls.extend((3..=5).map(element));
+    controls.push(Element {
+        role: "AXTextArea".into(),
+        label: String::new(),
+        set: true,
+        press: false,
+        ..element(6)
+    });
+    b.ax_targets
+        .as_mut()
+        .unwrap()
+        .push(["AXTextArea".into(), String::new()]);
+    let set = actor(r#"["replan",0,0,1,1,1,1,0] set #6 "Status: Approved""#);
+    let verify = actor(
+        r#"{"goal_done":{"noul":1},"effect_landed":{"noul":1},
+        "recovery":{"choice":"continue","confidence":1,"probabilities":{
+        "continue":1,"reground_visual":0,"replan_actor":0,"blocked_external":0}}}"#,
+    );
+    let (result, rows) = simulate(&mut b, false, vec![set, save_plan(), verify], 2, 5);
+    assert_eq!(result["stop_reason"], "answered", "{rows:?}");
+    assert_eq!(rows[0]["effect"], "value");
+    assert_eq!(rows[1]["action"], "key cmd+s");
+    assert_eq!(rows[1]["gate_reason"], "local_save");
+    assert_eq!(rows[1]["dispatch"], "ax");
+    assert_eq!(b.actions.len(), 2);
+}
+
+#[test]
 fn l3fix11_cmd_s_requires_a_pressable_local_save_and_watches_for_sheets() {
     for (document, press, sheet, expected) in [
         (None, true, false, false),

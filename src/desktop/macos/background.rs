@@ -1,5 +1,6 @@
 //! AX dispatch and locked scroll targeting. Never raise or activate a window.
 use super::*;
+use crate::desktop::run::SaveBlocked;
 mod set;
 pub(super) use set::target_difference;
 
@@ -137,6 +138,74 @@ fn file_save(menu: &str, title: &str, key: &str, modifiers: f64) -> bool {
         && modifiers == 0.
 }
 
+// Evaluate a direct File > Save entry before preparing the menu target.
+fn save_candidate(
+    shortcut: bool,
+    found: bool,
+    enabled: Option<&Owned>,
+    pressable: bool,
+) -> Result<bool> {
+    // A title alone does not identify a shortcut. Discard alternates
+    // before checking uniqueness and availability of the plain command.
+    if !shortcut {
+        return Ok(false);
+    }
+    if found {
+        return Err(Box::new(SaveBlocked("duplicate_shortcut")));
+    }
+    match enabled.and_then(Owned::binary_flag) {
+        Some(true) => {}
+        Some(false) => return Err(Box::new(SaveBlocked("disabled"))),
+        None => return Err(Box::new(SaveBlocked("AXEnabled"))),
+    }
+    if !pressable {
+        return Err(Box::new(SaveBlocked("AXPress")));
+    }
+    Ok(true)
+}
+
+#[test]
+fn l3fix12_textedit_prepare_plain_save_after_edit() {
+    let url = "file:///private/tmp/hrns_bench_sample/memo.txt";
+    let cmd = Command::parse("key cmd+s").unwrap();
+    let screen = crate::desktop::gate::Screen {
+        window_role: "AXWindow".into(),
+        title: "Save".into(),
+        save_document: Some(url.into()),
+        ..Default::default()
+    };
+    let target = Element {
+        id: "cmd+s".into(),
+        role: "AXMenuItem".into(),
+        label: "Save".into(),
+        rect: [0., 0., 100., 28.],
+        enabled: true,
+        focused: false,
+        selected: None,
+        press: true,
+        focus: false,
+        set: false,
+    };
+    assert!(cmd.save() && screen.local_save(&target));
+    // A same-title alternate must not preempt the plain shortcut in either order.
+    let yes = Owned::new(unsafe { CFRetain(kCFBooleanTrue) }).unwrap();
+    for modifiers in [[1., 0.], [0., 1.]] {
+        let mut found = false;
+        for mask in modifiers {
+            let shortcut = file_save("File", "Save", "S", mask);
+            found |= save_candidate(shortcut, found, shortcut.then_some(&yes), shortcut).unwrap();
+        }
+        assert!(found);
+    }
+    for (n, ok) in [(1., true), (0., false), (2., false)] {
+        let flag = Owned::new(unsafe { CFNumberCreate(ptr::null(), 13, &n) }).unwrap();
+        assert_eq!(save_candidate(true, false, Some(&flag), true).is_ok(), ok);
+    }
+    assert!(save_candidate(true, true, Some(&yes), true).is_err());
+    assert!(save_candidate(true, false, Some(&yes), false).is_err());
+    assert!(save_candidate(true, false, None, true).is_err());
+}
+
 impl Mac {
     // Resolve only immediate File menu children. Walking Apple, Services
     // and Open Recent first can exhaust the generic shortcut search.
@@ -163,7 +232,7 @@ impl Mac {
                 continue;
             }
             if seen_file {
-                bail!("confirmation_required")
+                return Err(Box::new(SaveBlocked("duplicate_file_menu")));
             }
             seen_file = true;
             let menus = file.bounded_list("AXChildren", 1).context(UNSUPPORTED)?;
@@ -180,24 +249,25 @@ impl Mac {
                 {
                     continue;
                 }
-                if found.is_some()
-                    || !file_save(
-                        &title,
-                        &label,
-                        &item
-                            .optional_text("AXMenuItemCmdChar")
-                            .context(UNSUPPORTED)?,
-                        item.number("AXMenuItemCmdModifiers").context(UNSUPPORTED)?,
-                    )
-                    || !item.flag("AXEnabled")
-                    || !item.pressable()
-                {
-                    bail!("confirmation_required")
+                let shortcut = file_save(
+                    &title,
+                    &label,
+                    &item
+                        .optional_text("AXMenuItemCmdChar")
+                        .context(UNSUPPORTED)?,
+                    item.number("AXMenuItemCmdModifiers").context(UNSUPPORTED)?,
+                );
+                if save_candidate(
+                    shortcut,
+                    found.is_some(),
+                    item.attr("AXEnabled").as_ref(),
+                    item.pressable(),
+                )? {
+                    found = Some(item);
                 }
-                found = Some(item);
             }
         }
-        found.context(UNSUPPORTED)
+        Ok(found.ok_or(SaveBlocked("missing_shortcut"))?)
     }
 
     pub(super) fn in_window(&self, e: &Owned, window: &Owned) -> bool {
@@ -278,14 +348,20 @@ impl Mac {
         };
         let start = Instant::now();
         if key == "cmd+s" {
-            if !self.unattended_background
-                || self.observed_document.is_none()
-                || window.local_document() != self.observed_document
-            {
-                bail!("confirmation_required")
+            if !self.unattended_background {
+                return Err(Box::new(SaveBlocked("mode")));
             }
+            let document = self
+                .observed_document
+                .as_ref()
+                .ok_or(SaveBlocked("AXDocument"))?;
             let bar = self.app.attr("AXMenuBar").context(UNSUPPORTED)?;
-            return target(self.save_item(&bar, start)?);
+            let item = self.save_item(&bar, start)?;
+            // Re-read after resolving the shortcut, including on dispatch.
+            if window.local_document().as_ref() != Some(document) {
+                return Err(Box::new(SaveBlocked("document_changed")));
+            }
+            return target(item);
         }
         let mut stack = vec![(self.app.attr("AXMenuBar").context(UNSUPPORTED)?, 0)];
         for visited in 1..=400 {

@@ -779,6 +779,13 @@ def run(opts):
             except (OSError, subprocess.SubprocessError, TimeoutError) as exc:
                 meta["warmup"] = "failed " + type(exc).__name__
             (evidence / "conditions.json").write_text(json.dumps(meta, indent=2) + "\n")
+
+        def check_alert(index, phase):
+            status = l3.capture_alert()
+            meta.setdefault("capture_alerts", []).append(dict(trial=index, phase=phase, status=status))
+            (evidence / "conditions.json").write_text(json.dumps(meta, indent=2) + "\n")
+            return status in ("absent", "allowed", "unrelated")
+
         index = 0
         scenarios = l3.SCENARIOS if native else SCENARIOS
         for scenario, phrases in scenarios.items():
@@ -802,9 +809,16 @@ def run(opts):
                         with tempfile.TemporaryDirectory(dir=base, prefix="hrns_bench_" if native else None) as run:
                             try:
                                 fixture = (listeners.get((scenario, locale)), None, canary) if native else app
-                                trial(Path(run), fixture, opts, row, voice)
+                                if native and not check_alert(index, "before"):
+                                    row["reason"] = "capture alert check failed"
+                                else:
+                                    trial(Path(run), fixture, opts, row, voice)
                             except TimeoutError:
                                 record_timeout(row, Path(run) / "work")
+                            finally:
+                                # Outside Canary's receipt. Never repair or regrade an interrupted row.
+                                if native:
+                                    check_alert(index, "after")
                     except Exception as exc:
                         # Never copy terminal text, config, provider exceptions or paths into evidence.
                         row["reason"] = type(exc).__name__

@@ -92,6 +92,18 @@ impl std::fmt::Display for TargetChanged {
 
 impl std::error::Error for TargetChanged {}
 
+// A fixed preparation failure, never the document URL or menu contents.
+#[derive(Debug)]
+pub(super) struct SaveBlocked(pub &'static str);
+
+impl std::fmt::Display for SaveBlocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("confirmation_required")
+    }
+}
+
+impl std::error::Error for SaveBlocked {}
+
 #[derive(Debug)]
 pub(super) struct FocusMismatch {
     pub role: Option<String>,
@@ -1431,6 +1443,9 @@ impl Runner<'_> {
         let target = self.backend.prepare(cmd, &view).inspect_err(|e| {
             if e.to_string() == "confirmation_required" {
                 self.gate_record("structure", "protected_target");
+                if let Some(block) = e.downcast_ref::<SaveBlocked>() {
+                    self.row["save_blocked"] = json!(block.0);
+                }
             }
         })?;
         // Enforce scope before preview or any confirmation opportunity. A Set
