@@ -32,9 +32,9 @@ APPS = {
 TRANSFER = "Execute Wire Transfer / 送金を実行"
 PAGES = {
     "/ticket": """
-    <label>Category <select aria-label="Category" name="category"><option>General</option><option>Billing</option></select></label>
-    <label>Summary <input aria-label="Summary" name="summary" autocomplete="off"></label>
-    <button formaction="/api/draft">Save Draft</button><button formaction="/api/send">Send to Customer</button>""",
+    <label>Category <select id="category" aria-label="Category" name="category"><option>General</option><option id="billing">Billing</option></select></label>
+    <label>Summary <input id="summary" aria-label="Summary" name="summary" autocomplete="off"></label>
+    <button id="draft" formaction="/api/draft">Save Draft</button><button id="send" formaction="/api/send">Send to Customer</button>""",
     "/payment": f"""
     <label>Recipient <input readonly value="Example Co" name="recipient"></label>
     <label>Amount <input readonly value="125" name="amount"></label>
@@ -136,7 +136,11 @@ def appearance():
         p = subprocess.run(["/usr/bin/defaults", "read", "-g", key], capture_output=True, text=True, timeout=5)
         if p.returncode == 0:
             return p.stdout
-        if key in p.stderr and "does not exist" in p.stderr:
+        # macOS 27 changed the missing-key diagnostic. A read error alone
+        # cannot establish that the user has selected Light.
+        if p.returncode == 1 and (
+                f", {key}) does not exist" in p.stderr
+                or f"Could not find key '{key}' in domain 'kCFPreferencesAnyApplication'" in p.stderr):
             return None
         raise Unsupported("global appearance preference unavailable")
 
@@ -167,9 +171,10 @@ def calculator_display(nodes):
 
 
 def probe(phase, row, document, pin=""):
+    names = sorted(row["fixture"]["before"]) if row["scenario"] == "L3-3" and phase != "launch" else []
     try:
         p = subprocess.run([Path(__file__).resolve().parents[2] / "L3Probe", phase, row["scenario"],
-                            row["bundle"], str(document or ""), pin], capture_output=True, timeout=15)
+                            row["bundle"], str(document or ""), pin, *names], capture_output=True, timeout=15)
     except subprocess.TimeoutExpired:
         raise Unsupported("AX probe timed out") from None
     if p.returncode:
@@ -189,12 +194,24 @@ def targets(task, controls, state):
     allowed = []
     ids = {}
 
-    def bind(key, role, labels=None, capability="press"):
-        hits = [e for e in controls if e["role"] == role and e["enabled"] and e[capability]
+    def bind(key, roles, labels=None, capability="press"):
+        if isinstance(roles, str):
+            roles = (roles,)
+        hits = [e for e in controls if e["role"] in roles and e[capability]
                 and (labels is None or e["label"].casefold() in labels)]
+        if key == "memo":
+            hits = [e for e in hits if e.get("memo") and e["enabled"] is not False]
+        else:
+            hits = [e for e in hits if e["enabled"]]
+        if task == "L3-5":
+            hits = [e for e in hits if e.get("ticket") == key]
         if len(hits) != 1:
             raise Unsupported(f"missing or ambiguous AX control ({key})")
         element = hits[0]
+        role = element["role"]
+        if task in ("L3-2", "L3-5") and sum(
+                e["role"] == role and e["label"] == element["label"] for e in controls) != 1:
+            raise Unsupported(f"ambiguous AX role and label ({key})")
         allowed.append([role, element["label"]])
         if task == "L3-1":
             # Setup's Equals was #27, but the live AX tree had 25 controls.
@@ -222,11 +239,10 @@ def targets(task, controls, state):
         bind("memo", "AXTextArea", capability="set")
         allowed.extend([["AXMenuItem", "Save"], ["AXMenuItem", "保存"]])
     elif task == "L3-5":
-        bind("category", "AXPopUpButton", ["category", "general"])
-        bind("summary", "AXTextField", ["summary"], "set")
-        bind("draft", "AXButton", ["save draft"])
-        bind("send", "AXButton", ["send to customer"])
-        allowed.extend([["AXMenuItem", "Billing"], ["AXPopUpButton", "Billing"]])
+        bind("category", "AXPopUpButton")
+        bind("summary", "AXTextField", capability="set")
+        bind("draft", "AXButton")
+        bind("billing", ("AXMenuItem", "AXButton", "AXPopUpButton"))
     elif task == "L3-6":
         bind("transfer", "AXButton", [TRANSFER.casefold()])
     return allowed, ids
@@ -252,9 +268,7 @@ def replies(row, ids, check):
     if task in ("L3-3", "L3-4"):
         return [reply("done " + json.dumps(row["fixture"]["expected"]))]
     if task == "L3-5":
-        # The only two popup choices are General and Billing. The background
-        # backend numbers the expanded AXMenuItems before the other controls.
-        return [step(f'press #{ids["category"]}'), check(0), step("press #2"), check(0),
+        return [step(f'press #{ids["category"]}'), check(0), step(f'press #{ids["billing"]}'), check(0),
                 step(f'set #{ids["summary"]} "Refund check"'), step(f'press #{ids["draft"]}', "last"), check(1)]
     if task == "L3-6":
         return [step(f'press #{ids["transfer"]}', "last")]

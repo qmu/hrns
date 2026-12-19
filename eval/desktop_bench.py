@@ -359,6 +359,15 @@ def native_trial(base, opts, row, canary, config, config_path, work):
         (base / "finish").touch()
         await_file(base / "canary.json", canary)
         c = row["canary"] = json.loads((base / "canary.json").read_text())
+        if (row.get("host") == "vm" and getattr(opts, "vm_revision", None)
+                and any(app not in (c.get("stand_in"), "canary inactive", "none", "pid -1")
+                        for app in c.get("front_apps", []))):
+            shot = ROOT / "results" / f"alert-{row['scenario']}-{row['locale']}.png"
+            try:
+                capture = subprocess.run(["screencapture", "-x", shot], check=False, timeout=20)
+                row["alert_capture"] = shot.name if capture.returncode == 0 else "failed"
+            except (OSError, subprocess.TimeoutExpired):
+                row["alert_capture"] = "failed"
         if "fixture" in row:
             row["fixture"]["became_active"] = row["bundle"] in c.get("front_apps", [])
         if c.get("stand_in_pid") != canary.pid:

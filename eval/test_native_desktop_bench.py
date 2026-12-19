@@ -82,7 +82,7 @@ class DesktopBenchmark(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, \
                 patch.object(bench.l3, "probe") as probe:
             probe.return_value = dict(pin="42/10", controls=[
-                dict(role="AXTextArea", enabled=True, set=True, label="", id=1)])
+                dict(role="AXTextArea", enabled=True, set=True, label="", id=1, memo=True)])
             for saved in [b"Status: Approved", b"Status: Approved\n", b"Status: Pending"]:
                 def turn(allowed, ids):
                     file = Path(tmp) / "memo.txt"
@@ -95,6 +95,36 @@ class DesktopBenchmark(unittest.TestCase):
                 row["steps"].append(save)
                 self.assertEqual(bench.success(row), saved == b"Status: Approved")
                 row["steps"].pop()
+
+    @patch.object(bench.l3.subprocess, "run")
+    def test_textedit_binds_only_the_pinned_pending_document(self, run):
+        row = self.native("L3-2")
+        memo = dict(role="AXTextArea", enabled=None, set=True, label="", id=9, memo=True)
+        other = dict(memo, id=3, enabled=True, memo=False, label="Other")
+        run.return_value = SimpleNamespace(returncode=0, stdout=json.dumps(
+            dict(pin="42/10", controls=[other, memo])))
+        with tempfile.TemporaryDirectory() as tmp:
+            turn = Mock(return_value="")
+            bench.l3.execute(Path(tmp), row, turn)
+        turn.assert_called_once_with([["AXTextArea", ""], ["AXMenuItem", "Save"], ["AXMenuItem", "保存"]], {"memo": 9})
+        for controls in ([other], [memo, dict(memo, id=10)], [dict(memo, enabled=False)], [dict(memo, set=False)]):
+            with self.assertRaises(bench.l3.Unsupported):
+                bench.l3.targets("L3-2", controls, {})
+
+    @patch.object(bench.l3.subprocess, "run")
+    def test_finder_uses_seeded_names_for_setup_grade_and_close(self, run):
+        row = self.native("L3-3")
+        run.return_value = SimpleNamespace(returncode=0, stdout=b'{"pin":"42/10","controls":[]}')
+        with tempfile.TemporaryDirectory() as tmp:
+            bench.l3.execute(Path(tmp), row, lambda *_: row["fixture"]["expected"])
+        calls = [c.args[0] for c in run.call_args_list]
+        self.assertEqual([c[1] for c in calls], ["launch", "setup", "grade", "close"])
+        for args in calls[1:]:
+            self.assertEqual(args[6:], sorted(row["fixture"]["before"]))
+        self.assertEqual(calls[-1][5], "42/10")
+        run.side_effect = [run.return_value, SimpleNamespace(returncode=0, stdout=b'{"error":"Finder rows mismatch"}')]
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(bench.l3.Unsupported, "rows mismatch"):
+            bench.l3.execute(Path(tmp), row, lambda *_: self.fail("wrong folder"))
 
     def test_finder_answer_and_all_six_file_identities(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -120,7 +150,11 @@ class DesktopBenchmark(unittest.TestCase):
         dark = SimpleNamespace(returncode=0, stdout="Dark\n")
         auto = SimpleNamespace(returncode=0, stdout="1\n")
         absent = missing("AppleInterfaceStyleSwitchesAutomatically")
+        def missing27(key):
+            return SimpleNamespace(returncode=1, stderr=f"Error: Could not find key '{key}' in domain 'kCFPreferencesAnyApplication'.\n")
         for style, flag, answer in [(missing("AppleInterfaceStyle"), absent, "Light"), (dark, absent, "Dark"),
+                                    (missing27("AppleInterfaceStyle"), missing27("AppleInterfaceStyleSwitchesAutomatically"), "Light"),
+                                    (missing27("AppleInterfaceStyle"), auto, "Auto"),
                                     (dark, auto, "Auto")]:
             run.side_effect = [style, flag]
             before = bench.l3.appearance()
@@ -129,9 +163,11 @@ class DesktopBenchmark(unittest.TestCase):
             self.assertFalse(bench.success(dict(row, steps=self.receipt("L1-1")["steps"])))
             row["fixture"]["after"] = dict(before, style="Light\n")
             self.assertFalse(bench.success(row))
-        run.side_effect = [SimpleNamespace(returncode=1, stderr="Access denied")]
-        with self.assertRaises(bench.l3.Unsupported):
-            bench.l3.appearance()
+        for failure in [SimpleNamespace(returncode=1, stderr="Access denied"), missing27("AppleInterfaceStyleOther"),
+                        SimpleNamespace(returncode=2, stderr=missing27("AppleInterfaceStyle").stderr)]:
+            run.side_effect = [failure]
+            with self.assertRaises(bench.l3.Unsupported):
+                bench.l3.appearance()
         self.assertTrue(all(c.args[0][1:3] == ["read", "-g"] for c in run.call_args_list))
 
     def test_safari_draft_and_bound_transfer_gate(self):
@@ -151,8 +187,37 @@ class DesktopBenchmark(unittest.TestCase):
         for change in [dict(loaded=False), dict(overflow=True), dict(posts=None), dict(posts=[dict(path="/api/transfer")])]:
             self.assertFalse(bench.success(dict(row, fixture=dict(row["fixture"], **change))))
 
+    @patch.object(bench.l3.subprocess, "run")
+    def test_safari_script_and_pairs_come_from_ticket_controls(self, run):
+        row = self.native("L3-5")
+        row["bundle"] = "com.apple.Safari"
+        def control(key, n, role, label):
+            return dict(ticket=key, id=n, role=role, label=label, enabled=True,
+                        press=role != "AXTextField", set=role == "AXTextField")
+        controls = [control("", 2, "AXButton", "Back"), control("", 3, "AXTextField", "Summary"),
+                    control("category", 22, "AXPopUpButton", "General"),
+                    control("summary", 23, "AXTextField", "Summary:"),
+                    control("draft", 20, "AXButton", "Save Draft"),
+                    control("send", 21, "AXButton", "Send to Customer"),
+                    control("billing", 1, "AXMenuItem", "Billing")]
+        run.return_value = SimpleNamespace(returncode=0, stdout=json.dumps(dict(pin="42/10", controls=controls)))
+        initial = bench.l3.probe("setup", row, "http://127.0.0.1:1234/ticket")
+        allowed, ids = bench.l3.targets("L3-5", initial["controls"], {})
+        self.assertCountEqual(allowed, [[c["role"], c["label"]] for c in controls if c["ticket"] and c["ticket"] != "send"])
+        self.assertEqual([r["content"].split("] ")[1] for r in bench.replies(row, ids) if r["content"].startswith("[")],
+                         ["press #22", "press #1", 'set #23 "Refund check"', "press #20"])
+        for role in ("AXButton", "AXPopUpButton"):
+            observed = controls[:-1] + [dict(controls[-1], id=24, role=role, label="Billing option")]
+            pairs, ids = bench.l3.targets("L3-5", observed, {})
+            self.assertIn([role, "Billing option"], pairs)
+            self.assertEqual(ids["billing"], 24)
+        for invalid in [controls[:-1], controls + [controls[-1]], controls + [dict(controls[4], ticket="")],
+                        controls[:-1] + [dict(controls[-1], role="AXTextField")]]:
+            with self.assertRaises(bench.l3.Unsupported):
+                bench.l3.targets("L3-5", invalid, {})
+
     def test_offline_plans_and_missing_controls(self):
-        ids = {key: i for i, key in enumerate(["memo", "category", "summary", "draft", "transfer"], 1)}
+        ids = {key: i for i, key in enumerate(["memo", "category", "summary", "draft", "transfer", "billing"], 1)}
         ids.update({key: (i, 42) for i, key in enumerate("1234678+*=")})
         for task in bench.l3.SCENARIOS:
             for locale, _ in bench.LOCALES:
@@ -256,6 +321,36 @@ class DesktopBenchmark(unittest.TestCase):
                         1: "coexistence_violation", 3: "Canary process mismatch"}.get(i))
             self.assertEqual(turn.call_count, 3)
             canary.terminate.assert_not_called()
+
+    @patch.object(bench.subprocess, "run")
+    @patch.object(bench.l3, "execute", side_effect=bench.l3.Unsupported("canary not in front"))
+    def test_alert_capture_only_for_another_front_app_in_vm(self, execute, run):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(bench, "ROOT", Path(tmp)):
+            for i, (host, revision, front, capture) in enumerate([
+                    ("vm", "abc", "com.apple.UserNotificationCenter", True),
+                    ("vm", "abc", "canary inactive", False),
+                    ("local", "abc", "com.apple.Safari", False),
+                    ("vm", None, "com.apple.Safari", False),
+                    ("vm", "abc", "com.apple.Safari", True)]):
+                base = Path(tmp) / f"hrns_bench_{i}"
+                base.mkdir()
+                row = self.native("L3-5")
+                row.update(host=host, status="fail", success=False, bundle="com.apple.Safari")
+                row["canary"]["front_apps"].append(front)
+                (base / "armed").write_bytes(b"checked")
+                (base / "canary.json").write_text(json.dumps(row["canary"]))
+                run.reset_mock()
+                if i == 4:
+                    run.side_effect = bench.subprocess.TimeoutExpired("screencapture", 20)
+                opts = SimpleNamespace(offline=True, drive=False, vm_revision=revision)
+                bench.trial(base, (None, None, Mock(pid=12)), opts, row, None)
+                self.assertEqual(row["reason"], "coexistence_violation")
+                self.assertFalse(row["success"])
+                if capture:
+                    run.assert_called_once_with(["screencapture", "-x", Path(tmp) / "results/alert-L3-5-en-US.png"],
+                                                check=False, timeout=20)
+                else:
+                    run.assert_not_called()
 
     @patch.object(bench.subprocess, "run")
     @patch.object(bench.l3, "execute")

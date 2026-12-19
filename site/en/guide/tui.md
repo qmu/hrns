@@ -126,7 +126,7 @@ Grant Input Monitoring for `background` Accessibility actions and for `drive`. D
 
 You can keep typing and moving the mouse in another app during `background` actions. Feedback sits just above the target window. Two separate unmodified Esc presses within one second cancel even unattended runs.
 
-In supported apps, background can choose pop-up items, select table and outline rows, and switch tabs. Field replacement checks the entire resulting value. The model can see the last five actions and their effects, plus static text after an action.
+In supported apps, background can choose pop-up items, select table and outline rows, and switch tabs. If a multiline text area does not support `AXEnabled`, background can replace its contents when Accessibility confirms it is writable. Explicitly disabled fields stay blocked. Field replacement checks the entire resulting value. The model can see the last five actions and their effects, plus static text after an action.
 
 While locked, `background` and `dry-run` still capture the target window. Screen questions use that image. Background can invoke AX menu shortcuts and scroll using Page Up, Page Down or arrow keys sent only to the target process. While unlocked, background uses AX alone. Window controls under lock, a missing locked capture, drive and guide stop with `screen_locked`. A required image missing while unlocked gives `frames_unavailable`.
 
