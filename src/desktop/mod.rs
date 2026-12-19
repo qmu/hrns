@@ -116,7 +116,7 @@ pub(crate) fn operate(
         if gate::authorization(&job.target_app) {
             return stopped("blocked", "confirmation_required");
         }
-        if policy::denied(&job.target_app) {
+        if !job.can_observe(config, &job.goal) {
             return stopped("blocked", "target_denied");
         }
         if !active() {

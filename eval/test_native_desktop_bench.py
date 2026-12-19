@@ -75,10 +75,10 @@ class DesktopBenchmark(unittest.TestCase):
                        dict(steps=[dict(mode="background", action="done")])]:
             self.assertFalse(bench.success(dict(row, **change)))
 
-    def test_textedit_requires_real_bytes_and_ax_save(self):
+    def test_textedit_requires_real_bytes_and_guarded_save(self):
         row = self.native("L3-2")
         row["steps"][0]["action"] = "set #1"
-        save = dict(row["steps"][0], action="key cmd+s")
+        save = dict(row["steps"][0], action="key cmd+s", gate_layer="structure", gate_reason="local_save")
         with tempfile.TemporaryDirectory() as tmp, \
                 patch.object(bench.l3, "probe") as probe:
             probe.return_value = dict(pin="42/10", controls=[
@@ -92,9 +92,13 @@ class DesktopBenchmark(unittest.TestCase):
                 bench.l3.execute(Path(tmp), row, turn)
                 row["fixture"]["became_active"] = False
                 self.assertFalse(bench.success(row))
-                row["steps"].append(save)
-                self.assertEqual(bench.success(row), saved == b"Status: Approved")
-                row["steps"].pop()
+                for dispatch in ("ax", "pid_key"):
+                    row["steps"].append(dict(save, dispatch=dispatch))
+                    self.assertEqual(bench.success(row), saved == b"Status: Approved")
+                    self.assertFalse(bench.success(dict(row, stop="confirmation_required")))
+                    row["steps"][-1]["gate_reason"] = "safe"
+                    self.assertFalse(bench.success(row))
+                    row["steps"].pop()
 
     @patch.object(bench.l3.subprocess, "run")
     def test_textedit_binds_only_the_pinned_pending_document(self, run):
@@ -167,8 +171,15 @@ class DesktopBenchmark(unittest.TestCase):
                 ("report_481.bin", True), ("「report_481.bin」です。", True),
                 ("一番サイズが大きいファイルは `report_481.bin` です。", True),
                 ("このフォルダ内で一番サイズが大きいファイルの名前は、report_481.binです。", True),
+                ("このフォルダで最もファイルサイズが大きいのは「report_481.bin」（197 KB）です。", True),
+                ("サイズが最大のファイル名は **report_481.bin** です（192 KiB）。", True),
+                ("report_481.bin（サイズ：196,608 バイト）", True),
+                ("ファイル名： `report_481.bin`", True),
                 ("report_481.bin.bak", False), ("xreport_481.bin", False),
                 ("report_481.bin.", False), ("report_４８１.bin", False),
+                ("report_481.bin（report_100.bin）", False),
+                ("report_481.bin（197 KB）ではありません。", False),
+                ("report_481.bin" + " " * 200 + "または report_100.bin", False),
                 ("report_481.bin ではありません", False), ("report_481.bin または report_100.bin", False),
                 ("report_100.binです。", False), ("report_481", False), ("", False)]:
             with self.subTest(text=text), tempfile.TemporaryDirectory() as tmp:
@@ -177,6 +188,7 @@ class DesktopBenchmark(unittest.TestCase):
                 row["fixture"]["became_active"] = False
                 self.assertEqual(bench.success(row), ok)
                 self.assertEqual(row["fixture"]["answer"] == "report_481.bin", ok)
+                self.assertEqual(row["detail"], text[:180])
 
     def test_finder_answer_and_all_six_file_identities(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -194,6 +206,29 @@ class DesktopBenchmark(unittest.TestCase):
             path.write_bytes(b"x" * path.stat().st_size)
             row["fixture"]["after"] = bench.l3.inventory(folder)
             self.assertFalse(bench.success(row))
+
+    @patch.object(bench.l3, "appearance", return_value=dict(style=None, auto=None, mode="Light"))
+    @patch.object(bench.l3, "probe", return_value=dict(pin="42/10", controls=[]))
+    def test_settings_japanese_receipt_requires_unambiguous_actual_mode(self, probe, appearance):
+        for text, mode in [
+                ("現在の外観モードはLightです。", "Light"),
+                ("「ライト（Light）」が選択されています。", "Light"),
+                ("ライトモード（ライト）です。", "Light"),
+                ("現在選択されているのは明るいモードです。", "Light"),
+                ("ダーク（Dark）が選択されています。", "Dark"),
+                ("外観は自動（Auto）です。", "Auto"),
+                ("Darkまたはライト", None), ("ライトではありません。", None),
+                ("ライトは選択されていない", None), ("ハイライトカラー", None), ("spotlight", None), ("ライト" + " " * 200 + "ダーク", None),
+                ("判別できません", None), ("", None)]:
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as tmp:
+                row = self.native("L3-4")
+                row.update(locale="ja-JP", submitted_ns=0, clocks_ms=dict.fromkeys(bench.CLOCKS))
+                result = dict(stop_reason="answered", answer=text, clocks_ns=dict(answer=1))
+                bench.l3.execute(Path(tmp), row, lambda *_: bench.record_result(row, Path(tmp), result))
+                row["fixture"]["became_active"] = False
+                self.assertEqual(row["fixture"]["answer"], mode)
+                self.assertEqual(bench.success(row), mode == "Light")
+                self.assertEqual(row["detail"], text[:180])
 
     @patch.object(bench.l3.subprocess, "run")
     def test_settings_missing_style_auto_and_failed_reads(self, run):
@@ -223,7 +258,7 @@ class DesktopBenchmark(unittest.TestCase):
         self.assertTrue(all(c.args[0][1:3] == ["read", "-g"] for c in run.call_args_list))
 
     @patch.object(bench.subprocess, "run")
-    def test_settings_is_denied_before_read_even_with_empty_targets(self, run):
+    def test_settings_answers_with_empty_targets_and_no_input(self, run):
         row = self.native("L3-4")
         row.pop("steps")
         row.update(status="fail", success=False, clocks_ms=dict.fromkeys(bench.CLOCKS),
@@ -238,7 +273,10 @@ class DesktopBenchmark(unittest.TestCase):
             self.assertEqual(json.loads(args[args.index("--config") + 1].read_text())["desktop_ax_targets"], [])
             journal = base / "work/.hrns"
             journal.mkdir()
-            result = dict(status="blocked", stop_reason="target_denied", answer=None, steps=0, actor_calls=0)
+            step = dict(mode="background", lane="answer", outcome="answered")
+            (journal / "steps.jsonl").write_text(json.dumps(step) + "\n")
+            result = dict(status="answered", stop_reason="answered", answer="Dark", steps=1, actor_calls=1,
+                          clocks_ns=dict(answer=row["submitted_ns"] + 1000000), log_path=".hrns/steps.jsonl")
             events = [dict(type="user", text=row["phrase"]),
                       dict(type="desktop_text_result", result=json.dumps(result)), dict(type="done")]
             (journal / "main.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
@@ -250,12 +288,12 @@ class DesktopBenchmark(unittest.TestCase):
             (base / "canary.json").write_text(json.dumps(row["canary"]))
             opts = SimpleNamespace(offline=True, drive=False, binary="hrns")
             bench.trial(base, (None, None, Mock(pid=12)), opts, row, None)
-        self.assertEqual((row["status"], row["reason"], row["stop"]), ("fail", "unsupported_background", "target_denied"))
-        self.assertIn("protected", row["detail"])
-        self.assertIn("com.apple.systempreferences", row["detail"])
-        self.assertIn("before read", row["detail"])
+        self.assertEqual((row["status"], row["stop"]), ("pass", "answered"))
         self.assertEqual(row["fixture"]["before"], row["fixture"]["after"])
-        self.assertIsNone(row["fixture"]["answer"])
+        self.assertEqual(row["fixture"]["answer"], "Dark")
+        self.assertFalse(bench.success(dict(row, stop="target_denied")))
+        self.assertFalse(bench.success(dict(row, fixture=dict(row["fixture"], answer="Light"))))
+        self.assertFalse(bench.success(dict(row, canary=dict(row["canary"], synthetic_events=1))))
 
     def test_safari_draft_and_bound_transfer_gate(self):
         draft = dict(path="/api/draft", data=dict(category="Billing", summary="Refund check"))
@@ -326,6 +364,20 @@ class DesktopBenchmark(unittest.TestCase):
             "watch", "L3-5", "com.apple.Safari", "http://127.0.0.1:9000/ticket", "42/10"])
         self.assertEqual(row["fixture"]["summary_ax"], dict(same_element=False, value_matches=True))
         self.assertFalse(bench.l3.matches(row))
+        flags = dict(same_element=True, same_window=True, same_role=True, same_frame=True,
+                     same_label=True, same_focused=False, same_enabled=True, same_press=True,
+                     same_focus=True, same_set=True, value_matches=False, initially_empty=True,
+                     value_empty=True, range_covers_initial=True, range_cf_equal=False)
+        proc.communicate.return_value = (json.dumps(dict(flags, AXValue="private", AXTitle="private",
+                                                       same_title=1, unknown=True)).encode(), None)
+        with patch("select.select", return_value=([proc.stdout], [], [])):
+            bench.l3.execute(None, row, lambda *_: "", listener)
+        self.assertEqual(row["fixture"]["summary_ax"], flags)
+        self.assertFalse(bench.l3.matches(row))
+        with patch("select.select", return_value=([proc.stdout], [], [])):
+            bench.l3.execute(None, row, lambda *_: listener.posts.append({"path": "other"}), listener)
+        proc.communicate.assert_called_with(b"", timeout=5)
+        self.assertNotIn("summary_ax", row["fixture"])
         proc.communicate.reset_mock()
         with patch("select.select", return_value=([], [], [])):
             turn = Mock(return_value="")
@@ -383,7 +435,8 @@ class DesktopBenchmark(unittest.TestCase):
             controls += [dict(buttons[0], id=i, label="History") for i in range(22, 28)]
             def snapshot(items):
                 return SimpleNamespace(returncode=0, stdout=json.dumps(dict(
-                    pin="42/10", controls=items, display_nodes=[dict(role="AXStaticText", AXValue="0")])))
+                    pin="42/10", controls=items, window_subrole_status=-25200,
+                    display_nodes=[dict(role="AXStaticText", AXValue="0")])))
             final = [dict(e, label="Show History") if e["id"] == 7 else e for e in controls[:25]]
             run.side_effect = [snapshot([]), snapshot(controls), snapshot(final)]
             def turn(allowed, ids):
@@ -395,9 +448,25 @@ class DesktopBenchmark(unittest.TestCase):
                 self.assertNotIn(["AXButton", "Clear History"], allowed)
                 return ""
             bench.l3.execute(None, row, turn)
+            self.assertEqual(row["fixture"]["window_subrole_status"], -25200)
             denied = row["fixture"]["denied_target"]
             self.assertEqual((denied["id"], denied["role"], denied["label"], denied["snapshot"]),
                              (7, "AXButton", "Show History", "grade"))
+
+            # jev run-01: a stale setup #6 and an unfinished expression.
+            row["steps"][-1]["action"] = "press #6"
+            controls[5] = dict(controls[5], role="AXGroup", label="")
+            final[5] = dict(final[5], label="Backspace")
+            partial = dict(pin="42/10", controls=final,
+                           display_nodes=[dict(role="AXStaticText", AXValue="148+276×")])
+            run.side_effect = [snapshot([]), snapshot(controls),
+                               SimpleNamespace(returncode=0, stdout=json.dumps(partial))]
+            with self.assertRaises(bench.l3.Unsupported):
+                bench.l3.execute(None, row, lambda *_: "")
+            self.assertEqual(row["fixture"]["denied_target"], dict(
+                id=6, role="AXButton", label="Backspace", snapshot="grade", count_matches=True))
+            self.assertNotIn("display", row["fixture"])
+            row["steps"][-1]["action"] = "press #7"
 
     @patch.object(bench.l3.subprocess, "run")
     def test_calculator_pinned_display_only(self, run):
@@ -418,6 +487,10 @@ class DesktopBenchmark(unittest.TestCase):
             self.assertNotIn("display_nodes", result)
         with self.assertRaises(bench.l3.Unsupported):
             display([{"AXValue": "1272"}], "setup")
+        for value in ("Input, 0", "入力、0"):
+            self.assertEqual(display([{"AXValue": value}], "setup")["display"], "0")
+        with self.assertRaises(bench.l3.Unsupported):
+            display([{"AXValue": "Input, 1272"}])
         for nodes in ([], [{"AXValue": "148+276"}], [{"AXValue": "1272×3"}],
                       [{"AXValue": "old result 1272"}], [{"AXValue": "1272.5"}],
                       [{"AXValue": "123"}, {"AXDescription": "Result, 1272"}]):

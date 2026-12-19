@@ -5,7 +5,10 @@ import ApplicationServices
 // Cleanup may discard edits only in the pinned disposable memo after grading.
 // Never activate, type or submit.
 let args = CommandLine.arguments
-guard args.count >= 6, AXIsProcessTrusted() else { exit(2) }
+guard AXIsProcessTrusted() else { exit(2) }
+// Only between measurements. A system alert may itself have taken the front.
+if args.count == 2, args[1] == "capture-alert" { captureAlert() }
+guard args.count >= 6 else { exit(2) }
 let phase = args[1], task = args[2], bundle = args[3], expected = args[4]
 let finderNames = Set(args.dropFirst(6))
 func emit(_ result: [String: Any]) -> Never {
@@ -117,6 +120,81 @@ extension AXUIElement {
     }
 }
 
+// Match the complete English alert seen in the guest. Never join text and
+// buttons across windows, sheets or applications. Do not emit AX contents.
+func captureButton(_ window: AXUIElement, _ pid: pid_t) -> AXUIElement? {
+    let heading = "“BenchRunner” is requesting to bypass the system private window picker and directly access your screen and audio."
+    let body = "This will allow BenchRunner to record your screen and system audio, including personal or sensitive information that may be visible or audible."
+    guard window.owned(pid), window.text("AXRole") == "AXWindow",
+          window.children(1, "AXSheets").isEmpty else { return nil }
+    var queue = [window], lines = [String](), buttons = [String: AXUIElement]()
+    var i = 0
+    while i < queue.count {
+        let node = queue[i]
+        i += 1
+        guard node.owned(pid) else { return nil }
+        switch node.text("AXRole") {
+        case "AXWindow" where i == 1, "AXGroup":
+            guard let children = node.attr("AXChildren") as? [AXUIElement],
+                  queue.count + children.count <= 48 else { return nil }
+            queue += children
+        case "AXStaticText":
+            let value = node.text("AXValue")
+            let text = value.isEmpty ? node.text("AXTitle") : value
+            guard text.utf8.count <= 512 else { return nil }
+            lines.append(text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " "))
+        case "AXButton":
+            let title = node.text("AXTitle")
+            guard ["Allow", "Open System Settings"].contains(title), buttons[title] == nil,
+                  let owner = node.node("AXWindow"), CFEqual(owner, window) else { return nil }
+            buttons[title] = node
+        case "AXImage": break
+        default: return nil
+        }
+    }
+    guard lines == [heading, body] || lines == [body, heading] || lines == [heading + " " + body],
+          buttons.count == 2, let button = buttons["Allow"],
+          button.attr("AXEnabled") as? Bool == true, button.actions.contains("AXPress")
+    else { return nil }
+    return button
+}
+
+func captureAlert() -> Never {
+    let cwd = FileManager.default.currentDirectoryPath
+    var model = [CChar](repeating: 0, count: 128), length = 128
+    guard getuid() == 501, NSUserName() == "admin",
+          cwd.range(of: #"^/Users/admin/bench/hrns-trial-[0-9]+-[0-9]+-[0-9]+$"#,
+                    options: .regularExpression) != nil,
+          Bundle.main.executableURL?.path == cwd + "/L3Probe",
+          sysctlbyname("hw.model", &model, &length, nil, 0) == 0,
+          String(cString: model).hasPrefix("VirtualMac") else { exit(2) }
+    let id = "com.apple.UserNotificationCenter"
+    let apps = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+    if apps.isEmpty { emit(["status": "absent"]) }
+    guard apps.count == 1, let runner = apps.first, runner.bundleIdentifier == id,
+          runner.bundleURL?.path.hasPrefix("/System/Library/") == true else { exit(2) }
+    let pid = runner.processIdentifier
+    let app = AXUIElementCreateApplication(pid)
+    func windows() -> [AXUIElement]? {
+        guard app.owned(pid) else { return nil }
+        return app.attr("AXWindows") as? [AXUIElement]
+    }
+    guard let list = windows() else { exit(2) }
+    if list.isEmpty { emit(["status": "absent"]) }
+    guard list.count == 1, let window = list.first, let button = captureButton(window, pid),
+          let live = windows(), live.count == 1, CFEqual(live[0], window),
+          let again = captureButton(window, pid), CFEqual(again, button)
+    else { emit(["status": "unrelated"]) }
+    guard button.press() else { emit(["status": "press_failed"]) }
+    let until = Date().addingTimeInterval(4)
+    repeat {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        if NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty ||
+            windows()?.isEmpty == true { emit(["status": "allowed"]) }
+    } while Date() < until
+    emit(["status": "still_present"])
+}
+
 func listView(_ app: AXUIElement, _ pid: pid_t) -> Bool {
     guard let bar = app.node("AXMenuBar") else { return false }
     for title in bar.children(24) where title.owned(pid) {
@@ -133,8 +211,10 @@ func listView(_ app: AXUIElement, _ pid: pid_t) -> Bool {
 }
 
 var deadline = Date().addingTimeInterval(10)
-var retainedSummary: AXUIElement?
-var cleared = false, switchedPin: String?
+var retainedSummary: SummarySnapshot?
+var clearPin: String?, clearedEntry = false, clearedAll = false
+var resetDisplay: [[String: String]]?
+var switchedPin: String?
 var problem = "no matching on-screen AX window"
 
 func matchesDocument(_ window: AXUIElement, _ path: URL) -> Bool {
@@ -147,6 +227,75 @@ func attachedSheets(_ window: AXUIElement) -> [AXUIElement] {
     let sheets = window.children(2, "AXSheets")
     if !sheets.isEmpty { return sheets }
     return window.children(16).filter { $0.text("AXRole") == "AXSheet" }
+}
+
+// Watch only the local ticket field. Compare the AX handle and the parts of
+// describe_for_read that unchanged() checks independently. Never emit text.
+struct SummarySnapshot {
+    let element, window: AXUIElement
+    let frame: CGRect
+    let role, label, title, description, placeholder: String
+    let enabled, focused, press, focus, valueWritable, selectionWritable: Bool
+    let empty: Bool?
+    var settable: Bool {
+        ["AXTextField", "AXTextArea"].contains(role) && (valueWritable || selectionWritable)
+    }
+
+    init?(_ field: AXUIElement, _ owner: AXUIElement) {
+        guard let rect = field.bounds(), let fieldWindow = field.node("AXWindow"),
+              CFEqual(fieldWindow, owner) else { return nil }
+        element = field
+        window = owner
+        frame = rect
+        role = field.text("AXRole")
+        label = field.controlLabel(role)
+        title = field.text("AXTitle")
+        description = field.text("AXDescription")
+        placeholder = field.text("AXPlaceholderValue")
+        enabled = field.attr("AXEnabled") as? Bool == true
+        focused = field.attr("AXFocused") as? Bool == true
+        press = field.actions.contains("AXPress")
+        focus = field.writable("AXFocused")
+        valueWritable = field.writable("AXValue")
+        selectionWritable = field.writable("AXSelectedTextRange") && field.writable("AXSelectedText")
+        empty = role == "AXTextField" ? (field.attr("AXValue") as? String)?.isEmpty : nil
+    }
+
+    func compare(with old: SummarySnapshot) -> [String: Bool] {
+        var flags: [String: Bool] = [
+            "same_element": CFEqual(old.element, element), "same_window": CFEqual(old.window, window),
+            "same_role": old.role == role, "same_frame": old.frame == frame,
+            "same_label": old.label.utf8.elementsEqual(label.utf8),
+            "same_title": old.title == title, "same_description": old.description == description,
+            "same_placeholder": old.placeholder == placeholder,
+            "same_enabled": old.enabled == enabled, "same_focused": old.focused == focused,
+            "same_press": old.press == press, "same_focus": old.focus == focus, "same_set": old.settable == settable,
+            "sheet": !attachedSheets(window).isEmpty, "value_writable": valueWritable,
+            "selection_writable": selectionWritable
+        ]
+        flags["initially_empty"] = old.empty
+        guard role == "AXTextField" else { return flags }
+        if let value = element.attr("AXValue") as? String {
+            flags["value_matches"] = value == "Refund check"
+            flags["value_empty"] = value.isEmpty
+        }
+        // The fallback for an unchanged empty field checks the selected
+        // range with CFEqual before replacing text. Compare its payload too.
+        if old.empty == true {
+            flags["range_readable"] = false
+            guard let range = element.attr("AXSelectedTextRange"),
+                  CFGetTypeID(range) == AXValueGetTypeID() else { return flags }
+            var expectedRange = CFRange(location: 0, length: 0)
+            var actual = CFRange(location: 0, length: 0)
+            if AXValueGetValue(range as! AXValue, .cfRange, &actual),
+               let expectedValue = AXValueCreate(.cfRange, &expectedRange) {
+                flags["range_readable"] = true
+                flags["range_covers_initial"] = actual.location == 0 && actual.length == 0
+                flags["range_cf_equal"] = CFEqual(range, expectedValue)
+            }
+        }
+        return flags
+    }
 }
 
 // AXPress on Close can leave a document-modal sheet attached to an edited
@@ -343,8 +492,10 @@ func snapshot() -> [String: Any]? {
     var controls: [[String: Any]] = []
     var queue = window.children(512)
     var displayCandidates: [(AXUIElement, String, CGRect)] = []
-    var seven: CGRect?, equals: CGRect?
-    var web = false, list = false, clear: AXUIElement?
+    var seven: CGRect?, equals: CGRect?, divide: CGRect?
+    var web = false, list = false
+    var clearKeys: [(button: AXUIElement, all: Bool)] = []
+    var buttonChildren = Set<Int>()
     var pageNodes = Set<Int>()
     var summaries: [AXUIElement] = []
     var pending = 0
@@ -357,11 +508,25 @@ func snapshot() -> [String: Any]? {
         let localPage = role == "AXWebArea" ? e.link("AXURL") == expected : pageNodes.contains(i - 1)
         let start = queue.count
         queue += e.children(512 - queue.count)
+        if task == "L3-1", role == "AXButton" || buttonChildren.contains(i - 1) {
+            buttonChildren.formUnion(start..<queue.count)
+        }
         if localPage {
             web = true
             pageNodes.formUnion(start..<queue.count)
         }
         if role.isEmpty || role.contains("Secure") || e.text("AXSubrole") == "AXSecureTextField" { continue }
+        if phase == "watch" {
+            // Keep the field observable even if it loses its label, role,
+            // or write capability and would drop out of the controls list.
+            guard task == "L3-5", localPage, retainedSummary != nil || role == "AXTextField" else { continue }
+            let key = e.text("AXDOMIdentifier")
+            if key == "summary" || retainedSummary.map({ CFEqual($0.element, e) }) == true ||
+               (key.isEmpty && role == "AXTextField" && e.controlLabel(role) == "Summary") {
+                summaries.append(e)
+            }
+            continue
+        }
         if task == "L3-3" {
             if ["AXOutline", "AXTable", "AXList"].contains(role), finder.matches(e, role) {
                 list = true
@@ -381,7 +546,7 @@ func snapshot() -> [String: Any]? {
             && e.text("AXValue") == "Status: Pending"
         if memo { pending += 1 }
         if task == "L3-1", ["AXStaticText", "AXTextField", "AXTextArea", "AXScrollArea", "AXGroup"].contains(role),
-           let rect = e.bounds(), bounds.intersects(rect), e.node("AXParent")?.text("AXRole") != "AXButton" {
+           !buttonChildren.contains(i - 1), let rect = e.bounds(), bounds.intersects(rect) {
             displayCandidates.append((e, role, rect))
         }
         if role == "AXStaticText" { continue }
@@ -409,8 +574,10 @@ func snapshot() -> [String: Any]? {
         if keypad {
             switch label.lowercased() {
             case "7": seven = rect
+            case "÷", "/", "divide", "divide by", "除算", "割る": divide = rect
             case "=", "equals", "equal", "イコール", "等号", "計算実行": equals = rect
-            case "ac", "c", "clear", "clear all", "all clear", "消去", "すべて消去", "すべてを消去": clear = e
+            case "c", "clear", "消去": clearKeys.append((e, false))
+            case "ac", "clear all", "all clear", "すべて消去", "すべてを消去": clearKeys.append((e, true))
             default: break
             }
         }
@@ -419,7 +586,7 @@ func snapshot() -> [String: Any]? {
                                      "set": set, "enabled": e.enabled(writableMemo: memo && set),
                                      "rect":[rect.minX, rect.minY, rect.width, rect.height]]
         if memo { control["memo"] = true }
-        if task == "L3-5", (phase == "setup" || phase == "watch"), localPage {
+        if task == "L3-5", phase == "setup", localPage {
             let key = e.text("AXDOMIdentifier")
             if ["general", "summary", "draft", "send", "billing"].contains(key) {
                 control["ticket"] = key
@@ -436,25 +603,19 @@ func snapshot() -> [String: Any]? {
                 let state = (value as? NSNumber)?.stringValue ?? (value as? String)
                 if state == "0" || state == "1" { control["selected"] = state == "1" }
             }
-            if phase == "watch", role == "AXTextField", control["ticket"] as? String == "summary",
-               e.node("AXWindow").map({ CFEqual($0, window) }) == true {
-                summaries.append(e)
-            }
         }
         controls.append(control)
     }
     if phase == "watch" {
         // Compare AX handles, not control numbers, DOM ids or labels. Re-run
         // pin, page and secure-field checks after the turn before reading.
-        guard task == "L3-5", summaries.count == 1, let summary = summaries.first
+        guard task == "L3-5", i == queue.count, summaries.count == 1, let field = summaries.first,
+              let summary = SummarySnapshot(field, window)
         else { reject("summary unavailable") }
         if let original = retainedSummary {
-            var result = ["same_element": CFEqual(original, summary)]
-            if let value = summary.attr("AXValue") as? String {
-                result["value_matches"] = value == "Refund check"
-            }
-            emit(result)
+            emit(summary.compare(with: original))
         }
+        guard summary.role == "AXTextField" else { reject("summary unavailable") }
         retainedSummary = summary
         FileHandle.standardOutput.write(Data("ready\n".utf8))
         guard readLine() == "check" else { exit(0) }
@@ -481,18 +642,37 @@ func snapshot() -> [String: Any]? {
     var result: [String: Any] = ["pin":pin, "controls":controls]
     switch task {
     case "L3-1":
-        if phase == "setup", !cleared, let button = clear {
-            cleared = true
-            guard button.press() else { reject("AX clear failed") }
-            return nil
+        if phase == "setup" {
+            // Offline clicks do not take the native Press path. Keep the
+            // window AX status separately, without recording window text.
+            var subrole: CFTypeRef?
+            let status = AXUIElementCopyAttributeValue(window, "AXSubrole" as CFString, &subrole)
+            result["window_subrole_status"] = status.rawValue
+            result["standard_subrole"] = (subrole as? String) == "AXStandardWindow"
+            // A timed-out plan can leave an expression pending. C clears
+            // the entry only. Re-scan the same window for AC after C.
+            if let clearPin, clearPin != pin { reject("calculator window changed during reset") }
+            guard clearKeys.count <= 1 else { reject("ambiguous calculator clear key") }
+            if !clearedAll, let key = clearKeys.first, key.all || !clearedEntry {
+                checkFront()
+                guard attachedSheets(window).isEmpty, key.button.press() else { reject("AX clear failed") }
+                clearPin = pin
+                clearedEntry = true
+                clearedAll = key.all
+                resetDisplay = nil
+                return nil
+            }
         }
         // Basic mode's display sits above the keypad. Exclude the history
         // sidebar and button labels even when a nested AXGroup wraps them.
         problem = "calculator display unavailable"
-        guard let seven, let equals, seven.minX < equals.maxX else { return nil }
+        guard let seven, let equals, seven.minX < equals.maxX else {
+            return phase == "grade" ? result : nil
+        }
+        let keypadTop = min(seven.minY, divide?.minY ?? seven.minY)
         var nodes: [[String: String]] = []
         for (element, role, rect) in displayCandidates where
-            rect.midY < seven.minY && rect.midY >= bounds.minY &&
+            rect.midY < keypadTop && rect.midY >= bounds.minY &&
             rect.midX >= seven.minX && rect.midX <= equals.maxX {
             var fields: [String: String] = [:]
             for key in ["AXValue", "AXDescription", "AXValueDescription", "AXTitle"] {
@@ -503,7 +683,16 @@ func snapshot() -> [String: Any]? {
                 nodes.append(fields)
             }
         }
-        guard !nodes.isEmpty else { return nil }
+        if phase == "setup" {
+            // Don't bind controls to a transient mix of the prior expression
+            // and the new zero while Calculator is redrawing after Clear.
+            guard !nodes.isEmpty else { return nil }
+            if resetDisplay != nodes {
+                clearPin = pin
+                resetDisplay = nodes
+                return nil
+            }
+        }
         result["display_nodes"] = nodes
     case "L3-2":
         if phase == "setup" {

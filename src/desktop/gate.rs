@@ -53,6 +53,15 @@ pub(super) fn rate(answer: &Value) -> Rating {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct NativePress {
+    pub same_app: bool,
+    pub standard_window: bool,
+    pub no_modals: bool,
+    pub native_ancestors: bool,
+    pub matches: usize,
+}
+
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
 pub(super) struct Screen {
     pub window_role: String,
@@ -69,6 +78,15 @@ pub(super) struct Screen {
     pub default_or_destructive: bool,
     pub sibling_buttons: Vec<String>,
     pub incomplete: bool,
+    #[serde(skip)]
+    pub native: Option<NativePress>,
+    #[serde(skip)]
+    pub native_unavailable: Option<&'static str>,
+    #[serde(skip)]
+    pub window_subrole_status: Option<i32>,
+    // Local identity only. Never send or journal the document URL.
+    #[serde(skip)]
+    pub save_document: Option<String>,
 }
 
 pub(super) fn authorization(name: &str) -> bool {
@@ -91,18 +109,154 @@ fn has(s: &str, terms: &[&str]) -> bool {
     terms.iter().any(|word| s.contains(word))
 }
 
+fn line_break(s: &str) -> bool {
+    s.contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'])
+}
+
+pub(super) fn allowed_target(pairs: &[[String; 2]], target: &Element) -> bool {
+    (1..=96).contains(&pairs.len())
+        && !target.label.trim().is_empty()
+        && target.label != "*"
+        && target.role.starts_with("AX")
+        && pairs
+            .iter()
+            .any(|[role, label]| role == &target.role && label == &target.label)
+}
+
+// A native document body can have no accessible label. An explicit empty
+// label can bind one such Set, never a Press or a layer-4 exemption.
+pub(super) fn allowed_document_set(
+    pairs: &[[String; 2]],
+    cmd: &Command,
+    target: &Element,
+    controls: &[Element],
+    complete: bool,
+) -> bool {
+    complete
+        && matches!(cmd, Command::Set(..))
+        && target.role == "AXTextArea"
+        && target.label.is_empty()
+        && target.enabled
+        && target.set
+        && (1..=96).contains(&pairs.len())
+        && pairs.iter().any(|[r, l]| r == &target.role && l.is_empty())
+        && controls
+            .iter()
+            .filter(|e| e.role == target.role && e.label.is_empty())
+            .eq(std::iter::once(target))
+}
+
 pub(super) fn submit(cmd: &Command) -> bool {
     match cmd {
         Command::Key(k) => matches!(
             k.to_ascii_lowercase().as_str(),
             "return" | "enter" | "cmd+return" | "ctrl+return"
         ),
-        Command::Type(s) | Command::Set(_, s) => s.contains(['\n', '\r']),
+        Command::Type(s) | Command::Set(_, s) => line_break(s),
         _ => false,
     }
 }
 
+#[derive(Serialize)]
+pub(super) struct ParentTargetChecks {
+    pub unsure: bool,
+    pub fallback: bool,
+    pub uncertain_pick: bool,
+    pub submit_key: bool,
+    pub press: bool,
+    pub background: bool,
+    pub allowed_target: bool,
+    pub complete: bool,
+    pub no_modal: bool,
+    pub window: bool,
+    pub enabled: bool,
+    pub pressable: bool,
+    pub native_available: bool,
+    pub same_app: bool,
+    pub standard_window: bool,
+    pub no_modals: bool,
+    pub native_ancestors: bool,
+    pub unique: bool,
+}
+
+impl ParentTargetChecks {
+    pub fn eligible(&self) -> bool {
+        self.unsure && !self.fallback && self.eligible_press()
+    }
+
+    pub fn eligible_press(&self) -> bool {
+        !self.uncertain_pick
+            && !self.submit_key
+            && self.press
+            && self.background
+            && self.allowed_target
+            && self.complete
+            && self.no_modal
+            && self.window
+            && self.enabled
+            && self.pressable
+            && self.native_available
+            && self.same_app
+            && self.standard_window
+            && self.no_modals
+            && self.native_ancestors
+            && self.unique
+    }
+}
+
+pub(super) fn local_document(url: &str) -> bool {
+    let Some(path) = url
+        .strip_prefix("file:///")
+        .or_else(|| url.strip_prefix("file://localhost/"))
+    else {
+        return false;
+    };
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !path.ends_with('/')
+        && !path.contains(['?', '#', '\\'])
+        && !path.chars().any(char::is_control)
+        && path.split('/').all(|part| !matches!(part, "." | ".."))
+}
+
 impl Screen {
+    pub fn local_save(&self, target: &Element) -> bool {
+        self.window_role == "AXWindow"
+            && self.modal_role.is_none()
+            && !self.incomplete
+            && self.save_document.as_deref().is_some_and(local_document)
+            && target.enabled
+            && target.press
+            && target.id == "cmd+s"
+            && target.role == "AXMenuItem"
+            && self.title == target.label
+            && matches!(target.label.as_str(), "Save" | "保存")
+    }
+
+    pub fn protected_menu(&self, target: &Element) -> bool {
+        target.role == "AXMenuItem"
+            && [&target.label, &self.title].iter().any(|title| {
+                matches!(
+                    normalized(title).trim_end_matches(['.', '…']).trim(),
+                    "save"
+                        | "save as"
+                        | "duplicate"
+                        | "export"
+                        | "share"
+                        | "send"
+                        | "print"
+                        | "保存"
+                        | "別名で保存"
+                        | "複製"
+                        | "書き出す"
+                        | "共有"
+                        | "送信"
+                        | "プリント"
+                        | "印刷"
+                )
+            })
+    }
+
     pub fn strings(&self) -> impl Iterator<Item = &str> {
         [
             &self.window_role,
@@ -235,7 +389,9 @@ impl Screen {
                 }))
         {
             "composer_submit"
-        } else if matches!(cmd,Command::Key(k) if matches!(k.as_str(),"cmd+s"|"delete")) {
+        } else if matches!(cmd, Command::Key(k) if k == "delete")
+            || (cmd.save() && !self.local_save(target))
+        {
             "protected_shortcut"
         } else {
             return None;
@@ -322,6 +478,9 @@ pub(super) fn blocked_submit(line: &str) -> bool {
         .strip_prefix("type ")
         .or_else(|| line.strip_prefix("set ")?.split_once(' ').map(|(_, s)| s));
     value.is_some_and(|v| {
-        v.len() <= 4096 && serde_json::from_str::<String>(v).is_ok_and(|s| s.contains(['\r', '\n']))
+        // C0/C1 controls cannot enter the DSL. U+2028/U+2029 can, so the
+        // normal submit_key and composer checks above handle them.
+        v.len() <= 4096
+            && serde_json::from_str::<String>(v).is_ok_and(|s| s.contains(['\r', '\n', '\u{85}']))
     })
 }

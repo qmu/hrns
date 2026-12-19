@@ -110,7 +110,9 @@ Set `"voice_target_app": "com.apple.TextEdit"` or another exact name or bundle I
 
 On macOS Full, use `--desktop-text APP -p TEXT` to issue the same direct commands without speech. For example, open a document in TextEdit and run `hrns --preset full --access full --extensions +desktop_use --desktop-text com.apple.TextEdit -p 'Scroll down.'` to scroll it. This enables real actions. Actions requiring approval stop with `confirmation_required`.
 
-Set `"desktop_ax_targets": []` in the parent config to allow answers only. The model may still receive text or an image of the window. Use `"desktop_ax_targets": [["AXButton", "Next"]]` to restrict background input to controls with that exact role and label. Protected apps and confirmation rules still apply.
+Set `"desktop_ax_targets": []` in the parent config to allow answers only. The model may receive window text, an image and the selection state of radio buttons and checkboxes. Use `"desktop_ax_targets": [["AXButton", "Next"]]` to restrict background input to controls with that exact role and label. Open the desired System Settings pane first. You can ask a screen question about it or use the answer-only setting. If Accessibility leaves the selection unclear, the model also receives the target window image when available. All input to System Settings stays blocked. Other protected apps remain unavailable.
+
+With `"desktop_unattended": true`, background mode can save an existing local file using File → Save. The worker checks the document and requires a single Save item with the plain Cmd+S shortcut. It presses that item through Accessibility and stops if the action is unavailable. It never sends a keystroke for background Save. A sheet, dialog or alert stops the run with `confirmation_required`. The worker leaves the panel untouched.
 
 If a background edit still shows the old value, hrns checks the same field up to three more times. It stops if the target changes or the field shows a value other than the old or requested text.
 
@@ -130,6 +132,6 @@ You can keep typing and moving the mouse in another app during `background` acti
 
 In supported apps, background can choose pop-up items, select table and outline rows, and switch tabs. If a multiline text area does not support `AXEnabled`, background can replace its contents when Accessibility confirms it is writable. Explicitly disabled fields stay blocked. Field replacement checks the entire resulting value. The model can see the last five actions and their effects, plus static text after an action.
 
-While locked, `background` and `dry-run` still capture the target window. Screen questions use that image. Background can invoke AX menu shortcuts and scroll using Page Up, Page Down or arrow keys sent only to the target process. While unlocked, background uses AX alone. Window controls under lock, a missing locked capture, drive and guide stop with `screen_locked`. A required image missing while unlocked gives `frames_unavailable`.
+While locked, `background` and `dry-run` still capture the target window. Screen questions use that image. Background can invoke AX menu shortcuts and scroll using Page Up, Page Down or arrow keys sent only to the target process. Window controls under lock, a missing locked capture, drive and guide stop with `screen_locked`. A required image missing while unlocked gives `frames_unavailable`.
 
 When consequences are significant or risk is uncertain, choose **Deny** on the Mac or **Allow once** after three seconds. A changed target or frame invalidates approval. Headless `-p` stops with `confirmation_required`. Mid-run notes go to the decision model and can stop the run or replace its goal between steps.

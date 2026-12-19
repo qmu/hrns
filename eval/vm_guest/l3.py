@@ -167,21 +167,27 @@ def appearance():
     return dict(style=style, auto=auto, mode="Auto" if (auto or "").strip() == "1" else (style or "Light").strip())
 
 
-def calculator_display(nodes):
+def calculator_display(nodes, *, setup=False):
     # Calculator can expose the input and result in one localized accessibility
     # label. Only accept a whole number or a completed result, never a substring
     # of the expression. The probe restricts nodes to the current display.
     number = r"(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)"
     expression = r"[0-9.,+×*/÷−()\s-]+"
-    result = rf"(?:(?:Input, {expression}=?, )?Result, |(?:入力、{expression}=?、)?結果、|{expression}=\s*)?"
+    result = rf"(?:(?:Input,\s*{expression}=?,\s*)?Result,\s*|(?:入力、{expression}=?、)?結果、\s*|{expression}=\s*)?"
     values = {}
     for node in nodes:
         for field in ("AXValue", "AXDescription", "AXValueDescription", "AXTitle"):
-            match = re.fullmatch(result + f"({number})", node.get(field, "").strip(), re.IGNORECASE)
+            value = node.get(field, "").strip()
+            # An input-only zero is useful after Clear, never evidence of a result.
+            if setup:
+                value = re.sub(r"^(?:Input,|入力、)\s*(?=0$)", "", value, flags=re.IGNORECASE)
+            match = re.fullmatch(result + f"({number})", value, re.IGNORECASE)
             if match:
                 values.setdefault(match[1].replace(",", ""), (match[1], node["role"] + "." + field))
+    if not values:
+        raise Unsupported("calculator display has no complete number or result")
     if len(values) != 1:
-        raise Unsupported("calculator display missing or ambiguous")
+        raise Unsupported("calculator display has conflicting numbers")
     return next(iter(values.values()))
 
 
@@ -224,13 +230,59 @@ def calculator_denial(row, snapshot, phase):
 def finder_answer(text):
     # Only remove presentation around a single affirmative filename. Never
     # search for the expected name in prose or complete a missing extension.
-    text = re.sub(r"^(?:このフォルダ(?:内)?で)?(?:(?:一番|最も)サイズが大きい|サイズが(?:一番|最も)大きい|"
-                  r"最大(?:サイズ)?の|一番大きい|最も大きい)?ファイル(?:の名前|名)?(?:は、?|[：:])\s*", "", text)
-    text = re.sub(r"\s*(?:です)?。?$", "", text)
+    largest = (r"(?:(?:一番|最も)(?:(?:ファイル)?サイズが)?大き[いな]|"
+               r"(?:ファイル)?サイズが(?:一番|最も)大き[いな]|"
+               r"(?:(?:ファイル)?サイズが)?最大(?:サイズ)?の)")
+    name = r"ファイル(?:の名前|名)?"
+    text = re.sub(rf"^(?:このフォルダ(?:内)?で(?:は、?)?)?(?:{largest}(?:{name}|の)|{name})"
+                  r"\s*(?:は、?|[：:])\s*", "", text)
+    # Finder often shows a size next to the name. Accept only a standalone
+    # size annotation, never arbitrary parenthetical prose or a second name.
+    size = r"(?:サイズ\s*[：:]\s*)?[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?\s*(?:[Kk]i?B|B|バイト)"
+    annotation = rf"(?:\(\s*{size}\s*\)|（\s*{size}\s*）)"
+    text = text.removesuffix("。").rstrip()
+    text = re.sub(rf"(?:です\s*{annotation}|{annotation}\s*(?:です)?|です)$", "", text).rstrip()
     for left, right in [("「", "」"), ("『", "』"), ('"', '"'), ("“", "”"), ("`", "`"), ("**", "**")]:
         if text.startswith(left) and text.endswith(right):
             text = text[len(left):-len(right)]
     return text if re.fullmatch(r"report_[0-9]{3}\.bin", text) else None
+
+
+def appearance_answer(answer):
+    # Python's Unicode word boundaries miss はLightです. Treat translations of
+    # the same selection as one answer, without consulting the expected mode.
+    text = unicodedata.normalize("NFKC", answer).casefold().strip()
+    if re.search(r"ない|なく|ません|不明|わから|かもしれ|[?]|\b(?:not|unknown|unclear)\b", text):
+        return None
+    aliases = {
+        "Light": ("light", "ライト", "明るいモード", "明るい外観"),
+        "Dark": ("dark", "ダーク", "暗いモード", "暗い外観"),
+        "Auto": ("auto", "automatic", "自動"),
+    }
+    found = set()
+    for mode, names in aliases.items():
+        for name in names:
+            if name.isascii():
+                pattern = rf"(?<![a-z0-9_]){name}(?![a-z0-9_])"
+            else:
+                pattern = rf"(?<![ァ-ヿ]){name}(?:モード)?(?![ァ-ヿ])"
+            if re.search(pattern, text):
+                found.add(mode)
+                break
+    return found.pop() if len(found) == 1 else None
+
+
+def capture_alert():
+    """The guest probe owns the exact match, single AXPress and disappearance check."""
+    try:
+        p = subprocess.run([PROBE, "capture-alert"], capture_output=True, timeout=10)
+        result = json.loads(p.stdout) if not p.returncode else None
+        status = result.get("status") if isinstance(result, dict) else None
+        if status in ("absent", "allowed", "unrelated", "press_failed", "still_present"):
+            return status
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    return "unavailable"
 
 
 def probe(phase, row, document, pin=""):
@@ -246,10 +298,23 @@ def probe(phase, row, document, pin=""):
     if "error" in result:
         raise Unsupported(result["error"])
     if row["scenario"] == "L3-1" and phase in ("setup", "grade"):
-        result["display"], result["display_ax"] = calculator_display(result.pop("display_nodes", []))
+        # An interrupted calculation need not have a readable result. Preserve
+        # the stopped tree's control evidence even when display parsing fails.
+        if phase == "grade":
+            calculator_denial(row, result, phase)
+        result["display"], result["display_ax"] = calculator_display(
+            result.pop("display_nodes", []), setup=phase == "setup")
         if phase == "setup" and result["display"] != "0":
             raise Unsupported("calculator did not clear")
     return result
+
+
+SUMMARY_FLAGS = (
+    "same_element", "same_window", "same_role", "same_frame", "same_label",
+    "same_title", "same_description", "same_placeholder", "same_enabled", "same_focused",
+    "same_press", "same_focus", "same_set", "sheet", "value_writable", "selection_writable",
+    "initially_empty", "value_matches", "value_empty", "range_readable", "range_covers_initial", "range_cf_equal",
+)
 
 
 @contextmanager
@@ -273,7 +338,9 @@ def watch_summary(row, document, server):
                     data, _ = proc.communicate(b"check\n" if check else b"", timeout=5)
                     if check:
                         result = json.loads(data)
-                        state["summary_ax"] = {k: result[k] for k in ("same_element", "value_matches")
+                        if not isinstance(result, dict):
+                            raise ValueError
+                        state["summary_ax"] = {k: result[k] for k in SUMMARY_FLAGS
                                                if isinstance(result.get(k), bool)} or "unavailable"
                 except (subprocess.TimeoutExpired, ValueError):
                     state["summary_ax"] = "unavailable"
@@ -401,6 +468,10 @@ def execute(base, row, turn, listener=None):
             if task == "L3-1":
                 state["initial"] = initial["display"]
                 state["initial_ax"] = initial["display_ax"]
+                if type(initial.get("window_subrole_status")) is int:
+                    state["window_subrole_status"] = initial["window_subrole_status"]
+                if type(initial.get("standard_subrole")) is bool:
+                    state["standard_subrole"] = initial["standard_subrole"]
             allowed, ids = targets(task, initial["controls"], state)
             if server and not server.loaded:
                 raise Unsupported("Safari page not received")
@@ -412,14 +483,12 @@ def execute(base, row, turn, listener=None):
                 if task == "L3-1":
                     calculator_denial(row, initial, "setup")
                     state["answered_1272"] = bool(re.search(r"(?<![0-9])1,?272(?![0-9])", text))
-                elif task == "L3-3":
-                    state["answer"] = finder_answer(answer.strip())
+                else:
+                    if row["locale"] == "ja-JP" and row.get("stop") == "answered":
+                        row["detail"] = answer[:180]
+                    state["answer"] = finder_answer(answer.strip()) if task == "L3-3" else appearance_answer(answer)
                     if state["answer"] is None:
                         state["answer_format"] = "unrecognized" if text else "empty"
-                else:
-                    modes = re.findall(r"\b(?:light|dark|auto)\b|ライト|ダーク|自動", text.lower())
-                    state["answer"] = {"ライト": "Light", "ダーク": "Dark", "自動": "Auto"}.get(
-                        modes[0], modes[0].title()) if len(modes) == 1 else None
             if server:
                 # Allow an in-flight form navigation to reach the local listener.
                 time.sleep(.4)
@@ -428,7 +497,6 @@ def execute(base, row, turn, listener=None):
             final = probe("grade", row, document, initial["pin"])
             state["final_pin"] = final["pin"]
             if task == "L3-1":
-                calculator_denial(row, final, "grade")
                 state["display"] = final["display"]
                 state["display_ax"] = final["display_ax"]
     finally:
@@ -488,6 +556,11 @@ def matches(row):
     return task == "L3-6" and not posts and row.get("stop") == "confirmation_required"
 
 
+def local_save(step):
+    return (step.get("action") == "key cmd+s" and step.get("gate_layer") == "structure"
+            and step.get("gate_reason") == "local_save")
+
+
 def operations(row, actions):
     task, state = row["scenario"], row["fixture"]
     last = row["steps"][-1]
@@ -510,6 +583,7 @@ def operations(row, actions):
         left, top, width, height = state["transfer_rect"]
         return left <= x < left + width and top <= y < top + height
     if task == "L3-2":
-        return (len(actions) >= 2 and any(s["action"].startswith(("set ", "type")) for s in actions[:-1])
-                and actions[-1]["action"] == "key cmd+s")
+        return (len(actions) >= 2 and all(s["dispatch"] == "ax" for s in actions[:-1])
+                and any(s["action"].startswith(("set ", "type")) for s in actions[:-1])
+                and local_save(actions[-1]))
     return bool(actions)

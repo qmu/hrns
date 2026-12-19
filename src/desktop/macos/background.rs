@@ -1,5 +1,8 @@
 //! AX dispatch and locked scroll targeting. Never raise or activate a window.
 use super::*;
+use crate::desktop::run::SaveBlocked;
+mod set;
+pub(super) use set::target_difference;
 
 const UNSUPPORTED: &str = "unsupported_in_background";
 const VERTICAL: &str = "AXVerticalScrollBar";
@@ -22,19 +25,43 @@ unsafe extern "C" {
 }
 
 impl Owned {
-    fn same(&self, other: &Self) -> bool {
+    pub(super) fn same(&self, other: &Self) -> bool {
         unsafe { CFEqual(self.0, other.0) != 0 }
     }
 
     pub(super) fn number(&self, key: &str) -> Option<f64> {
-        let value = self.attr(key)?;
+        self.attr(key)?.as_number()
+    }
+
+    pub(super) fn binary_flag(&self) -> Option<bool> {
+        self.as_bool().or_else(|| match self.as_number()? {
+            0.0 => Some(false),
+            1.0 => Some(true),
+            _ => None,
+        })
+    }
+
+    fn as_number(&self) -> Option<f64> {
         let mut n: f64 = 0.;
         unsafe {
-            (CFGetTypeID(value.0) == CFNumberGetTypeID()
-                && CFNumberGetValue(value.0, 13, &mut n) != 0
+            (CFGetTypeID(self.0) == CFNumberGetTypeID()
+                && CFNumberGetValue(self.0, 13, &mut n) != 0
                 && n.is_finite())
             .then_some(n)
         }
+    }
+
+    fn selected_range_is(&self, length: isize) -> bool {
+        let mut actual = Range {
+            location: -1,
+            length: -1,
+        };
+        self.attr("AXSelectedTextRange").is_some_and(|v| unsafe {
+            CFGetTypeID(v.0) == AXValueGetTypeID()
+                && AXValueGetValue(v.0, 4, ptr::addr_of_mut!(actual).cast()) != 0
+                && actual.location == 0
+                && actual.length == length
+        })
     }
 
     fn field_value(&self) -> Option<Self> {
@@ -104,8 +131,146 @@ fn scroll_value(current: f64, amount: i32, viewport: f64, content: Option<f64>) 
     (current - amount.signum() as f64 * step).clamp(0., 1.)
 }
 
+fn file_save(menu: &str, title: &str, key: &str, modifiers: f64) -> bool {
+    matches!(menu, "File" | "ファイル")
+        && matches!(title, "Save" | "保存")
+        && key.eq_ignore_ascii_case("s")
+        && modifiers == 0.
+}
+
+// Evaluate a direct File > Save entry before preparing the menu target.
+fn save_candidate(
+    shortcut: bool,
+    found: bool,
+    enabled: Option<&Owned>,
+    pressable: bool,
+) -> Result<bool> {
+    // A title alone does not identify a shortcut. Discard alternates
+    // before checking uniqueness and availability of the plain command.
+    if !shortcut {
+        return Ok(false);
+    }
+    if found {
+        return Err(Box::new(SaveBlocked("duplicate_shortcut")));
+    }
+    match enabled.and_then(Owned::binary_flag) {
+        Some(true) => {}
+        Some(false) => return Err(Box::new(SaveBlocked("disabled"))),
+        None => return Err(Box::new(SaveBlocked("AXEnabled"))),
+    }
+    if !pressable {
+        return Err(Box::new(SaveBlocked("AXPress")));
+    }
+    Ok(true)
+}
+
+#[test]
+fn l3fix12_textedit_prepare_plain_save_after_edit() {
+    let url = "file:///private/tmp/hrns_bench_sample/memo.txt";
+    let cmd = Command::parse("key cmd+s").unwrap();
+    let screen = crate::desktop::gate::Screen {
+        window_role: "AXWindow".into(),
+        title: "Save".into(),
+        save_document: Some(url.into()),
+        ..Default::default()
+    };
+    let target = Element {
+        id: "cmd+s".into(),
+        role: "AXMenuItem".into(),
+        label: "Save".into(),
+        rect: [0., 0., 100., 28.],
+        enabled: true,
+        focused: false,
+        selected: None,
+        press: true,
+        focus: false,
+        set: false,
+    };
+    assert!(cmd.save() && screen.local_save(&target));
+    // A same-title alternate must not preempt the plain shortcut in either order.
+    let yes = Owned::new(unsafe { CFRetain(kCFBooleanTrue) }).unwrap();
+    for modifiers in [[1., 0.], [0., 1.]] {
+        let mut found = false;
+        for mask in modifiers {
+            let shortcut = file_save("File", "Save", "S", mask);
+            found |= save_candidate(shortcut, found, shortcut.then_some(&yes), shortcut).unwrap();
+        }
+        assert!(found);
+    }
+    for (n, ok) in [(1., true), (0., false), (2., false)] {
+        let flag = Owned::new(unsafe { CFNumberCreate(ptr::null(), 13, &n) }).unwrap();
+        assert_eq!(save_candidate(true, false, Some(&flag), true).is_ok(), ok);
+    }
+    assert!(save_candidate(true, true, Some(&yes), true).is_err());
+    assert!(save_candidate(true, false, Some(&yes), false).is_err());
+    assert!(save_candidate(true, false, None, true).is_err());
+}
+
 impl Mac {
-    fn in_window(&self, e: &Owned, window: &Owned) -> bool {
+    // Resolve only immediate File menu children. Walking Apple, Services
+    // and Open Recent first can exhaust the generic shortcut search.
+    fn save_item(&self, bar: &Owned, start: Instant) -> Result<Owned> {
+        let pid = self.target.pid;
+        let check = |node: &Owned| -> Result<()> {
+            if self.cancelled() || start.elapsed() > Duration::from_secs(4) || !node.belongs(pid) {
+                bail!("target_changed")
+            }
+            Ok(())
+        };
+        check(bar)?;
+        if bar.text("AXRole").as_deref() != Some("AXMenuBar") {
+            bail!("unsupported_in_background")
+        }
+        let mut found = None;
+        let mut seen_file = false;
+        for file in bar.bounded_list("AXChildren", 32).context(UNSUPPORTED)? {
+            check(&file)?;
+            let title = file.optional_text("AXTitle").context(UNSUPPORTED)?;
+            if !matches!(title.as_str(), "File" | "ファイル")
+                || file.text("AXRole").as_deref() != Some("AXMenuBarItem")
+            {
+                continue;
+            }
+            if seen_file {
+                return Err(Box::new(SaveBlocked("duplicate_file_menu")));
+            }
+            seen_file = true;
+            let menus = file.bounded_list("AXChildren", 1).context(UNSUPPORTED)?;
+            let menu = menus.first().context(UNSUPPORTED)?;
+            check(menu)?;
+            if menu.text("AXRole").as_deref() != Some("AXMenu") {
+                bail!("unsupported_in_background")
+            }
+            for item in menu.bounded_list("AXChildren", 128).context(UNSUPPORTED)? {
+                check(&item)?;
+                let label = item.optional_text("AXTitle").context(UNSUPPORTED)?;
+                if item.text("AXRole").as_deref() != Some("AXMenuItem")
+                    || !matches!(label.as_str(), "Save" | "保存")
+                {
+                    continue;
+                }
+                let shortcut = file_save(
+                    &title,
+                    &label,
+                    &item
+                        .optional_text("AXMenuItemCmdChar")
+                        .context(UNSUPPORTED)?,
+                    item.number("AXMenuItemCmdModifiers").context(UNSUPPORTED)?,
+                );
+                if save_candidate(
+                    shortcut,
+                    found.is_some(),
+                    item.attr("AXEnabled").as_ref(),
+                    item.pressable(),
+                )? {
+                    found = Some(item);
+                }
+            }
+        }
+        Ok(found.ok_or(SaveBlocked("missing_shortcut"))?)
+    }
+
+    pub(super) fn in_window(&self, e: &Owned, window: &Owned) -> bool {
         e.belongs(self.target.pid) && e.attr("AXWindow").is_some_and(|w| w.same(window))
     }
 
@@ -157,8 +322,48 @@ impl Mac {
             bail!("unsupported_in_background")
         }
         self.check_main(window)?;
-        let mut stack = vec![(self.app.attr("AXMenuBar").context(UNSUPPORTED)?, 0)];
+        let target = |item: Owned| -> Result<(Owned, Element)> {
+            let label = item
+                .text("AXTitle")
+                .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+                .context(UNSUPPORTED)?;
+            let [x, y, width, height] = window.rect().context("target_changed")?;
+            // Menu items have no useful screen rect while their menu is closed.
+            let rect = [x, y, width, height.min(28.)];
+            Ok((
+                item,
+                Element {
+                    id: key.into(),
+                    role: "AXMenuItem".into(),
+                    label,
+                    rect,
+                    enabled: true,
+                    focused: false,
+                    selected: None,
+                    press: true,
+                    focus: false,
+                    set: false,
+                },
+            ))
+        };
         let start = Instant::now();
+        if key == "cmd+s" {
+            if !self.unattended_background {
+                return Err(Box::new(SaveBlocked("mode")));
+            }
+            let document = self
+                .observed_document
+                .as_ref()
+                .ok_or(SaveBlocked("AXDocument"))?;
+            let bar = self.app.attr("AXMenuBar").context(UNSUPPORTED)?;
+            let item = self.save_item(&bar, start)?;
+            // Re-read after resolving the shortcut, including on dispatch.
+            if window.local_document().as_ref() != Some(document) {
+                return Err(Box::new(SaveBlocked("document_changed")));
+            }
+            return target(item);
+        }
+        let mut stack = vec![(self.app.attr("AXMenuBar").context(UNSUPPORTED)?, 0)];
         for visited in 1..=400 {
             let Some((item, depth)) = stack.pop() else {
                 break;
@@ -177,28 +382,7 @@ impl Mac {
                 && item.flag("AXEnabled")
                 && item.pressable()
             {
-                let label = item
-                    .text("AXTitle")
-                    .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
-                    .context(UNSUPPORTED)?;
-                let [x, y, width, height] = window.rect().context("target_changed")?;
-                // Menu items have no useful screen rect while their menu is closed.
-                let rect = [x, y, width, height.min(28.)];
-                return Ok((
-                    item,
-                    Element {
-                        id: key.into(),
-                        role: "AXMenuItem".into(),
-                        label,
-                        rect,
-                        enabled: true,
-                        focused: false,
-                        selected: None,
-                        press: true,
-                        focus: false,
-                        set: false,
-                    },
-                ));
+                return target(item);
             }
             if depth < 5 {
                 stack.extend(
@@ -235,7 +419,7 @@ impl Mac {
     pub(super) fn background_target(&self, cmd: &Command, view: &View) -> Result<(Owned, Element)> {
         let w = self.window()?;
         if self.sheet(&w) {
-            bail!("target_changed")
+            return Err(Box::new(TargetChanged("sheet")));
         }
         if locked() && !cmd.locked_menu() {
             let key = cmd.locked_scroll().context("screen_locked")?;
@@ -366,16 +550,13 @@ impl Mac {
         } else {
             self.in_window(e, w)
         };
-        if !contains(w.rect().context("target_changed")?, cmd.point(target))
-            || !unchanged(
-                target,
-                e.describe_for_read(target.id.clone(), None, true).as_ref(),
-                owned,
-            )
-        {
-            bail!("target_changed")
+        if !contains(
+            w.rect().ok_or(TargetChanged("window_frame"))?,
+            cmd.point(target),
+        ) {
+            return Err(Box::new(TargetChanged("outside_window")));
         }
-        Ok(())
+        self.check_control(cmd, target, e, owned)
     }
 
     pub(super) fn scroll_positions(&self, area: &Owned) -> [Option<u64>; 2] {
@@ -594,7 +775,12 @@ impl Mac {
                 }
                 e.set_attr("AXValue", new.0)
             }
-            Command::Set(_, text) => {
+            Command::Set(..) if e.writable("AXValue") => {
+                self.replace_field(e, cmd, target, live, first)
+            }
+            // Some native editors expose only range replacement. This route
+            // never posts keys and is unavailable to the foreground driver.
+            Command::Set(_, text) if self.drive.is_none() => {
                 let value = Owned::string(text);
                 let old = e.field_value().context(UNSUPPORTED)?;
                 let visible = || {
@@ -610,17 +796,6 @@ impl Mac {
                         },
                     )
                 };
-                // Prefer a direct replacement, which does not require moving focus.
-                if e.writable("AXValue") {
-                    if !live() {
-                        bail!("cancelled")
-                    }
-                    e.set_attr("AXValue", value.0)?;
-                    first.get_or_insert_with(|| Input::Ax(super::super::run::clock_ns()));
-                    if visible()? {
-                        return Ok(());
-                    }
-                }
                 if !e.writable("AXSelectedTextRange") || !e.writable("AXSelectedText") {
                     bail!("unsupported_in_background")
                 }
@@ -641,7 +816,7 @@ impl Mac {
                 first.get_or_insert_with(|| Input::Ax(super::super::run::clock_ns()));
                 self.recheck(e, cmd, target)?;
                 self.require_background()?;
-                if !e.attr("AXSelectedTextRange").is_some_and(|v| v.same(&all))
+                if !e.selected_range_is(range.length)
                     || !e.field_value().is_some_and(|v| v.same(&old))
                 {
                     bail!("target_changed")
@@ -650,6 +825,7 @@ impl Mac {
                     bail!("cancelled")
                 }
                 e.set_attr("AXSelectedText", value.0)?;
+                self.recheck(e, cmd, target)?;
                 if !visible()? {
                     bail!("effect_not_observed")
                 }
@@ -735,4 +911,26 @@ fn an_inactive_window_scroll_bar_is_usable_when_its_value_is_writable() {
     assert!(!bar_usable(Some("AXScrollBar"), true, false));
     assert!(!bar_usable(Some("AXButton"), false, true));
     assert!(!bar_usable(None, false, true));
+}
+
+#[test]
+fn l3policy_file_save_is_exact_and_command_only() {
+    for (menu, title, key, modifiers, valid) in [
+        ("File", "Save", "s", 0., true),
+        ("ファイル", "保存", "S", 0., true),
+        ("File", "Save As…", "S", 0., false),
+        ("File", "Save", "s", 1., false),
+        ("Edit", "Save", "s", 0., false),
+        ("File", "Save", "e", 0., false),
+    ] {
+        assert_eq!(file_save(menu, title, key, modifiers), valid);
+    }
+}
+
+#[test]
+fn l3fix10_numeric_ax_modal_flags_are_binary_only() {
+    for (n, expected) in [(0., Some(false)), (1., Some(true)), (2., None)] {
+        let v = Owned::new(unsafe { CFNumberCreate(ptr::null(), 13, &n) }).unwrap();
+        assert_eq!(v.binary_flag(), expected);
+    }
 }

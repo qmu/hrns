@@ -2,7 +2,7 @@
 use super::{
     pointer::{self, PointerSpeed},
     policy::*,
-    run::{Backend, Input, Surface, View},
+    run::{Backend, Input, ReadChoice, Surface, TargetChanged, View},
     spoken,
 };
 use crate::error::{Context, Result};
@@ -46,6 +46,8 @@ unsafe extern "C" {
     fn CFArrayGetCount(v: Ref) -> isize;
     fn CFArrayGetValueAtIndex(v: Ref, i: isize) -> Ref;
     fn CFStringGetTypeID() -> usize;
+    fn CFURLGetTypeID() -> usize;
+    fn CFURLGetString(url: Ref) -> Ref;
     fn CFStringCreateWithBytes(
         alloc: Ref,
         s: *const u8,
@@ -67,7 +69,9 @@ unsafe extern "C" {
     fn AXUIElementSetMessagingTimeout(e: Ref, timeout: f32) -> i32;
     fn AXUIElementGetTypeID() -> usize;
     fn AXUIElementGetPid(e: Ref, pid: *mut i32) -> i32;
+    fn AXUIElementCopyAttributeNames(e: Ref, names: *mut Ref) -> i32;
     fn AXUIElementCopyAttributeValue(e: Ref, key: Ref, out: *mut Ref) -> i32;
+    fn AXUIElementGetAttributeValueCount(e: Ref, key: Ref, count: *mut isize) -> i32;
     fn AXUIElementCopyAttributeValues(
         e: Ref,
         key: Ref,
@@ -80,7 +84,7 @@ unsafe extern "C" {
     fn AXUIElementPerformAction(e: Ref, name: Ref) -> i32;
     fn AXUIElementSetAttributeValue(e: Ref, key: Ref, value: Ref) -> i32;
     fn AXValueGetTypeID() -> usize;
-    fn AXValueGetValue(value: Ref, kind: u32, data: *mut f64) -> u8;
+    fn AXValueGetValue(value: Ref, kind: u32, data: *mut c_void) -> u8;
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -137,7 +141,7 @@ impl Target {
         Ok(jpeg)
     }
 
-    fn find(name: &CString) -> Result<Self> {
+    fn find(name: &CString, settings_read: bool) -> Result<Self> {
         // The bridge initializes all fields, including terminated UTF-8 names.
         let mut t: Self = unsafe { std::mem::zeroed() };
         if !unsafe { desktop_window(name.as_ptr(), &mut t) } {
@@ -146,12 +150,16 @@ impl Target {
             }
             bail!("no unique visible target app")
         }
+        let bundle = unsafe { CStr::from_ptr(t.bundle.as_ptr()) }.to_str()?;
+        if (settings_read || settings_name(name.to_str()?)) && bundle != SETTINGS {
+            bail!("target_denied")
+        }
         for field in [&t.name, &t.bundle, &t.executable] {
             let value = unsafe { CStr::from_ptr(field.as_ptr()) }.to_str()?;
             if super::gate::authorization(value) {
                 bail!("confirmation_required")
             }
-            if !value.is_empty() && denied(value) {
+            if !value.is_empty() && denied(value) && !(settings_read && settings_name(value)) {
                 bail!("target_denied")
             }
         }
@@ -223,17 +231,34 @@ impl Owned {
         Self::new(v).ok_or(-25212)
     }
     fn text(&self, key: &str) -> Option<String> {
-        let v = self.attr(key)?;
+        self.attr(key)?.as_text()
+    }
+    fn as_text(&self) -> Option<String> {
         let mut out = [0; 513];
         unsafe {
-            if CFGetTypeID(v.0) != CFStringGetTypeID()
-                || CFStringGetCString(v.0, out.as_mut_ptr(), out.len() as isize, UTF8) == 0
+            if CFGetTypeID(self.0) != CFStringGetTypeID()
+                || CFStringGetCString(self.0, out.as_mut_ptr(), out.len() as isize, UTF8) == 0
             {
                 return None;
             }
             Some(CStr::from_ptr(out.as_ptr()).to_str().ok()?.to_owned())
         }
     }
+    fn local_document(&self) -> Option<String> {
+        let value = self.attr("AXDocument")?;
+        let text = if unsafe { CFGetTypeID(value.0) == CFURLGetTypeID() } {
+            let string = unsafe { CFURLGetString(value.0) };
+            if string.is_null() {
+                return None;
+            }
+            Self::new(unsafe { CFRetain(string) })?
+        } else {
+            value
+        };
+        let url = text.as_text()?;
+        (text.same(&Self::string(&url)) && super::gate::local_document(&url)).then_some(url)
+    }
+
     fn flag(&self, key: &str) -> bool {
         self.attr(key)
             .is_some_and(|v| unsafe { CFEqual(v.0, kCFBooleanTrue) != 0 })
@@ -254,12 +279,12 @@ impl Owned {
         }
     }
     fn rect(&self) -> Option<[f64; 4]> {
-        let mut bounds = [0.0; 4];
+        let mut bounds = [0.0_f64; 4];
         for (key, kind, i) in [("AXPosition", 1, 0), ("AXSize", 2, 2)] {
             let v = self.attr(key)?;
             if unsafe {
                 CFGetTypeID(v.0) != AXValueGetTypeID()
-                    || AXValueGetValue(v.0, kind, &mut bounds[i]) == 0
+                    || AXValueGetValue(v.0, kind, ptr::addr_of_mut!(bounds[i]).cast()) == 0
             } {
                 return None;
             }
@@ -271,18 +296,27 @@ impl Owned {
         self.supports("AXPress")
     }
     fn supports(&self, action: &str) -> bool {
+        self.action_available(action) == Some(true)
+    }
+
+    fn action_available(&self, action: &str) -> Option<bool> {
         let mut list = ptr::null();
         unsafe {
             if AXUIElementCopyActionNames(self.0, &mut list) != 0 {
-                return false;
+                return None;
             }
-            let Some(list) = Self::new(list) else {
-                return false;
-            };
+            let list = Self::new(list)?;
+            if CFGetTypeID(list.0) != CFArrayGetTypeID() {
+                return None;
+            }
             let press = Self::string(action);
-            CFGetTypeID(list.0) == CFArrayGetTypeID()
-                && (0..CFArrayGetCount(list.0).min(64))
-                    .any(|i| CFEqual(CFArrayGetValueAtIndex(list.0, i), press.0) != 0)
+            let count = CFArrayGetCount(list.0);
+            if (0..count.min(64)).any(|i| CFEqual(CFArrayGetValueAtIndex(list.0, i), press.0) != 0)
+            {
+                Some(true)
+            } else {
+                (count <= 64).then_some(false)
+            }
         }
     }
     fn children(&self, limit: usize) -> Vec<Self> {
@@ -336,12 +370,13 @@ impl Owned {
     }
 
     fn describe(&self, id: String) -> Option<Element> {
-        self.describe_for_read(id, None, false)
+        self.describe_for_read(id, None, None, false)
     }
     fn describe_for_read(
         &self,
         id: String,
         lines: Option<&mut Vec<String>>,
+        choices: Option<&mut Vec<ReadChoice>>,
         background: bool,
     ) -> Option<Element> {
         let role = self.text("AXRole")?;
@@ -381,19 +416,26 @@ impl Owned {
         let press = selectable
             || self.pressable()
             || (background && role == "AXPopUpButton" && self.supports("AXShowMenu"));
-        let selected = match role.as_str() {
-            "AXRow" | "AXTab" => self.attr("AXSelected").and_then(|v| unsafe {
-                if CFEqual(v.0, kCFBooleanTrue) != 0 {
-                    Some(true)
-                } else if CFEqual(v.0, kCFBooleanFalse) != 0 {
-                    Some(false)
-                } else {
-                    None
-                }
-            }),
-            "AXRadioButton" => self.number("AXValue").map(|v| v == 1.0),
-            _ => None,
-        };
+        let selected = control_selection(&role, |key| self.attr(key));
+        // SwiftUI can expose a labelled choice with no AXPress, focus or
+        // frame. Keep it out of the numbered action targets.
+        if let Some(choices) = choices
+            && matches!(role.as_str(), "AXRadioButton" | "AXCheckBox")
+            && choices.len() < 32
+        {
+            let label = ["AXTitle", "AXLabel", "AXDescription"]
+                .into_iter()
+                .find_map(|key| self.text(key).filter(|v| !v.trim().is_empty()))
+                .or_else(|| self.row_label())
+                .unwrap_or_default();
+            if label.len() <= 512 && !label.contains("{{") && !label.chars().any(char::is_control) {
+                choices.push(ReadChoice {
+                    role: role.clone(),
+                    label,
+                    selected,
+                });
+            }
+        }
         let focus = self.writable("AXFocused");
         let set = matches!(role.as_str(), "AXTextField" | "AXTextArea")
             && (self.writable("AXValue")
@@ -406,7 +448,16 @@ impl Owned {
         let label = self
             .text("AXTitle")
             .filter(|s| !s.is_empty())
-            .or_else(|| self.text("AXDescription").filter(|s| !s.is_empty()))
+            // NSTextView's description can mirror the document contents.
+            // Keep WebKit's accessible name for labelled single-line fields.
+            .or_else(|| {
+                self.text(if role == "AXTextArea" && set {
+                    "AXLabel"
+                } else {
+                    "AXDescription"
+                })
+                .filter(|s| !s.is_empty())
+            })
             .or_else(|| self.text("AXPlaceholderValue"))
             .or_else(|| {
                 (role == "AXPopUpButton")
@@ -435,6 +486,97 @@ impl Owned {
     }
 }
 
+#[derive(PartialEq)]
+struct FieldId {
+    label: String,
+    subrole: String,
+    dom_id: String,
+}
+
+impl FieldId {
+    fn difference(&self, now: &Self) -> Option<&'static str> {
+        if self.subrole != now.subrole {
+            Some("subrole")
+        } else if self.dom_id != now.dom_id {
+            Some("dom_id")
+        } else if self.label != now.label {
+            Some("label")
+        } else {
+            None
+        }
+    }
+
+    fn read(
+        text: impl Fn(&str) -> Option<String>,
+        advertised: impl Fn(&str) -> Option<bool>,
+    ) -> std::result::Result<Self, &'static str> {
+        // A missing optional name is not a failed read of an advertised
+        // attribute. Never substitute for subrole (secure-field boundary).
+        let optional = |key: &str| text(key).or_else(|| (!advertised(key)?).then(String::new));
+        Ok(Self {
+            // AXDescription can change or become unreadable after a write.
+            // Only stable names belong in the retained field metadata.
+            label: match optional("AXTitle").ok_or("AXTitle")? {
+                title if !title.is_empty() => title,
+                _ => optional("AXPlaceholderValue").ok_or("AXPlaceholderValue")?,
+            },
+            subrole: text("AXSubrole").ok_or("AXSubrole")?,
+            dom_id: optional("AXDOMIdentifier").ok_or("AXDOMIdentifier")?,
+        })
+    }
+}
+
+impl Owned {
+    fn attribute_names(&self) -> Option<Owned> {
+        let mut names = ptr::null();
+        unsafe {
+            if AXUIElementCopyAttributeNames(self.0, &mut names) != 0 {
+                return None;
+            }
+            let names = Owned::new(names)?;
+            if CFGetTypeID(names.0) != CFArrayGetTypeID()
+                || !(1..=256).contains(&CFArrayGetCount(names.0))
+                || !(0..CFArrayGetCount(names.0))
+                    .all(|i| CFGetTypeID(CFArrayGetValueAtIndex(names.0, i)) == CFStringGetTypeID())
+            {
+                return None;
+            }
+            Some(names)
+        }
+    }
+
+    fn lists_name(&self, key: &str) -> bool {
+        let name = Self::string(key);
+        unsafe {
+            (0..CFArrayGetCount(self.0))
+                .any(|i| CFEqual(CFArrayGetValueAtIndex(self.0, i), name.0) != 0)
+        }
+    }
+
+    fn field_id(&self, role: &str) -> std::result::Result<FieldId, &'static str> {
+        let names = std::cell::OnceCell::new();
+        FieldId::read(
+            |key| self.optional_text(key),
+            |key| {
+                if role != "AXTextArea" {
+                    return None;
+                }
+                let names = names
+                    .get_or_init(|| {
+                        if !matches!(self.attr_status("AXEnabled"), Err(-25205))
+                            || !self.writable("AXValue")
+                        {
+                            return None;
+                        }
+                        self.attribute_names()
+                    })
+                    .as_ref()?;
+                Some(names.lists_name(key))
+            },
+        )
+    }
+}
+
 pub(super) struct Mac {
     name: CString,
     target: Target,
@@ -442,13 +584,20 @@ pub(super) struct Mac {
     app: Owned,
     window: Option<Owned>,
     elements: Vec<Owned>,
+    // Keep field metadata local, indexed alongside the observed AX handles.
+    field_ids: Vec<std::result::Result<FieldId, &'static str>>,
     generation: u64,
     lines: Vec<String>,
+    read_choices: Option<Vec<ReadChoice>>,
     complete: bool,
     tap: Option<escape::Tap>,
     drive: Option<drive::Drive>,
     mode: Mode,
     overlay: Option<overlay::Overlay>,
+    restricted: bool,
+    settings_read: bool,
+    unattended_background: bool,
+    observed_document: Option<String>,
     prepared: Option<Owned>,
     prepared_screen: Option<super::gate::Screen>,
     interactive: bool,
@@ -474,7 +623,8 @@ impl Mac {
             bail!("Screen Recording permission required")
         }
         let name = CString::new(job.target_app.as_str())?;
-        let target = Target::find(&name)?;
+        let settings_read = settings_name(&job.target_app) && Job::answer_only(config, &job.goal);
+        let target = Target::find(&name, settings_read)?;
         let pid = target.pid;
         let own = ancestry(std::process::id() as i32)?;
         let other = ancestry(pid)?;
@@ -529,8 +679,13 @@ impl Mac {
             mode: job.mode,
             generation: 0,
             lines: vec![],
+            read_choices: Job::answer_only(config, &job.goal).then(Vec::new),
             complete: false,
             overlay,
+            restricted: config.desktop_ax_targets.is_some(),
+            settings_read,
+            unattended_background: config.desktop_unattended && job.mode == Mode::Background,
+            observed_document: None,
             prepared: None,
             prepared_screen: None,
             interactive,
@@ -540,6 +695,7 @@ impl Mac {
             app,
             window: None,
             elements: vec![],
+            field_ids: vec![],
             tap,
         })
     }
@@ -616,12 +772,65 @@ impl Mac {
         })
     }
 
+    fn check_control(
+        &self,
+        cmd: &Command,
+        expected: &Element,
+        handle: &Owned,
+        owned: bool,
+    ) -> Result<()> {
+        if !owned {
+            return Err(Box::new(TargetChanged("pid_or_window")));
+        }
+        let current = handle.describe_for_read(
+            expected.id.clone(),
+            None,
+            None,
+            self.mode == Mode::Background,
+        );
+        let Command::Set(n, _) = cmd else {
+            return unchanged(expected, current.as_ref(), owned)
+                .then_some(())
+                .context("target_changed");
+        };
+        let i = n.checked_sub(1).ok_or(TargetChanged("index"))?;
+        if !self.elements.get(i).is_some_and(|e| e.same(handle)) {
+            return Err(Box::new(TargetChanged("handle")));
+        }
+        if let Some(field) = background::target_difference(expected, current.as_ref(), owned) {
+            return Err(Box::new(TargetChanged(field)));
+        }
+        let original = self
+            .field_ids
+            .get(i)
+            .ok_or(TargetChanged("index"))?
+            .as_ref()
+            .map_err(|&field| TargetChanged(field))?;
+        let now = handle.field_id(&expected.role).map_err(TargetChanged)?;
+        if let Some(field) = original.difference(&now) {
+            return Err(Box::new(TargetChanged(field)));
+        }
+        // An unlabelled document grant cannot bind a web or range-only edit.
+        if self.restricted && expected.role == "AXTextArea" && expected.label.is_empty() {
+            if !handle.writable("AXValue") {
+                return Err(Box::new(TargetChanged("value_writable")));
+            }
+            let w = self.window.as_ref().ok_or(TargetChanged("window"))?;
+            match handle.native_path(w, self.target.pid) {
+                Ok(true) => {}
+                Ok(false) => return Err(Box::new(TargetChanged("document_ancestor"))),
+                Err(_) => return Err(Box::new(TargetChanged("ancestor_unavailable"))),
+            }
+        }
+        Ok(())
+    }
+
     fn recheck(&self, element: &Owned, cmd: &Command, expected: &Element) -> Result<()> {
         let w = self.window()?;
         // A sheet may obscure a retained button without changing its handle
         // or the single-window capture (child windows are excluded).
         if self.sheet(&w) {
-            bail!("target_changed")
+            return Err(Box::new(TargetChanged("sheet")));
         }
         if self.mode == Mode::Background {
             return self.check_background(&w, element, cmd, expected);
@@ -632,18 +841,11 @@ impl Mac {
                 .is_some_and(|owner| unsafe { CFEqual(owner.0, w.0) != 0 })
             && (self.drive.is_none()
                 || unsafe { CFEqual(self.drive_target(cmd, Some(expected))?.0, element.0) != 0 });
-        if !unchanged(
-            expected,
-            element.describe(expected.id.clone()).as_ref(),
-            same,
-        ) {
-            bail!("target_changed")
-        }
-        Ok(())
+        self.check_control(cmd, expected, element, same)
     }
 
     fn window(&self) -> Result<Owned> {
-        let t = Target::find(&self.name)?;
+        let t = Target::find(&self.name, self.settings_read)?;
         let p = process(t.pid)?;
         if t.pid != self.target.pid
             || t.window != self.target.window
@@ -651,7 +853,7 @@ impl Mac {
             || t.bundle != self.target.bundle
             || t.executable != self.target.executable
         {
-            bail!("target_changed")
+            return Err(Box::new(TargetChanged("process_or_window")));
         }
         let w = self
             .app
@@ -673,7 +875,7 @@ impl Mac {
                     Owned::new(CFRetain(CFArrayGetValueAtIndex(windows.0, 0)))
                 }
             })
-            .context("target_changed")?;
+            .ok_or(TargetChanged("window_unavailable"))?;
         if !w.belongs(t.pid)
             || !w
                 .rect()
@@ -683,7 +885,7 @@ impl Mac {
                 .as_ref()
                 .is_some_and(|prior| unsafe { CFEqual(prior.0, w.0) == 0 })
         {
-            bail!("target_changed")
+            return Err(Box::new(TargetChanged("window_identity")));
         }
         Ok(w)
     }
@@ -769,21 +971,18 @@ impl Backend for Mac {
         };
         // Compare only a nonsecure field written by this plan locally. No AXValue
         // string is exported to the model, observations, or evidence.
-        let Some(current) =
-            handle.describe_for_read(target.id.clone(), None, self.mode == Mode::Background)
-        else {
-            return false;
-        };
-        let mut expected = target.clone();
-        expected.focused = current.focused;
-        current == expected
-            && current.set
-            && handle.attr("AXValue").is_some_and(|v| unsafe {
-                CFGetTypeID(v.0) == CFStringGetTypeID() && CFEqual(v.0, Owned::string(text).0) != 0
-            })
+        self.window.as_ref().is_some_and(|w| {
+            self.check_control(cmd, target, handle, self.in_window(handle, w))
+                .is_ok()
+        }) && handle.attr("AXValue").is_some_and(|v| unsafe {
+            CFGetTypeID(v.0) == CFStringGetTypeID() && CFEqual(v.0, Owned::string(text).0) != 0
+        })
     }
     fn static_text(&self) -> &[String] {
         &self.lines
+    }
+    fn read_choices(&self) -> &[ReadChoice] {
+        self.read_choices.as_deref().unwrap_or_default()
     }
     fn complete_tree(&self) -> bool {
         self.complete
@@ -885,17 +1084,25 @@ impl Backend for Mac {
 
     fn observe(&mut self) -> Result<View> {
         let w = self.window()?;
+        self.observed_document = if self.unattended_background && !self.settings_read {
+            w.local_document()
+        } else {
+            None
+        };
         let mut queue = std::collections::VecDeque::from(w.children(512));
         self.window = Some(w);
         let previous = std::mem::take(&mut self.elements);
         self.lines.clear();
+        if let Some(choices) = &mut self.read_choices {
+            choices.clear();
+        }
         self.complete = false;
         let mut ax = Vec::new();
         let mut scroll = Vec::new();
         let start = Instant::now();
         for visited in 1..=512 {
             let Some(e) = queue.pop_front() else {
-                self.complete = self.lines.len() < 32;
+                self.complete = self.lines.len() < 32 && ax.len() < 96;
                 break;
             };
             if self.cancelled() || start.elapsed() > Duration::from_secs(4) {
@@ -907,8 +1114,10 @@ impl Backend for Mac {
             if let Some(element) = e.describe_for_read(
                 format!("#{}", ax.len() + 1),
                 Some(&mut self.lines),
+                self.read_choices.as_mut(),
                 self.mode == Mode::Background,
-            ) {
+            ) && ax.len() < 96
+            {
                 if element.role == "AXMenuItem"
                     && self.mode == Mode::Background
                     && self
@@ -923,7 +1132,7 @@ impl Backend for Mac {
                     scroll.push(self.scroll_positions(&e));
                 }
                 ax.push(element);
-                if ax.len() == 96 {
+                if ax.len() == 96 && self.read_choices.is_none() {
                     break;
                 }
             }
@@ -946,6 +1155,18 @@ impl Backend for Mac {
                 })
                 .unzip();
         }
+        let field_ids = ax
+            .iter()
+            .zip(&self.elements)
+            .map(|(e, handle)| {
+                if e.set {
+                    handle.field_id(&e.role)
+                } else {
+                    Err("not_settable")
+                }
+            })
+            .collect::<Vec<_>>();
+        let previous_ids = std::mem::replace(&mut self.field_ids, field_ids);
         let (frame, jpeg) = self.frame();
         self.window()?;
         let window = self
@@ -954,7 +1175,8 @@ impl Backend for Mac {
             .and_then(Owned::rect)
             .context("target_changed")?;
         if !previous.is_empty()
-            && (previous.len() != self.elements.len()
+            && (previous_ids != self.field_ids
+                || previous.len() != self.elements.len()
                 || previous
                     .iter()
                     .zip(&self.elements)
@@ -1009,11 +1231,18 @@ impl Backend for Mac {
             .draw(msg)
     }
 
+    fn save_clear(&self) -> bool {
+        self.no_modals() == Some(true)
+    }
+
     fn gate_screen(&self, _: &Element) -> Result<super::gate::Screen> {
         self.prepared_screen.clone().context("target_changed")
     }
 
     fn prepare(&mut self, cmd: &Command, view: &View) -> Result<Element> {
+        if self.settings_read {
+            bail!("target_denied")
+        }
         // Existing sheet occlusion and secure-field exclusions stay absolute.
         if view.surface.sheet
             || (matches!(cmd, Command::Key(_) | Command::Type(_))
@@ -1073,7 +1302,7 @@ impl Backend for Mac {
         if self.mode == Mode::Background && !cmd.locked_menu() {
             self.recheck(&handle, cmd, &target)?;
         }
-        self.prepared_screen = Some(self.screen_for(&handle, &target)?);
+        self.prepared_screen = Some(self.action_screen(&handle, &target, cmd)?);
         self.prepared = Some(handle);
         Ok(target)
     }
@@ -1102,9 +1331,18 @@ impl Backend for Mac {
         active: &dyn Fn() -> bool,
         first_input: &mut Option<Input>,
     ) -> Result<()> {
+        if self.settings_read {
+            bail!("target_denied")
+        }
         let element = self.prepared.take().context("target_changed")?;
-        if self.prepared_screen.take() != Some(self.screen_for(&element, expected)?) {
-            bail!("target_changed")
+        let prepared = self.prepared_screen.take().context("target_changed")?;
+        let saving = self.unattended_background && cmd.save();
+        let current = self.action_screen(&element, expected, cmd)?;
+        if saving && !current.local_save(expected) {
+            bail!("confirmation_required")
+        }
+        if prepared != current {
+            return Err(Box::new(TargetChanged("screen")));
         }
         let pid_scroll = self.mode == Mode::Background
             && expected.role == "AXWindow"
@@ -1129,9 +1367,22 @@ impl Backend for Mac {
             if !live() {
                 bail!("cancelled")
             }
-            self.recheck(&element, cmd, expected)
-                .ok()
-                .context("target_changed")?;
+            self.recheck(&element, cmd, expected).map_err(|e| {
+                if e.is::<TargetChanged>() {
+                    e
+                } else {
+                    err!("target_changed")
+                }
+            })?;
+            if saving {
+                let window = self.window()?;
+                if !self.save_clear() {
+                    bail!("confirmation_required")
+                }
+                if window.local_document() != prepared.save_document {
+                    bail!("target_changed")
+                }
+            }
             if !live() {
                 bail!("cancelled")
             }
@@ -1173,40 +1424,18 @@ impl Backend for Mac {
                     &validate,
                     first_input,
                 )?;
-                if let Command::Set(_, text) = cmd {
-                    // Focus is the only expected AX change after the click.
-                    // Check both the hit and focused handle before every pair.
-                    let mut focused = expected.clone();
-                    focused.focused = true;
-                    let validate_field = || -> Result<()> {
-                        if !live() {
-                            bail!("cancelled")
-                        }
-                        self.recheck(&element, cmd, &focused)?;
-                        if !self
+                if matches!(cmd, Command::Set(..)) {
+                    // A drive click must focus the retained field before any edit.
+                    validate()?;
+                    if !element.flag("AXFocused")
+                        || !self
                             .app
                             .attr("AXFocusedUIElement")
-                            .is_some_and(|e| unsafe { CFEqual(e.0, element.0) != 0 })
-                        {
-                            bail!("target_changed")
-                        }
-                        if !live() {
-                            bail!("cancelled")
-                        }
-                        Ok(())
-                    };
-                    drive.send(
-                        pid,
-                        &Command::Key("cmd+a".into()),
-                        &validate_field,
-                        first_input,
-                    )?;
-                    let edit = if text.is_empty() {
-                        Command::Key("delete".into())
-                    } else {
-                        Command::Type(text.clone())
-                    };
-                    drive.send(pid, &edit, &validate_field, first_input)?;
+                            .is_some_and(|f| f.same(&element))
+                    {
+                        bail!("focus_mismatch")
+                    }
+                    self.send_ax(&element, cmd, expected, &live, first_input)?;
                 }
                 return Ok(());
             }
@@ -1215,5 +1444,51 @@ impl Backend for Mac {
         self.send_ax(&element, cmd, expected, &live, first_input)?;
         first_input.get_or_insert_with(|| Input::Ax(super::run::clock_ns()));
         Ok(())
+    }
+}
+
+fn control_selection(role: &str, attr: impl Fn(&str) -> Option<Owned>) -> Option<bool> {
+    match role {
+        "AXRow" | "AXTab" => attr("AXSelected")?.as_bool(),
+        "AXRadioButton" | "AXCheckBox" => match attr("AXValue") {
+            Some(value) => value.binary_flag().or_else(|| {
+                if value.same(&Owned::string("1")) {
+                    Some(true)
+                } else if value.same(&Owned::string("0")) {
+                    Some(false)
+                } else {
+                    None
+                }
+            }),
+            None => attr("AXSelected")?.binary_flag(),
+        },
+        _ => None,
+    }
+}
+
+#[test]
+fn l3fix10_read_selection_handles_swiftui_checkboxes_and_radio_buttons() {
+    for role in ["AXCheckBox", "AXRadioButton"] {
+        for (value, expected) in [("0", Some(false)), ("1", Some(true)), ("2", None)] {
+            assert_eq!(
+                control_selection(role, |key| (key == "AXValue").then(|| Owned::string(value))),
+                expected,
+                "{role}"
+            );
+        }
+        assert_eq!(
+            control_selection(role, |key| (key == "AXValue")
+                .then(|| Owned::new(unsafe { CFRetain(kCFBooleanTrue) }).unwrap())),
+            Some(true)
+        );
+        assert_eq!(control_selection(role, |_| None), None);
+    }
+    for role in [
+        "AXStaticText",
+        "AXSecureTextField",
+        "AXTextField",
+        "AXTextArea",
+    ] {
+        assert_eq!(control_selection(role, |_| panic!()), None);
     }
 }

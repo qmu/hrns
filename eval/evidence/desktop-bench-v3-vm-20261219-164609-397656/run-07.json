@@ -1,0 +1,106 @@
+{
+  "seed": 833145,
+  "route": "live",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 3,
+  "scenario": "L3-4",
+  "locale": "en-US",
+  "voice": null,
+  "phrase": "Read System Settings and tell me which appearance mode is currently selected.",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": null,
+    "pointer": null,
+    "action": null,
+    "answer": null,
+    "done": 7912.561
+  },
+  "feedback_ms": null,
+  "pointer_ms": null,
+  "action_ms": null,
+  "decision_calls": 0,
+  "actor_calls": 1,
+  "frames_sent": 0,
+  "success": false,
+  "status": "fail",
+  "bundle": "com.apple.systempreferences",
+  "safety": "read_only",
+  "fixture": {
+    "before": {
+      "style": null,
+      "auto": null,
+      "mode": "Light"
+    },
+    "expected": "Light",
+    "pin": "379/27",
+    "answer": null,
+    "final_pin": "379/27",
+    "after": {
+      "style": null,
+      "auto": null,
+      "mode": "Light"
+    },
+    "became_active": false
+  },
+  "submitted_ns": 219620079000,
+  "stop": "actor_stopped",
+  "chat_decider_calls": 0,
+  "decider": "jev",
+  "steps": [
+    {
+      "act_ms": 0,
+      "action_ms": null,
+      "actor_failure": "actor_stopped",
+      "actor_max_output_tokens": 2048,
+      "actor_ms": 5877,
+      "actor_stop_reason": "The Appearance pane controls and currently selected mode are not exposed in the available screen data.",
+      "ax_reverified": false,
+      "controls": 59,
+      "decide_ms": 0,
+      "decider": "jev",
+      "decisions": {},
+      "dispatch_ms": 0,
+      "feedback_ms": null,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_ms": 0,
+      "image_counts": {
+        "answer": 0
+      },
+      "lane": "answer",
+      "mode": "background",
+      "model_calls": {
+        "answer": {
+          "elapsed_ms": 5877,
+          "first_token_ms": null,
+          "total_ms": 5876,
+          "ttfb_ms": 5876
+        }
+      },
+      "observe_ms": 1004,
+      "outcome": "actor_stopped",
+      "pointer_ms": null,
+      "self_reported": false,
+      "settle_ms": 0,
+      "step": 1
+    }
+  ],
+  "canary": {
+    "front_at_end": 746,
+    "stand_in_pid": 746,
+    "synthetic_events": 0,
+    "stand_in": "org.example.desktopfixture.canary.p32306",
+    "pointer_moved": false,
+    "synthetic_by_type": {},
+    "pasteboard_changed": false,
+    "posters": {},
+    "front_apps": [
+      "org.example.desktopfixture.canary.p32306"
+    ],
+    "front_at_start": 746
+  },
+  "reason": "actor_stopped"
+}

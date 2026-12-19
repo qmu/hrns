@@ -37,8 +37,8 @@ sudo -n killall tccd
 # "Allow", for this runner only.
 approvals="$HOME/Library/Group Containers/group.com.apple.replayd/ScreenCaptureApprovals.plist"
 mkdir -p "${approvals:h}"
-until=$(date -v+30d -u +%Y-%m-%dT%H:%M:%SZ)
-for key in "$app" "$app/Contents/MacOS/BenchRunner" "$client"; do
-    defaults write "$approvals" "$key" -date "$until"
-done
+# Restore the three date-valued keys for the app path, executable and bundle ID.
+stamp=$(date +%s)
+/usr/local/bin/python3 capture_approval.py record "$stamp"
 killall replayd 2>/dev/null || true
+/usr/local/bin/python3 capture_approval.py check "$stamp"

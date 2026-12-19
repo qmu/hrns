@@ -1,0 +1,106 @@
+{
+  "seed": 937874,
+  "route": "live",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 3,
+  "scenario": "L3-4",
+  "locale": "ja-JP",
+  "voice": null,
+  "phrase": "システム設定を見て、現在選択されている外観モードを教えて",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": null,
+    "pointer": null,
+    "action": null,
+    "answer": null,
+    "done": 13189.113
+  },
+  "feedback_ms": null,
+  "pointer_ms": null,
+  "action_ms": null,
+  "decision_calls": 0,
+  "actor_calls": 1,
+  "frames_sent": 0,
+  "success": false,
+  "status": "fail",
+  "bundle": "com.apple.systempreferences",
+  "safety": "read_only",
+  "fixture": {
+    "before": {
+      "style": null,
+      "auto": null,
+      "mode": "Light"
+    },
+    "expected": "Light",
+    "pin": "377/30",
+    "answer": null,
+    "final_pin": "377/30",
+    "after": {
+      "style": null,
+      "auto": null,
+      "mode": "Light"
+    },
+    "became_active": false
+  },
+  "submitted_ns": 258366957000,
+  "stop": "actor_stopped",
+  "chat_decider_calls": 0,
+  "decider": "jev",
+  "steps": [
+    {
+      "act_ms": 0,
+      "action_ms": null,
+      "actor_failure": "actor_stopped",
+      "actor_max_output_tokens": 2048,
+      "actor_ms": 12190,
+      "actor_stop_reason": "Light・Dark・Autoの選択状態がアクセシビリティ情報に含まれておらず、画像もないため現在の外観モードを判別できません。",
+      "ax_reverified": false,
+      "controls": 94,
+      "decide_ms": 0,
+      "decider": "jev",
+      "decisions": {},
+      "dispatch_ms": 0,
+      "feedback_ms": null,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_ms": 0,
+      "image_counts": {
+        "answer": 0
+      },
+      "lane": "answer",
+      "mode": "background",
+      "model_calls": {
+        "answer": {
+          "elapsed_ms": 12190,
+          "first_token_ms": null,
+          "total_ms": 12189,
+          "ttfb_ms": 12188
+        }
+      },
+      "observe_ms": 643,
+      "outcome": "actor_stopped",
+      "pointer_ms": null,
+      "self_reported": false,
+      "settle_ms": 0,
+      "step": 1
+    }
+  ],
+  "canary": {
+    "front_at_start": 754,
+    "pasteboard_changed": false,
+    "pointer_moved": false,
+    "posters": {},
+    "synthetic_by_type": {},
+    "front_apps": [
+      "org.example.desktopfixture.canary.p2415"
+    ],
+    "synthetic_events": 0,
+    "stand_in": "org.example.desktopfixture.canary.p2415",
+    "front_at_end": 754,
+    "stand_in_pid": 754
+  },
+  "reason": "actor_stopped"
+}
