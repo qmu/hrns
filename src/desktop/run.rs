@@ -886,12 +886,20 @@ impl Runner<'_> {
                 }
                 state["choices"] = json!(choices);
             }
+            // An unrelated checked box says nothing about a group of
+            // SwiftUI buttons with no accessible selection state.
+            let missing_selection = !choices
+                .iter()
+                .any(|c| c.selected == Some(true) && !c.label.is_empty())
+                || choices.iter().any(|c| c.selected.is_none())
+                || view.ax.iter().any(|c| {
+                    matches!(c.role.as_str(), "AXButton" | "AXRadioButton" | "AXCheckBox")
+                        && c.selected.is_none()
+                });
             let visual = self.visual(view)
                 || (settings_name(&self.job.target_app)
                     && !view.jpeg.is_empty()
-                    && !choices
-                        .iter()
-                        .any(|c| c.selected == Some(true) && !c.label.is_empty()))
+                    && missing_selection)
                 || (self
                     .config
                     .desktop_ax_targets
@@ -1461,6 +1469,9 @@ impl Runner<'_> {
         state["target"] = json!(target);
         let gate = Instant::now();
         let screen = self.backend.gate_screen(&target)?;
+        if let Some(code) = screen.window_subrole_status {
+            self.row["window_subrole_status"] = json!(code);
+        }
         if let Some(reason) = screen.native_unavailable {
             self.row["native_unavailable"] = json!(reason.chars().take(64).collect::<String>());
         }

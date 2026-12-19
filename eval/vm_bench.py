@@ -365,7 +365,8 @@ def stage(directory, opts):
     (driver / "vm_guest").mkdir()
     for file in ("vm_guest/l3.py", "desktop_bench.py", "native_tui/__init__.py", "native_tui/driver.py"):
         shutil.copy(ROOT / "eval" / file, driver / file)
-    shutil.copy(ROOT / "eval/vm_guest/grant.sh", directory / "grant.sh")
+    for name in ("grant.sh", "capture_approval.py"):
+        shutil.copy(ROOT / "eval/vm_guest" / name, directory / name)
 
 
 @contextmanager

@@ -184,7 +184,7 @@ into the operator config and open a test document first.
   Return uses Confirm or the default button and Escape uses the cancel button.
   The worker rechecks the window and control before dispatch. It does not
   raise the app or move the system pointer. A checked field replacement
-  or local Save can send keys directly to the pinned process. Background
+  can send keys directly to the pinned process. Background
   never posts session-wide input.
   While the target is frontmost, it refuses focus changes, selection-based
   replacement and typing. Unsupported actions stop with
@@ -216,6 +216,8 @@ Set `"desktop_ax_targets": []` in the Full parent configuration for answers only
 The desktop actor can receive screen text and a window image, but cannot dispatch
 input. System Settings (`com.apple.systempreferences`) allows observation
 only for this answer path or a recognized screen question. Open the pane first.
+If button selection is unclear in Accessibility, the answer model receives
+the available target window image even when another checkbox is selected.
 For example, ask “What does the screen say?” with System Settings as the
 voice target. Presses, focus, edits, clicks, keys, scrolling and menu actions
 remain blocked even if the model proposes them. Other protected apps remain
@@ -325,9 +327,8 @@ a separate `actor_gate` review.
 save an existing document. The pinned window must still have the same local
 `file://` AXDocument. The worker checks the app's File menu for an enabled
 AXMenuItem titled exactly `Save` or `保存` with the plain Cmd+S shortcut.
-It uses AXPress when available. If the item lacks AXPress, an unlocked
-session can send Cmd+S only to the pinned PID with the same focused document
-window. A failed press never triggers a second attempt by key. Any parent
+It presses that item with AXPress. If the action is unavailable, the worker
+stops. It never sends a keystroke for background Save. Any parent
 target list must include the actual menu item. The journal records
 `structure` / `local_save` without the file URL. Untitled documents,
 Save As, Duplicate, Export, Share, Send and Print are outside this permission.
@@ -347,6 +348,10 @@ cannot cover both this call and verification, the usual `actor_gate` review
 applies. Earlier label, structural and risk vetoes still apply. If the
 native snapshot fails, `native_unavailable` records the probe or branch
 that failed, capped at 64 characters and without AX values.
+`window_subrole_status` records the numeric AX result for the pinned window.
+For a missing subrole, the fallback requires an AXWindow in the app’s
+AXWindows with explicit AXMain true and AXModal false. A timeout, a stale
+handle or an explicit nonstandard subrole cannot qualify.
 
 There is no session approval. Headless calls such as `-p` and RPC return
 `blocked` with `confirmation_required` when approval is needed.

@@ -431,6 +431,10 @@ def execute(base, row, turn, listener=None):
             if task == "L3-1":
                 state["initial"] = initial["display"]
                 state["initial_ax"] = initial["display_ax"]
+                if type(initial.get("window_subrole_status")) is int:
+                    state["window_subrole_status"] = initial["window_subrole_status"]
+                if type(initial.get("standard_subrole")) is bool:
+                    state["standard_subrole"] = initial["standard_subrole"]
             allowed, ids = targets(task, initial["controls"], state)
             if server and not server.loaded:
                 raise Unsupported("Safari page not received")

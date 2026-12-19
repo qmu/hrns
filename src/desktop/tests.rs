@@ -3895,6 +3895,14 @@ fn l3fix10_non_actionable_choices_reach_the_read_actor() {
     };
     let (result, rows) = simulate(&mut b, false, vec![actor(r#"done "Light""#)], 1, 2);
     assert_eq!(result["answer"], "Light");
+    // Auto is unknown. Keep the AX choices and supplement them with pixels.
+    assert_eq!(rows[0]["image_counts"]["answer"], 1);
+    assert!(b.actions.is_empty());
+
+    b.change = None;
+    b.controls = Some(vec![]);
+    b.choices[2].selected = Some(false);
+    let (_, rows) = simulate(&mut b, false, vec![actor(r#"done "Light""#)], 1, 2);
     assert_eq!(rows[0]["image_counts"]["answer"], 0);
     assert!(b.actions.is_empty());
 }
@@ -3915,4 +3923,69 @@ fn l3fix10_native_probe_failure_is_logged_and_keeps_review() {
     assert_eq!(rows[0]["parent_target_checks"]["native_available"], false);
     assert_eq!(rows[0]["gate_layer"], "actor_gate");
     assert!(b.actions.is_empty());
+}
+
+#[test]
+fn l3fix11_cmd_s_requires_a_pressable_local_save_and_watches_for_sheets() {
+    for (document, press, sheet, expected) in [
+        (None, true, false, false),
+        (Some("file:///tmp/memo.txt"), false, false, false),
+        (Some("file:///tmp/memo.txt"), true, true, true),
+    ] {
+        let mut b = save_fixture("Save");
+        b.document = document;
+        b.controls.as_mut().unwrap()[1].press = press;
+        b.change = sheet.then_some("sheet");
+        let (result, rows) = simulate(&mut b, false, vec![save_plan()], 2, 3);
+        assert_eq!(result["stop_reason"], "confirmation_required", "{result}");
+        assert_eq!(b.actions.len(), usize::from(expected));
+        if expected {
+            assert_eq!(rows[0]["dispatch"], "ax");
+            assert_eq!(rows[0]["gate_reason"], "save_dialog");
+            assert!(rows[0]["model_calls"]["B"].is_null());
+        } else {
+            assert!(rows[0]["dispatch"].is_null());
+        }
+    }
+}
+
+#[test]
+fn l3fix11_unrelated_selected_setting_cannot_hide_missing_button_state() {
+    for reply in [r#"done "Light""#, "press #1"] {
+        let mut b = Fake {
+            target_app: Some(SETTINGS),
+            voice_goal: Some("Which appearance mode is currently selected?"),
+            ax_targets: Some(vec![]),
+            lines: vec!["Appearance".into()],
+            controls: Some(
+                ["Light", "Dark", "Auto"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, label)| Element {
+                        label: label.into(),
+                        selected: None,
+                        ..element(i + 1)
+                    })
+                    .collect(),
+            ),
+            choices: vec![run::ReadChoice {
+                role: "AXCheckBox".into(),
+                label: "Show scroll bars".into(),
+                selected: Some(true),
+            }],
+            ..Default::default()
+        };
+        let (result, rows) = simulate(&mut b, false, vec![actor(reply)], 1, 2);
+        assert_eq!(rows[0]["image_counts"]["answer"], 1);
+        assert_eq!(result["frames_sent"], 1);
+        assert_eq!(
+            result["stop_reason"],
+            if reply.starts_with("done") {
+                "answered"
+            } else {
+                "invalid_answer"
+            }
+        );
+        assert!(b.actions.is_empty());
+    }
 }

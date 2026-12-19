@@ -412,7 +412,8 @@ class DesktopBenchmark(unittest.TestCase):
             controls += [dict(buttons[0], id=i, label="History") for i in range(22, 28)]
             def snapshot(items):
                 return SimpleNamespace(returncode=0, stdout=json.dumps(dict(
-                    pin="42/10", controls=items, display_nodes=[dict(role="AXStaticText", AXValue="0")])))
+                    pin="42/10", controls=items, window_subrole_status=-25200,
+                    display_nodes=[dict(role="AXStaticText", AXValue="0")])))
             final = [dict(e, label="Show History") if e["id"] == 7 else e for e in controls[:25]]
             run.side_effect = [snapshot([]), snapshot(controls), snapshot(final)]
             def turn(allowed, ids):
@@ -424,6 +425,7 @@ class DesktopBenchmark(unittest.TestCase):
                 self.assertNotIn(["AXButton", "Clear History"], allowed)
                 return ""
             bench.l3.execute(None, row, turn)
+            self.assertEqual(row["fixture"]["window_subrole_status"], -25200)
             denied = row["fixture"]["denied_target"]
             self.assertEqual((denied["id"], denied["role"], denied["label"], denied["snapshot"]),
                              (7, "AXButton", "Show History", "grade"))

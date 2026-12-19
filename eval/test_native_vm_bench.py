@@ -1,4 +1,5 @@
 """VM orchestration and text receipts. No VM, sockets, speech or desktop."""
+import datetime
 import io
 import json
 from email.message import Message
@@ -90,6 +91,33 @@ class TextTrials(unittest.TestCase):
 
 
 class NativeLaunch(unittest.TestCase):
+    def test_runner_approval_is_a_nested_plist_with_checked_dates(self):
+        if __package__:
+            from .vm_guest import capture_approval as approval
+        else:
+            from vm_guest import capture_approval as approval
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "ScreenCaptureApprovals.plist"
+            client = "org.qmu.hrns.BenchRunner"
+            exe = "/Users/admin/bench/example/BenchRunner.app/Contents/MacOS/BenchRunner"
+            keys = [client, Path(exe).parents[2].as_uri(), exe]
+            now = datetime.datetime(2026, 12, 19)
+            unrelated = {"kScreenCaptureApprovalLastUsed": now}
+            path.write_bytes(plistlib.dumps({"other": unrelated, client: now}))
+            approval.record(path, keys, now)
+            data = plistlib.loads(path.read_bytes())
+            self.assertEqual(data["other"], unrelated)
+            for key in keys:
+                self.assertEqual(data[key]["kScreenCaptureApprovalLastAlerted"], now)
+                self.assertEqual(data[key]["kScreenCaptureApprovalLastUsed"], now)
+                self.assertEqual(data[key]["kScreenCapturePrivacyHintDate"], now + datetime.timedelta(days=30))
+                self.assertEqual(data[key]["kScreenCapturePrivacyHintPolicy"], 30 * 86400)
+            approval.check(path, keys, now)
+            for wrong in (now, {}, {**data[client], "kScreenCapturePrivacyHintDate": str(now)}):
+                path.write_bytes(plistlib.dumps({**data, client: wrong}))
+                with self.assertRaises(ValueError):
+                    approval.check(path, keys, now)
+
     @patch.object(vm, "command")
     def test_stage_guest_probe_and_canary_only(self, command):
         with tempfile.TemporaryDirectory() as tmp:
@@ -106,6 +134,9 @@ class NativeLaunch(unittest.TestCase):
             self.assertFalse((folder / "Ladder.app").exists())
             self.assertTrue((folder / "Canary.app/Contents/MacOS/Canary").exists())
             grants = (folder / "grant.sh").read_text()
+            self.assertTrue((folder / "capture_approval.py").is_file())
+            self.assertIn("capture_approval.py record", grants)
+            self.assertLess(grants.index("killall replayd"), grants.index("capture_approval.py check"))
             self.assertIn("if [[ -x ./L3Probe ]]; then", grants)
             style = grants.index("defaults write com.apple.finder FXPreferredViewStyle -string Nlsv")
             self.assertLess(grants.index("/Users/admin/bench/hrns-trial-"), style)

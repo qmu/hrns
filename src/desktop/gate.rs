@@ -82,6 +82,8 @@ pub(super) struct Screen {
     pub native: Option<NativePress>,
     #[serde(skip)]
     pub native_unavailable: Option<&'static str>,
+    #[serde(skip)]
+    pub window_subrole_status: Option<i32>,
     // Local identity only. Never send or journal the document URL.
     #[serde(skip)]
     pub save_document: Option<String>,
@@ -224,6 +226,7 @@ impl Screen {
             && !self.incomplete
             && self.save_document.as_deref().is_some_and(local_document)
             && target.enabled
+            && target.press
             && target.id == "cmd+s"
             && target.role == "AXMenuItem"
             && self.title == target.label

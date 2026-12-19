@@ -180,6 +180,39 @@ fn modal_subrole_absent(code: i32, advertised: impl FnOnce() -> Option<bool>) ->
         || (matches!(code, -25200 | -25201 | -25208) && advertised() == Some(false))
 }
 
+// The same traversal also visits other windows, controls and ancestors.
+// Keep the failing AX status in the fixed diagnostic vocabulary.
+fn subrole_read_error(code: i32) -> &'static str {
+    match code {
+        -25200 => "AXSubrole.read(-25200)",
+        -25201 => "AXSubrole.read(-25201)",
+        -25202 => "AXSubrole.read(-25202)",
+        -25204 => "AXSubrole.read(-25204)",
+        -25208 => "AXSubrole.read(-25208)",
+        -25211 => "AXSubrole.read(-25211)",
+        _ => "AXSubrole.read",
+    }
+}
+
+// Only for the pinned member of this app's AXWindows. A missing subrole
+// needs two independent, positive AX reads. Never override a reported
+// non-standard subrole, a timeout, or a stale element.
+fn standard_window(
+    role: &str,
+    subrole: std::result::Result<&str, i32>,
+    main: Option<bool>,
+    modal: Option<bool>,
+) -> bool {
+    role == "AXWindow"
+        && match subrole {
+            Ok(name) => name == "AXStandardWindow",
+            Err(-25200 | -25201 | -25205 | -25208 | -25212) => {
+                main == Some(true) && modal == Some(false)
+            }
+            Err(_) => false,
+        }
+}
+
 fn modal_metadata(
     role: &str,
     subrole: Probe<String>,
@@ -188,6 +221,10 @@ fn modal_metadata(
     if is_modal(role) || is_modal(&subrole?) {
         return Ok(false);
     }
+    modal_flags(role, optional)
+}
+
+fn modal_flags(role: &str, optional: impl Fn(&str) -> Option<Option<Owned>>) -> Probe<bool> {
     if let Some(flag) = optional("AXModal").ok_or("AXModal.read")?
         && flag.binary_flag().ok_or("AXModal.type")?
     {
@@ -258,7 +295,7 @@ impl Owned {
         absent_attribute(key, code, || Some(self.attribute_names()?.lists_name(key)))
     }
 
-    fn bounded_list(&self, key: &str, limit: usize) -> Option<Vec<Self>> {
+    pub(super) fn bounded_list(&self, key: &str, limit: usize) -> Option<Vec<Self>> {
         let name = Self::string(key);
         let mut size = 0;
         let code = unsafe { AXUIElementGetAttributeValueCount(self.0, name.0, &mut size) };
@@ -302,7 +339,7 @@ impl Owned {
             {
                 Ok(String::new())
             }
-            Err(_) => Err("AXSubrole.read"),
+            Err(code) => Err(subrole_read_error(code)),
         }
     }
 
@@ -377,7 +414,12 @@ impl Mac {
         self.inspect_tree(windows, Self::modal_free).ok()
     }
 
-    fn native_press(&self, handle: &Owned, target: &Element) -> Probe<NativePress> {
+    fn native_press(
+        &self,
+        handle: &Owned,
+        target: &Element,
+        window_status: &mut Option<i32>,
+    ) -> Probe<NativePress> {
         let w = self.window.as_ref().ok_or("window")?;
         let pid = self.target.pid;
         if !self.complete {
@@ -392,7 +434,33 @@ impl Mac {
         }
         let mut found = false;
         let mut matches = 0;
+        let mut standard = false;
         let no_modals = self.inspect_tree(windows, |node, role| {
+            if node.same(w) {
+                // Use the same read for the modal and standard-window checks.
+                // Record the numeric AX status even if the fallback succeeds.
+                let raw = node.attr_status("AXSubrole");
+                *window_status = Some(raw.as_ref().err().copied().unwrap_or(0));
+                let (subrole, main, modal) = match raw {
+                    Ok(value) => {
+                        let name = value.as_text().ok_or("AXSubrole.type_or_size")?;
+                        if !value.same(&Owned::string(&name)) {
+                            return Err("AXSubrole.invalid");
+                        }
+                        (Ok(name), None, None)
+                    }
+                    Err(code) => (
+                        Err(code),
+                        node.attr("AXMain").and_then(|v| v.binary_flag()),
+                        node.attr("AXModal").and_then(|v| v.binary_flag()),
+                    ),
+                };
+                standard = standard_window(role, subrole.as_deref().map_err(|e| *e), main, modal);
+                if !standard {
+                    return Err("window_subrole");
+                }
+                return modal_flags(role, |key| node.optional(key));
+            }
             if !Self::modal_free(node, role)? {
                 return Ok(false);
             }
@@ -416,7 +484,7 @@ impl Mac {
         })?;
         Ok(NativePress {
             same_app: found,
-            standard_window: w.text("AXSubrole").ok_or("window_subrole")? == "AXStandardWindow",
+            standard_window: standard,
             no_modals,
             native_ancestors: handle.native_path(w, pid)?,
             matches,
@@ -438,7 +506,7 @@ impl Mac {
                 .filter(|url| self.observed_document.as_ref() == Some(url));
         }
         if self.restricted && self.mode == Mode::Background && matches!(cmd, Command::Press(_)) {
-            match self.native_press(handle, target) {
+            match self.native_press(handle, target, &mut screen.window_subrole_status) {
                 Ok(snapshot) => screen.native = Some(snapshot),
                 Err(reason) => screen.native_unavailable = Some(reason),
             }
@@ -548,5 +616,50 @@ fn l3fix10_modal_metadata_identifies_every_failed_probe_and_stops_on_dialogs() {
             CFRetain(kCFBooleanTrue)
         }))),
         Ok(false)
+    );
+}
+
+#[test]
+fn l3fix11_pinned_window_needs_independent_proof_when_subrole_is_unavailable() {
+    for code in [-25200, -25201, -25205, -25208, -25212] {
+        let check = |role, main, modal| standard_window(role, Err(code), main, modal);
+        assert!(check("AXWindow", Some(true), Some(false)));
+        assert!(!check("AXWindow", None, Some(false)));
+        assert!(!check("AXWindow", Some(false), Some(false)));
+        assert!(!check("AXWindow", Some(true), None));
+        assert!(!check("AXWindow", Some(true), Some(true)));
+        assert!(!check("AXSheet", Some(true), Some(false)));
+    }
+    for code in [-25202, -25204, -25211] {
+        assert!(!standard_window(
+            "AXWindow",
+            Err(code),
+            Some(true),
+            Some(false)
+        ));
+    }
+    assert!(standard_window(
+        "AXWindow",
+        Ok("AXStandardWindow"),
+        None,
+        None
+    ));
+    for subrole in ["AXDialog", "AXSystemDialog", "AXFloatingWindow", ""] {
+        assert!(!standard_window(
+            "AXWindow",
+            Ok(subrole),
+            Some(true),
+            Some(false)
+        ));
+    }
+}
+
+#[test]
+fn l3fix11_nonwindow_subrole_failure_keeps_its_code_and_blocks_the_walk() {
+    let error = subrole_read_error(-25204);
+    assert_eq!(error, "AXSubrole.read(-25204)");
+    assert_eq!(
+        modal_metadata("AXGroup", Err(error), |_| panic!()),
+        Err(error)
     );
 }

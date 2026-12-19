@@ -138,26 +138,66 @@ fn file_save(menu: &str, title: &str, key: &str, modifiers: f64) -> bool {
 }
 
 impl Mac {
-    // A pop-up or a similarly named item in a submenu is not File > Save.
-    fn file_save_item(&self, item: &Owned) -> Option<bool> {
-        let menu = item.attr("AXParent")?;
-        let file = menu.attr("AXParent")?;
-        let bar = file.attr("AXParent")?;
-        Some(
-            [&menu, &file, &bar]
-                .iter()
-                .all(|e| e.belongs(self.target.pid))
-                && menu.text("AXRole")? == "AXMenu"
-                && file.text("AXRole")? == "AXMenuBarItem"
-                && bar.text("AXRole")? == "AXMenuBar"
-                && bar.same(&self.app.attr("AXMenuBar")?)
-                && file_save(
-                    &file.optional_text("AXTitle")?,
-                    &item.optional_text("AXTitle")?,
-                    &item.optional_text("AXMenuItemCmdChar")?,
-                    item.number("AXMenuItemCmdModifiers")?,
-                ),
-        )
+    // Resolve only immediate File menu children. Walking Apple, Services
+    // and Open Recent first can exhaust the generic shortcut search.
+    fn save_item(&self, bar: &Owned, start: Instant) -> Result<Owned> {
+        let pid = self.target.pid;
+        let check = |node: &Owned| -> Result<()> {
+            if self.cancelled() || start.elapsed() > Duration::from_secs(4) || !node.belongs(pid) {
+                bail!("target_changed")
+            }
+            Ok(())
+        };
+        check(bar)?;
+        if bar.text("AXRole").as_deref() != Some("AXMenuBar") {
+            bail!("unsupported_in_background")
+        }
+        let mut found = None;
+        let mut seen_file = false;
+        for file in bar.bounded_list("AXChildren", 32).context(UNSUPPORTED)? {
+            check(&file)?;
+            let title = file.optional_text("AXTitle").context(UNSUPPORTED)?;
+            if !matches!(title.as_str(), "File" | "ファイル")
+                || file.text("AXRole").as_deref() != Some("AXMenuBarItem")
+            {
+                continue;
+            }
+            if seen_file {
+                bail!("confirmation_required")
+            }
+            seen_file = true;
+            let menus = file.bounded_list("AXChildren", 1).context(UNSUPPORTED)?;
+            let menu = menus.first().context(UNSUPPORTED)?;
+            check(menu)?;
+            if menu.text("AXRole").as_deref() != Some("AXMenu") {
+                bail!("unsupported_in_background")
+            }
+            for item in menu.bounded_list("AXChildren", 128).context(UNSUPPORTED)? {
+                check(&item)?;
+                let label = item.optional_text("AXTitle").context(UNSUPPORTED)?;
+                if item.text("AXRole").as_deref() != Some("AXMenuItem")
+                    || !matches!(label.as_str(), "Save" | "保存")
+                {
+                    continue;
+                }
+                if found.is_some()
+                    || !file_save(
+                        &title,
+                        &label,
+                        &item
+                            .optional_text("AXMenuItemCmdChar")
+                            .context(UNSUPPORTED)?,
+                        item.number("AXMenuItemCmdModifiers").context(UNSUPPORTED)?,
+                    )
+                    || !item.flag("AXEnabled")
+                    || !item.pressable()
+                {
+                    bail!("confirmation_required")
+                }
+                found = Some(item);
+            }
+        }
+        found.context(UNSUPPORTED)
     }
 
     pub(super) fn in_window(&self, e: &Owned, window: &Owned) -> bool {
@@ -212,9 +252,42 @@ impl Mac {
             bail!("unsupported_in_background")
         }
         self.check_main(window)?;
-        let saving = self.unattended_background && key == "cmd+s";
-        let mut stack = vec![(self.app.attr("AXMenuBar").context(UNSUPPORTED)?, 0)];
+        let target = |item: Owned| -> Result<(Owned, Element)> {
+            let label = item
+                .text("AXTitle")
+                .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+                .context(UNSUPPORTED)?;
+            let [x, y, width, height] = window.rect().context("target_changed")?;
+            // Menu items have no useful screen rect while their menu is closed.
+            let rect = [x, y, width, height.min(28.)];
+            Ok((
+                item,
+                Element {
+                    id: key.into(),
+                    role: "AXMenuItem".into(),
+                    label,
+                    rect,
+                    enabled: true,
+                    focused: false,
+                    selected: None,
+                    press: true,
+                    focus: false,
+                    set: false,
+                },
+            ))
+        };
         let start = Instant::now();
+        if key == "cmd+s" {
+            if !self.unattended_background
+                || self.observed_document.is_none()
+                || window.local_document() != self.observed_document
+            {
+                bail!("confirmation_required")
+            }
+            let bar = self.app.attr("AXMenuBar").context(UNSUPPORTED)?;
+            return target(self.save_item(&bar, start)?);
+        }
+        let mut stack = vec![(self.app.attr("AXMenuBar").context(UNSUPPORTED)?, 0)];
         for visited in 1..=400 {
             let Some((item, depth)) = stack.pop() else {
                 break;
@@ -231,48 +304,9 @@ impl Mac {
                     .is_some_and(|c| c.eq_ignore_ascii_case(ch))
                 && item.number("AXMenuItemCmdModifiers") == Some(0.)
                 && item.flag("AXEnabled")
-                && (saving || item.pressable())
+                && item.pressable()
             {
-                let press = !saving
-                    || item
-                        .action_available("AXPress")
-                        .context("confirmation_required")?;
-                if saving && self.file_save_item(&item) != Some(true) {
-                    bail!("confirmation_required")
-                }
-                // Choose a PID chord only before dispatch, never as a retry
-                // for an AXPress that could already have reached the app.
-                if !press
-                    && (locked()
-                        || !self
-                            .app
-                            .attr("AXFocusedWindow")
-                            .is_some_and(|w| w.same(window)))
-                {
-                    bail!("confirmation_required")
-                }
-                let label = item
-                    .text("AXTitle")
-                    .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
-                    .context(UNSUPPORTED)?;
-                let [x, y, width, height] = window.rect().context("target_changed")?;
-                // Menu items have no useful screen rect while their menu is closed.
-                let rect = [x, y, width, height.min(28.)];
-                return Ok((
-                    item,
-                    Element {
-                        id: key.into(),
-                        role: "AXMenuItem".into(),
-                        label,
-                        rect,
-                        enabled: true,
-                        focused: false,
-                        selected: None,
-                        press,
-                        focus: false,
-                        set: false,
-                    },
-                ));
+                return target(item);
             }
             if depth < 5 {
                 stack.extend(

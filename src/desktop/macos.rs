@@ -1391,12 +1391,8 @@ impl Backend for Mac {
         if !session_ok() {
             bail!("screen_locked")
         }
-        if pid_scroll || (saving && !expected.press) {
-            let key = if pid_scroll {
-                cmd.locked_scroll().context("target_changed")?
-            } else {
-                "cmd+s"
-            };
+        if pid_scroll {
+            let key = cmd.locked_scroll().context("target_changed")?;
             let mut sent = None;
             drive::Drive::new()?.send(
                 self.target.pid,

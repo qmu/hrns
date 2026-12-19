@@ -565,6 +565,12 @@ func snapshot() -> [String: Any]? {
     switch task {
     case "L3-1":
         if phase == "setup" {
+            // Offline clicks do not take the native Press path. Keep the
+            // window AX status separately, without recording window text.
+            var subrole: CFTypeRef?
+            let status = AXUIElementCopyAttributeValue(window, "AXSubrole" as CFString, &subrole)
+            result["window_subrole_status"] = status.rawValue
+            result["standard_subrole"] = (subrole as? String) == "AXStandardWindow"
             // A timed-out plan can leave an expression pending. C clears
             // the entry only. Re-scan the same window for AC after C.
             if let clearPin, clearPin != pin { reject("calculator window changed during reset") }
