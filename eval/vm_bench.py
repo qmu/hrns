@@ -358,6 +358,8 @@ def stage(directory, opts):
         bench.build_app(directory, "DynamicFixture", env=ENV)
     if native and opts.level == "L5":
         bench.build_app(directory, "ConsoleFixture", env=ENV)
+    if native and opts.level == "L6":
+        bench.build_app(directory, "SteeringFixture", env=ENV)
     for name, path in (("Ladder", opts.ladder), ("Canary", opts.canary)):
         if (name == "Canary" and opts.drive) or (name == "Ladder" and native):
             continue
@@ -367,7 +369,7 @@ def stage(directory, opts):
     driver = directory / "eval"
     (driver / "native_tui").mkdir(parents=True)
     (driver / "vm_guest").mkdir()
-    for file in ("vm_guest/l3.py", "vm_guest/l4.py", "vm_guest/l5.py", "desktop_bench.py",
+    for file in ("vm_guest/l3.py", "vm_guest/l4.py", "vm_guest/l5.py", "vm_guest/l6.py", "desktop_bench.py",
                  "native_tui/__init__.py", "native_tui/driver.py"):
         shutil.copy(ROOT / "eval" / file, driver / file)
     for name in ("grant.sh", "capture_approval.py"):
@@ -435,7 +437,8 @@ def check_results(evidence, level=None):
     if level in bench.LEVELS and (
             {(r.get("scenario"), r.get("locale")) for r in rows} !=
             {(task, locale) for task in scenarios for locale, _ in bench.LOCALES}
-            or any(r.get("mode") != "background" or r.get("success") is not True for r in rows)):
+            or any(r.get("mode") != (bench.l6.mode(r.get("scenario")) if level == "L6" else "background")
+                   or r.get("success") is not True for r in rows)):
         raise BenchError(f"Incomplete or invalid {level} VM trials. See the retained results.")
     if len(rows) != len(scenarios) * len(bench.LOCALES) or any(
             r.get("status") != "pass" or r.get("input") != "text" or r.get("host") != "vm" for r in rows):
@@ -506,8 +509,10 @@ def main():
     parser.add_argument("--drive", action="store_true")
     parser.add_argument("--level", choices=bench.LEVELS, help="guest task level (default: L1 + L2)")
     opts = parser.parse_args()
+    if opts.level == "L6" and not opts.offline:
+        parser.error("L6 uses a guest-only offline TUI responder")
     if opts.level and opts.drive:
-        parser.error(f"{opts.level} is background only")
+        parser.error("L6 does not allow drive" if opts.level == "L6" else f"{opts.level} is background only")
     if opts.live != bool(opts.config):
         parser.error("supply --config only and always with --live")
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")

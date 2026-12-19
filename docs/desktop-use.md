@@ -672,6 +672,17 @@ A confirmation stop on L3-2 or a denied read on L3-4 fails the trial.
 Offline runs use scripted replies and the same checks. A failed
 trial produces a nonzero exit and the reports are retained.
 
+The offline L6 pass uses `python3 eval/vm_bench.py --offline --level L6 --seed 42`.
+It runs five scenarios in English and Japanese. A single Canary stays in
+front. The budget question uses an answer-only text turn. The other trials
+send a second line to the running Full TUI when the fixture observes the
+specified change. A new turn cannot earn credit. The stop clock runs from
+submission of the second line to desktop loop return. Guide requires visible
+rings around Codec and then Bitrate within 1.5 seconds of the correction.
+The guest checks the fixture region in memory and keeps no guide frames.
+Missing display evidence fails the row. Scripted responses exercise the
+driver only. Speech and model quality are unmeasured.
+
 The driver builds Full and the Swift apps on the host. Supply `--binary`,
 `--ladder` and `--canary` to reuse builds from this version. It boots a fresh
 clone of `hrns-bench`, runs `desktop_bench.py --text` in the admin GUI and

@@ -243,17 +243,38 @@ def observed_sum(history, final):
         tokens = set(display_tokens(sample))
         if not entries or entries[-1] != tokens:
             entries.append(tokens)
-    if len(entries) < 2 or entries[-1] != set(display_tokens(final)):
-        raise ValueError
-    [expression] = entries[-2]
+    end = set(display_tokens(final))
+    if len(entries) < 2 or entries[-1] != end:
+        raise ValueError("final_mismatch")
+    # SwiftUI can expose both sides of a redraw in one scan. Require
+    # independent, unmixed scans of *both* neighbors. An intermediate
+    # equation at Equals must agree with the expression AND final result.
+    stable = [entries[0]]
+    for i in range(1, len(entries) - 1):
+        before, current, after = entries[i - 1:i + 2]
+        if len(before) == len(after) == 1 and before != after and current == before | after:
+            continue
+        if i == len(entries) - 2 and len(before) == 1:
+            # AXValue and the localized Result description can both
+            # report the same number. Reject any other second readout.
+            totals = {token.removeprefix("=") for token in end}
+            if len(totals) == 1:
+                [expr], [total] = before, totals
+                if current and current <= {expr, expr + "=", expr + "=" + total, "=" + total, total}:
+                    continue
+        stable.append(current)
+    [expression] = stable[-1]
     if not re.fullmatch(r"[1-9][0-9]\+[1-9][0-9]\+[1-9][0-9]", expression):
-        raise ValueError
+        raise ValueError("missing_expression")
     prefixes = [{expression[:i]} for i in range(1, len(expression) + 1)]
-    if entries[:-1] not in (prefixes, [{"0"}, *prefixes]):
-        raise ValueError
-    for line in [*history[-1], *final]:
-        if re.match(r"^(?:Input,|入力、)", line.strip(), re.I) and display_tokens([line]) != [expression]:
-            raise ValueError
+    if stable not in (prefixes, [{"0"}, *prefixes]):
+        raise ValueError("unexpected_sequence")
+    for sample in [*history, final]:
+        for line in sample:
+            if re.match(r"^(?:Input,|入力、)", line.strip(), re.I):
+                [token] = display_tokens([line])
+                if token != "0" and not expression.startswith(token) and not token.startswith(expression + "="):
+                    raise ValueError("input_conflict")
     return tuple(map(int, expression.split("+")))
 
 
@@ -656,8 +677,11 @@ def execute_draft(base, row, turn, listener):
                     state["calculator_samples"] = len(history)
                     try:
                         state["calculator_history"], _ = calculation(lines, history)
-                    except ValueError:
+                    except ValueError as exc:
                         state["calculator_history"] = []
+                        # Never retain sampled strings or parser exception text.
+                        failures = ("final_mismatch", "missing_expression", "unexpected_sequence", "input_conflict")
+                        state["calculator_failure"] = str(exc) if str(exc) in failures else "invalid_display"
             finally:
                 for app in reversed(pins):
                     if app == CALCULATOR:
