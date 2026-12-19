@@ -1,0 +1,279 @@
+use super::*;
+use crate::desktop::gate::Screen;
+
+#[derive(Default)]
+struct Field {
+    value: String,
+    direct: bool,
+    focused: bool,
+    app_focus: Option<bool>,
+    other: bool,
+    lost_after: Option<usize>,
+    moved_after: Option<usize>,
+    dropped: Option<usize>,
+    unselectable: bool,
+    selection: Option<isize>,
+    sent: Vec<String>,
+    actions: Vec<&'static str>,
+}
+
+fn target() -> Element {
+    Element {
+        id: "#1".into(),
+        role: "AXTextField".into(),
+        label: "Message".into(),
+        rect: [0., 0., 25., 20.],
+        enabled: true,
+        focused: false,
+        selected: None,
+        press: false,
+        focus: true,
+        set: true,
+    }
+}
+
+impl SetBackend for Field {
+    fn recheck(&self) -> Result<()> {
+        let mut current = target();
+        current.focused = self.focused;
+        if self.moved_after == Some(self.sent.len()) {
+            current.rect[0] += 3.;
+        }
+        if !same_target_identity(&target(), Some(&current), true) {
+            bail!("target_changed")
+        }
+        Ok(())
+    }
+    fn value(&self) -> Result<Owned> {
+        Ok(Owned::string(&self.value))
+    }
+    fn set_ax_value(&mut self, value: &Owned) -> Result<()> {
+        self.actions.push("value");
+        self.focused = true;
+        if self.direct {
+            assert!(value.same(&Owned::string("Draft")));
+            self.value = "Draft".into();
+        }
+        Ok(())
+    }
+    fn focus(&mut self) -> Result<()> {
+        self.actions.push("focus");
+        self.focused = true;
+        Ok(())
+    }
+    fn focused(&self) -> bool {
+        self.focused
+    }
+    fn app_focus_matches(&self) -> Result<Option<bool>> {
+        Ok(self.app_focus)
+    }
+    fn other_focused_input(&self) -> Result<bool> {
+        Ok(self.other)
+    }
+    fn select_all(&mut self, length: isize) -> Result<()> {
+        self.actions.push("select");
+        assert_eq!(length as usize, self.value.encode_utf16().count());
+        if !self.unselectable {
+            self.selection = Some(length);
+        }
+        Ok(())
+    }
+    fn selected_all(&self, length: isize) -> bool {
+        self.selection == Some(length)
+    }
+    fn post(&mut self, chunk: &[u16]) -> Result<()> {
+        self.actions.push("post");
+        assert!((1..=16).contains(&chunk.len()));
+        let text = String::from_utf16(chunk).unwrap();
+        self.sent.push(text.clone());
+        if self.dropped != Some(self.sent.len()) {
+            if self.selection.take().is_some() {
+                self.value.clear();
+            }
+            self.value.push_str(&text);
+        }
+        if self.lost_after == Some(self.sent.len()) {
+            self.focused = false;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn set_does_not_fail_target_changed_when_only_ax_focused_flips() {
+    let mut b = Field {
+        direct: true,
+        ..Default::default()
+    };
+    replace(&mut b, "Draft").unwrap();
+    assert!(b.focused);
+    b.recheck().unwrap();
+    assert_eq!(b.actions, ["value"]);
+    assert_eq!(b.value, "Draft");
+}
+
+#[test]
+fn set_webkit_empty_after_ax_value_falls_back_to_focused_pid_typing() {
+    let mut b = Field {
+        app_focus: Some(true),
+        ..Default::default()
+    };
+    replace(&mut b, "Draft").unwrap();
+    assert_eq!(b.actions, ["value", "focus", "post", "post"]);
+    assert_eq!(b.sent, ["D", "raft"]);
+    assert_eq!(b.value, "Draft");
+}
+
+#[test]
+fn set_aborts_before_any_key_when_app_focused_element_is_url_bar() {
+    for (app_focus, other) in [(Some(false), false), (None, true)] {
+        let mut b = Field {
+            app_focus,
+            other,
+            ..Default::default()
+        };
+        assert_eq!(
+            replace(&mut b, "Draft").unwrap_err().to_string(),
+            "focus_mismatch"
+        );
+        assert!(b.sent.is_empty());
+    }
+}
+
+#[test]
+fn set_canary_stops_after_first_char_if_target_value_unchanged() {
+    let mut b = Field {
+        dropped: Some(1),
+        ..Default::default()
+    };
+    assert_eq!(
+        replace(&mut b, "Draft").unwrap_err().to_string(),
+        "key_delivery_unverified"
+    );
+    assert_eq!(b.sent, ["D"]);
+}
+
+#[test]
+fn set_aborts_mid_stream_if_focus_leaves_target() {
+    for moved in [false, true] {
+        let mut b = Field::default();
+        if moved {
+            b.moved_after = Some(2)
+        } else {
+            b.lost_after = Some(2)
+        }
+        let err = replace(&mut b, "01234567890123456789").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            if moved {
+                "target_changed"
+            } else {
+                "focus_mismatch"
+            }
+        );
+        assert_eq!(b.sent, ["0", "1234567890123456"]);
+    }
+}
+
+#[test]
+fn set_rejects_newline_tab_and_control_chars_and_triggers_layer2_submit_guard() {
+    let screen = Screen::default();
+    for c in ['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'] {
+        let cmd = Command::Set(1, format!("hi{c}"));
+        assert!(screen.submit_key(&target(), &cmd));
+        assert_eq!(
+            screen.guard("App", &target(), &cmd),
+            Some(("structure", "composer_submit"))
+        );
+    }
+    for c in [
+        '\r', '\n', '\t', '\u{1b}', '\u{8}', '\u{7f}', '\0', '\u{1f}', '\u{85}', '\u{9f}',
+        '\u{2028}', '\u{2029}',
+    ] {
+        let mut b = Field::default();
+        assert!(replace(&mut b, &format!("hello{c}")).is_err());
+        assert!(b.sent.is_empty());
+        assert!(!b.actions.contains(&"focus"));
+    }
+}
+
+#[test]
+fn unicode_chunker_preserves_surrogate_pairs_and_clears_modifier_flags() {
+    let text = "👩‍💻日本語123456789012😀e\u{301}終";
+    let mut b = Field::default();
+    replace(&mut b, text).unwrap();
+    assert_eq!(b.sent, ["👩‍💻", "日本語123456789012", "😀e\u{301}終"]);
+    assert_eq!(b.value, text);
+    let mut b = Field::default();
+    assert!(replace(&mut b, &format!("okZ{}", "\u{301}".repeat(16))).is_err());
+    assert!(b.sent.is_empty());
+}
+
+#[test]
+fn set_requires_verified_selection_and_final_value() {
+    for unselectable in [true, false] {
+        let mut b = Field {
+            value: "旧😀".into(),
+            unselectable,
+            ..Default::default()
+        };
+        let result = replace(&mut b, "Draft");
+        if unselectable {
+            assert_eq!(result.unwrap_err().to_string(), "nonempty_unselectable");
+            assert!(b.sent.is_empty());
+        } else {
+            result.unwrap();
+            assert_eq!(b.actions, ["value", "focus", "select", "post", "post"]);
+            assert_eq!(b.value, "Draft");
+        }
+    }
+    let mut b = Field {
+        dropped: Some(2),
+        ..Default::default()
+    };
+    assert!(replace(&mut b, "Draft").is_err());
+    assert_eq!(b.sent, ["D", "raft"]);
+}
+
+#[test]
+fn set_does_not_treat_an_existing_canary_as_delivery() {
+    let mut b = Field {
+        value: "D".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        replace(&mut b, "Draft").unwrap_err().to_string(),
+        "key_delivery_unverified"
+    );
+    assert!(b.sent.is_empty());
+}
+
+#[test]
+fn set_identity_requires_the_same_enabled_field() {
+    let mut current = target();
+    current.focused = true;
+    current.selected = Some(true);
+    current.rect[0] += 0.25;
+    assert!(same_target_identity(&target(), Some(&current), true));
+    assert!(!same_target_identity(&target(), Some(&current), false));
+    for changed in [
+        Element {
+            enabled: false,
+            ..target()
+        },
+        Element {
+            set: false,
+            ..target()
+        },
+        Element {
+            role: "AXTextArea".into(),
+            ..target()
+        },
+        Element {
+            label: "Address".into(),
+            ..target()
+        },
+    ] {
+        assert!(!same_target_identity(&target(), Some(&changed), true));
+    }
+}

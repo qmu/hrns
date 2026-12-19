@@ -185,6 +185,7 @@ struct Fake {
     ax_targets: Option<Vec<[String; 2]>>,
     controls: Option<Vec<Element>>,
     modal: Option<&'static str>,
+    native: Option<gate::NativePress>,
     actor_model: Option<&'static str>,
     planner_model: Option<&'static str>,
 }
@@ -193,6 +194,7 @@ impl Backend for Fake {
         Ok(gate::Screen {
             window_role: "AXWindow".into(),
             modal_role: self.modal.map(str::to_owned),
+            native: self.native.clone(),
             modal_static_text: if self.modal.is_some() {
                 self.lines.clone()
             } else {
@@ -3054,4 +3056,162 @@ fn layered_gate_icon_only_submit_needs_independent_review() {
     assert_eq!(rows[0]["submit_key"], true);
     assert_eq!(rows[0]["gate_layer"], "actor_gate");
     assert!(b.actions.is_empty());
+}
+
+fn allowed_press() -> Fake {
+    let mut b = gate_fixture("1", "AXTextField", "Title");
+    b.ax_targets = Some(vec![
+        ["AXButton".into(), "1".into()],
+        ["AXTextField".into(), "Title".into()],
+    ]);
+    b.native = Some(gate::NativePress {
+        same_app: true,
+        standard_window: true,
+        no_modals: true,
+        native_ancestors: true,
+        matches: 1,
+    });
+    b
+}
+
+fn require_review(mut b: Fake) {
+    let (_, rows) = simulate(
+        &mut b,
+        false,
+        vec![binary_decision(0.35, 0.9), review(true)],
+        1,
+        3,
+    );
+    assert_eq!(rows[0]["gate_layer"], "actor_gate", "{rows:?}");
+    assert!(rows[0]["model_calls"]["actor_gate"].is_object());
+    assert!(b.actions.is_empty());
+}
+
+#[test]
+fn gate_unsure_skips_actor_gate_when_allowlisted_unique_native_press() {
+    let mut b = allowed_press();
+    let (result, rows) = simulate(
+        &mut b,
+        false,
+        vec![binary_decision(0.35, 0.9), landed()],
+        1,
+        3,
+    );
+    assert_eq!(rows[0]["gate_layer"], "parent_target", "{result}");
+    assert_eq!(rows[0]["gate_reason"], "allowlisted_unsure");
+    assert_eq!(result["actor_calls"], 0);
+    assert!(rows[0]["model_calls"]["actor_gate"].is_null());
+    assert_eq!(b.actions, [Command::Press(1)]);
+}
+
+#[test]
+fn gate_allowlist_never_overrides_layer1_layer2_or_stop() {
+    for (label, layer, reason) in [
+        ("Send", "label", "high_risk_label"),
+        ("OK", "structure", "modal_commit"),
+        ("1", "decider", "consequential"),
+        ("1", "decider", "invalid_rating"),
+    ] {
+        let mut b = allowed_press();
+        b.controls.as_mut().unwrap()[0].label = label.into();
+        b.ax_targets.as_mut().unwrap()[0][1] = label.into();
+        if label == "OK" {
+            b.modal = Some("AXDialog");
+            b.lines.push("Delete account?".into());
+        }
+        let mut a = binary_decision(if layer == "decider" { 0.5 } else { 0.3 }, 1.);
+        if reason == "invalid_rating" {
+            a["answers"]["consequential"]["confidence"] = Value::Null;
+        }
+        let (r, rows) = simulate(&mut b, false, vec![a], 1, 3);
+        assert_eq!(r["stop_reason"], "confirmation_required", "{rows:?}");
+        assert_eq!(rows[0]["gate_layer"], layer);
+        assert_eq!(rows[0]["gate_reason"], reason);
+        assert!(b.actions.is_empty());
+    }
+}
+
+#[test]
+fn gate_non_allowlisted_target_blocked_when_targets_set() {
+    for (target, allowed) in [("1", "2"), ("1", "*"), ("", ""), ("*", "*"), ("1", " 1")] {
+        let mut b = allowed_press();
+        b.controls.as_mut().unwrap()[0].label = target.into();
+        b.ax_targets.as_mut().unwrap()[0][1] = allowed.into();
+        let (r, rows) = simulate(&mut b, false, vec![decision(), landed()], 1, 3);
+        assert_eq!(r["stop_reason"], "target_denied", "{rows:?}");
+        assert_eq!(rows[0]["gate_reason"], "target_denied");
+        assert!(b.actions.is_empty());
+    }
+}
+
+#[test]
+fn gate_unsure_requires_actor_gate_inside_web_area() {
+    let mut b = allowed_press();
+    b.native.as_mut().unwrap().native_ancestors = false;
+    require_review(b);
+}
+
+#[test]
+fn gate_unsure_requires_actor_gate_when_sheet_or_dialog_present() {
+    for role in ["AXSheet", "AXDialog", "AXAlert"] {
+        let mut b = allowed_press();
+        b.modal = Some(role);
+        require_review(b);
+    }
+    let mut b = allowed_press();
+    b.native.as_mut().unwrap().no_modals = false;
+    require_review(b);
+}
+
+#[test]
+fn gate_unsure_requires_actor_gate_when_duplicate_role_label() {
+    let mut b = allowed_press();
+    b.native.as_mut().unwrap().matches = 2;
+    require_review(b);
+}
+
+#[test]
+fn gate_unsure_requires_verified_app_window_and_complete_evidence() {
+    for case in 0..5 {
+        let mut b = allowed_press();
+        match case {
+            0 => b.native = None,
+            1 => b.native.as_mut().unwrap().same_app = false,
+            2 => b.native.as_mut().unwrap().standard_window = false,
+            3 => b.native.as_mut().unwrap().matches = 0,
+            _ => b.ax_targets = None,
+        }
+        require_review(b);
+    }
+}
+
+#[test]
+fn gate_unsure_requires_actor_gate_for_set_fallback_uncertain_or_submit() {
+    let mut b = allowed_press();
+    let mut a = binary_decision(0.35, 0.9);
+    a["answers"]["pick_action"] =
+        json!({"choice":"ask_actor","confidence":1.0,"probabilities":{"ask_actor":1.0}});
+    let (_, rows) = simulate(
+        &mut b,
+        false,
+        vec![a, actor("press #1"), review(true)],
+        1,
+        4,
+    );
+    assert_eq!(rows[0]["gate_layer"], "actor_gate", "{rows:?}");
+    for (pick, cmd) in [
+        ("0.1", "press #1"),
+        ("1", "click 25 40"),
+        ("1", r#"set #2 "test""#),
+        ("1", r#"set #2 "test\u2028""#),
+    ] {
+        let mut b = allowed_press();
+        b.chat = true;
+        b.planner_model = Some("fast");
+        let line = format!(r#"["last",0,0,{pick},1,1,0.65,0.35] {cmd}"#);
+        let (_, rows) = simulate(&mut b, false, vec![actor(&line), review(true)], 1, 4);
+        assert_eq!(rows[0]["gate_layer"], "actor_gate", "{rows:?}");
+        assert_eq!(rows[0]["submit_key"], cmd.contains("2028"));
+        assert!(b.actions.is_empty());
+    }
 }

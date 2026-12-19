@@ -118,6 +118,24 @@ impl Drive {
         }
     }
 
+    fn text_events(&self, chunk: &[u16]) -> Result<Vec<Owned>> {
+        if !(1..=16).contains(&chunk.len()) {
+            bail!("invalid_target")
+        }
+        self.keys(0, 0, chunk)
+    }
+
+    pub(super) fn post_text(&self, pid: i32, chunk: &[u16], live: &dyn Fn() -> bool) -> Result<()> {
+        let events = self.text_events(chunk)?;
+        if !live() {
+            bail!("cancelled")
+        }
+        for event in &events {
+            unsafe { CGEventPostToPid(pid, event.0) }
+        }
+        Ok(())
+    }
+
     pub fn send(
         &self,
         pid: i32,
@@ -232,5 +250,25 @@ fn chord_including_flags_and_unicode_carries_nonce() {
     assert_eq!(unsafe { CGEventGetFlags(keys[3].0) } & flags, 0);
     for e in keys.into_iter().chain(drive.keys(0, 0, &[0x96ea]).unwrap()) {
         assert_eq!(unsafe { CGEventGetIntegerValueField(e.0, 42) }, drive.nonce);
+    }
+}
+
+#[test]
+fn background_text_events_are_unmodified_unicode_pairs() {
+    unsafe extern "C" {
+        fn CGEventGetFlags(event: Ref) -> u64;
+        fn CGEventGetType(event: Ref) -> u32;
+        fn CGEventGetIntegerValueField(event: Ref, field: u32) -> i64;
+    }
+    // Construct only. Never post an event from a unit test.
+    let drive = Drive::with_nonce(12345).unwrap();
+    let events = drive
+        .text_events(&"日本😀".encode_utf16().collect::<Vec<_>>())
+        .unwrap();
+    assert_eq!(events.len(), 2);
+    for (event, kind) in events.iter().zip([10, 11]) {
+        assert_eq!(unsafe { CGEventGetFlags(event.0) }, 0);
+        assert_eq!(unsafe { CGEventGetType(event.0) }, kind);
+        assert_eq!(unsafe { CGEventGetIntegerValueField(event.0, 9) }, 0);
     }
 }

@@ -1,5 +1,7 @@
 //! AX dispatch and locked scroll targeting. Never raise or activate a window.
 use super::*;
+mod set;
+pub(super) use set::same_target_identity;
 
 const UNSUPPORTED: &str = "unsupported_in_background";
 const VERTICAL: &str = "AXVerticalScrollBar";
@@ -22,7 +24,7 @@ unsafe extern "C" {
 }
 
 impl Owned {
-    fn same(&self, other: &Self) -> bool {
+    pub(super) fn same(&self, other: &Self) -> bool {
         unsafe { CFEqual(self.0, other.0) != 0 }
     }
 
@@ -35,6 +37,19 @@ impl Owned {
                 && n.is_finite())
             .then_some(n)
         }
+    }
+
+    fn selected_range_is(&self, length: isize) -> bool {
+        let mut actual = Range {
+            location: -1,
+            length: -1,
+        };
+        self.attr("AXSelectedTextRange").is_some_and(|v| unsafe {
+            CFGetTypeID(v.0) == AXValueGetTypeID()
+                && AXValueGetValue(v.0, 4, ptr::addr_of_mut!(actual).cast()) != 0
+                && actual.location == 0
+                && actual.length == length
+        })
     }
 
     fn field_value(&self) -> Option<Self> {
@@ -105,7 +120,7 @@ fn scroll_value(current: f64, amount: i32, viewport: f64, content: Option<f64>) 
 }
 
 impl Mac {
-    fn in_window(&self, e: &Owned, window: &Owned) -> bool {
+    pub(super) fn in_window(&self, e: &Owned, window: &Owned) -> bool {
         e.belongs(self.target.pid) && e.attr("AXWindow").is_some_and(|w| w.same(window))
     }
 
@@ -367,11 +382,7 @@ impl Mac {
             self.in_window(e, w)
         };
         if !contains(w.rect().context("target_changed")?, cmd.point(target))
-            || !unchanged(
-                target,
-                e.describe_for_read(target.id.clone(), None, true).as_ref(),
-                owned,
-            )
+            || !self.matches_control(cmd, target, e, owned)
         {
             bail!("target_changed")
         }
@@ -594,7 +605,12 @@ impl Mac {
                 }
                 e.set_attr("AXValue", new.0)
             }
-            Command::Set(_, text) => {
+            Command::Set(..) if e.writable("AXValue") => {
+                self.replace_field(e, cmd, target, live, first)
+            }
+            // Some native editors expose only range replacement. This route
+            // never posts keys and is unavailable to the foreground driver.
+            Command::Set(_, text) if self.drive.is_none() => {
                 let value = Owned::string(text);
                 let old = e.field_value().context(UNSUPPORTED)?;
                 let visible = || {
@@ -610,17 +626,6 @@ impl Mac {
                         },
                     )
                 };
-                // Prefer a direct replacement, which does not require moving focus.
-                if e.writable("AXValue") {
-                    if !live() {
-                        bail!("cancelled")
-                    }
-                    e.set_attr("AXValue", value.0)?;
-                    first.get_or_insert_with(|| Input::Ax(super::super::run::clock_ns()));
-                    if visible()? {
-                        return Ok(());
-                    }
-                }
                 if !e.writable("AXSelectedTextRange") || !e.writable("AXSelectedText") {
                     bail!("unsupported_in_background")
                 }
@@ -641,7 +646,7 @@ impl Mac {
                 first.get_or_insert_with(|| Input::Ax(super::super::run::clock_ns()));
                 self.recheck(e, cmd, target)?;
                 self.require_background()?;
-                if !e.attr("AXSelectedTextRange").is_some_and(|v| v.same(&all))
+                if !e.selected_range_is(range.length)
                     || !e.field_value().is_some_and(|v| v.same(&old))
                 {
                     bail!("target_changed")
@@ -650,6 +655,7 @@ impl Mac {
                     bail!("cancelled")
                 }
                 e.set_attr("AXSelectedText", value.0)?;
+                self.recheck(e, cmd, target)?;
                 if !visible()? {
                     bail!("effect_not_observed")
                 }

@@ -80,7 +80,7 @@ unsafe extern "C" {
     fn AXUIElementPerformAction(e: Ref, name: Ref) -> i32;
     fn AXUIElementSetAttributeValue(e: Ref, key: Ref, value: Ref) -> i32;
     fn AXValueGetTypeID() -> usize;
-    fn AXValueGetValue(value: Ref, kind: u32, data: *mut f64) -> u8;
+    fn AXValueGetValue(value: Ref, kind: u32, data: *mut c_void) -> u8;
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -223,11 +223,13 @@ impl Owned {
         Self::new(v).ok_or(-25212)
     }
     fn text(&self, key: &str) -> Option<String> {
-        let v = self.attr(key)?;
+        self.attr(key)?.as_text()
+    }
+    fn as_text(&self) -> Option<String> {
         let mut out = [0; 513];
         unsafe {
-            if CFGetTypeID(v.0) != CFStringGetTypeID()
-                || CFStringGetCString(v.0, out.as_mut_ptr(), out.len() as isize, UTF8) == 0
+            if CFGetTypeID(self.0) != CFStringGetTypeID()
+                || CFStringGetCString(self.0, out.as_mut_ptr(), out.len() as isize, UTF8) == 0
             {
                 return None;
             }
@@ -254,12 +256,12 @@ impl Owned {
         }
     }
     fn rect(&self) -> Option<[f64; 4]> {
-        let mut bounds = [0.0; 4];
+        let mut bounds = [0.0_f64; 4];
         for (key, kind, i) in [("AXPosition", 1, 0), ("AXSize", 2, 2)] {
             let v = self.attr(key)?;
             if unsafe {
                 CFGetTypeID(v.0) != AXValueGetTypeID()
-                    || AXValueGetValue(v.0, kind, &mut bounds[i]) == 0
+                    || AXValueGetValue(v.0, kind, ptr::addr_of_mut!(bounds[i]).cast()) == 0
             } {
                 return None;
             }
@@ -435,6 +437,23 @@ impl Owned {
     }
 }
 
+#[derive(PartialEq)]
+struct FieldId {
+    label: String,
+    subrole: String,
+    dom_id: String,
+}
+
+impl Owned {
+    fn field_id(&self) -> Option<FieldId> {
+        Some(FieldId {
+            label: self.control_label()?,
+            subrole: self.optional_text("AXSubrole")?,
+            dom_id: self.optional_text("AXDOMIdentifier")?,
+        })
+    }
+}
+
 pub(super) struct Mac {
     name: CString,
     target: Target,
@@ -442,6 +461,8 @@ pub(super) struct Mac {
     app: Owned,
     window: Option<Owned>,
     elements: Vec<Owned>,
+    // Keep field metadata local, indexed alongside the observed AX handles.
+    field_ids: Vec<Option<FieldId>>,
     generation: u64,
     lines: Vec<String>,
     complete: bool,
@@ -449,6 +470,7 @@ pub(super) struct Mac {
     drive: Option<drive::Drive>,
     mode: Mode,
     overlay: Option<overlay::Overlay>,
+    restricted: bool,
     prepared: Option<Owned>,
     prepared_screen: Option<super::gate::Screen>,
     interactive: bool,
@@ -531,6 +553,7 @@ impl Mac {
             lines: vec![],
             complete: false,
             overlay,
+            restricted: config.desktop_ax_targets.is_some(),
             prepared: None,
             prepared_screen: None,
             interactive,
@@ -540,6 +563,7 @@ impl Mac {
             app,
             window: None,
             elements: vec![],
+            field_ids: vec![],
             tap,
         })
     }
@@ -616,6 +640,33 @@ impl Mac {
         })
     }
 
+    fn matches_control(
+        &self,
+        cmd: &Command,
+        expected: &Element,
+        handle: &Owned,
+        owned: bool,
+    ) -> bool {
+        if !owned {
+            return false;
+        }
+        let current =
+            handle.describe_for_read(expected.id.clone(), None, self.mode == Mode::Background);
+        let Command::Set(n, _) = cmd else {
+            return unchanged(expected, current.as_ref(), owned);
+        };
+        let Some(i) = n.checked_sub(1) else {
+            return false;
+        };
+        self.elements.get(i).is_some_and(|e| e.same(handle))
+            && self
+                .field_ids
+                .get(i)
+                .and_then(Option::as_ref)
+                .is_some_and(|id| handle.field_id().as_ref() == Some(id))
+            && background::same_target_identity(expected, current.as_ref(), owned)
+    }
+
     fn recheck(&self, element: &Owned, cmd: &Command, expected: &Element) -> Result<()> {
         let w = self.window()?;
         // A sheet may obscure a retained button without changing its handle
@@ -632,11 +683,7 @@ impl Mac {
                 .is_some_and(|owner| unsafe { CFEqual(owner.0, w.0) != 0 })
             && (self.drive.is_none()
                 || unsafe { CFEqual(self.drive_target(cmd, Some(expected))?.0, element.0) != 0 });
-        if !unchanged(
-            expected,
-            element.describe(expected.id.clone()).as_ref(),
-            same,
-        ) {
+        if !self.matches_control(cmd, expected, element, same) {
             bail!("target_changed")
         }
         Ok(())
@@ -769,15 +816,9 @@ impl Backend for Mac {
         };
         // Compare only a nonsecure field written by this plan locally. No AXValue
         // string is exported to the model, observations, or evidence.
-        let Some(current) =
-            handle.describe_for_read(target.id.clone(), None, self.mode == Mode::Background)
-        else {
-            return false;
-        };
-        let mut expected = target.clone();
-        expected.focused = current.focused;
-        current == expected
-            && current.set
+        self.window
+            .as_ref()
+            .is_some_and(|w| self.matches_control(cmd, target, handle, self.in_window(handle, w)))
             && handle.attr("AXValue").is_some_and(|v| unsafe {
                 CFGetTypeID(v.0) == CFStringGetTypeID() && CFEqual(v.0, Owned::string(text).0) != 0
             })
@@ -946,6 +987,12 @@ impl Backend for Mac {
                 })
                 .unzip();
         }
+        let field_ids = ax
+            .iter()
+            .zip(&self.elements)
+            .map(|(e, handle)| if e.set { handle.field_id() } else { None })
+            .collect::<Vec<_>>();
+        let previous_ids = std::mem::replace(&mut self.field_ids, field_ids);
         let (frame, jpeg) = self.frame();
         self.window()?;
         let window = self
@@ -954,7 +1001,8 @@ impl Backend for Mac {
             .and_then(Owned::rect)
             .context("target_changed")?;
         if !previous.is_empty()
-            && (previous.len() != self.elements.len()
+            && (previous_ids != self.field_ids
+                || previous.len() != self.elements.len()
                 || previous
                     .iter()
                     .zip(&self.elements)
@@ -1073,7 +1121,7 @@ impl Backend for Mac {
         if self.mode == Mode::Background && !cmd.locked_menu() {
             self.recheck(&handle, cmd, &target)?;
         }
-        self.prepared_screen = Some(self.screen_for(&handle, &target)?);
+        self.prepared_screen = Some(self.action_screen(&handle, &target, cmd)?);
         self.prepared = Some(handle);
         Ok(target)
     }
@@ -1103,7 +1151,7 @@ impl Backend for Mac {
         first_input: &mut Option<Input>,
     ) -> Result<()> {
         let element = self.prepared.take().context("target_changed")?;
-        if self.prepared_screen.take() != Some(self.screen_for(&element, expected)?) {
+        if self.prepared_screen.take() != Some(self.action_screen(&element, expected, cmd)?) {
             bail!("target_changed")
         }
         let pid_scroll = self.mode == Mode::Background
@@ -1173,40 +1221,18 @@ impl Backend for Mac {
                     &validate,
                     first_input,
                 )?;
-                if let Command::Set(_, text) = cmd {
-                    // Focus is the only expected AX change after the click.
-                    // Check both the hit and focused handle before every pair.
-                    let mut focused = expected.clone();
-                    focused.focused = true;
-                    let validate_field = || -> Result<()> {
-                        if !live() {
-                            bail!("cancelled")
-                        }
-                        self.recheck(&element, cmd, &focused)?;
-                        if !self
+                if matches!(cmd, Command::Set(..)) {
+                    // A drive click must focus the retained field before any edit.
+                    validate()?;
+                    if !element.flag("AXFocused")
+                        || !self
                             .app
                             .attr("AXFocusedUIElement")
-                            .is_some_and(|e| unsafe { CFEqual(e.0, element.0) != 0 })
-                        {
-                            bail!("target_changed")
-                        }
-                        if !live() {
-                            bail!("cancelled")
-                        }
-                        Ok(())
-                    };
-                    drive.send(
-                        pid,
-                        &Command::Key("cmd+a".into()),
-                        &validate_field,
-                        first_input,
-                    )?;
-                    let edit = if text.is_empty() {
-                        Command::Key("delete".into())
-                    } else {
-                        Command::Type(text.clone())
-                    };
-                    drive.send(pid, &edit, &validate_field, first_input)?;
+                            .is_some_and(|f| f.same(&element))
+                    {
+                        bail!("focus_mismatch")
+                    }
+                    self.send_ax(&element, cmd, expected, &live, first_input)?;
                 }
                 return Ok(());
             }

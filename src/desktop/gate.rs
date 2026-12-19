@@ -53,6 +53,15 @@ pub(super) fn rate(answer: &Value) -> Rating {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct NativePress {
+    pub same_app: bool,
+    pub standard_window: bool,
+    pub no_modals: bool,
+    pub native_ancestors: bool,
+    pub matches: usize,
+}
+
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
 pub(super) struct Screen {
     pub window_role: String,
@@ -69,6 +78,8 @@ pub(super) struct Screen {
     pub default_or_destructive: bool,
     pub sibling_buttons: Vec<String>,
     pub incomplete: bool,
+    #[serde(skip)]
+    pub native: Option<NativePress>,
 }
 
 pub(super) fn authorization(name: &str) -> bool {
@@ -91,18 +102,50 @@ fn has(s: &str, terms: &[&str]) -> bool {
     terms.iter().any(|word| s.contains(word))
 }
 
+fn line_break(s: &str) -> bool {
+    s.contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'])
+}
+
+pub(super) fn allowed_target(pairs: &[[String; 2]], target: &Element) -> bool {
+    (1..=96).contains(&pairs.len())
+        && !target.label.trim().is_empty()
+        && target.label != "*"
+        && target.role.starts_with("AX")
+        && pairs
+            .iter()
+            .any(|[role, label]| role == &target.role && label == &target.label)
+}
+
 pub(super) fn submit(cmd: &Command) -> bool {
     match cmd {
         Command::Key(k) => matches!(
             k.to_ascii_lowercase().as_str(),
             "return" | "enter" | "cmd+return" | "ctrl+return"
         ),
-        Command::Type(s) | Command::Set(_, s) => s.contains(['\n', '\r']),
+        Command::Type(s) | Command::Set(_, s) => line_break(s),
         _ => false,
     }
 }
 
 impl Screen {
+    pub fn unique_native_press(&self, target: &Element) -> bool {
+        !self.incomplete
+            && self.modal_role.is_none()
+            && self.window_role == "AXWindow"
+            && target.enabled
+            && target.press
+            && matches!(
+                self.native,
+                Some(NativePress {
+                    same_app: true,
+                    standard_window: true,
+                    no_modals: true,
+                    native_ancestors: true,
+                    matches: 1,
+                })
+            )
+    }
+
     pub fn strings(&self) -> impl Iterator<Item = &str> {
         [
             &self.window_role,
@@ -322,6 +365,9 @@ pub(super) fn blocked_submit(line: &str) -> bool {
         .strip_prefix("type ")
         .or_else(|| line.strip_prefix("set ")?.split_once(' ').map(|(_, s)| s));
     value.is_some_and(|v| {
-        v.len() <= 4096 && serde_json::from_str::<String>(v).is_ok_and(|s| s.contains(['\r', '\n']))
+        // C0/C1 controls cannot enter the DSL. U+2028/U+2029 can, so the
+        // normal submit_key and composer checks above handle them.
+        v.len() <= 4096
+            && serde_json::from_str::<String>(v).is_ok_and(|s| s.contains(['\r', '\n', '\u{85}']))
     })
 }

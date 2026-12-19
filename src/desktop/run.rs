@@ -1117,6 +1117,22 @@ impl Runner<'_> {
             );
             return Ok(false);
         }
+        if rating == Rating::Unsure
+            && !fallback
+            && !uncertain_pick
+            && !screen.submit_key(target, cmd)
+            && matches!(cmd, Command::Press(_))
+            && self.job.mode == Mode::Background
+            && self
+                .config
+                .desktop_ax_targets
+                .as_deref()
+                .is_some_and(|pairs| gate::allowed_target(pairs, target))
+            && screen.unique_native_press(target)
+        {
+            self.gate_record("parent_target", "allowlisted_unsure");
+            return Ok(false);
+        }
         let descriptor = screen.descriptor(app, target, cmd);
         for value in screen.strings() {
             self.clean(value)?;
@@ -1216,8 +1232,8 @@ impl Runner<'_> {
                 self.gate_record("structure", "protected_target");
             }
         })?;
-        // A parent may narrow AX input. Never translate a restricted operation
-        // into drive, focused typing, scrolling or a PID key event.
+        // Enforce scope before preview or any confirmation opportunity. A Set
+        // remains bound to this field even when AXValue needs a typing fallback.
         if let Some(allowed) = &self.config.desktop_ax_targets {
             let direct = matches!(
                 cmd,
@@ -1225,8 +1241,9 @@ impl Runner<'_> {
             );
             if self.job.mode != Mode::Background
                 || !(direct || cmd.locked_menu())
-                || !allowed.iter().any(|[role, label]| *role == target.role && *label == target.label)
+                || !gate::allowed_target(allowed, &target)
             {
+                self.gate_record("structure", "target_denied");
                 bail!("target_denied")
             }
         }

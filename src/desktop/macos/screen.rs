@@ -1,19 +1,25 @@
 //! Collect context only for the retained target. Do not read editable values
 //! or flatten unrelated windows, groups or nested dialogs into this scope.
 use super::*;
-use crate::desktop::gate::Screen;
+use crate::desktop::gate::{NativePress, Screen};
+
+fn is_modal(role: &str) -> bool {
+    matches!(role, "AXAlert" | "AXSheet" | "AXDialog" | "AXSystemDialog")
+}
+
+fn document_role(role: &str) -> bool {
+    matches!(
+        role,
+        "AXWebArea" | "AXDocument" | "AXTextArea" | "AXTextField" | "AXEditableText"
+    )
+}
 
 impl Owned {
     fn modal_role(&self) -> Option<String> {
         [self.text("AXRole"), self.text("AXSubrole")]
             .into_iter()
             .flatten()
-            .find(|r| {
-                matches!(
-                    r.as_str(),
-                    "AXAlert" | "AXSheet" | "AXDialog" | "AXSystemDialog"
-                )
-            })
+            .find(|r| is_modal(r))
             .or_else(|| self.flag("AXModal").then(|| "AXDialog".into()))
     }
 
@@ -131,4 +137,204 @@ impl Mac {
         }
         Ok(screen)
     }
+}
+
+// Unlike the observation path, these probes must distinguish an absent optional
+// attribute from a failed read. Neither a partial tree nor a timeout proves absence.
+impl Owned {
+    fn optional(&self, key: &str) -> Option<Option<Self>> {
+        match self.attr_status(key) {
+            Ok(v) => Some(Some(v)),
+            Err(-25205 | -25212) => Some(None), // unsupported / no value
+            Err(_) => None,
+        }
+    }
+
+    pub(super) fn optional_text(&self, key: &str) -> Option<String> {
+        match self.optional(key)? {
+            None => Some(String::new()),
+            Some(value) => {
+                let s = value.as_text()?;
+                // A C string conversion alone could silently truncate at NUL.
+                value.same(&Self::string(&s)).then_some(s)
+            }
+        }
+    }
+
+    pub(super) fn optional_flag(&self, key: &str) -> Option<bool> {
+        let Some(value) = self.optional(key)? else {
+            return Some(false);
+        };
+        unsafe {
+            if CFEqual(value.0, kCFBooleanTrue) != 0 {
+                Some(true)
+            } else if CFEqual(value.0, kCFBooleanFalse) != 0 {
+                Some(false)
+            } else {
+                None
+            }
+        }
+    }
+
+    pub(super) fn control_label(&self) -> Option<String> {
+        for key in ["AXTitle", "AXDescription", "AXPlaceholderValue"] {
+            let value = self.optional_text(key)?;
+            if !value.is_empty() {
+                return Some(value);
+            }
+        }
+        Some(String::new())
+    }
+
+    fn bounded_list(&self, key: &str, limit: usize) -> Option<Vec<Self>> {
+        let mut items = ptr::null();
+        let status = unsafe {
+            AXUIElementCopyAttributeValues(
+                self.0,
+                Self::string(key).0,
+                0,
+                (limit + 1) as isize,
+                &mut items,
+            )
+        };
+        if matches!(status, -25205 | -25212) && key != "AXWindows" {
+            return Some(Vec::new());
+        }
+        if status != 0 {
+            return None;
+        }
+        let items = Self::new(items)?;
+        unsafe {
+            if CFGetTypeID(items.0) != CFArrayGetTypeID() {
+                return None;
+            }
+            let count = CFArrayGetCount(items.0);
+            if count > limit as isize {
+                return None;
+            }
+            (0..count)
+                .map(|i| Self::new(CFRetain(CFArrayGetValueAtIndex(items.0, i))))
+                .collect()
+        }
+    }
+
+    fn native_path(&self, window: &Owned, pid: i32) -> Option<bool> {
+        let mut parent = self.attr("AXParent");
+        for _ in 0..16 {
+            let node = parent?;
+            if !node.belongs(pid) {
+                return None;
+            }
+            if node.same(window) {
+                return Some(true);
+            }
+            if document_role(&node.text("AXRole")?)
+                || document_role(&node.optional_text("AXSubrole")?)
+                || node.optional_flag("AXEditable")?
+            {
+                return Some(false);
+            }
+            parent = node.attr("AXParent");
+        }
+        None
+    }
+}
+
+impl Mac {
+    // Share a bounded, complete walk between native Press and the focus fallback.
+    // No field value is read. A false visitor result stops the walk immediately.
+    pub(super) fn inspect_tree(
+        &self,
+        roots: Vec<Owned>,
+        mut visit: impl FnMut(&Owned, &str) -> Option<bool>,
+    ) -> Option<bool> {
+        let start = Instant::now();
+        let mut queue = std::collections::VecDeque::from(roots);
+        let mut remaining = 512usize;
+        while let Some(node) = queue.pop_front() {
+            if self.cancelled()
+                || start.elapsed() > Duration::from_secs(2)
+                || !node.belongs(self.target.pid)
+            {
+                return None;
+            }
+            if !visit(&node, &node.text("AXRole")?)? {
+                return Some(false);
+            }
+            remaining -= 1;
+            queue.extend(node.bounded_list("AXChildren", remaining.checked_sub(queue.len())?)?);
+        }
+        (start.elapsed() <= Duration::from_secs(2)).then_some(true)
+    }
+
+    fn native_press(&self, handle: &Owned, target: &Element) -> Option<NativePress> {
+        let w = self.window.as_ref()?;
+        let pid = self.target.pid;
+        if !self.complete || !self.in_window(handle, w) || !self.app.belongs(pid) {
+            return None;
+        }
+        let windows = self.app.bounded_list("AXWindows", 32)?;
+        if !windows.iter().any(|window| window.same(w)) {
+            return None;
+        }
+        let mut found = false;
+        let mut matches = 0;
+        let no_modals = self.inspect_tree(windows, |node, role| {
+            if is_modal(role)
+                || is_modal(&node.optional_text("AXSubrole")?)
+                || node.optional_flag("AXModal")?
+                || (role == "AXWindow" && !node.bounded_list("AXSheets", 1)?.is_empty())
+            {
+                return Some(false);
+            }
+            if role == target.role {
+                // Missing metadata for a potential duplicate cannot prove uniqueness.
+                let label = node.control_label()?;
+                if label.is_empty() && matches!(role, "AXRow" | "AXPopUpButton") {
+                    return None;
+                }
+                if label == target.label
+                    && node
+                        .optional("AXEnabled")?
+                        .is_none_or(|v| unsafe { CFEqual(v.0, kCFBooleanFalse) == 0 })
+                {
+                    matches += 1;
+                    found |= node.same(handle);
+                }
+            }
+            Some(true)
+        })?;
+        Some(NativePress {
+            same_app: found,
+            standard_window: w.text("AXSubrole")? == "AXStandardWindow",
+            no_modals,
+            native_ancestors: handle.native_path(w, pid)?,
+            matches,
+        })
+    }
+
+    pub(super) fn action_screen(
+        &self,
+        handle: &Owned,
+        target: &Element,
+        cmd: &Command,
+    ) -> Result<Screen> {
+        let mut screen = self.screen_for(handle, target)?;
+        if self.restricted && self.mode == Mode::Background && matches!(cmd, Command::Press(_)) {
+            screen.native = self.native_press(handle, target);
+        }
+        Ok(screen)
+    }
+}
+
+#[test]
+fn native_press_excludes_document_ancestors_and_modal_roles() {
+    for role in ["AXWebArea", "AXDocument", "AXTextArea", "AXEditableText"] {
+        assert!(document_role(role));
+    }
+    for role in ["AXSheet", "AXDialog", "AXAlert", "AXSystemDialog"] {
+        assert!(is_modal(role));
+    }
+    assert!(!document_role("AXGroup"));
+    assert!(!is_modal("AXDefaultButton"));
 }
