@@ -190,6 +190,8 @@ struct Fake {
     native_unavailable: Option<&'static str>,
     target_app: Option<&'static str>,
     document: Option<&'static str>,
+    save_times: [Option<u64>; 2],
+    sheet_after_save: bool,
     actor_model: Option<&'static str>,
     planner_model: Option<&'static str>,
 }
@@ -210,6 +212,8 @@ impl Backend for Fake {
             assert_eq!(state["static_text"], json!(["Appearance"]));
         }
         if self.change == Some("receipt") && phase == "B" {
+            assert!(!state.to_string().contains("actor claim"));
+            assert_eq!(state["proposed_action"], "press #1");
             assert_eq!(state["after_static_text"], json!(["Recorded"]));
             assert_eq!(state["static_text"], json!(["Category", "Summary"]));
             assert_eq!(state["after_ax"], json!([]));
@@ -220,6 +224,12 @@ impl Backend for Fake {
             && (self.actions.is_empty() || self.change != Some("save_dialog"))
             && !(self.change == Some("late_dialog") && self.observations > 7)
     }
+    fn save_mtime(&self, document: &str) -> Option<std::time::SystemTime> {
+        assert_eq!(Some(document), self.document);
+        let after = self.actions.last().is_some_and(Command::save);
+        self.save_times[usize::from(after)]
+            .map(|s| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s))
+    }
     fn gate_screen(&self, target: &Element) -> Result<gate::Screen> {
         Ok(gate::Screen {
             window_role: "AXWindow".into(),
@@ -227,6 +237,7 @@ impl Backend for Fake {
             native: self.native.clone(),
             native_unavailable: self.native_unavailable,
             save_document: self.document.map(str::to_owned),
+            inactive_save: self.change == Some("inactive_save"),
             title: if self.document.is_some() {
                 target.label.clone()
             } else {
@@ -253,6 +264,10 @@ impl Backend for Fake {
         }
         if matches!(cmd, Command::Click([25, 40])) {
             return Ok(view.ax[0].clone());
+        }
+        #[cfg(target_os = "macos")]
+        if self.change == Some("inactive_save") && cmd.save() {
+            macos::inactive_save_candidate(&view.ax[1])?;
         }
         if matches!(cmd, Command::Key(_)) {
             return Ok(view.ax.get(1).cloned().unwrap_or_else(|| element(1)));
@@ -413,6 +428,7 @@ impl Backend for Fake {
             }
         }
         surface.sheet |= self.modal == Some("AXSheet");
+        surface.sheet |= self.sheet_after_save && self.actions.last().is_some_and(Command::save);
         let mut ax = self.controls.clone().unwrap_or_else(|| vec![button, text]);
         if matches!(self.change, Some("drift" | "two_fields")) {
             ax.push(Element {
@@ -489,13 +505,20 @@ impl Backend for Fake {
         if self.moved {
             current.rect[0] += 1.
         }
-        if !unchanged(e, Some(&current), true) {
+        if self.change == Some("inactive_save") && action.save() {
+            assert_eq!(e, &self.controls.as_ref().unwrap()[1]);
+            assert_eq!(e.role, "AXMenuItem");
+            assert!(matches!(e.label.as_str(), "Save" | "保存"));
+            assert!(!e.enabled && e.press);
+        } else if !unchanged(e, Some(&current), true) {
             bail!("target_changed")
         }
         self.sequence.push("act");
         *first_input = Some(if self.mode == Some(Mode::Drive) {
             run::Input::Events(run::clock_ns())
-        } else if self.locked && action.locked_scroll().is_some() {
+        } else if (self.locked && action.locked_scroll().is_some())
+            || self.gate_screen(e)?.pid_save(action, e)
+        {
             run::Input::PidKey(run::clock_ns())
         } else {
             run::Input::Ax(run::clock_ns())
@@ -3398,6 +3421,7 @@ fn save_fixture(title: &str) -> Fake {
     let mut b = gate_fixture("Next", "AXMenuItem", title);
     b.chat = true;
     b.document = Some("file:///private/tmp/memo.txt");
+    b.save_times = [Some(1), Some(2)];
     let menu = &mut b.controls.as_mut().unwrap()[1];
     menu.id = "cmd+s".into();
     menu.press = true;
@@ -3411,9 +3435,79 @@ fn save_plan() -> Value {
 }
 
 #[test]
+fn l3fix14_save_needs_a_change_to_the_document_even_when_b_would_pass() {
+    for times in [
+        [Some(1), Some(1)],
+        [None, Some(2)],
+        [Some(1), None],
+        [None, None],
+    ] {
+        let mut b = save_fixture("Save");
+        b.save_times = times;
+        let verify = actor(
+            r#"{"goal_done":{"noul":1},"effect_landed":{"noul":1},
+            "recovery":{"choice":"continue","confidence":1,"probabilities":{
+            "continue":1,"reground_visual":0,"replan_actor":0,"blocked_external":0}}}"#,
+        );
+        let (result, rows) = simulate(&mut b, false, vec![save_plan(), verify], 2, 3);
+        assert_eq!(result["stop_reason"], "effect_not_observed", "{rows:?}");
+        assert_eq!(rows[0]["pixels_changed"], true);
+        assert_eq!(rows[0]["gate_reason"], "local_save");
+        assert_eq!(rows[0]["dispatch"], "ax");
+        assert!(rows[0]["model_calls"]["B"].is_null());
+        assert_eq!(b.actions.len(), 1);
+    }
+}
+
+#[test]
+fn l3fix14_inactive_save_uses_pid_key_and_stops_on_sheet_or_missing_effect() {
+    for (sheet, expected) in [
+        (true, "confirmation_required"),
+        (false, "effect_not_observed"),
+    ] {
+        let mut b = save_fixture("保存");
+        b.change = Some("inactive_save");
+        b.controls.as_mut().unwrap()[1].enabled = false;
+        b.sheet_after_save = sheet;
+        b.save_times = [Some(1), Some(1)];
+        let (result, rows) = simulate(&mut b, false, vec![save_plan()], 2, 3);
+        assert_eq!(rows[0]["dispatch"], "pid_key");
+        assert_eq!(
+            rows[0]["gate_reason"],
+            if sheet { "save_dialog" } else { "local_save" }
+        );
+        assert_eq!(result["stop_reason"], expected);
+        assert!(rows[0]["model_calls"]["B"].is_null());
+        assert_eq!(b.actions, [Command::Key("cmd+s".into())]);
+    }
+}
+
+#[test]
+fn l3fix14_only_a_disabled_inactive_local_save_can_post_cmd_s() {
+    let mut b = save_fixture("Save");
+    b.change = Some("inactive_save");
+    let mut item = b.controls.as_ref().unwrap()[1].clone();
+    let mut screen = b.gate_screen(&item).unwrap();
+    let save = Command::parse("key cmd+s").unwrap();
+    assert!(!screen.pid_save(&save, &item));
+    item.enabled = false;
+    assert!(screen.pid_save(&save, &item));
+    assert!(!screen.pid_save(&Command::parse("key cmd+f").unwrap(), &item));
+    screen.inactive_save = false;
+    assert!(!screen.pid_save(&save, &item));
+    screen.inactive_save = true;
+    screen.modal_role = Some("AXSheet".into());
+    assert!(!screen.pid_save(&save, &item));
+    screen.modal_role = None;
+    screen.save_document = None;
+    assert!(!screen.pid_save(&save, &item));
+}
+
+#[test]
 fn l3policy_local_save_requires_existing_file_and_exact_menu() {
     for title in ["Save", "保存"] {
         let mut b = save_fixture(title);
+        b.unchanged = title == "保存";
         let verification = actor(
             r#"{"goal_done":{"noul":1},"effect_landed":{"noul":1},
             "recovery":{"choice":"continue","confidence":1,"probabilities":{
@@ -3424,6 +3518,7 @@ fn l3policy_local_save_requires_existing_file_and_exact_menu() {
         assert_eq!(b.actions, [Command::Key("cmd+s".into())]);
         assert_eq!(rows[0]["gate_layer"], "structure");
         assert_eq!(rows[0]["gate_reason"], "local_save");
+        assert_eq!(rows[0]["effect"], "mtime");
         assert!(!rows[0].to_string().contains("memo.txt"));
     }
 }
@@ -3841,7 +3936,7 @@ fn l3fix10_receipt_text_reaches_b_but_does_not_prove_success() {
     let (result, rows) = simulate(
         &mut b,
         false,
-        vec![decision(), miss, ask.clone(), done.clone(), ask, done],
+        vec![decision(), miss.clone(), ask, done, miss],
         3,
         5,
     );
@@ -3925,9 +4020,13 @@ fn l3fix10_native_probe_failure_is_logged_and_keeps_review() {
     assert!(b.actions.is_empty());
 }
 
-#[test]
-fn l3fix12_textedit_set_then_local_save_in_background() {
+fn textedit_set_then_save(saved: bool) -> (Value, Vec<Value>) {
     let mut b = save_fixture("Save");
+    if !saved {
+        b.change = Some("inactive_save");
+        b.controls.as_mut().unwrap()[1].enabled = false;
+        b.save_times = [Some(1), Some(1)];
+    }
     b.effects = true;
     b.target_app = Some("com.apple.TextEdit");
     b.voice_goal = Some("Change the text to Status: Approved and save the file.");
@@ -3951,12 +4050,26 @@ fn l3fix12_textedit_set_then_local_save_in_background() {
         "continue":1,"reground_visual":0,"replan_actor":0,"blocked_external":0}}}"#,
     );
     let (result, rows) = simulate(&mut b, false, vec![set, save_plan(), verify], 2, 5);
-    assert_eq!(result["stop_reason"], "answered", "{rows:?}");
     assert_eq!(rows[0]["effect"], "value");
     assert_eq!(rows[1]["action"], "key cmd+s");
     assert_eq!(rows[1]["gate_reason"], "local_save");
-    assert_eq!(rows[1]["dispatch"], "ax");
     assert_eq!(b.actions.len(), 2);
+    (result, rows)
+}
+
+#[test]
+fn l3fix12_textedit_set_then_local_save_in_background() {
+    let (result, rows) = textedit_set_then_save(true);
+    assert_eq!(result["stop_reason"], "answered", "{rows:?}");
+    assert_eq!(rows[1]["dispatch"], "ax");
+}
+
+#[test]
+fn l3fix14_textedit_verified_set_does_not_prove_save() {
+    let (result, rows) = textedit_set_then_save(false);
+    assert_eq!(result["stop_reason"], "effect_not_observed", "{rows:?}");
+    assert_eq!(rows[1]["dispatch"], "pid_key");
+    assert!(rows[1]["model_calls"]["B"].is_null());
 }
 
 #[test]
@@ -4020,6 +4133,190 @@ fn l3fix11_unrelated_selected_setting_cannot_hide_missing_button_state() {
                 "invalid_answer"
             }
         );
+        assert!(b.actions.is_empty());
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn l3fix13_textedit_actor_save_after_verified_set() {
+    let mut b = save_fixture("Save");
+    b.chat = false;
+    b.effects = true;
+    b.change = Some("inactive_save");
+    b.target_app = Some("com.apple.TextEdit");
+    b.voice_goal = Some("Change the text to Status: Approved and save the file.");
+    let controls = b.controls.as_mut().unwrap();
+    controls[1].enabled = false;
+    controls.extend((3..=5).map(element));
+    controls.push(Element {
+        role: "AXTextArea".into(),
+        label: String::new(),
+        set: true,
+        press: false,
+        ..element(6)
+    });
+    b.ax_targets
+        .as_mut()
+        .unwrap()
+        .push(["AXTextArea".into(), String::new()]);
+    let mut save = binary_decision(0.29, 0.42);
+    save["answers"]["goal_done"]["noul"] = json!(0.05);
+    save["answers"]["pick_action"] = json!({"choice":"c2","confidence":0.12,
+        "probabilities":{"ask_actor":0.27,"c1":0.01,"c2":0.30,"c3":0.25,"c4":0.17}});
+    let (result, rows) = simulate(
+        &mut b,
+        false,
+        vec![
+            ask_actor_press(),
+            actor(r#"set #6 "Status: Approved""#),
+            review(false),
+            save,
+            actor("key cmd+s"),
+            landed(),
+        ],
+        2,
+        4,
+    );
+    assert_eq!(rows[0]["effect"], "value");
+    let row = &rows[1];
+    assert_eq!(row["lane"], "actor");
+    assert_eq!(row["action"], "key cmd+s");
+    assert_eq!(row["gate_layer"], "structure");
+    assert_eq!(row["gate_reason"], "local_save", "{row}");
+    assert_eq!(row["dispatch"], "pid_key");
+    assert_eq!(result["stop_reason"], "answered");
+    assert_eq!(b.actions.len(), 2);
+}
+
+#[test]
+fn l3fix13_actor_done_requires_b_on_the_draft_receipt() {
+    for (effect, goal, expected) in [
+        (0.85, 0.95, "answered"),
+        (0.25, 0.95, "completion_unconfirmed"),
+        (0.85, 0.21, "completion_unconfirmed"),
+    ] {
+        let mut b = Fake {
+            target_app: Some("com.apple.Safari"),
+            voice_goal: Some("Choose Billing, enter Refund check and save as draft."),
+            change: Some("receipt"),
+            lines: vec!["Category".into(), "Summary".into()],
+            controls: Some(vec![Element {
+                label: "Save Draft".into(),
+                ..element(1)
+            }]),
+            ..Default::default()
+        };
+        let mut miss = landed();
+        miss["answers"]["effect_landed"]["noul"] = json!(0.25);
+        miss["answers"]["goal_done"]["noul"] = json!(0.21);
+        let mut ask = ask_actor_press();
+        ask["answers"]["goal_done"]["noul"] = json!(0.03);
+        let mut check = landed();
+        check["answers"]["effect_landed"]["noul"] = json!(effect);
+        check["answers"]["goal_done"]["noul"] = json!(goal);
+        let (result, rows) = simulate(
+            &mut b,
+            false,
+            vec![decision(), miss, ask, actor(r#"done "actor claim""#), check],
+            2,
+            4,
+        );
+        let row = &rows[1];
+        assert_eq!(row["lane"], "actor");
+        assert_eq!(row["action"], "done");
+        assert_eq!(row["decisions"]["B"]["goal_done"]["noul"], goal, "{row}");
+        assert_eq!(result["stop_reason"], expected);
+        assert_eq!(b.actions, [Command::Press(1)]);
+        assert!(!json!(rows).to_string().contains("Recorded"));
+        if expected != "answered" {
+            assert!(result["answer"].is_null());
+        }
+    }
+}
+
+#[test]
+fn l3fix13_actor_done_cannot_confirm_an_unchanged_screen() {
+    let mut b = Fake {
+        unchanged: true,
+        ..Default::default()
+    };
+    let (result, _) = simulate(
+        &mut b,
+        false,
+        vec![
+            decision(),
+            ask_actor_press(),
+            actor(r#"done "Saved""#),
+            landed(),
+        ],
+        2,
+        3,
+    );
+    assert_eq!(result["stop_reason"], "completion_unconfirmed");
+    assert!(result["answer"].is_null());
+    assert_eq!(b.actions, [Command::Press(1)]);
+}
+
+#[test]
+fn l3fix13_actor_done_keeps_the_verification_budget() {
+    let mut b = Fake {
+        change: Some("receipt"),
+        lines: vec!["Category".into(), "Summary".into()],
+        ..Default::default()
+    };
+    let mut miss = landed();
+    miss["answers"]["effect_landed"]["noul"] = json!(0.25);
+    let (result, rows) = simulate(
+        &mut b,
+        false,
+        vec![
+            decision(),
+            miss,
+            ask_actor_press(),
+            actor(r#"done "Saved""#),
+        ],
+        2,
+        3,
+    );
+    assert_eq!(result["stop_reason"], "verification_budget_exhausted");
+    assert!(result["answer"].is_null());
+    assert!(rows[1]["model_calls"]["B"].is_null());
+    assert_eq!(b.actions, [Command::Press(1)]);
+}
+
+#[test]
+fn l3fix13_inactive_save_still_needs_the_exact_permitted_local_document() {
+    for reason in [
+        "untitled", "remote", "modal", "sheet", "scope", "shortcut", "active",
+    ] {
+        let mut b = save_fixture("Save");
+        b.change = Some("inactive_save");
+        b.chat = false;
+        b.controls.as_mut().unwrap()[1].enabled = false;
+        match reason {
+            "untitled" => b.document = None,
+            "remote" => b.document = Some("file://remote/memo.txt"),
+            "modal" => b.modal = Some("AXDialog"),
+            "sheet" => b.modal = Some("AXSheet"),
+            "scope" => b.ax_targets = Some(vec![["AXMenuItem".into(), "Export".into()]]),
+            "shortcut" => b.controls.as_mut().unwrap()[1].id = "cmd+p".into(),
+            "active" => b.change = None,
+            _ => unreachable!(),
+        }
+        let (result, _) = simulate(
+            &mut b,
+            false,
+            vec![ask_actor_press(), actor("key cmd+s")],
+            1,
+            3,
+        );
+        let stop = if reason == "scope" {
+            "target_denied"
+        } else {
+            "confirmation_required"
+        };
+        assert_eq!(result["stop_reason"], stop, "{reason}");
         assert!(b.actions.is_empty());
     }
 }

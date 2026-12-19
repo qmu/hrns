@@ -142,8 +142,9 @@ fn file_save(menu: &str, title: &str, key: &str, modifiers: f64) -> bool {
 fn save_candidate(
     shortcut: bool,
     found: bool,
-    enabled: Option<&Owned>,
+    enabled: Option<bool>,
     pressable: bool,
+    inactive: bool,
 ) -> Result<bool> {
     // A title alone does not identify a shortcut. Discard alternates
     // before checking uniqueness and availability of the plain command.
@@ -153,8 +154,11 @@ fn save_candidate(
     if found {
         return Err(Box::new(SaveBlocked("duplicate_shortcut")));
     }
-    match enabled.and_then(Owned::binary_flag) {
+    // An inactive app can expose AXPress but report its closed menu
+    // disabled. Preserve the actual flag for the gate and dispatch recheck.
+    match enabled {
         Some(true) => {}
+        Some(false) if inactive => {}
         Some(false) => return Err(Box::new(SaveBlocked("disabled"))),
         None => return Err(Box::new(SaveBlocked("AXEnabled"))),
     }
@@ -188,28 +192,34 @@ fn l3fix12_textedit_prepare_plain_save_after_edit() {
     };
     assert!(cmd.save() && screen.local_save(&target));
     // A same-title alternate must not preempt the plain shortcut in either order.
-    let yes = Owned::new(unsafe { CFRetain(kCFBooleanTrue) }).unwrap();
     for modifiers in [[1., 0.], [0., 1.]] {
         let mut found = false;
         for mask in modifiers {
             let shortcut = file_save("File", "Save", "S", mask);
-            found |= save_candidate(shortcut, found, shortcut.then_some(&yes), shortcut).unwrap();
+            found |=
+                save_candidate(shortcut, found, shortcut.then_some(true), shortcut, false).unwrap();
         }
         assert!(found);
     }
     for (n, ok) in [(1., true), (0., false), (2., false)] {
         let flag = Owned::new(unsafe { CFNumberCreate(ptr::null(), 13, &n) }).unwrap();
-        assert_eq!(save_candidate(true, false, Some(&flag), true).is_ok(), ok);
+        assert_eq!(
+            save_candidate(true, false, flag.binary_flag(), true, false).is_ok(),
+            ok
+        );
     }
-    assert!(save_candidate(true, true, Some(&yes), true).is_err());
-    assert!(save_candidate(true, false, Some(&yes), false).is_err());
-    assert!(save_candidate(true, false, None, true).is_err());
+    assert!(save_candidate(true, true, Some(true), true, false).is_err());
+    assert!(save_candidate(true, false, Some(true), false, false).is_err());
+    assert!(save_candidate(true, false, None, true, false).is_err());
+    assert!(save_candidate(true, false, None, true, true).is_err());
+    assert!(save_candidate(true, false, Some(false), false, true).is_err());
+    assert!(save_candidate(true, true, Some(false), true, true).is_err());
 }
 
 impl Mac {
     // Resolve only immediate File menu children. Walking Apple, Services
     // and Open Recent first can exhaust the generic shortcut search.
-    fn save_item(&self, bar: &Owned, start: Instant) -> Result<Owned> {
+    fn save_item(&self, bar: &Owned, start: Instant) -> Result<(Owned, bool)> {
         let pid = self.target.pid;
         let check = |node: &Owned| -> Result<()> {
             if self.cancelled() || start.elapsed() > Duration::from_secs(4) || !node.belongs(pid) {
@@ -257,13 +267,15 @@ impl Mac {
                         .context(UNSUPPORTED)?,
                     item.number("AXMenuItemCmdModifiers").context(UNSUPPORTED)?,
                 );
+                let enabled = item.attr("AXEnabled").and_then(|v| v.binary_flag());
                 if save_candidate(
                     shortcut,
                     found.is_some(),
-                    item.attr("AXEnabled").as_ref(),
+                    enabled,
                     item.pressable(),
+                    enabled == Some(false) && self.save_inactive(),
                 )? {
-                    found = Some(item);
+                    found = Some((item, enabled == Some(true)));
                 }
             }
         }
@@ -299,6 +311,12 @@ impl Mac {
         Ok(())
     }
 
+    pub(super) fn save_inactive(&self) -> bool {
+        self.unattended_background
+            && self.require_background().is_ok()
+            && self.app.attr("AXFrontmost").and_then(|v| v.binary_flag()) == Some(false)
+    }
+
     // Menus are app-level objects. Do not redirect first responder by changing
     // AXMain. Require the pinned main window or a single-window app.
     fn check_main(&self, window: &Owned) -> Result<()> {
@@ -322,7 +340,7 @@ impl Mac {
             bail!("unsupported_in_background")
         }
         self.check_main(window)?;
-        let target = |item: Owned| -> Result<(Owned, Element)> {
+        let target = |item: Owned, enabled: bool| -> Result<(Owned, Element)> {
             let label = item
                 .text("AXTitle")
                 .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
@@ -337,7 +355,7 @@ impl Mac {
                     role: "AXMenuItem".into(),
                     label,
                     rect,
-                    enabled: true,
+                    enabled,
                     focused: false,
                     selected: None,
                     press: true,
@@ -356,12 +374,12 @@ impl Mac {
                 .as_ref()
                 .ok_or(SaveBlocked("AXDocument"))?;
             let bar = self.app.attr("AXMenuBar").context(UNSUPPORTED)?;
-            let item = self.save_item(&bar, start)?;
+            let (item, enabled) = self.save_item(&bar, start)?;
             // Re-read after resolving the shortcut, including on dispatch.
             if window.local_document().as_ref() != Some(document) {
                 return Err(Box::new(SaveBlocked("document_changed")));
             }
-            return target(item);
+            return target(item, enabled);
         }
         let mut stack = vec![(self.app.attr("AXMenuBar").context(UNSUPPORTED)?, 0)];
         for visited in 1..=400 {
@@ -382,7 +400,7 @@ impl Mac {
                 && item.flag("AXEnabled")
                 && item.pressable()
             {
-                return target(item);
+                return target(item, true);
             }
             if depth < 5 {
                 stack.extend(
@@ -933,4 +951,16 @@ fn l3fix10_numeric_ax_modal_flags_are_binary_only() {
         let v = Owned::new(unsafe { CFNumberCreate(ptr::null(), 13, &n) }).unwrap();
         assert_eq!(v.binary_flag(), expected);
     }
+}
+
+#[cfg(test)]
+pub(in crate::desktop) fn inactive_save_candidate(item: &Element) -> Result<bool> {
+    let flag = Owned::new(unsafe { CFRetain(kCFBooleanFalse) }).unwrap();
+    save_candidate(
+        file_save("File", &item.label, "S", 0.),
+        false,
+        flag.binary_flag(),
+        item.press,
+        true,
+    )
 }

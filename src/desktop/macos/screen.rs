@@ -5,6 +5,16 @@ use crate::desktop::gate::{NativePress, Screen};
 
 type Probe<T> = std::result::Result<T, &'static str>;
 
+unsafe extern "C" {
+    fn CFArrayCreate(allocator: Ref, values: *const Ref, count: isize, callbacks: Ref) -> Ref;
+    fn AXUIElementCopyMultipleAttributeValues(
+        element: Ref,
+        names: Ref,
+        options: u32,
+        values: *mut Ref,
+    ) -> i32;
+}
+
 fn is_modal(role: &str) -> bool {
     matches!(role, "AXAlert" | "AXSheet" | "AXDialog" | "AXSystemDialog")
 }
@@ -213,6 +223,51 @@ fn standard_window(
         }
 }
 
+fn structural_subrole(
+    read: std::result::Result<Owned, i32>,
+    advertised: impl FnOnce() -> Option<bool>,
+    batch: impl FnOnce() -> std::result::Result<Owned, i32>,
+) -> Probe<String> {
+    let result = match read {
+        Err(code) if modal_subrole_absent(code, advertised) => return Ok(String::new()),
+        // A generic failure on a child need not mean its subrole is absent.
+        // Ask for the role and subrole together once on that same handle.
+        Err(-25200) => batch(),
+        other => other,
+    };
+    match result {
+        Ok(value) => {
+            let s = value.as_text().ok_or("AXSubrole.type_or_size")?;
+            value
+                .same(&Owned::string(&s))
+                .then_some(s)
+                .ok_or("AXSubrole.invalid")
+        }
+        Err(-25205 | -25212) => Ok(String::new()),
+        Err(code) => Err(subrole_read_error(code)),
+    }
+}
+
+#[test]
+fn l3fix13_keypad_subrole_requires_an_independent_result_after_failure() {
+    let probe = |batch| structural_subrole(Err(-25200), || Some(true), || batch);
+    assert_eq!(probe(Err(-25200)), Err("AXSubrole.read(-25200)"));
+    assert_eq!(probe(Err(-25212)), Ok(String::new()));
+    assert_eq!(probe(Ok(Owned::string("AXGroup"))), Ok("AXGroup".into()));
+    assert_eq!(
+        modal_metadata(
+            "AXGroup",
+            probe(Ok(Owned::string("AXDialog"))),
+            |_| panic!()
+        ),
+        Ok(false)
+    );
+    assert_eq!(
+        structural_subrole(Err(-25204), || None, || panic!()),
+        Err("AXSubrole.read(-25204)")
+    );
+}
+
 fn modal_metadata(
     role: &str,
     subrole: Probe<String>,
@@ -323,24 +378,45 @@ impl Owned {
         }
     }
 
-    fn structural_subrole(&self) -> Probe<String> {
-        match self.attr_status("AXSubrole") {
-            Ok(value) => {
-                let s = value.as_text().ok_or("AXSubrole.type_or_size")?;
-                value
-                    .same(&Self::string(&s))
-                    .then_some(s)
-                    .ok_or("AXSubrole.invalid")
+    // Only an explicit per-attribute no-value/unsupported result counts
+    // as absence. Reject partial arrays, CFNull and a changed role.
+    fn batch_subrole(&self, role: &str) -> std::result::Result<Owned, i32> {
+        let keys = [Self::string("AXRole"), Self::string("AXSubrole")];
+        let names = [keys[0].0, keys[1].0];
+        let mut values = ptr::null();
+        unsafe {
+            // The non-retaining array borrows the two keys until the call returns.
+            let attrs = Self::new(CFArrayCreate(ptr::null(), names.as_ptr(), 2, ptr::null()))
+                .ok_or(-25200)?;
+            if AXUIElementCopyMultipleAttributeValues(self.0, attrs.0, 0, &mut values) != 0 {
+                return Err(-25200);
             }
-            Err(code)
-                if modal_subrole_absent(code, || {
-                    Some(self.attribute_names()?.lists_name("AXSubrole"))
-                }) =>
+            let values = Self::new(values).ok_or(-25200)?;
+            if CFGetTypeID(values.0) != CFArrayGetTypeID()
+                || CFArrayGetCount(values.0) != 2
+                || CFEqual(CFArrayGetValueAtIndex(values.0, 0), Self::string(role).0) == 0
             {
-                Ok(String::new())
+                return Err(-25200);
             }
-            Err(code) => Err(subrole_read_error(code)),
+            let sub = CFArrayGetValueAtIndex(values.0, 1);
+            if CFGetTypeID(sub) == AXValueGetTypeID() {
+                const AX_ERROR: u32 = 5;
+                let mut code: i32 = -25200;
+                if AXValueGetValue(sub, AX_ERROR, ptr::addr_of_mut!(code).cast()) == 0 {
+                    return Err(-25200);
+                }
+                return Err(code);
+            }
+            Self::new(CFRetain(sub)).ok_or(-25200)
         }
+    }
+
+    fn structural_subrole(&self, role: &str) -> Probe<String> {
+        structural_subrole(
+            self.attr_status("AXSubrole"),
+            || Some(self.attribute_names()?.lists_name("AXSubrole")),
+            || self.batch_subrole(role),
+        )
     }
 
     pub(super) fn native_path(&self, window: &Owned, pid: i32) -> Probe<bool> {
@@ -353,9 +429,10 @@ impl Owned {
             if node.same(window) {
                 return Ok(true);
             }
+            let role = node.text("AXRole").ok_or("ancestor.AXRole")?;
             if !native_container(
-                &node.text("AXRole").ok_or("ancestor.AXRole")?,
-                &node.structural_subrole()?,
+                &role,
+                &node.structural_subrole(&role)?,
                 node.optional_flag("AXEditable"),
             )
             .ok_or("ancestor.AXEditable")?
@@ -402,7 +479,9 @@ impl Mac {
     }
 
     fn modal_free(node: &Owned, role: &str) -> Probe<bool> {
-        modal_metadata(role, node.structural_subrole(), |key| node.optional(key))
+        modal_metadata(role, node.structural_subrole(role), |key| {
+            node.optional(key)
+        })
     }
 
     pub(super) fn no_modals(&self) -> Option<bool> {
@@ -499,6 +578,7 @@ impl Mac {
     ) -> Result<Screen> {
         let mut screen = self.screen_for(handle, target)?;
         if self.unattended_background && cmd.save() && self.save_clear() {
+            screen.inactive_save = !target.enabled && self.save_inactive();
             screen.save_document = self
                 .window
                 .as_ref()

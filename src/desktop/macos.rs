@@ -12,6 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 mod background;
+#[cfg(test)]
+pub(super) use background::inactive_save_candidate;
 mod drive;
 pub(super) mod escape;
 mod screen;
@@ -48,6 +50,8 @@ unsafe extern "C" {
     fn CFStringGetTypeID() -> usize;
     fn CFURLGetTypeID() -> usize;
     fn CFURLGetString(url: Ref) -> Ref;
+    fn CFURLCreateWithString(alloc: Ref, string: Ref, base: Ref) -> Ref;
+    fn CFURLCopyFileSystemPath(url: Ref, style: isize) -> Ref;
     fn CFStringCreateWithBytes(
         alloc: Ref,
         s: *const u8,
@@ -94,6 +98,44 @@ unsafe extern "C" {
     fn desktop_frontmost_pid() -> i32;
     fn desktop_window(name: *const c_char, out: *mut Target) -> bool;
     fn desktop_capture(pid: i32, id: u32, bytes: *mut u8, size: usize) -> usize;
+}
+
+fn document_path(document: &str) -> Option<String> {
+    if !super::gate::local_document(document)
+        || document.contains("%00")
+        || document.to_ascii_lowercase().contains("%2f")
+    {
+        return None;
+    }
+    let string = Owned::string(document);
+    let url = Owned::new(unsafe { CFURLCreateWithString(ptr::null(), string.0, ptr::null()) })?;
+    let path = Owned::new(unsafe { CFURLCopyFileSystemPath(url.0, 0) })?; // POSIX
+    let text = path.as_text()?;
+    // Reject truncated strings and ambiguous paths after URL decoding.
+    (path.same(&Owned::string(&text))
+        && text.starts_with('/')
+        && !text.chars().any(char::is_control)
+        && text[1..]
+            .split('/')
+            .all(|part| !matches!(part, "" | "." | "..")))
+    .then_some(text)
+}
+
+#[test]
+fn l3fix14_stat_path_is_the_decoded_local_document() {
+    assert_eq!(
+        document_path("file:///tmp/%E3%83%A1%E3%83%A2%20%231.txt").as_deref(),
+        Some("/tmp/メモ #1.txt")
+    );
+    for invalid in [
+        "file://remote/tmp/memo.txt",
+        "file:///tmp/memo.txt%00other",
+        "file:///tmp/memo%2Fother",
+        "file:///tmp/../other",
+        "https://example.org/memo.txt",
+    ] {
+        assert!(document_path(invalid).is_none());
+    }
 }
 
 pub(super) fn locked() -> bool {
@@ -1235,6 +1277,19 @@ impl Backend for Mac {
         self.no_modals() == Some(true)
     }
 
+    fn save_mtime(&self, document: &str) -> Option<std::time::SystemTime> {
+        if self.observed_document.as_deref() != Some(document)
+            || self.window.as_ref()?.local_document().as_deref() != Some(document)
+        {
+            return None;
+        }
+        let meta = std::fs::metadata(document_path(document)?).ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        meta.modified().ok()
+    }
+
     fn gate_screen(&self, _: &Element) -> Result<super::gate::Screen> {
         self.prepared_screen.clone().context("target_changed")
     }
@@ -1347,9 +1402,12 @@ impl Backend for Mac {
         let pid_scroll = self.mode == Mode::Background
             && expected.role == "AXWindow"
             && cmd.locked_scroll().is_some();
+        let pid_save = saving && current.pid_save(cmd, expected);
         let session_ok = || {
             if pid_scroll {
                 locked() && cmd.locked_scroll().is_some()
+            } else if pid_save {
+                !locked()
             } else {
                 !locked()
                     || (self.mode == Mode::Background && cmd.locked_menu() && approval.is_none())
@@ -1382,6 +1440,9 @@ impl Backend for Mac {
                 if window.local_document() != prepared.save_document {
                     bail!("target_changed")
                 }
+                if pid_save && !self.save_inactive() {
+                    bail!("target_changed")
+                }
             }
             if !live() {
                 bail!("cancelled")
@@ -1391,8 +1452,14 @@ impl Backend for Mac {
         if !session_ok() {
             bail!("screen_locked")
         }
-        if pid_scroll {
-            let key = cmd.locked_scroll().context("target_changed")?;
+        if pid_scroll || pid_save {
+            // Use the private event source and the fixed Command-only chord.
+            // A disabled File > Save item identifies the shortcut, never press it.
+            let key = if pid_save {
+                "cmd+s"
+            } else {
+                cmd.locked_scroll().context("target_changed")?
+            };
             let mut sent = None;
             drive::Drive::new()?.send(
                 self.target.pid,
