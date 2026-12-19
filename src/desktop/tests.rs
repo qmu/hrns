@@ -455,6 +455,16 @@ impl Backend for Fake {
         } else {
             run::Input::Ax(run::clock_ns())
         });
+        if self.change == Some("focus_mismatch") {
+            return Err(Box::new(run::FocusMismatch {
+                role: Some("AXTextField".into()),
+                label: Some(format!("Address\n{}", "あ".repeat(64))),
+                placeholder: Some("Search".repeat(20)),
+                window_main: Some(true),
+                window_key: Some(false),
+                app_focus_matches: Some(false),
+            }));
+        }
         self.actions.push(action.clone());
         Ok(())
     }
@@ -3072,6 +3082,127 @@ fn allowed_press() -> Fake {
         matches: 1,
     });
     b
+}
+
+#[test]
+fn l3_native_set_accepts_only_an_explicit_unique_unlabelled_area() {
+    let plan = r#"["last",0,0,1,1,1,1,0] set #6 "Status: Approved""#;
+    for case in [
+        "memo",
+        "duplicate",
+        "incomplete",
+        "wrong_pair",
+        "other_role",
+    ] {
+        let mut controls = (1..=5).map(element).collect::<Vec<_>>();
+        controls.push(Element {
+            role: if case == "other_role" {
+                "AXTextField"
+            } else {
+                "AXTextArea"
+            }
+            .into(),
+            label: String::new(),
+            press: false,
+            set: true,
+            ..element(6)
+        });
+        if case == "duplicate" {
+            controls.push(Element {
+                id: "#7".into(),
+                ..controls[5].clone()
+            });
+        }
+        let mut b = Fake {
+            chat: true,
+            effects: true,
+            unattended: true,
+            incomplete: case == "incomplete",
+            ax_targets: Some(vec![[
+                controls[5].role.clone(),
+                if case == "wrong_pair" {
+                    "Other".into()
+                } else {
+                    String::new()
+                },
+            ]]),
+            controls: Some(controls),
+            ..Default::default()
+        };
+        let (result, rows) = simulate(&mut b, false, vec![actor(plan)], 1, 3);
+        if case == "memo" {
+            assert_eq!(rows[0]["dispatch"], "ax", "{result}");
+            assert_eq!(rows[0]["effect"], "value");
+            assert_eq!(b.actions, [Command::Set(6, "Status: Approved".into())]);
+        } else {
+            assert_eq!(result["stop_reason"], "target_denied", "{case}");
+            assert!(b.actions.is_empty());
+        }
+    }
+}
+
+#[test]
+fn l3_focus_mismatch_records_capped_metadata_without_changing_the_stop() {
+    let mut b = Fake {
+        chat: true,
+        change: Some("focus_mismatch"),
+        ..Default::default()
+    };
+    let plan = r#"["last",0,0,1,1,1,1,0] set #2 "typed data""#;
+    let (result, rows) = simulate(&mut b, false, vec![actor(plan)], 1, 3);
+    assert_eq!(result["stop_reason"], "focus_mismatch");
+    assert_eq!(
+        rows[0]["focus_mismatch"],
+        json!({
+            "role":"AXTextField", "label":format!("Address{}", "あ".repeat(41)),
+            "placeholder":"Search".repeat(8), "window_main":true, "window_key":false,
+            "app_focus_matches":false
+        })
+    );
+    assert!(b.actions.is_empty());
+}
+
+#[test]
+fn l3_parent_target_records_fallback_and_independent_native_checks() {
+    for (fallback, uncertain, native) in [
+        (true, false, true),
+        (true, true, true),
+        (false, false, false),
+        (false, false, true),
+    ] {
+        let mut b = allowed_press();
+        b.native.as_mut().unwrap().native_ancestors = native;
+        let mut a = binary_decision(if uncertain { 0.16 } else { 0.35 }, 0.9);
+        if fallback {
+            a["answers"]["pick_action"] = json!({"choice":"ask_actor","confidence":1.0,
+                "probabilities":{"ask_actor":if uncertain { 0.54 } else { 1.0 }}});
+        }
+        let mut replies = vec![a];
+        if fallback {
+            replies.push(actor("press #1"));
+        }
+        let eligible = !fallback && native;
+        replies.push(if eligible { landed() } else { review(true) });
+        let (_, rows) = simulate(&mut b, false, replies, 1, 4);
+        assert_eq!(
+            rows[0]["gate_layer"],
+            if eligible {
+                "parent_target"
+            } else {
+                "actor_gate"
+            }
+        );
+        assert_eq!(
+            rows[0]["parent_target_checks"],
+            json!({
+                "unsure":!uncertain, "fallback":fallback, "uncertain_pick":uncertain,
+                "submit_key":false, "press":true, "background":true, "allowed_target":true,
+                "complete":true, "no_modal":true, "window":true, "enabled":true, "pressable":true,
+                "native_available":true, "same_app":true, "standard_window":true,
+                "no_modals":true, "native_ancestors":native, "unique":true
+            })
+        );
+    }
 }
 
 fn require_review(mut b: Fake) {

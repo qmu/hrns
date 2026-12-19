@@ -80,6 +80,24 @@ pub(super) enum Input {
     PidKey(u64),
 }
 
+#[derive(Debug)]
+pub(super) struct FocusMismatch {
+    pub role: Option<String>,
+    pub label: Option<String>,
+    pub placeholder: Option<String>,
+    pub window_main: Option<bool>,
+    pub window_key: Option<bool>,
+    pub app_focus_matches: Option<bool>,
+}
+
+impl std::fmt::Display for FocusMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("focus_mismatch")
+    }
+}
+
+impl std::error::Error for FocusMismatch {}
+
 pub(super) trait Backend {
     fn preview(&mut self, cmd: &Command, target: Option<&Element>) -> Result<()>;
     fn glide(
@@ -591,6 +609,26 @@ impl Runner<'_> {
             bail!("protected_data")
         }
         Ok(())
+    }
+
+    fn focus_record(&self, info: &FocusMismatch) -> Value {
+        // Check the full metadata before truncation, so a secret spanning
+        // the cap cannot leak a prefix. Diagnostics never change the stop.
+        let capped = |value: &Option<String>| {
+            let value = value.as_deref()?;
+            self.clean(value).ok()?;
+            let text: String = value.chars().filter(|c| !c.is_control()).take(48).collect();
+            self.clean(&text).ok()?;
+            Some(text)
+        };
+        json!({
+            "role": capped(&info.role),
+            "label": capped(&info.label),
+            "placeholder": capped(&info.placeholder),
+            "window_main": info.window_main,
+            "window_key": info.window_key,
+            "app_focus_matches": info.app_focus_matches,
+        })
     }
 
     fn decide(
@@ -1117,19 +1155,35 @@ impl Runner<'_> {
             );
             return Ok(false);
         }
-        if rating == Rating::Unsure
-            && !fallback
-            && !uncertain_pick
-            && !screen.submit_key(target, cmd)
-            && matches!(cmd, Command::Press(_))
-            && self.job.mode == Mode::Background
-            && self
+        // Evaluate even the predicates after a failed short-circuit. These
+        // are all local snapshot reads; do not re-probe AX or ask a model.
+        let native = screen.native.as_ref();
+        let checks = gate::ParentTargetChecks {
+            unsure: rating == Rating::Unsure,
+            fallback,
+            uncertain_pick,
+            submit_key: screen.submit_key(target, cmd),
+            press: matches!(cmd, Command::Press(_)),
+            background: self.job.mode == Mode::Background,
+            allowed_target: self
                 .config
                 .desktop_ax_targets
                 .as_deref()
-                .is_some_and(|pairs| gate::allowed_target(pairs, target))
-            && screen.unique_native_press(target)
-        {
+                .is_some_and(|pairs| gate::allowed_target(pairs, target)),
+            complete: !screen.incomplete,
+            no_modal: screen.modal_role.is_none(),
+            window: screen.window_role == "AXWindow",
+            enabled: target.enabled,
+            pressable: target.press,
+            native_available: native.is_some(),
+            same_app: native.is_some_and(|n| n.same_app),
+            standard_window: native.is_some_and(|n| n.standard_window),
+            no_modals: native.is_some_and(|n| n.no_modals),
+            native_ancestors: native.is_some_and(|n| n.native_ancestors),
+            unique: native.is_some_and(|n| n.matches == 1),
+        };
+        self.row["parent_target_checks"] = json!(checks);
+        if checks.eligible() {
             self.gate_record("parent_target", "allowlisted_unsure");
             return Ok(false);
         }
@@ -1241,7 +1295,14 @@ impl Runner<'_> {
             );
             if self.job.mode != Mode::Background
                 || !(direct || cmd.locked_menu())
-                || !gate::allowed_target(allowed, &target)
+                || !(gate::allowed_target(allowed, &target)
+                    || gate::allowed_document_set(
+                        allowed,
+                        &cmd,
+                        &target,
+                        &view.ax,
+                        self.backend.complete_tree(),
+                    ))
             {
                 self.gate_record("structure", "target_denied");
                 bail!("target_denied")
@@ -1328,6 +1389,11 @@ impl Runner<'_> {
                 .backend
                 .dispatch(&cmd, &target, approval, &live, &mut first_input);
             self.row["act_ms"] = json!(start.elapsed().as_millis());
+            if let Err(err) = &result
+                && let Some(info) = err.downcast_ref::<FocusMismatch>()
+            {
+                self.row["focus_mismatch"] = self.focus_record(info);
+            }
             if let Some(input) = first_input {
                 let (kind, now) = match input {
                     Input::Ax(t) => ("ax", t),

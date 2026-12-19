@@ -14,6 +14,16 @@ fn document_role(role: &str) -> bool {
     )
 }
 
+pub(super) fn control_label(text: impl Fn(&str) -> Option<String>) -> Option<String> {
+    for key in ["AXTitle", "AXDescription", "AXPlaceholderValue"] {
+        let value = text(key)?;
+        if !value.is_empty() {
+            return Some(value);
+        }
+    }
+    Some(String::new())
+}
+
 impl Owned {
     fn modal_role(&self) -> Option<String> {
         [self.text("AXRole"), self.text("AXSubrole")]
@@ -165,25 +175,19 @@ impl Owned {
         let Some(value) = self.optional(key)? else {
             return Some(false);
         };
+        value.as_bool()
+    }
+
+    pub(super) fn as_bool(&self) -> Option<bool> {
         unsafe {
-            if CFEqual(value.0, kCFBooleanTrue) != 0 {
+            if CFEqual(self.0, kCFBooleanTrue) != 0 {
                 Some(true)
-            } else if CFEqual(value.0, kCFBooleanFalse) != 0 {
+            } else if CFEqual(self.0, kCFBooleanFalse) != 0 {
                 Some(false)
             } else {
                 None
             }
         }
-    }
-
-    pub(super) fn control_label(&self) -> Option<String> {
-        for key in ["AXTitle", "AXDescription", "AXPlaceholderValue"] {
-            let value = self.optional_text(key)?;
-            if !value.is_empty() {
-                return Some(value);
-            }
-        }
-        Some(String::new())
     }
 
     fn bounded_list(&self, key: &str, limit: usize) -> Option<Vec<Self>> {
@@ -218,7 +222,7 @@ impl Owned {
         }
     }
 
-    fn native_path(&self, window: &Owned, pid: i32) -> Option<bool> {
+    pub(super) fn native_path(&self, window: &Owned, pid: i32) -> Option<bool> {
         let mut parent = self.attr("AXParent");
         for _ in 0..16 {
             let node = parent?;
@@ -289,7 +293,7 @@ impl Mac {
             }
             if role == target.role {
                 // Missing metadata for a potential duplicate cannot prove uniqueness.
-                let label = node.control_label()?;
+                let label = control_label(|key| node.optional_text(key))?;
                 if label.is_empty() && matches!(role, "AXRow" | "AXPopUpButton") {
                     return None;
                 }

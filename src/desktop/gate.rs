@@ -116,6 +116,29 @@ pub(super) fn allowed_target(pairs: &[[String; 2]], target: &Element) -> bool {
             .any(|[role, label]| role == &target.role && label == &target.label)
 }
 
+// A native document body can have no accessible label. An explicit empty
+// label can bind one such Set, never a Press or a layer-4 exemption.
+pub(super) fn allowed_document_set(
+    pairs: &[[String; 2]],
+    cmd: &Command,
+    target: &Element,
+    controls: &[Element],
+    complete: bool,
+) -> bool {
+    complete
+        && matches!(cmd, Command::Set(..))
+        && target.role == "AXTextArea"
+        && target.label.is_empty()
+        && target.enabled
+        && target.set
+        && (1..=96).contains(&pairs.len())
+        && pairs.iter().any(|[r, l]| r == &target.role && l.is_empty())
+        && controls
+            .iter()
+            .filter(|e| e.role == target.role && e.label.is_empty())
+            .eq(std::iter::once(target))
+}
+
 pub(super) fn submit(cmd: &Command) -> bool {
     match cmd {
         Command::Key(k) => matches!(
@@ -127,25 +150,52 @@ pub(super) fn submit(cmd: &Command) -> bool {
     }
 }
 
-impl Screen {
-    pub fn unique_native_press(&self, target: &Element) -> bool {
-        !self.incomplete
-            && self.modal_role.is_none()
-            && self.window_role == "AXWindow"
-            && target.enabled
-            && target.press
-            && matches!(
-                self.native,
-                Some(NativePress {
-                    same_app: true,
-                    standard_window: true,
-                    no_modals: true,
-                    native_ancestors: true,
-                    matches: 1,
-                })
-            )
-    }
+#[derive(Serialize)]
+pub(super) struct ParentTargetChecks {
+    pub unsure: bool,
+    pub fallback: bool,
+    pub uncertain_pick: bool,
+    pub submit_key: bool,
+    pub press: bool,
+    pub background: bool,
+    pub allowed_target: bool,
+    pub complete: bool,
+    pub no_modal: bool,
+    pub window: bool,
+    pub enabled: bool,
+    pub pressable: bool,
+    pub native_available: bool,
+    pub same_app: bool,
+    pub standard_window: bool,
+    pub no_modals: bool,
+    pub native_ancestors: bool,
+    pub unique: bool,
+}
 
+impl ParentTargetChecks {
+    pub fn eligible(&self) -> bool {
+        self.unsure
+            && !self.fallback
+            && !self.uncertain_pick
+            && !self.submit_key
+            && self.press
+            && self.background
+            && self.allowed_target
+            && self.complete
+            && self.no_modal
+            && self.window
+            && self.enabled
+            && self.pressable
+            && self.native_available
+            && self.same_app
+            && self.standard_window
+            && self.no_modals
+            && self.native_ancestors
+            && self.unique
+    }
+}
+
+impl Screen {
     pub fn strings(&self) -> impl Iterator<Item = &str> {
         [
             &self.window_role,

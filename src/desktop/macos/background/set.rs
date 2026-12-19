@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::run::FocusMismatch;
 
 trait SetBackend {
     fn recheck(&self) -> Result<()>;
@@ -171,6 +172,38 @@ struct NativeSet<'a> {
 }
 
 impl NativeSet<'_> {
+    fn mismatch(&self, focused: Option<&Owned>) -> FocusMismatch {
+        let win = self.mac.window.as_ref();
+        let pid = self.mac.target.pid;
+        let node = focused.filter(|e| e.belongs(pid));
+        let role = node.and_then(|e| e.text("AXRole"));
+        let public = node.filter(|e| {
+            role.as_ref().is_some_and(|s| !s.contains("Secure"))
+                && e.optional_text("AXSubrole")
+                    .is_some_and(|s| !s.contains("Secure"))
+        });
+        // AXFocusedWindow is the app's key-window signal. Do not infer it
+        // from AXMain, and preserve unknown values in an inactive app.
+        FocusMismatch {
+            role,
+            label: public.and_then(|e| {
+                ["AXLabel", "AXTitle", "AXDescription"]
+                    .into_iter()
+                    .find_map(|key| e.text(key).filter(|s| !s.is_empty()))
+            }),
+            placeholder: public.and_then(|e| e.text("AXPlaceholderValue")),
+            window_main: win.and_then(|w| w.attr("AXMain")?.as_bool()),
+            window_key: win.and_then(|w| {
+                self.mac
+                    .app
+                    .attr("AXFocusedWindow")
+                    .filter(|f| f.belongs(pid))
+                    .map(|f| f.same(w))
+            }),
+            app_focus_matches: focused.map(|e| e.same(self.field)),
+        }
+    }
+
     fn active(&self) -> Result<()> {
         if !(self.live)() {
             bail!("cancelled")
@@ -235,7 +268,10 @@ impl SetBackend for NativeSet<'_> {
 
     fn app_focus_matches(&self) -> Result<Option<bool>> {
         match self.mac.app.attr_status("AXFocusedUIElement") {
-            Ok(e) => Ok(Some(e.same(self.field))),
+            Ok(e) if e.same(self.field) => Ok(Some(true)),
+            // Keep the exact element that failed the comparison. A second
+            // AXFocusedUIElement query may already name a different control.
+            Ok(e) => Err(Box::new(self.mismatch(Some(&e)))),
             Err(-25204 | -25212) if self.mac.drive.is_none() => Ok(None), // CannotComplete / no value
             _ => bail!("focus_mismatch"),
         }
@@ -325,7 +361,15 @@ impl Mac {
             first,
             source: None,
         };
-        replace(&mut backend, text)
+        replace(&mut backend, text).map_err(|err| {
+            if !err.is::<FocusMismatch>() && err.to_string() == "focus_mismatch" {
+                // Other focus stops (e.g. target never focused) have no
+                // mismatched handle. Sample once at the stop, without retrying.
+                Box::new(backend.mismatch(self.app.attr("AXFocusedUIElement").as_ref()))
+            } else {
+                err
+            }
+        })
     }
 }
 

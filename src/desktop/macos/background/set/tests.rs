@@ -3,6 +3,7 @@ use crate::desktop::gate::Screen;
 
 #[derive(Default)]
 struct Field {
+    memo: bool,
     value: String,
     direct: bool,
     focused: bool,
@@ -34,12 +35,19 @@ fn target() -> Element {
 
 impl SetBackend for Field {
     fn recheck(&self) -> Result<()> {
-        let mut current = target();
+        let mut expected = target();
+        if self.memo {
+            expected.id = "#6".into();
+            expected.role = "AXTextArea".into();
+            expected.label.clear();
+            expected.enabled = enabled(Err(-25205), &expected.role, false, true, expected.set);
+        }
+        let mut current = expected.clone();
         current.focused = self.focused;
         if self.moved_after == Some(self.sent.len()) {
             current.rect[0] += 3.;
         }
-        if !same_target_identity(&target(), Some(&current), true) {
+        if !same_target_identity(&expected, Some(&current), true) {
             bail!("target_changed")
         }
         Ok(())
@@ -97,6 +105,34 @@ impl SetBackend for Field {
         }
         Ok(())
     }
+}
+
+#[test]
+fn l3_nstextview_set_pins_native_metadata_and_lands_without_typing() {
+    // A native text view advertises AXDescription, but no DOM identifier,
+    // placeholder or title. A failed probe alone is not proof of absence.
+    let metadata = |key: &str| match key {
+        "AXSubrole" | "AXDescription" => Some(String::new()),
+        _ => None,
+    };
+    let read = || FieldId::read(metadata, |key| Some(key == "AXDescription"));
+    let original = read().expect("native AXTextArea has no web metadata");
+    let mut b = Field {
+        memo: true,
+        direct: true,
+        value: "Status: Pending".into(),
+        ..Default::default()
+    };
+    replace(&mut b, "Draft").unwrap();
+    assert!(b.focused && b.sent.is_empty());
+    assert_eq!(b.actions, ["value"]);
+    assert_eq!(b.value, "Draft");
+    assert!(read().as_ref() == Some(&original));
+    assert!(FieldId::read(metadata, |_| None).is_none());
+    for attr in ["AXTitle", "AXPlaceholderValue", "AXDOMIdentifier"] {
+        assert!(FieldId::read(metadata, |key| Some(key == attr)).is_none());
+    }
+    assert!(FieldId::read(|_| Some("other".into()), |_| None).as_ref() != Some(&original));
 }
 
 #[test]

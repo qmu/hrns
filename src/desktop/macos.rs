@@ -67,6 +67,7 @@ unsafe extern "C" {
     fn AXUIElementSetMessagingTimeout(e: Ref, timeout: f32) -> i32;
     fn AXUIElementGetTypeID() -> usize;
     fn AXUIElementGetPid(e: Ref, pid: *mut i32) -> i32;
+    fn AXUIElementCopyAttributeNames(e: Ref, names: *mut Ref) -> i32;
     fn AXUIElementCopyAttributeValue(e: Ref, key: Ref, out: *mut Ref) -> i32;
     fn AXUIElementCopyAttributeValues(
         e: Ref,
@@ -444,13 +445,61 @@ struct FieldId {
     dom_id: String,
 }
 
-impl Owned {
-    fn field_id(&self) -> Option<FieldId> {
-        Some(FieldId {
-            label: self.control_label()?,
-            subrole: self.optional_text("AXSubrole")?,
-            dom_id: self.optional_text("AXDOMIdentifier")?,
+impl FieldId {
+    fn read(
+        text: impl Fn(&str) -> Option<String>,
+        advertised: impl Fn(&str) -> Option<bool>,
+    ) -> Option<Self> {
+        // A missing optional name is not a failed read of an advertised
+        // attribute. Never substitute for subrole (secure-field boundary).
+        let optional = |key: &str| text(key).or_else(|| (!advertised(key)?).then(String::new));
+        Some(Self {
+            label: screen::control_label(optional)?,
+            subrole: text("AXSubrole")?,
+            dom_id: optional("AXDOMIdentifier")?,
         })
+    }
+}
+
+impl Owned {
+    fn text_area_attributes(&self) -> Option<Owned> {
+        // Only the writable AppKit pattern already accepted by enabled().
+        if !matches!(self.attr_status("AXEnabled"), Err(-25205)) || !self.writable("AXValue") {
+            return None;
+        }
+        let mut names = ptr::null();
+        unsafe {
+            if AXUIElementCopyAttributeNames(self.0, &mut names) != 0 {
+                return None;
+            }
+            let names = Owned::new(names)?;
+            if CFGetTypeID(names.0) != CFArrayGetTypeID()
+                || !(1..=256).contains(&CFArrayGetCount(names.0))
+                || !(0..CFArrayGetCount(names.0))
+                    .all(|i| CFGetTypeID(CFArrayGetValueAtIndex(names.0, i)) == CFStringGetTypeID())
+            {
+                return None;
+            }
+            Some(names)
+        }
+    }
+
+    fn field_id(&self, role: &str) -> Option<FieldId> {
+        let names = std::cell::OnceCell::new();
+        FieldId::read(
+            |key| self.optional_text(key),
+            |key| {
+                if role != "AXTextArea" {
+                    return None;
+                }
+                let names = names.get_or_init(|| self.text_area_attributes()).as_ref()?;
+                let name = Owned::string(key);
+                Some(unsafe {
+                    (0..CFArrayGetCount(names.0))
+                        .any(|i| CFEqual(CFArrayGetValueAtIndex(names.0, i), name.0) != 0)
+                })
+            },
+        )
     }
 }
 
@@ -658,12 +707,26 @@ impl Mac {
         let Some(i) = n.checked_sub(1) else {
             return false;
         };
+        // A parent may explicitly name an unlabelled document body. Never
+        // apply that exception to an anonymous web field or a range-only edit.
+        if self.restricted
+            && expected.role == "AXTextArea"
+            && expected.label.is_empty()
+            && (!handle.writable("AXValue")
+                || self
+                    .window
+                    .as_ref()
+                    .and_then(|w| handle.native_path(w, self.target.pid))
+                    != Some(true))
+        {
+            return false;
+        }
         self.elements.get(i).is_some_and(|e| e.same(handle))
             && self
                 .field_ids
                 .get(i)
                 .and_then(Option::as_ref)
-                .is_some_and(|id| handle.field_id().as_ref() == Some(id))
+                .is_some_and(|id| handle.field_id(&expected.role).as_ref() == Some(id))
             && background::same_target_identity(expected, current.as_ref(), owned)
     }
 
@@ -990,7 +1053,13 @@ impl Backend for Mac {
         let field_ids = ax
             .iter()
             .zip(&self.elements)
-            .map(|(e, handle)| if e.set { handle.field_id() } else { None })
+            .map(|(e, handle)| {
+                if e.set {
+                    handle.field_id(&e.role)
+                } else {
+                    None
+                }
+            })
             .collect::<Vec<_>>();
         let previous_ids = std::mem::replace(&mut self.field_ids, field_ids);
         let (frame, jpeg) = self.frame();
