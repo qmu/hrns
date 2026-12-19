@@ -69,6 +69,8 @@ pub fn execute(body: &Value, timeout: u64, cancelled: &AtomicBool) -> Result<Val
 }
 
 fn check_cancelled(cancelled: Option<&AtomicBool>) -> Result<()> {
+    #[cfg(feature = "full")]
+    if crate::controller::idle_transport::interrupted() { bail!("cancelled") }
     if crate::CANCELLED.load(Ordering::Relaxed)
         || cancelled.is_some_and(|flag|flag.load(Ordering::Relaxed)) {
         bail!("cancelled");

@@ -172,6 +172,9 @@ struct Fake {
     interactive: bool,
     mode: Option<Mode>,
     note: Option<String>,
+    on_tick: Option<&'static str>,
+    ticks: std::cell::Cell<usize>,
+    stop_on_ripple: bool,
     takeover: bool,
     deny: bool,
     chat: bool,
@@ -439,6 +442,9 @@ impl Backend for Fake {
     fn ripple(&mut self, active: &dyn Fn() -> bool) -> Result<()> {
         assert!(active());
         self.sequence.push("ripple");
+        if self.stop_on_ripple {
+            crate::steer::append(self.root.as_ref().unwrap(), "test", "Stop!").unwrap();
+        }
         Ok(())
     }
     fn takeover_kind(&self) -> Option<&'static str> {
@@ -456,7 +462,12 @@ impl Backend for Fake {
     fn cancelled(&self) -> bool {
         self.cancelled
     }
-    fn tick(&self) {}
+    fn tick(&self) {
+        self.ticks.set(self.ticks.get() + 1);
+        if self.ticks.get() == 1 && let Some(text) = self.on_tick {
+            crate::steer::append(self.root.as_ref().unwrap(), "test", text).unwrap();
+        }
+    }
     fn interrupted(&self) -> bool {
         self.takeover
     }
@@ -2784,9 +2795,11 @@ fn stalled_call(phase: &str) -> (Value, Vec<Value>, Vec<Value>) {
     let mut config = Config::default();
     config.broker_socket = Some(socket);
     config.model = "fixture".into();
-    config.desktop_call_timeout_ms = 180;
+    let stop = matches!(phase, "stop" | "stop_chat");
+    let timeout = if stop { 1200 } else { 180 };
+    config.desktop_call_timeout_ms = timeout;
     config.desktop_feedback_ms = 0;
-    if phase != "chat" {
+    if !phase.ends_with("chat") {
         config.elastic = json!({"decision":{"max_calls":4,"models":{"clef-2":"cloudflare"}}});
     }
     let mut provider = Provider::new(
@@ -2814,7 +2827,9 @@ fn stalled_call(phase: &str) -> (Value, Vec<Value>, Vec<Value>) {
             .map(|s| serde_json::from_str(s).unwrap())
             .collect()
     };
+    let stop_ns = std::sync::atomic::AtomicU64::new(0);
     let (result, partial) = std::thread::scope(|scope| {
+        let stop_ns = &stop_ns;
         let server = scope.spawn(move || {
             let mut decisions = 0;
             loop {
@@ -2826,7 +2841,7 @@ fn stalled_call(phase: &str) -> (Value, Vec<Value>, Vec<Value>) {
                 peer.read_exact(&mut bytes).unwrap();
                 let request: Value = serde_json::from_slice(&bytes).unwrap();
                 if request["hrns_control"] != "budget_status" {
-                    assert!((1..=180).contains(&request["_hrns_desktop_timeout_ms"].as_u64().unwrap()));
+                    assert!((1..=timeout).contains(&request["_hrns_desktop_timeout_ms"].as_u64().unwrap()));
                 }
                 let mut reply = |value: Value| {
                     let bytes = serde_json::to_vec(&value).unwrap();
@@ -2848,11 +2863,15 @@ fn stalled_call(phase: &str) -> (Value, Vec<Value>, Vec<Value>) {
                         reply(a);
                     }
                     _ => {
-                        if phase == "chat" {
+                        if phase.ends_with("chat") {
                             assert_eq!(request["hrns_control"],"desktop_plan");
                             reply(json!({"hrns_control":"desktop_delta","delta":"[\"last\",0,0,1,1,1,1,0] press #1\n"}));
                         }
                         let snapshot = read_rows();
+                        if stop {
+                            stop_ns.store(run::clock_ns(), std::sync::atomic::Ordering::SeqCst);
+                            crate::steer::append(root, "test", "Stop!").unwrap();
+                        }
                         assert_eq!(peer.read(&mut [0]).unwrap(),0,"worker must cancel");
                         return snapshot;
                     }
@@ -2867,7 +2886,7 @@ fn stalled_call(phase: &str) -> (Value, Vec<Value>, Vec<Value>) {
             &mut backend,
             Interaction {
                 direct: false,
-                session: None,
+                session: stop.then_some("test"),
                 prompt: "fixture",
             },
             None,
@@ -2877,8 +2896,79 @@ fn stalled_call(phase: &str) -> (Value, Vec<Value>, Vec<Value>) {
         (result, server.join().unwrap())
     });
     crate::responses::TEST_BROKER.take();
+    if stop {
+        let start = stop_ns.into_inner();
+        let elapsed = result["clocks_ns"]["done"].as_u64().unwrap() - start;
+        eprintln!("stop submission to recorded desktop return: {elapsed} ns");
+        assert!(start > 0 && elapsed <= 500_000_000);
+    }
     assert!(backend.actions.is_empty() && backend.previews.is_empty());
     (result, partial, read_rows())
+}
+
+#[test]
+fn l6_stop_closes_inflight_decision_before_deadline() {
+    for phase in ["stop", "stop_chat"] {
+        let (result, partial, rows) = stalled_call(phase);
+        assert_eq!(partial[0]["pending_call"], "A");
+        assert_eq!(result["stop_reason"], "cancelled");
+        assert_eq!(result["decision_calls"], u64::from(phase == "stop"));
+        assert_eq!(result["chat_decider_calls"], u64::from(phase == "stop_chat"));
+        assert_eq!(rows[0]["outcome"], "cancelled");
+        assert_eq!(rows[0]["interrupted_call"], "A");
+    }
+}
+
+#[test]
+fn l6_stop_after_ripple_prevents_dispatch() {
+    let mut b = Fake { interactive: true, stop_on_ripple: true, ..Fake::default() };
+    let (result, _) = simulate(&mut b, false, vec![decision(), landed()], 2, 3);
+    assert!(b.actions.is_empty());
+    assert_eq!(result["status"], "cancelled");
+}
+
+#[test]
+fn l6_stop_during_settle_routes_without_another_observation() {
+    for text in ["Stop!", "ストップ、止めて！"] {
+        let mut b = Fake { interactive: true, on_tick: Some(text), ..Fake::default() };
+        let stop = json!({"answers":{"for_agent":{"noul":1},"intent":{"choice":"stop_now"}}});
+        let (result, rows) = simulate(&mut b, false, vec![decision(), stop], 2, 3);
+        assert_eq!(b.actions.len(), 1);
+        assert_eq!(b.ticks.get(), 1);
+        assert_eq!(b.observations, 1);
+        assert_eq!(result["status"], "cancelled");
+        assert_eq!(rows[1]["decisions"]["C1"]["intent"]["choice"], "stop_now");
+        assert_eq!(rows[1]["outcome"], "cancelled");
+    }
+}
+
+#[test]
+fn l6_stop_cannot_be_overridden_by_classification_or_a_missing_reply() {
+    let redirect = json!({"answers":{"for_agent":{"noul":1},"intent":{"choice":"redirect_goal"}}});
+    for replies in [vec![decision(), redirect], vec![decision()]] {
+        let mut b = Fake { interactive: true, on_tick: Some("Stop!"), ..Fake::default() };
+        let (result, rows) = simulate(&mut b, false, replies, 3, 3);
+        assert_eq!(result["status"], "cancelled");
+        assert_eq!(rows[1]["steer_unconfirmed"], true);
+        assert!(rows[1]["goal_redirected"].is_null());
+        assert_eq!(b.actions.len(), 1);
+    }
+}
+
+#[test]
+fn l6_guide_redirect_interrupts_first_hint_without_input() {
+    let mut b = Fake { interactive: true, chat: true, mode: Some(Mode::Guide),
+        on_tick: Some("show the second control"), ..Fake::default() };
+    let redirect = json!({"for_agent":{"noul":1},"intent":{"choice":"redirect_goal","confidence":1,
+        "probabilities":{"redirect_goal":1,"ignore":0,"stop_now":0,"approve_pending":0}}});
+    let replies = vec![actor(r#"["replan",0,0,1,1,1,1,0] circle #1 "First""#),
+        actor(&redirect.to_string()), actor(r#"["last",0,0,1,1,1,1,0] circle #2 "Second""#)];
+    let (result, rows) = simulate(&mut b, false, replies, 2, 4);
+    assert_eq!(result["status"], "guide", "{rows:?}");
+    assert_eq!(b.hints.len(), 2);
+    assert!(b.actions.is_empty() && b.speeds.is_empty());
+    assert_eq!(rows[1]["goal_redirected"], true);
+    assert_eq!(b.ticks.get(), 36, "one 100 ms tick then the full second hint");
 }
 
 #[test]

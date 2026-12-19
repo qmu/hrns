@@ -163,7 +163,7 @@ pub(crate) fn operate(
             }
             Err(e) => return stopped("unavailable", &e.to_string()),
         };
-        run::execute(
+        let result = run::execute(
             root,
             config,
             provider,
@@ -173,6 +173,10 @@ pub(crate) fn operate(
             broker,
             active,
         )
-        .unwrap_or_else(|_| stopped("failed", "private_state_unavailable"))
+        .unwrap_or_else(|_| stopped("failed", "private_state_unavailable"));
+        if result["status"] == "cancelled" {
+            backend.dismiss();
+        }
+        result
     }
 }

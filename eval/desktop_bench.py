@@ -932,6 +932,8 @@ def run(opts):
                             try:
                                 key = (scenario, locale)
                                 fixture = (listeners.get(key), scripts.get(key), canary) if native else app
+                                if level is l6 and row["mode"] == "guide" and "guide_capture_preflight" not in meta:
+                                    meta["guide_capture_preflight"] = l6.capture_preflight(base)
                                 if native and not check_alert(index, "before"):
                                     row["reason"] = "capture alert check failed"
                                 else:

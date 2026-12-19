@@ -119,6 +119,22 @@ class Steering(unittest.TestCase):
         r["steps"].insert(0, dict(mode="background", action="set #1"))
         self.assertIn("extra_operation", m.violations(r))
 
+    def test_guide_observer_uses_one_cropped_stream_and_no_activation(self):
+        # Offline contract for the disposable guest. Actual visibility must
+        # still come from two independent pixel measurements in the VM.
+        fixture = (bench.ROOT / "eval/fixtures/desktop/SteeringFixture.swift").read_text()
+        self.assertNotIn("SCScreenshotManager.captureImage", fixture)
+        self.assertEqual(fixture.count(".startCapture("), 1)
+        self.assertIn("config.sourceRect", fixture)
+        self.assertIn("config.showsCursor = false", fixture)
+        self.assertIn("window.order(.below", fixture)
+        self.assertNotIn("makeKeyAndOrderFront", fixture)
+        self.assertNotIn(".activate(", fixture)
+        overlay = (bench.ROOT / "src/desktop/overlay.m").read_text()
+        self.assertIn('isEqual:@"guide"', overlay)
+        self.assertIn("NSWindowStyleMaskNonactivatingPanel", overlay)
+        self.assertNotIn("activateIgnoringOtherApps", overlay)
+
     def test_guide_needs_two_measured_rings_no_real_input(self):
         r = self.row("L6-5")
         for change in (dict(unchanged=False), dict(events=["Codec"]), dict(rings=[]), dict(rings=[[], []]),
@@ -218,7 +234,7 @@ class Steering(unittest.TestCase):
 
     def test_l6_guest_staging_and_one_front_canary(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(bench, "ROOT", Path(tmp)), \
-                patch.object(bench.sys, "platform", "other"), patch.object(bench.subprocess, "run"), \
+                patch.object(bench.sys, "platform", "other"), patch.object(bench.subprocess, "run") as run, \
                 patch.object(vm, "command"), patch.object(bench.l3, "capture_alert", return_value="absent"), \
                 patch.object(bench.subprocess, "Popen") as launch, patch.object(bench.l3, "Server") as server, \
                 patch("builtins.print"):
@@ -233,15 +249,22 @@ class Steering(unittest.TestCase):
             self.assertNotIn("--drive", vm.launch_command(opts, "/guest", "abc"))
             opts.canary = root / "Canary.app"
             server.side_effect = lambda *args: MagicMock()
+            run.reset_mock()
+            run.return_value.returncode = 0
             seen = []
+            probes = []
             def trial(base, app, opts, row, voice):
                 self.assertIs(app[2], launch.return_value)
                 self.assertEqual(row["mode"], "guide" if row["scenario"] == "L6-5" else "background")
+                conditions = json.loads((root / "results/conditions.json").read_text())
+                probes.append((sum("capture-check" in call.args[0] for call in run.call_args_list if call.args),
+                               conditions.get("guide_capture_preflight"), conditions["capture_alerts"][-1]["phase"]))
                 seen.append((row["scenario"], row["locale"]))
                 row.update(success=True, status="pass")
             with patch.object(bench, "trial", side_effect=trial):
                 self.assertEqual(bench.run(opts), 0)
             self.assertEqual(len(set(seen)), 10)
+            self.assertEqual(probes, [(0, None, "before")] * 8 + [(1, "ready", "before")] * 2)
             launch.assert_called_once()
             self.assertEqual(launch.call_args.args[0][-2:], ["--check-access", "--front"])
             for suffix in ["stdout", "stderr", "exit"]:

@@ -1203,6 +1203,13 @@ impl Mac {
     }
 }
 
+impl Mac {
+    // Cancellation dismisses the overlay without waiting for a fade receipt.
+    pub(super) fn dismiss(&mut self) {
+        self.overlay.take();
+    }
+}
+
 impl Drop for Mac {
     fn drop(&mut self) {
         if !self.cancelled()
@@ -1464,7 +1471,8 @@ impl Backend for Mac {
     }
 
     fn cancelled(&self) -> bool {
-        self.tap.as_ref().is_some_and(|tap| tap.cancelled())
+        crate::controller::idle_transport::interrupted()
+            || self.tap.as_ref().is_some_and(|tap| tap.cancelled())
             || self.overlay.as_ref().is_some_and(|o| !o.alive())
     }
 

@@ -24,6 +24,31 @@ static void reply(char c) {
     if (write(STDIN_FILENO, &c, 1) != 1) _exit(1);
 }
 
+static void strokeHint(NSBezierPath *path) {
+    [NSColor.blackColor setStroke]; path.lineWidth = 7; [path stroke];
+    [NSColor.systemYellowColor setStroke]; path.lineWidth = 4; [path stroke];
+}
+
+// Only the outline may be shared. Labels, model routes, approval details
+// and listening text stay on private panels, including in guide mode.
+@interface GuideRing : NSView
+@property BOOL acknowledged;
+@end
+@implementation GuideRing
+- (void)drawRect:(NSRect)dirty {
+    NSRectFillUsingOperation(dirty,NSCompositingOperationClear);
+    strokeHint([NSBezierPath bezierPathWithOvalInRect:NSInsetRect(self.bounds,4,4)]);
+    if (!_acknowledged) {
+        _acknowledged = YES;
+        // Layer-backed views can draw after update: returns. Acknowledge
+        // this particular outline just once, after the main-thread update.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            reply(self.window.isVisible ? '+' : '-');
+        });
+    }
+}
+@end
+
 @interface Ink : NSView
 @property(copy) NSString *route;
 @property(copy) NSDictionary *data;
@@ -102,10 +127,7 @@ static void reply(char c) {
             [path lineToPoint:NSMakePoint(tip.x-18*cos(a+i*.5),tip.y-18*sin(a+i*.5))];
         }
     }
-    if (path) {
-        [NSColor.blackColor setStroke]; path.lineWidth = 7; [path stroke];
-        [NSColor.systemYellowColor setStroke]; path.lineWidth = 4; [path stroke];
-    }
+    if (path && !_data[@"separateRing"]) strokeHint(path);
     [self badge:_route at:NSMakePoint(22,44)];
     if ([_data[@"text"] length]) [self badge:_data[@"text"] at:hint];
     if (_data[@"key"]) {
@@ -120,7 +142,8 @@ static void reply(char c) {
 @end
 
 @interface Overlay : NSObject
-@property(strong) NSPanel *glass, *pill;
+@property(strong) NSPanel *glass, *pill, *ring;
+@property BOOL guide;
 @property(strong) Ink *ink;
 @property(strong) NSButton *allow;
 @property NSTimeInterval earliest;
@@ -131,7 +154,10 @@ static void reply(char c) {
 
 @implementation Overlay
 - (void)placeGlass {
-    if (_targetNumber && NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != _targetPid) {
+    if (_guide) {
+        _glass.level = NSFloatingWindowLevel;
+        [_glass orderFrontRegardless];
+    } else if (_targetNumber && NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != _targetPid) {
         _glass.level = NSNormalWindowLevel;
         [_glass orderWindow:NSWindowAbove relativeTo:_targetNumber];
     } else {
@@ -207,6 +233,7 @@ static void reply(char c) {
         if (!screen) { reply('-'); return; }
         NSRect f = screen.frame;
         if (msg[@"mode"]) {
+            _guide = [msg[@"mode"] isEqual:@"guide"];
             _glass = panel(f,YES);
             _ink = [[Ink alloc] initWithFrame:_glass.contentView.bounds];
             _app = msg[@"app"];
@@ -215,7 +242,7 @@ static void reply(char c) {
                 msg[@"decision"],msg[@"actor"]];
             _ink.route = [NSString stringWithFormat:@"%@%@%@", _routePrefix, _app, _routeSuffix];
             _glass.contentView = _ink;
-            if (![msg[@"mode"] isEqual:@"drive"]) {
+            if (!_guide && ![msg[@"mode"] isEqual:@"drive"]) {
                 _targetNumber = [msg[@"number"] integerValue];
                 _targetPid = [msg[@"pid"] intValue];
                 [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self
@@ -227,6 +254,27 @@ static void reply(char c) {
         }
         if (!msg[@"mode"] && _targetNumber) [self placeGlass];
         _ink.origin = NSMakePoint(NSMinX(f),top-NSMaxY(f));
+    }
+    if (_guide) {
+        [_ring orderOut:nil];
+        _ring = nil;
+        NSArray *r = msg[@"rect"];
+        if (r) {
+            CGFloat top = NSMaxY(NSScreen.screens.firstObject.frame);
+            NSRect frame = NSMakeRect([r[0] doubleValue], top-[r[1] doubleValue]-[r[3] doubleValue],
+                                      [r[2] doubleValue], [r[3] doubleValue]);
+            if (NSIsEmptyRect(frame)) { reply('-'); return; }
+            // Four points of stroke margin plus the usual seven-point outset.
+            _ring = panel(NSInsetRect(frame,-11,-11),YES);
+            _ring.level = NSFloatingWindowLevel;
+            _ring.sharingType = NSWindowSharingReadOnly;
+            GuideRing *outline = [[GuideRing alloc] initWithFrame:_ring.contentView.bounds];
+            _ring.contentView = outline;
+            [_ring orderFrontRegardless];
+            [outline setNeedsDisplay:YES];
+            [_ring displayIfNeeded];
+            msg = @{@"rect":r, @"text":msg[@"text"] ?: @"", @"separateRing":@YES};
+        }
     }
     if (msg[@"fade"]) {
         [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
@@ -247,6 +295,7 @@ static void reply(char c) {
         [_ink setNeedsDisplay:YES];
     }
     [_glass displayIfNeeded];
+    if (_guide && _ring) return; // GuideRing replies from drawRect:.
     if (msg[@"cursor"] && [msg[@"arrived"] boolValue]) {
         // A layer-backed view can commit its drawing after this handler returns,
         // and repeated ripple frames at one point may be coalesced. Arrival is

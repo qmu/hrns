@@ -256,10 +256,14 @@ into the operator config and open a test document first.
 ## Modes
 
 - `dry-run` is the default. It previews a proposed action without changing the app.
-- `guide` shows one hint for 3.5 seconds and returns it in `answer`. The click-through
-  overlay can circle a control, draw an arrow, place a label or show a message.
-  Guide never sends input. The mode, target and model routes appear on the display
-  containing the center of the target window.
+- `guide` shows a hint for 3.5 seconds and returns it in `answer`. Submit a correction
+  in the busy TUI to redirect the hint during that interval. Guide checks for
+  corrections every 100 ms. The click-through overlay can circle a control,
+  draw an arrow, place a label or show a message. It floats above normal windows
+  without activating the target, moving the system pointer or sending input.
+  The outline alone uses a separate shareable panel. Keep the control visible
+  so the ring points to the intended item. The mode, target and model routes
+  appear on the display containing the center of the target window.
 - `background` uses Accessibility while unlocked, even behind another app. It can press,
   focus or set a nonsecure control, resolve clicks to controls, insert text
   in a focused field, scroll and invoke enabled menu shortcuts such as Cmd+F.
@@ -371,7 +375,9 @@ Safety review can overlap this time. At 500 points, `slow`, `normal` (default),
 For a nonzero distance, the duration scales between half and 1.5 times
 these values. Even `instant` keeps the highlight and ripple.
 The first glide shares a one-second startup allowance across its draw
-acknowledgements. Each draw normally has 150 ms. If the helper times out
+acknowledgements. Glide frames normally have 150 ms. After startup, arrival
+and ripple frames allow 350 ms for the helper to acknowledge the pointer.
+A missing acknowledgement still prevents dispatch. If the helper times out
 during startup, `overlay_ready_timeout` stops the action before dispatch.
 
 During a desktop run, say “slower” or “faster” (「ゆっくり」「速く」) as a
@@ -381,6 +387,14 @@ skip Call C and leave the goal and approval requirements unchanged.
 In drive use open listening, since Ctrl+T interrupts drive.
 
 ## Stopping, changing the goal and confirming
+
+During an interactive desktop turn, type **Stop!** or **止めて！** on its own
+and press Enter. This cancels the local operation, including a pending
+model response or a wait for the screen to settle. It cannot undo input
+already sent or guarantee that a remote provider stops billing. After an
+action, the worker can spend up to 100 ms on the usual steering classification
+if a step remains. Its reply cannot restart the operation. Longer instructions
+such as “stop after saving” use ordinary steering.
 
 Press Esc twice within one second to cancel when the listener is attached.
 In background, only two separate unmodified Esc presses count, even in
@@ -679,7 +693,12 @@ send a second line to the running Full TUI when the fixture observes the
 specified change. A new turn cannot earn credit. The stop clock runs from
 submission of the second line to desktop loop return. Guide requires visible
 rings around Codec and then Bitrate within 1.5 seconds of the correction.
-The guest checks the fixture region in memory and keeps no guide frames.
+Before the first guide trial, the guest discards a 16 × 16 display sample
+and runs the existing alert check before arming Canary. The preflight result
+appears in `conditions.json`. Each guide trial uses a fresh fixture directly
+below Canary and one cropped, cursor-free capture stream. The guest checks
+the fixture region in memory and keeps no guide frames. Any loss of Canary
+focus during a trial still fails that row.
 Missing display evidence fails the row. Scripted responses exercise the
 driver only. Speech and model quality are unmeasured.
 

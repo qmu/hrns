@@ -127,6 +127,28 @@ fn cold_cursor_waits_for_the_first_draw_but_still_requires_arrival() {
 }
 
 #[test]
+fn l6_warm_ripple_handles_a_slow_frame_but_requires_arrival() {
+    let (mut overlay, mut peer) = scripted_overlay();
+    overlay.cursor = Some([0., 0.]);
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            use std::io::{BufRead, BufReader};
+            let mut reader = BufReader::new(&mut peer);
+            for ack in [b'P', b'+'] {
+                reader.read_line(&mut String::new()).unwrap();
+                std::thread::sleep(Duration::from_millis(215));
+                reader.get_mut().write_all(&[ack]).unwrap();
+            }
+        });
+        overlay.move_to([1., 1.], 0.5, true).unwrap();
+        assert_eq!(
+            overlay.move_to([1., 1.], 1., true).unwrap_err().to_string(),
+            "overlay_draw_unconfirmed"
+        );
+    });
+}
+
+#[test]
 fn cold_cursor_reports_a_bounded_timeout() {
     let (mut overlay, _silent) = scripted_overlay();
     let start = Instant::now();
@@ -201,7 +223,14 @@ impl Overlay {
         if self.cursor.is_none() {
             self.ready_deadline = Some(Instant::now() + Duration::from_secs(1));
         }
-        let timeout = Duration::from_millis(150).max(
+        // AppKit may coalesce a warm ripple even after glyph arrival.
+        // Keep the same required glyph receipt and a finite per-frame cap.
+        let frame_ms = if arrived && self.ready_deadline.is_none() {
+            350
+        } else {
+            150
+        };
+        let timeout = Duration::from_millis(frame_ms).max(
             self.ready_deadline
                 .map(|end| end.saturating_duration_since(Instant::now()))
                 .unwrap_or_default(),
@@ -240,13 +269,27 @@ impl Overlay {
             .write_all(&bytes)
             .ok()
             .context("overlay_unavailable")?;
-        self.io.set_read_timeout(Some(timeout))?;
+        let end = Instant::now() + timeout;
         let mut reply = [0];
-        if let Err(err) = self.io.read_exact(&mut reply) {
+        loop {
+            if crate::controller::idle_transport::interrupted() {
+                bail!("cancelled")
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            self.io.set_read_timeout(Some(
+                left.clamp(Duration::from_millis(1), Duration::from_millis(25)),
+            ))?;
+            let Err(err) = self.io.read_exact(&mut reply) else {
+                break;
+            };
+
             if matches!(
                 err.kind(),
                 std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
             ) {
+                if Instant::now() < end {
+                    continue;
+                }
                 if self.cursor.is_none() || self.ready_deadline.is_some() {
                     bail!("overlay_ready_timeout")
                 }

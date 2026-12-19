@@ -15,6 +15,36 @@ pub(crate) fn first_byte(start: std::time::Instant) -> Option<u64> {
     FIRST.get()?.checked_duration_since(start).map(|d| d.as_millis() as u64)
 }
 
+// Desktop calls are synchronous. Scope the probe to the calling thread, never
+// to a pooled connection, another run or the worker's process-wide SIGINT.
+thread_local! {
+    static INTERRUPT: std::cell::RefCell<Option<Box<dyn Fn() -> bool>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[allow(dead_code)] // also compiled by the standalone controller
+pub(crate) fn interruptible<T>(probe: impl Fn() -> bool + 'static, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Box<dyn Fn() -> bool>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            INTERRUPT.set(self.0.take());
+        }
+    }
+    let _restore = Restore(INTERRUPT.replace(Some(Box::new(probe))));
+    f()
+}
+
+pub(crate) fn interrupted() -> bool {
+    INTERRUPT.with_borrow(|probe| probe.as_ref().is_some_and(|stop| stop()))
+}
+
+fn check_interrupt() -> Result<(), Error> {
+    if interrupted() {
+        return Err(Error::Io(std::io::ErrorKind::ConnectionAborted.into()));
+    }
+    Ok(())
+}
+
 #[derive(Debug)]
 struct IdleConnector { inner: DefaultConnector, silence: WireDuration }
 
@@ -22,6 +52,7 @@ impl Connector for IdleConnector {
     type Out = Box<dyn Transport>;
 
     fn connect(&self, details: &ConnectionDetails, chained: Option<()>) -> Result<Option<Self::Out>, Error> {
+        check_interrupt()?;
         self.inner.connect(details, chained).map(|transport| transport.map(|inner|
             Box::new(IdleTransport { inner, silence: self.silence }) as Box<dyn Transport>))
     }
@@ -33,6 +64,7 @@ struct IdleTransport { inner: Box<dyn Transport>, silence: WireDuration }
 impl Transport for IdleTransport {
     fn buffers(&mut self) -> &mut dyn Buffers { self.inner.buffers() }
     fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), Error> {
+        check_interrupt()?;
         FIRST.set(None);
         self.inner.transmit_output(amount, timeout)
     }
@@ -40,7 +72,24 @@ impl Transport for IdleTransport {
         // The other receive phases already have their own limit. For the body,
         // ureq supplies the remaining whole-call time; clamp each socket read.
         timeout.after = timeout.after.min(self.silence);
-        let received = self.inner.maybe_await_input(timeout)?;
+        let received = if INTERRUPT.with_borrow(Option::is_some) {
+            // Slice only the receive wait. Never resend a request or reset
+            // either the original silence limit or the global deadline.
+            let start = std::time::Instant::now();
+            let allowance = *timeout.after;
+            loop {
+                check_interrupt()?;
+                let left = allowance.saturating_sub(start.elapsed());
+                if left.is_zero() { return Err(Error::Timeout(timeout.reason)); }
+                timeout.after = left.min(Duration::from_millis(20)).into();
+                match self.inner.maybe_await_input(timeout) {
+                    Err(Error::Timeout(_)) => continue,
+                    other => break other?,
+                }
+            }
+        } else {
+            self.inner.maybe_await_input(timeout)?
+        };
         if received && FIRST.get().is_none() { FIRST.set(Some(std::time::Instant::now())); }
         Ok(received)
     }
@@ -79,6 +128,37 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
+
+    #[test]
+    fn l6_stop_during_http_read_interrupts_without_a_resend() {
+        use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
+        use ureq::unversioned::transport::LazyBuffers;
+        #[derive(Debug)]
+        struct Stalled(LazyBuffers, Arc<AtomicU64>);
+        impl Transport for Stalled {
+            fn buffers(&mut self) -> &mut dyn Buffers { &mut self.0 }
+            fn transmit_output(&mut self, _: usize, _: NextTimeout) -> Result<(), Error> {
+                panic!("must not resend")
+            }
+            fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, Error> {
+                self.1.fetch_add(timeout.after.as_millis() as u64, Ordering::SeqCst);
+                Err(Error::Timeout(timeout.reason))
+            }
+            fn is_open(&mut self) -> bool { true }
+        }
+        let clock = Arc::new(AtomicU64::new(0));
+        let mut wire = IdleTransport {
+            inner: Box::new(Stalled(LazyBuffers::new(16, 16), clock.clone())),
+            silence: WireDuration::from_secs(10),
+        };
+        let now = clock.clone();
+        let result = interruptible(move || now.load(Ordering::SeqCst) >= 35, || {
+            wire.await_input(NextTimeout { after: WireDuration::from_secs(5), reason: ureq::Timeout::Global })
+        });
+        assert!(matches!(result, Err(Error::Io(_))));
+        assert_eq!(clock.load(Ordering::SeqCst), 40);
+        assert!(!interrupted());
+    }
 
     fn exchange(socket: &mut TcpStream) {
         socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();

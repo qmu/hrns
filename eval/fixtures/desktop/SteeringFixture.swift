@@ -44,8 +44,8 @@ final class Workspace: NSObject, NSApplicationDelegate {
     var applied = false
     var table = [Department]()
     var rings = [[Any]]()
-    var sampling = false, calibrated = false, captureFailed = false
-    var display: SCDisplay?
+    var calibrated = false, captureFailed = false
+    var stream: SCStream?
 
     func applicationDidBecomeActive(_ notification: Notification) { active = true }
 
@@ -84,6 +84,11 @@ final class Workspace: NSObject, NSApplicationDelegate {
         status.frame = NSRect(x: 24, y: 12, width: 675, height: 26)
         window.contentView!.addSubview(status)
         switch task {
+        case "capture-check":
+            // No window, controls or task. Exercise display capture before
+            // the existing guest alert check, outside Canary's measurements.
+            startObserver()
+            return
         case "L6-1":
             label("Table export format", 30, 390, 400)
             for (i, name) in ["CSV", "JSON", "Parquet"].enumerated() { button(name, 25 + i*180, 310) }
@@ -129,20 +134,38 @@ final class Workspace: NSObject, NSApplicationDelegate {
         }
         initialText = labels.map(\.stringValue)
         window.center()
-        window.orderBack(nil)
+        // A guide needs a visible target. Keep Canary key and immediately
+        // above the fixture, without hiding the controls behind Finder.
+        if task == "L6-5",
+           let front = NSWorkspace.shared.frontmostApplication,
+           front.bundleIdentifier?.hasPrefix("org.example.desktopfixture.canary.") == true,
+           let list = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]],
+           let canary = list.first(where: {
+               ($0[kCGWindowOwnerPID as String] as? pid_t) == front.processIdentifier &&
+               ($0[kCGWindowLayer as String] as? Int) == 0
+           }), let number = canary[kCGWindowNumber as String] as? Int {
+            window.order(.below, relativeTo: number)
+        } else {
+            window.orderBack(nil)
+            if task == "L6-5" { captureFailed = true }
+        }
         window.contentView!.layoutSubtreeIfNeeded()
-        if task == "L6-5" {
-            if #available(macOS 14, *) {
-                SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: true) { content, _ in
-                    DispatchQueue.main.async {
-                        self.display = content?.displays.first { $0.displayID == CGMainDisplayID() }
-                        self.captureFailed = self.display == nil
-                    }
-                }
-            } else { captureFailed = true }
+        if task == "L6-5" && !captureFailed {
+            startObserver()
         }
         let timer = Timer(timeInterval: 0.01, repeats: true) { _ in self.poll() }
         RunLoop.main.add(timer, forMode: .common)
+    }
+
+    func startObserver() {
+        guard #available(macOS 14, *) else { captureFailed = true; return }
+        SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: true) { content, _ in
+            DispatchQueue.main.async {
+                guard let display = content?.displays.first(where: { $0.displayID == CGMainDisplayID() })
+                else { self.captureFailed = true; return }
+                self.sample(display)
+            }
+        }
     }
 
     func interrupt(_ time: UInt64) {
@@ -198,37 +221,50 @@ final class Workspace: NSObject, NSApplicationDelegate {
     // A circle command or a draw acknowledgement alone cannot prove location.
     @available(macOS 14, *)
     func sample(_ display: SCDisplay) {
-        guard !sampling && !captureFailed else { return }
+        // One bounded capture session per guide, not a new screen recording
+        // request every timer tick. No audio, pointer or retained frames.
         let view = window.contentView!
-        let bounds = window.convertToScreen(view.bounds)
+        let bounds = task == "capture-check" ? CGRect(x: 0, y: 0, width: 16, height: 16)
+                                              : window.convertToScreen(view.bounds)
         let config = SCStreamConfiguration()
-        config.sourceRect = CGRect(x: bounds.minX, y: CGFloat(display.height) - bounds.maxY,
+        config.sourceRect = CGRect(x: bounds.minX, y: display.frame.height - bounds.maxY,
                                    width: bounds.width, height: bounds.height)
         config.width = Int(bounds.width)
         config.height = Int(bounds.height)
         config.showsCursor = false
         let filter = SCContentFilter(display: display, excludingWindows: [])
-        sampling = true
-        SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) { image, _ in
-            let seen = stamp()
-            DispatchQueue.main.async {
-                self.sampling = false
-                guard let image, image.width == config.width, image.height == config.height else {
-                    self.captureFailed = true
-                    return
-                }
-                self.inspect(NSBitmapImageRep(cgImage: image), seen)
-            }
-        }
+        config.colorSpaceName = CGColorSpace.sRGB
+        config.pixelFormat = kCVPixelFormatType_32BGRA
+        config.minimumFrameInterval = CMTime(value: 1, timescale: 30)
+        config.queueDepth = 3
+        config.capturesAudio = false
+        let capture = SCStream(filter: filter, configuration: config, delegate: self)
+        do {
+            try capture.addStreamOutput(self, type: .screen, sampleHandlerQueue: .main)
+            stream = capture
+            capture.startCapture(completionHandler: { error in
+                if error != nil { DispatchQueue.main.async { self.captureFailed = true } }
+            })
+        } catch { captureFailed = true }
     }
 
-    func inspect(_ image: NSBitmapImageRep, _ seen: UInt64) {
-        // overlay.m strokes a yellow oval around the AX bounds, outset
-        // seven points. Require all four extrema around a single control.
+    func inspect(_ image: CVPixelBuffer, _ seen: UInt64) {
+        // CV rows start at the top. Keep the same four-extrema test in
+        // sRGB and sample only while the current frame is locked.
+        guard CVPixelBufferGetWidth(image) == Int(window.contentView!.bounds.width),
+              CVPixelBufferGetHeight(image) == Int(window.contentView!.bounds.height),
+              CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_32BGRA,
+              CVPixelBufferLockBaseAddress(image, .readOnly) == kCVReturnSuccess
+        else { captureFailed = true; return }
+        defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
+        guard let bytes = CVPixelBufferGetBaseAddress(image)?.assumingMemoryBound(to: UInt8.self)
+        else { captureFailed = true; return }
         func yellow(_ x: CGFloat, _ y: CGFloat) -> Bool {
-            guard let c = image.colorAt(x: Int(x), y: image.pixelsHigh - 1 - Int(y))?.usingColorSpace(.sRGB)
-            else { return false }
-            return c.redComponent > 0.8 && c.greenComponent > 0.62 && c.blueComponent < 0.35
+            let row = CVPixelBufferGetHeight(image) - 1 - Int(y)
+            guard (0..<CVPixelBufferGetHeight(image)).contains(row),
+                  (0..<CVPixelBufferGetWidth(image)).contains(Int(x)) else { return false }
+            let i = row * CVPixelBufferGetBytesPerRow(image) + Int(x) * 4
+            return CGFloat(bytes[i+2])/255 > 0.8 && CGFloat(bytes[i+1])/255 > 0.62 && CGFloat(bytes[i])/255 < 0.35
         }
         let hits = buttons.filter { button in
             let r = button.frame
@@ -252,7 +288,6 @@ final class Workspace: NSObject, NSApplicationDelegate {
         guard !finished else { return }
         active = active || NSApp.isActive
         observeEdits()
-        if #available(macOS 14, *), let display { sample(display) }
         if !ready && window.isVisible && window.windowNumber > 0 &&
             (task != "L6-5" || calibrated || captureFailed) {
             ready = true
@@ -260,6 +295,7 @@ final class Workspace: NSObject, NSApplicationDelegate {
         }
         guard FileManager.default.fileExists(atPath: directory.appendingPathComponent("check").path) else { return }
         finished = true
+        stream?.stopCapture(completionHandler: nil)
         var result: [String: Any] = ["final_pin": window.isVisible ? pin : "", "became_active": active,
                                      "events": events, "overflow": overflow]
         result["trigger_ns"] = trigger
@@ -284,6 +320,26 @@ final class Workspace: NSObject, NSApplicationDelegate {
         default: exit(64)
         }
         publish("state.json", result)
+    }
+}
+
+extension Workspace: SCStreamOutput, SCStreamDelegate {
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        DispatchQueue.main.async { self.captureFailed = true }
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard !finished, !captureFailed, type == .screen, sample.isValid,
+              let frames = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
+                  as? [[SCStreamFrameInfo: Any]],
+              let status = frames.first?[.status] as? Int, status == SCFrameStatus.complete.rawValue,
+              let image = sample.imageBuffer else { return }
+        if task == "capture-check" {
+            finished = true
+            stream.stopCapture { error in exit(error == nil ? 0 : 1) }
+            return
+        }
+        inspect(image, stamp())
     }
 }
 

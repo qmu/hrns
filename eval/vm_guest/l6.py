@@ -77,6 +77,17 @@ def answer_matches(answer, table):
         r"\s*¥?\s*(?:" + str(value) + "|" + f"{value:,}" + r")(?: yen|円)?(?:です)?[.。]?", text, re.I))
 
 
+def capture_preflight(base):
+    """One tiny, discarded display sample before either guide trial is armed."""
+    try:
+        result = subprocess.run([APP / "MacOS/SteeringFixture", base, "capture-check", "-"],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=5, check=False)
+        return "ready" if result.returncode == 0 else "unavailable"
+    except (OSError, subprocess.TimeoutExpired):
+        return "unavailable"
+
+
 def execute(base, row, turn, await_file, stop_process):
     task = row["scenario"]
     row["bundle"] = plistlib.loads((APP / "Info.plist").read_bytes())["CFBundleIdentifier"]
