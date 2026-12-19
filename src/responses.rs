@@ -274,11 +274,16 @@ fn broker_exchange_inner(path:&Path,body:&Value,timeout_secs:u64,cancelled:&std:
         frame["_hrns_desktop_timeout_ms"] = json!(ms);
         &frame
     } else { body };
-    let mut socket = send_broker_request(path, body, &|| Ok(crate::unix_transport::check(cancelled, deadline)?))?;
+    let check = |end| -> Result<()> {
+        #[cfg(feature = "full")]
+        if crate::controller::idle_transport::interrupted() { bail!("cancelled") }
+        Ok(crate::unix_transport::check(cancelled, end)?)
+    };
+    let mut socket = send_broker_request(path, body, &|| check(deadline))?;
     if long_response {deadline=total_deadline;}
     let mut preview_bytes=0usize;
     loop {
-        let response = read_broker_frame(&mut socket, &|| Ok(crate::unix_transport::check(cancelled, deadline)?))?;
+        let response = read_broker_frame(&mut socket, &|| check(deadline))?;
         if matches!(response["hrns_control"].as_str(),Some("preview"|"desktop_delta")) {
             if (body["hrns_control"]=="desktop_plan") != (response["hrns_control"]=="desktop_delta") {
                 bail!("incorrect broker stream")

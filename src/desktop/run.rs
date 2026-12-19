@@ -10,6 +10,7 @@ use crate::{
     computer_evidence::{LOG_LIMIT, RUN_LIMIT},
     config::Config,
     confined::Confined,
+    controller::idle_transport,
     error::{Context, Result},
     provider::Provider,
     secret_broker::Broker,
@@ -249,7 +250,13 @@ pub(super) trait Backend {
         first_input: &mut Option<Input>,
     ) -> Result<()>;
     fn tick(&self) {
-        std::thread::sleep(Duration::from_millis(100))
+        let end = Instant::now() + Duration::from_millis(100);
+        while let Some(left) = end.checked_duration_since(Instant::now()) {
+            if idle_transport::interrupted() {
+                break;
+            }
+            std::thread::sleep(left.min(Duration::from_millis(10)));
+        }
     }
 }
 
@@ -606,6 +613,7 @@ struct Runner<'a> {
     notes: usize,
     model: &'a mut Provider,
     in_plan: bool,
+    stopping: bool,
     verification: Option<Verification>,
     before_action: Option<BeforeAction>,
     steps: u64,
@@ -794,7 +802,11 @@ impl Runner<'_> {
         send: impl FnOnce(&mut Provider, &mut decider::Call) -> Result<Value>,
     ) -> Result<Value> {
         self.check()?;
-        self.row["outcome"] = json!("in_progress");
+        self.row["outcome"] = json!(if self.stopping {
+            "cancelled"
+        } else {
+            "in_progress"
+        });
         self.row["image_counts"][phase] = json!(images);
         self.row["pending_call"] = json!(phase);
         self.publish(false)?;
@@ -803,10 +815,20 @@ impl Runner<'_> {
         let before = model.request_counts();
         let mut call = decider::Call {
             timing: Value::Null,
-            run_deadline: Some(self.deadline),
+            // Bound the terminal classification from the actual send.
+            // Publishing the pending row may itself block on a journal sync.
+            run_deadline: Some(if self.stopping {
+                self.deadline
+                    .min(Instant::now() + Duration::from_millis(100))
+            } else {
+                self.deadline
+            }),
         };
         let reply = send(model, &mut call);
         let counts = model.request_counts();
+        if idle_transport::interrupted() {
+            self.row["interrupted_call"] = json!(phase);
+        }
         if counts != before {
             self.frames += images;
             let key = if matches!(phase, "actor" | "answer" | "actor_gate") {
@@ -822,7 +844,10 @@ impl Runner<'_> {
         }
         self.check()?;
         let value = reply?;
-        self.publish(false)?;
+        // A terminal classification goes straight to the final journal row.
+        if !self.stopping {
+            self.publish(false)?;
+        }
         Ok(value)
     }
 
@@ -1281,6 +1306,16 @@ impl Runner<'_> {
         self.check()
     }
 
+    fn classify_note(&mut self, number: usize, text: &str) -> Result<Steer> {
+        let answers = self.decide(
+            &format!("C{number}"),
+            &json!({"goal":self.goal,"note":text,"mode":self.job.mode}),
+            decider::steer_questions(),
+            &[],
+        )?;
+        Ok(route(&answers, self.job.mode))
+    }
+
     // The ordinary Lua steer hook still takes all notes at the next outer request.
     fn steer(&mut self) -> Result<bool> {
         let Some(session) = self.ui.session else {
@@ -1305,13 +1340,7 @@ impl Runner<'_> {
                 self.row["steer_pending"] = json!(true);
                 return Ok(true);
             }
-            let answers = self.decide(
-                &format!("C{}", self.notes),
-                &json!({"goal":self.goal,"note":text,"mode":self.job.mode}),
-                decider::steer_questions(),
-                &[],
-            )?;
-            match route(&answers, self.job.mode) {
+            match self.classify_note(self.notes, &text)? {
                 Steer::Stop => bail!("cancelled"),
                 Steer::Redirect => {
                     if text.trim().is_empty() || text.len() > 4096 || text.contains("{{") {
@@ -2009,9 +2038,14 @@ impl Runner<'_> {
                 bail!("invalid_target")
             }
             self.backend.guide(cmd, &view)?;
-            self.wait(35)?;
-            if self.steer()? {
-                return Ok("continue");
+            let now = clock_ns();
+            self.feedback_ns.get_or_insert(now);
+            self.row["feedback_ms"] = json!((now - step_ns) / 1_000_000);
+            for _ in 0..35 {
+                self.wait(1)?;
+                if self.steer()? {
+                    return Ok("continue");
+                }
             }
             self.answer = Some(cmd.line());
             return Ok("guide");
@@ -2268,6 +2302,10 @@ impl Runner<'_> {
         } else {
             result
         };
+        // Preserve the dispatch receipt even when a stop arrived during AX.
+        if result.is_ok() {
+            self.row["ax_reverified"] = json!(true);
+        }
         self.check()?;
         if self.row["model_calls"]["actor_press"].is_object()
             && result
@@ -2300,7 +2338,6 @@ impl Runner<'_> {
         {
             self.written[self.slot] = true;
         }
-        self.row["ax_reverified"] = json!(true);
         let start = Instant::now();
         let complete = self.backend.complete_tree();
         let visual = self.visual(&view);
@@ -2669,6 +2706,26 @@ pub(super) fn execute(
     broker: Option<&Broker>,
     active: &dyn Fn() -> bool,
 ) -> Result<Value> {
+    let Some(session) = ui.session else {
+        return execute_inner(root, config, provider, job, backend, ui, broker, active);
+    };
+    idle_transport::interruptible(crate::steer::stop_probe(root, session)?, || {
+        execute_inner(root, config, provider, job, backend, ui, broker, &|| {
+            active() && !idle_transport::interrupted()
+        })
+    })
+}
+
+fn execute_inner(
+    root: &Path,
+    config: &Config,
+    provider: &mut Provider,
+    job: &Job,
+    backend: &mut dyn Backend,
+    ui: Interaction<'_>,
+    broker: Option<&Broker>,
+    active: &dyn Fn() -> bool,
+) -> Result<Value> {
     let state = Confined::private_state(root)?;
     let lock = state.private_file("desktop-use.lock", libc::O_RDWR | libc::O_CREAT)?;
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
@@ -2698,6 +2755,7 @@ pub(super) fn execute(
         notes: 0,
         model: provider,
         in_plan: false,
+        stopping: false,
         dir: &dir,
         steps: 0,
         journal: vec![],
@@ -2760,6 +2818,32 @@ pub(super) fn execute(
                 break outcome;
             }
         };
+        // A stop during post-action settling ends that action without
+        // claiming an effect. Keep Call C on its own step, with no new
+        // observation, no plan and no authority to override the local stop.
+        if outcome == "cancelled"
+            && r.row["dispatch"].is_string()
+            && r.row["interrupted_call"].is_null()
+            && r.steps < r.limit()
+            && idle_transport::interrupted()
+            && let Some(session) = r.ui.session
+            && let Ok(Some((index, note))) = crate::steer::typed_stop(root, session)
+            && r.clean(&note).is_ok()
+        {
+            if r.record("steer_pending").is_err() {
+                reason = "log_failed".into();
+                break;
+            }
+            r.begin();
+            r.stopping = true;
+            // Only the text-only stop classifier may read a reply after the
+            // brake latches. The outer cancellation flag still takes precedence.
+            let classified =
+                idle_transport::interruptible(|| false, || r.classify_note(index + 1, &note));
+            if !matches!(classified, Ok(Steer::Stop)) {
+                r.row["steer_unconfirmed"] = json!(true);
+            }
+        }
         if r.record(&outcome).is_err() {
             reason = "log_failed".into();
             break;

@@ -27,6 +27,9 @@ impl Locked {
     fn open(root: &Path, session: &str) -> Result<Self> {
         let state = crate::confined::Confined::private_state(root)?;
         let file = state.private_file(&spool_name(session), libc::O_RDWR | libc::O_CREAT)?;
+        Self::lock(file)
+    }
+    fn lock(file: std::fs::File) -> Result<Self> {
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
             return Err(std::io::Error::last_os_error().into());
         }
@@ -122,6 +125,51 @@ pub(crate) fn snapshot(root: &Path, session: &str) -> Result<Vec<String>> {
     Locked::open(root, session)?.notes(session,false)
 }
 
+/// Only explicitly typed, standalone stop commands preempt a desktop
+/// request. Encrypted microphone notes still require speech classification.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn typed_stop(root: &Path, session: &str) -> Result<Option<(usize, String)>> {
+    // The probe already created this spool. Do not sync the workspace
+    // directory again while responding to an interrupt.
+    let state = crate::confined::Confined::private_state_existing(root)?;
+    let file = state.private_file(&spool_name(session), libc::O_RDWR)?;
+    let entries = Locked::lock(file)?.entries()?;
+    for (index, entry) in entries.iter().enumerate() {
+        let Some(text) = entry["text"].as_str() else { continue };
+        let mut words = text.split(|c: char| c.is_whitespace() || "!,、。！.，".contains(c))
+            .filter(|word| !word.is_empty()).peekable();
+        if words.peek().is_some() && words.all(|word| {
+            word.eq_ignore_ascii_case("stop") || matches!(word, "ストップ" | "止めて" | "とめて" | "やめて")
+        }) {
+            return Ok(Some((index, text.to_owned())));
+        }
+    }
+    Ok(None)
+}
+
+/// The parent only appends while a desktop tool owns the turn. Poll the
+/// pinned private file's size; take the lock and parse only on a change.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn stop_probe(root: &Path, session: &str) -> Result<impl Fn() -> bool + use<>> {
+    use std::{cell::Cell, os::unix::fs::MetadataExt};
+    let state = crate::confined::Confined::private_state(root)?;
+    let file = state.private_file(&spool_name(session), libc::O_RDWR | libc::O_CREAT)?;
+    let (path, session) = (root.to_owned(), session.to_owned());
+    let seen = Cell::new(Some(0));
+    Ok(move || {
+        let Some(previous) = seen.get() else { return true };
+        if let Ok(meta) = file.metadata()
+            && meta.nlink() == 1 && meta.len() >= previous && meta.len() <= SPOOL_BYTES
+            && (meta.len() == previous || matches!(typed_stop(&path, &session), Ok(None)))
+        {
+            seen.set(Some(meta.len()));
+            return false;
+        }
+        seen.set(None);
+        true
+    })
+}
+
 /// Promote only a validated redirection. Preserve ordering and notes that
 /// arrived while the decision was in flight.
 #[cfg(any(target_os="macos",test))]
@@ -157,6 +205,19 @@ pub(crate) fn as_request(notes: &[String]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn l6_stop_is_session_local_and_preserves_the_private_spool() {
+        let root = crate::supervisor::scoped::Directory::new().unwrap();
+        let probe = stop_probe(&root.0, "main").unwrap();
+        append(&root.0, "other", "Stop!").unwrap();
+        append(&root.0, "main", "Stop after saving").unwrap();
+        assert!(!probe());
+        append(&root.0, "main", "ストップ、止めて！").unwrap();
+        assert!(probe());
+        assert_eq!(take(&root.0, "main").unwrap(), ["Stop after saving", "ストップ、止めて！"]);
+        assert!(probe());
+    }
 
     #[test]
     fn notes_wait_in_order_and_are_taken_once() {

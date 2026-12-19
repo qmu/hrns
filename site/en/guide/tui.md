@@ -136,7 +136,9 @@ With Clef or Jev, try “Switch to the Billing tab and tell me the current balan
 
 “Scroll down”, “find” and “undo” use background scroll areas and menu items by default. With `"desktop_allow_drive": true` they send keys to a focused target in front. Back, forward, reload and new tab are restricted to supported browsers. Open listening filters these commands first.
 
-Ask the parent to use `operate_desktop` to preview focusing the document in TextEdit. The default `dry-run` returns a proposed action without sending input. Use `guide` for an on-screen hint without input.
+Ask the parent to use `operate_desktop` to preview focusing the document in TextEdit. The default `dry-run` returns a proposed action without sending input. Use `guide` for a hint above normal windows. It leaves the app inactive and the system pointer in place. Keep the control visible. You can type a correction while the hint is showing. The ring can appear in screen recordings.
+
+To stop a running desktop operation, type `Stop!` on its own in the TUI and press Enter. This interrupts a pending model response. Input already sent to the app stays in effect.
 
 The chat model reviews actions and risk together using control labels. It can also receive a window image for visual goals or incomplete Accessibility data. Between commands, the worker checks the target and every value it entered earlier in the plan. If a value has changed, it stops the remaining commands and replans. Replanning includes the current image even if unchanged when the previous request included images or a visual check is needed. If a button opens a sheet or dialog, the worker verifies the result or replans.
 
