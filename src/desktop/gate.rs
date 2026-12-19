@@ -223,6 +223,10 @@ pub(super) fn local_document(url: &str) -> bool {
 }
 
 impl Screen {
+    pub fn pid_save(&self, cmd: &Command, target: &Element) -> bool {
+        cmd.save() && !target.enabled && self.inactive_save && self.local_save(target)
+    }
+
     pub fn local_save(&self, target: &Element) -> bool {
         self.window_role == "AXWindow"
             && self.modal_role.is_none()

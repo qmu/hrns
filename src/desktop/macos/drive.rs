@@ -254,6 +254,34 @@ fn chord_including_flags_and_unicode_carries_nonce() {
 }
 
 #[test]
+fn l3fix14_pid_save_chord_only_sets_command() {
+    unsafe extern "C" {
+        fn CGEventGetFlags(event: Ref) -> u64;
+        fn CGEventGetType(event: Ref) -> u32;
+        fn CGEventGetIntegerValueField(event: Ref, field: u32) -> i64;
+    }
+    // Construct the chord without posting to any process.
+    let drive = Drive::with_nonce(12345).unwrap();
+    let (code, flags) = key_code("cmd+s").unwrap();
+    assert_eq!((code, flags), (1, 1 << 20));
+    let events = drive.keys(code, flags, &[]).unwrap();
+    assert_eq!(events.len(), 4);
+    for (event, (kind, key, mask)) in
+        events
+            .iter()
+            .zip([(12, 55, flags), (10, 1, flags), (11, 1, flags), (12, 55, 0)])
+    {
+        assert_eq!(unsafe { CGEventGetType(event.0) }, kind);
+        assert_eq!(unsafe { CGEventGetIntegerValueField(event.0, 9) }, key);
+        assert_eq!(unsafe { CGEventGetFlags(event.0) }, mask);
+        assert_eq!(
+            unsafe { CGEventGetIntegerValueField(event.0, 42) },
+            drive.nonce
+        );
+    }
+}
+
+#[test]
 fn background_text_events_are_unmodified_unicode_pairs() {
     unsafe extern "C" {
         fn CGEventGetFlags(event: Ref) -> u64;

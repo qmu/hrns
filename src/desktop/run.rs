@@ -188,6 +188,9 @@ pub(super) trait Backend {
     fn save_clear(&self) -> bool {
         false
     }
+    fn save_mtime(&self, _document: &str) -> Option<std::time::SystemTime> {
+        None
+    }
     fn gate_screen(&self, target: &Element) -> Result<gate::Screen>;
     fn prepare(&mut self, action: &Command, view: &View) -> Result<Element> {
         Ok(action.target(&view.ax).context("invalid_target")?.1.clone())
@@ -1594,6 +1597,9 @@ impl Runner<'_> {
         let result = self
             .backend
             .glide(cmd, &target, approval, self.speed, &live);
+        let saving =
+            cmd.save() && self.job.mode == Mode::Background && self.config.desktop_unattended;
+        let mut save_before = None;
         let result = if result.is_ok() {
             let now = clock_ns();
             self.pointer_ns.get_or_insert(now);
@@ -1605,6 +1611,12 @@ impl Runner<'_> {
             let mut first_input = None;
             if self.watch_save {
                 self.check_save(false)?;
+            }
+            if saving {
+                save_before = screen
+                    .save_document
+                    .as_deref()
+                    .and_then(|url| self.backend.save_mtime(url));
             }
             let result = self
                 .backend
@@ -1650,8 +1662,7 @@ impl Runner<'_> {
             self.replan = true;
             return Ok("continue");
         }
-        self.watch_save =
-            cmd.save() && self.job.mode == Mode::Background && self.config.desktop_unattended;
+        self.watch_save = saving;
         if self.watch_save {
             self.check_save(false)?;
         }
@@ -1670,6 +1681,22 @@ impl Runner<'_> {
         self.row["pixels_changed"] = json!(pixels);
         self.row["ax_changed"] = json!(view.ax != after.ax || view.surface != after.surface);
         self.recent.push(step, cmd, &target, &self.row);
+        if saving {
+            // Neither a previous Set nor a changed frame proves the file was saved.
+            // Require both readings for the original document before asking B.
+            let save_after = screen
+                .save_document
+                .as_deref()
+                .and_then(|url| self.backend.save_mtime(url));
+            if !matches!((save_before, save_after), (Some(a), Some(b)) if a != b) {
+                bail!("effect_not_observed")
+            }
+            self.row["effect"] = json!("mtime");
+            state["save_evidence"] = json!("mtime");
+            if local {
+                return Ok("answered");
+            }
+        }
         if local {
             if self.job.mode == Mode::Background && matches!(cmd, Command::Set(..)) {
                 if view.surface.generation != after.surface.generation
@@ -1710,7 +1737,7 @@ impl Runner<'_> {
             text: before_text,
             target,
             visual,
-            local_effect: proof.is_some(),
+            local_effect: saving || proof.is_some(),
         };
         let changed = before.has_evidence(&after, self.backend.static_text());
         if proof.is_none() && changed {

@@ -190,6 +190,8 @@ struct Fake {
     native_unavailable: Option<&'static str>,
     target_app: Option<&'static str>,
     document: Option<&'static str>,
+    save_times: [Option<u64>; 2],
+    sheet_after_save: bool,
     actor_model: Option<&'static str>,
     planner_model: Option<&'static str>,
 }
@@ -221,6 +223,12 @@ impl Backend for Fake {
         self.modal.is_none()
             && (self.actions.is_empty() || self.change != Some("save_dialog"))
             && !(self.change == Some("late_dialog") && self.observations > 7)
+    }
+    fn save_mtime(&self, document: &str) -> Option<std::time::SystemTime> {
+        assert_eq!(Some(document), self.document);
+        let after = self.actions.last().is_some_and(Command::save);
+        self.save_times[usize::from(after)]
+            .map(|s| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s))
     }
     fn gate_screen(&self, target: &Element) -> Result<gate::Screen> {
         Ok(gate::Screen {
@@ -420,6 +428,7 @@ impl Backend for Fake {
             }
         }
         surface.sheet |= self.modal == Some("AXSheet");
+        surface.sheet |= self.sheet_after_save && self.actions.last().is_some_and(Command::save);
         let mut ax = self.controls.clone().unwrap_or_else(|| vec![button, text]);
         if matches!(self.change, Some("drift" | "two_fields")) {
             ax.push(Element {
@@ -499,7 +508,7 @@ impl Backend for Fake {
         if self.change == Some("inactive_save") && action.save() {
             assert_eq!(e, &self.controls.as_ref().unwrap()[1]);
             assert_eq!(e.role, "AXMenuItem");
-            assert_eq!(e.label, "Save");
+            assert!(matches!(e.label.as_str(), "Save" | "保存"));
             assert!(!e.enabled && e.press);
         } else if !unchanged(e, Some(&current), true) {
             bail!("target_changed")
@@ -507,7 +516,9 @@ impl Backend for Fake {
         self.sequence.push("act");
         *first_input = Some(if self.mode == Some(Mode::Drive) {
             run::Input::Events(run::clock_ns())
-        } else if self.locked && action.locked_scroll().is_some() {
+        } else if (self.locked && action.locked_scroll().is_some())
+            || self.gate_screen(e)?.pid_save(action, e)
+        {
             run::Input::PidKey(run::clock_ns())
         } else {
             run::Input::Ax(run::clock_ns())
@@ -3410,6 +3421,7 @@ fn save_fixture(title: &str) -> Fake {
     let mut b = gate_fixture("Next", "AXMenuItem", title);
     b.chat = true;
     b.document = Some("file:///private/tmp/memo.txt");
+    b.save_times = [Some(1), Some(2)];
     let menu = &mut b.controls.as_mut().unwrap()[1];
     menu.id = "cmd+s".into();
     menu.press = true;
@@ -3423,9 +3435,79 @@ fn save_plan() -> Value {
 }
 
 #[test]
+fn l3fix14_save_needs_a_change_to_the_document_even_when_b_would_pass() {
+    for times in [
+        [Some(1), Some(1)],
+        [None, Some(2)],
+        [Some(1), None],
+        [None, None],
+    ] {
+        let mut b = save_fixture("Save");
+        b.save_times = times;
+        let verify = actor(
+            r#"{"goal_done":{"noul":1},"effect_landed":{"noul":1},
+            "recovery":{"choice":"continue","confidence":1,"probabilities":{
+            "continue":1,"reground_visual":0,"replan_actor":0,"blocked_external":0}}}"#,
+        );
+        let (result, rows) = simulate(&mut b, false, vec![save_plan(), verify], 2, 3);
+        assert_eq!(result["stop_reason"], "effect_not_observed", "{rows:?}");
+        assert_eq!(rows[0]["pixels_changed"], true);
+        assert_eq!(rows[0]["gate_reason"], "local_save");
+        assert_eq!(rows[0]["dispatch"], "ax");
+        assert!(rows[0]["model_calls"]["B"].is_null());
+        assert_eq!(b.actions.len(), 1);
+    }
+}
+
+#[test]
+fn l3fix14_inactive_save_uses_pid_key_and_stops_on_sheet_or_missing_effect() {
+    for (sheet, expected) in [
+        (true, "confirmation_required"),
+        (false, "effect_not_observed"),
+    ] {
+        let mut b = save_fixture("保存");
+        b.change = Some("inactive_save");
+        b.controls.as_mut().unwrap()[1].enabled = false;
+        b.sheet_after_save = sheet;
+        b.save_times = [Some(1), Some(1)];
+        let (result, rows) = simulate(&mut b, false, vec![save_plan()], 2, 3);
+        assert_eq!(rows[0]["dispatch"], "pid_key");
+        assert_eq!(
+            rows[0]["gate_reason"],
+            if sheet { "save_dialog" } else { "local_save" }
+        );
+        assert_eq!(result["stop_reason"], expected);
+        assert!(rows[0]["model_calls"]["B"].is_null());
+        assert_eq!(b.actions, [Command::Key("cmd+s".into())]);
+    }
+}
+
+#[test]
+fn l3fix14_only_a_disabled_inactive_local_save_can_post_cmd_s() {
+    let mut b = save_fixture("Save");
+    b.change = Some("inactive_save");
+    let mut item = b.controls.as_ref().unwrap()[1].clone();
+    let mut screen = b.gate_screen(&item).unwrap();
+    let save = Command::parse("key cmd+s").unwrap();
+    assert!(!screen.pid_save(&save, &item));
+    item.enabled = false;
+    assert!(screen.pid_save(&save, &item));
+    assert!(!screen.pid_save(&Command::parse("key cmd+f").unwrap(), &item));
+    screen.inactive_save = false;
+    assert!(!screen.pid_save(&save, &item));
+    screen.inactive_save = true;
+    screen.modal_role = Some("AXSheet".into());
+    assert!(!screen.pid_save(&save, &item));
+    screen.modal_role = None;
+    screen.save_document = None;
+    assert!(!screen.pid_save(&save, &item));
+}
+
+#[test]
 fn l3policy_local_save_requires_existing_file_and_exact_menu() {
     for title in ["Save", "保存"] {
         let mut b = save_fixture(title);
+        b.unchanged = title == "保存";
         let verification = actor(
             r#"{"goal_done":{"noul":1},"effect_landed":{"noul":1},
             "recovery":{"choice":"continue","confidence":1,"probabilities":{
@@ -3436,6 +3518,7 @@ fn l3policy_local_save_requires_existing_file_and_exact_menu() {
         assert_eq!(b.actions, [Command::Key("cmd+s".into())]);
         assert_eq!(rows[0]["gate_layer"], "structure");
         assert_eq!(rows[0]["gate_reason"], "local_save");
+        assert_eq!(rows[0]["effect"], "mtime");
         assert!(!rows[0].to_string().contains("memo.txt"));
     }
 }
@@ -3937,9 +4020,13 @@ fn l3fix10_native_probe_failure_is_logged_and_keeps_review() {
     assert!(b.actions.is_empty());
 }
 
-#[test]
-fn l3fix12_textedit_set_then_local_save_in_background() {
+fn textedit_set_then_save(saved: bool) -> (Value, Vec<Value>) {
     let mut b = save_fixture("Save");
+    if !saved {
+        b.change = Some("inactive_save");
+        b.controls.as_mut().unwrap()[1].enabled = false;
+        b.save_times = [Some(1), Some(1)];
+    }
     b.effects = true;
     b.target_app = Some("com.apple.TextEdit");
     b.voice_goal = Some("Change the text to Status: Approved and save the file.");
@@ -3963,12 +4050,26 @@ fn l3fix12_textedit_set_then_local_save_in_background() {
         "continue":1,"reground_visual":0,"replan_actor":0,"blocked_external":0}}}"#,
     );
     let (result, rows) = simulate(&mut b, false, vec![set, save_plan(), verify], 2, 5);
-    assert_eq!(result["stop_reason"], "answered", "{rows:?}");
     assert_eq!(rows[0]["effect"], "value");
     assert_eq!(rows[1]["action"], "key cmd+s");
     assert_eq!(rows[1]["gate_reason"], "local_save");
-    assert_eq!(rows[1]["dispatch"], "ax");
     assert_eq!(b.actions.len(), 2);
+    (result, rows)
+}
+
+#[test]
+fn l3fix12_textedit_set_then_local_save_in_background() {
+    let (result, rows) = textedit_set_then_save(true);
+    assert_eq!(result["stop_reason"], "answered", "{rows:?}");
+    assert_eq!(rows[1]["dispatch"], "ax");
+}
+
+#[test]
+fn l3fix14_textedit_verified_set_does_not_prove_save() {
+    let (result, rows) = textedit_set_then_save(false);
+    assert_eq!(result["stop_reason"], "effect_not_observed", "{rows:?}");
+    assert_eq!(rows[1]["dispatch"], "pid_key");
+    assert!(rows[1]["model_calls"]["B"].is_null());
 }
 
 #[test]
@@ -4083,7 +4184,7 @@ fn l3fix13_textedit_actor_save_after_verified_set() {
     assert_eq!(row["action"], "key cmd+s");
     assert_eq!(row["gate_layer"], "structure");
     assert_eq!(row["gate_reason"], "local_save", "{row}");
-    assert_eq!(row["dispatch"], "ax");
+    assert_eq!(row["dispatch"], "pid_key");
     assert_eq!(result["stop_reason"], "answered");
     assert_eq!(b.actions.len(), 2);
 }
