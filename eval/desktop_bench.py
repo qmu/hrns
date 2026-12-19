@@ -329,6 +329,10 @@ def native_trial(base, opts, row, canary_exe, config, config_path, work):
         except TimeoutError:
             if canary.poll() not in (21, 22, 23, 24):
                 raise
+            if canary.returncode == 24 and opts.vm_revision:
+                # Diagnostics only: the guest screen when something else holds the front.
+                shot = ROOT / "results" / f"front-{row['scenario']}-{row['locale']}.png"
+                subprocess.run(["screencapture", "-x", shot], check=False, timeout=20)
             row.update(reason="unsupported_background", detail={
                 21: "Canary Accessibility permission required",
                 22: "Canary Input Monitoring permission required",

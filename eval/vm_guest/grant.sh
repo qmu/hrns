@@ -26,3 +26,14 @@ for svc in kTCCServiceAccessibility kTCCServiceScreenCapture kTCCServiceListenEv
 done
 killall tccd || true
 sudo -n killall tccd
+# macOS asks again, in a front-most alert, before an app may bypass the private
+# window picker (measured 2026-12-19: it took the front from the canary in every
+# L3 trial). In this disposable guest record the approval a person gives with
+# "Allow", for this runner only.
+approvals="$HOME/Library/Group Containers/group.com.apple.replayd/ScreenCaptureApprovals.plist"
+mkdir -p "${approvals:h}"
+until=$(date -v+30d -u +%Y-%m-%dT%H:%M:%SZ)
+for key in "$app" "$app/Contents/MacOS/BenchRunner" "$client"; do
+    defaults write "$approvals" "$key" -date "$until"
+done
+killall replayd 2>/dev/null || true
