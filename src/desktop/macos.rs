@@ -12,6 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 mod background;
+#[cfg(test)]
+pub(super) use background::inactive_save_candidate;
 mod drive;
 pub(super) mod escape;
 mod screen;

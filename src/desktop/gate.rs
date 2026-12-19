@@ -87,6 +87,9 @@ pub(super) struct Screen {
     // Local identity only. Never send or journal the document URL.
     #[serde(skip)]
     pub save_document: Option<String>,
+    // Only the native File > Save resolver can attest to an inactive app.
+    #[serde(skip)]
+    pub inactive_save: bool,
 }
 
 pub(super) fn authorization(name: &str) -> bool {
@@ -225,7 +228,7 @@ impl Screen {
             && self.modal_role.is_none()
             && !self.incomplete
             && self.save_document.as_deref().is_some_and(local_document)
-            && target.enabled
+            && (target.enabled || self.inactive_save)
             && target.press
             && target.id == "cmd+s"
             && target.role == "AXMenuItem"

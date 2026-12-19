@@ -293,6 +293,27 @@ fn scores(answers: &Value, questions: &Value) -> Value {
     log
 }
 
+// Keep one pre-dispatch observation for a later actor completion check.
+// No command payload, answer text or additional history is retained.
+struct BeforeAction {
+    view: View,
+    text: Vec<String>,
+    target: Element,
+    visual: bool,
+    local_effect: bool,
+}
+
+impl BeforeAction {
+    fn has_evidence(&self, after: &View, text: &[String]) -> bool {
+        self.local_effect
+            || self.view.pixels_changed(after)
+            || self.view.ax != after.ax
+            || self.view.surface != after.surface
+            || self.view.window != after.window
+            || self.text != text
+    }
+}
+
 struct Verification {
     state: Value,
     before: Vec<u8>,
@@ -373,6 +394,7 @@ struct Runner<'a> {
     model: &'a mut Provider,
     in_plan: bool,
     verification: Option<Verification>,
+    before_action: Option<BeforeAction>,
     steps: u64,
     journal: Vec<u8>,
     dir: &'a Confined,
@@ -864,6 +886,7 @@ impl Runner<'_> {
                     self.misses = 0;
                     self.replan = false;
                     self.done_recheck = false;
+                    self.before_action = None;
                     self.recent = History::default();
                     self.last_image.clear();
                     self.last_sent.clear();
@@ -1401,6 +1424,33 @@ impl Runner<'_> {
         self.row["action"] = json!(cmd.action());
         match cmd {
             Command::Done(answer) => {
+                if proposal.fallback
+                    && let Some(before) = self.before_action.take()
+                {
+                    // A scored the observation before the actor replied. B compares
+                    // the last actual input with a fresh observation, never with
+                    // the actor's description of what it accomplished.
+                    if !decider::available(self.config, &self.model.budget_status()) {
+                        bail!("verification_budget_exhausted")
+                    }
+                    let after = self.observe()?;
+                    if !before.has_evidence(&after, self.backend.static_text()) {
+                        bail!("completion_unconfirmed")
+                    }
+                    let last = self.recent.0.back().context("completion_unconfirmed")?;
+                    let evidence = json!({
+                        "step":step, "goal":self.goal, "target_app":self.job.target_app,
+                        "mode":self.job.mode, "window":before.view.window, "ax":before.view.ax,
+                        "recent":self.recent, "target":before.target, "proposed_action":last["action"],
+                        "completion_check":true
+                    });
+                    self.prepare_verification(evidence, &before, after)?;
+                    if self.verify()? != "answered" {
+                        bail!("completion_unconfirmed")
+                    }
+                    self.answer = Some(answer.clone());
+                    return Ok("answered");
+                }
                 if done >= 0.85 && (self.landed || step == 1 || self.done_recheck) {
                     self.answer = Some(answer.clone());
                     return Ok("answered");
@@ -1655,6 +1705,20 @@ impl Runner<'_> {
             self.replan = true;
             return Ok("continue");
         }
+        let before = BeforeAction {
+            view,
+            text: before_text,
+            target,
+            visual,
+            local_effect: proof.is_some(),
+        };
+        let changed = before.has_evidence(&after, self.backend.static_text());
+        if proof.is_none() && changed {
+            self.prepare_verification(state, &before, after)?;
+        }
+        if !self.in_plan {
+            self.before_action = Some(before);
+        }
         if proof.is_some() {
             return Ok(match flow {
                 Some(plan::Flow::Last) => "answered",
@@ -1662,15 +1726,31 @@ impl Runner<'_> {
                 _ => "continue",
             });
         }
-        if !pixels
-            && view.ax == after.ax
-            && view.surface == after.surface
-            && view.window == after.window
-        {
+        if !changed {
             return self.miss();
         }
+        if self.in_plan {
+            return Ok("verify");
+        }
+        self.verify()
+    }
+
+    fn prepare_verification(
+        &mut self,
+        mut state: Value,
+        before: &BeforeAction,
+        after: View,
+    ) -> Result<()> {
+        let BeforeAction {
+            view,
+            text: before_text,
+            target,
+            visual,
+            ..
+        } = before;
+        let pixels = view.pixels_changed(&after);
         let after_text = self.backend.static_text();
-        if before_text != after_text {
+        if before_text != after_text || state["completion_check"] == true {
             for line in before_text.iter().chain(after_text) {
                 self.clean(line)?;
             }
@@ -1705,17 +1785,18 @@ impl Runner<'_> {
             json!({"sheet":view.surface.sheet,"windows":view.surface.windows});
         state["after_surface"] =
             json!({"sheet":after.surface.sheet,"windows":after.surface.windows});
-        let visual = pixels && (visual || self.visual(&after) || view.ax == after.ax);
+        let visual = pixels && (*visual || self.visual(&after) || view.ax == after.ax);
         self.verification = Some(Verification {
             state,
-            before: view.jpeg,
+            before: if visual {
+                view.jpeg.clone()
+            } else {
+                Vec::new()
+            },
             after: after.jpeg,
             visual,
         });
-        if self.in_plan {
-            return Ok("verify");
-        }
-        self.verify()
+        Ok(())
     }
 
     fn verify(&mut self) -> Result<&'static str> {
@@ -1751,6 +1832,9 @@ impl Runner<'_> {
         if probability(&b["effect_landed"]["noul"]).context("invalid_effect_score")? < 0.60
             || recovery == "reground_visual"
         {
+            if state["completion_check"] == true {
+                bail!("completion_unconfirmed")
+            }
             self.recent.effect("model_miss");
             return self.miss();
         }
@@ -1810,6 +1894,7 @@ pub(super) fn execute(
         steps: 0,
         journal: vec![],
         verification: None,
+        before_action: None,
         backend,
         broker,
         active,

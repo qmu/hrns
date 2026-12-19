@@ -325,11 +325,13 @@ a separate `actor_gate` review.
 
 **Saving a local file.** In unattended background mode, `key cmd+s` can
 save an existing document. The pinned window must still have the same local
-`file://` AXDocument. The worker checks the app's File menu for an enabled
+`file://` AXDocument. The worker checks the app's File menu for a single
 AXMenuItem titled exactly `Save` or `保存` with the plain Cmd+S shortcut.
-It filters out same-title alternatives with different shortcuts before
-checking that exactly one plain Save is enabled and pressable. It presses
-that item with AXPress. If preparation fails, the worker stops. The step
+It filters out same-title alternatives with different shortcuts. The item
+must support AXPress. If the menu reports it disabled, the worker attempts
+AXPress only when both the frontmost process and the app's AXFrontmost
+confirm that the app is inactive. An unreadable enabled flag stops the run.
+Dispatch alone cannot establish that the file was saved. The step
 may include a fixed `save_blocked` reason without the document URL. The worker
 never sends a keystroke for background Save. Any parent target list must
 include the actual menu item. The journal records
@@ -354,7 +356,11 @@ that failed, capped at 64 characters and without AX values.
 `window_subrole_status` records the numeric AX result for the pinned window.
 For a missing subrole, the fallback requires an AXWindow in the app’s
 AXWindows with explicit AXMain true and AXModal false. A timeout, a stale
-handle or an explicit nonstandard subrole cannot qualify.
+handle or an explicit nonstandard subrole cannot qualify. If a structural
+probe elsewhere in the tree returns AX error `-25200` for AXSubrole and
+the attribute list cannot establish absence, the worker reads AXRole and
+AXSubrole together once on the same element. A changed role or unresolved
+failure keeps the separate review.
 
 There is no session approval. Headless calls such as `-p` and RPC return
 `blocked` with `confirmation_required` when approval is needed.
@@ -392,6 +398,11 @@ conversation. The Web worker retains its existing restriction on desktop tools.
   to static text and pixels alone cannot skip Call B. A landed action alone does not
   verify the user's goal. The worker reserves room for verification before
   input. Clef and Jev keep action selection and actor review separate.
+  When the actor reports `done` after input, the worker observes the window
+  again. With evidence of a change or a locally confirmed effect, Call B
+  compares this observation with the one before the last input. The actor's
+  answer is excluded from the check. Both the effect and the goal must pass.
+  An inconclusive check stops with `completion_unconfirmed`.
 - The existing `computer_max_steps` and `computer_timeout_secs` limits apply
   (defaults 30 steps and 300 seconds). Use `max_steps` to lower the step
   limit. No call can increase the parent grant.
