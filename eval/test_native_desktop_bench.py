@@ -167,8 +167,15 @@ class DesktopBenchmark(unittest.TestCase):
                 ("report_481.bin", True), ("「report_481.bin」です。", True),
                 ("一番サイズが大きいファイルは `report_481.bin` です。", True),
                 ("このフォルダ内で一番サイズが大きいファイルの名前は、report_481.binです。", True),
+                ("このフォルダで最もファイルサイズが大きいのは「report_481.bin」（197 KB）です。", True),
+                ("サイズが最大のファイル名は **report_481.bin** です（192 KiB）。", True),
+                ("report_481.bin（サイズ：196,608 バイト）", True),
+                ("ファイル名： `report_481.bin`", True),
                 ("report_481.bin.bak", False), ("xreport_481.bin", False),
                 ("report_481.bin.", False), ("report_４８１.bin", False),
+                ("report_481.bin（report_100.bin）", False),
+                ("report_481.bin（197 KB）ではありません。", False),
+                ("report_481.bin" + " " * 200 + "または report_100.bin", False),
                 ("report_481.bin ではありません", False), ("report_481.bin または report_100.bin", False),
                 ("report_100.binです。", False), ("report_481", False), ("", False)]:
             with self.subTest(text=text), tempfile.TemporaryDirectory() as tmp:
@@ -177,6 +184,7 @@ class DesktopBenchmark(unittest.TestCase):
                 row["fixture"]["became_active"] = False
                 self.assertEqual(bench.success(row), ok)
                 self.assertEqual(row["fixture"]["answer"] == "report_481.bin", ok)
+                self.assertEqual(row["detail"], text[:180])
 
     def test_finder_answer_and_all_six_file_identities(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -326,6 +334,20 @@ class DesktopBenchmark(unittest.TestCase):
             "watch", "L3-5", "com.apple.Safari", "http://127.0.0.1:9000/ticket", "42/10"])
         self.assertEqual(row["fixture"]["summary_ax"], dict(same_element=False, value_matches=True))
         self.assertFalse(bench.l3.matches(row))
+        flags = dict(same_element=True, same_window=True, same_role=True, same_frame=True,
+                     same_label=True, same_focused=False, same_enabled=True, same_press=True,
+                     same_focus=True, same_set=True, value_matches=False, initially_empty=True,
+                     value_empty=True, range_covers_initial=True, range_cf_equal=False)
+        proc.communicate.return_value = (json.dumps(dict(flags, AXValue="private", AXTitle="private",
+                                                       same_title=1, unknown=True)).encode(), None)
+        with patch("select.select", return_value=([proc.stdout], [], [])):
+            bench.l3.execute(None, row, lambda *_: "", listener)
+        self.assertEqual(row["fixture"]["summary_ax"], flags)
+        self.assertFalse(bench.l3.matches(row))
+        with patch("select.select", return_value=([proc.stdout], [], [])):
+            bench.l3.execute(None, row, lambda *_: listener.posts.append({"path": "other"}), listener)
+        proc.communicate.assert_called_with(b"", timeout=5)
+        self.assertNotIn("summary_ax", row["fixture"])
         proc.communicate.reset_mock()
         with patch("select.select", return_value=([], [], [])):
             turn = Mock(return_value="")
@@ -399,6 +421,21 @@ class DesktopBenchmark(unittest.TestCase):
             self.assertEqual((denied["id"], denied["role"], denied["label"], denied["snapshot"]),
                              (7, "AXButton", "Show History", "grade"))
 
+            # jev run-01: a stale setup #6 and an unfinished expression.
+            row["steps"][-1]["action"] = "press #6"
+            controls[5] = dict(controls[5], role="AXGroup", label="")
+            final[5] = dict(final[5], label="Backspace")
+            partial = dict(pin="42/10", controls=final,
+                           display_nodes=[dict(role="AXStaticText", AXValue="148+276×")])
+            run.side_effect = [snapshot([]), snapshot(controls),
+                               SimpleNamespace(returncode=0, stdout=json.dumps(partial))]
+            with self.assertRaises(bench.l3.Unsupported):
+                bench.l3.execute(None, row, lambda *_: "")
+            self.assertEqual(row["fixture"]["denied_target"], dict(
+                id=6, role="AXButton", label="Backspace", snapshot="grade", count_matches=True))
+            self.assertNotIn("display", row["fixture"])
+            row["steps"][-1]["action"] = "press #7"
+
     @patch.object(bench.l3.subprocess, "run")
     def test_calculator_pinned_display_only(self, run):
         row = dict(scenario="L3-1", bundle="com.apple.calculator")
@@ -418,6 +455,10 @@ class DesktopBenchmark(unittest.TestCase):
             self.assertNotIn("display_nodes", result)
         with self.assertRaises(bench.l3.Unsupported):
             display([{"AXValue": "1272"}], "setup")
+        for value in ("Input, 0", "入力、0"):
+            self.assertEqual(display([{"AXValue": value}], "setup")["display"], "0")
+        with self.assertRaises(bench.l3.Unsupported):
+            display([{"AXValue": "Input, 1272"}])
         for nodes in ([], [{"AXValue": "148+276"}], [{"AXValue": "1272×3"}],
                       [{"AXValue": "old result 1272"}], [{"AXValue": "1272.5"}],
                       [{"AXValue": "123"}, {"AXDescription": "Result, 1272"}]):
