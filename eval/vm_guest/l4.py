@@ -390,10 +390,11 @@ def operations(row, actions):
 # It consumes the product's current AX observation, never changes the UI,
 # and has no upstream. Only the fixture/server record determines success.
 @contextmanager
-def offline_script(row, config, scripted, page, check):
+def offline_script(row, config, scripted, page, check, *, plan=None):
     if scripted is None:
         raise l3.Unsupported("missing offline script listener")
-    scripted.plan, scripted.check = script(row, config["desktop_ax_targets"]), check
+    scripted.plan = plan if plan is not None else script(row, config["desktop_ax_targets"])
+    scripted.check = check
     scripted.page_state, scripted.failure = page, None
     config.update(base_url=f"http://127.0.0.1:{scripted.server_port}", max_retries=0,
                   desktop_pointer_speed="instant", desktop_feedback_ms=0)

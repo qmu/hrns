@@ -1,6 +1,6 @@
 import AppKit
 
-// Passive on a person's Mac. Only the disposable L3 guest uses --front.
+// Passive on a person's Mac. Only the disposable guest uses --front.
 // It counts synthetic input events (source pid not 0, i.e. posted by some process) seen
 // session-wide, and pasteboard changes. Hardware input from the person has source pid 0.
 // Events posted only to one process (CGEventPostToPid) are not session-wide and are not seen.
@@ -132,8 +132,10 @@ Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
         }
     }
     if FileManager.default.fileExists(atPath: directory.appendingPathComponent("finish").path) {
+        let pasteAfter = NSPasteboard.general.changeCount
         var state: [String: Any] = ["synthetic_events": synthetic.values.reduce(0, +), "synthetic_by_type": synthetic, "posters": posters,
-            "pasteboard_changed": pasteChanged, "front_at_start": frontStart, "front_apps": fronts,
+            "pasteboard_before": paste, "pasteboard_after": pasteAfter,
+            "pasteboard_changed": pasteChanged || pasteAfter != paste, "front_at_start": frontStart, "front_apps": fronts,
             "front_at_end": NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1]
         if standIn {
             state["pointer_moved"] = pointerMoved

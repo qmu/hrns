@@ -365,7 +365,8 @@ def stage(directory, opts):
     driver = directory / "eval"
     (driver / "native_tui").mkdir(parents=True)
     (driver / "vm_guest").mkdir()
-    for file in ("vm_guest/l3.py", "vm_guest/l4.py", "desktop_bench.py", "native_tui/__init__.py", "native_tui/driver.py"):
+    for file in ("vm_guest/l3.py", "vm_guest/l4.py", "vm_guest/l5.py", "desktop_bench.py",
+                 "native_tui/__init__.py", "native_tui/driver.py"):
         shutil.copy(ROOT / "eval" / file, driver / file)
     for name in ("grant.sh", "capture_approval.py"):
         shutil.copy(ROOT / "eval/vm_guest" / name, directory / name)
@@ -449,8 +450,8 @@ def run_guest(opts, stage_dir, evidence, vm, ip, forward):
     wait_gui(ssh)
     command(*ssh, f"umask 077 && mkdir -p /Users/admin/bench && mkdir {remote}")
     command("scp", *options, "-r", *sorted(stage_dir.iterdir()), f"{target}:{remote}/", timeout=300)
-    command(*ssh, f"cd {remote} && /bin/zsh ./grant.sh")
     level = getattr(opts, "level", None)
+    command(*ssh, f"cd {remote} && /bin/zsh ./grant.sh" + (" L5" if level == "L5" else ""))
     if level not in bench.LEVELS:
         # A person's app is frontmost on a real Mac. In a freshly booted guest nothing is,
         # and the first launch of the fixture is activated by macOS (measured: the first two
@@ -501,7 +502,7 @@ def main():
     parser.add_argument("--canary", type=Path)
     parser.add_argument("--seed", type=int)
     parser.add_argument("--drive", action="store_true")
-    parser.add_argument("--level", choices=bench.LEVELS, help="native or dynamic tasks (default: L1 + L2)")
+    parser.add_argument("--level", choices=bench.LEVELS, help="guest task level (default: L1 + L2)")
     opts = parser.parse_args()
     if opts.level and opts.drive:
         parser.error(f"{opts.level} is background only")

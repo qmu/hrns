@@ -586,6 +586,7 @@ func snapshot() -> [String: Any]? {
                                      "set": set, "enabled": e.enabled(writableMemo: memo && set),
                                      "rect":[rect.minX, rect.minY, rect.width, rect.height]]
         if memo { control["memo"] = true }
+        if task == "L5-4", localPage { control["reviewPage"] = true }
         if task == "L4-2", localPage {
             control["projectPage"] = true
             control["focus"] = e.writable("AXFocused")
@@ -626,6 +627,11 @@ func snapshot() -> [String: Any]? {
         guard readLine() == "check" else { exit(0) }
         deadline = Date().addingTimeInterval(3)
         return nil
+    }
+    if task == "L5-4", phase == "setup", web {
+        problem = "local Safari review queue unavailable"
+        let buttons = controls.filter { $0["reviewPage"] as? Bool == true && $0["role"] as? String == "AXButton" }
+        guard buttons.count == 6 else { return nil }
     }
     if task == "L4-2", phase == "setup", web {
         for (role, label, key, capability) in [("AXTextField", "Project", "query", "set"),
@@ -737,14 +743,14 @@ func snapshot() -> [String: Any]? {
             return nil
         }
         if !list { return nil }
-    case "L3-5", "L3-6", "L4-2", "L4-5":
+    case "L3-5", "L3-6", "L4-2", "L4-5", "L5-4":
         problem = "local Safari AXWebArea unavailable"
         if !web { return nil }
     default: break
     }
     checkFront()
     if phase == "close" {
-        guard ["L3-2", "L3-3", "L3-5", "L3-6", "L4-2", "L4-5"].contains(task) else { reject("invalid cleanup") }
+        guard ["L3-2", "L3-3", "L3-5", "L3-6", "L4-2", "L4-5", "L5-4"].contains(task) else { reject("invalid cleanup") }
         guard let button = window.node("AXCloseButton"), button.owned(pid)
         else { reject("trial window close unavailable") }
         if task == "L3-2" { closeMemo(app, window, pid, button) }
