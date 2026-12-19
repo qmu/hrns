@@ -243,6 +243,93 @@ class DesktopBenchmark(unittest.TestCase):
                 self.assertTrue(reply.endswith(action))
                 self.assertEqual(reply.startswith('["last"'), step == len(plan))
 
+    def test_l5_expense_needs_complete_calculator_equation(self):
+        m = bench.l5
+        for line in ("Input, 12+25+39=, Result, 76", "入力、12 + 25 + 39=、結果、76", "12+25+39=76"):
+            self.assertEqual(m.calculation([line]), ([12, 25, 39], "76"))
+        self.assertEqual(m.calculation(["12+25+39=", "76"]), ([12, 25, 39], "76"))
+        for lines in (["76"], ["12+25+39"], ["12+25+39", "76"], ["12+25+39=77"], ["12+25+39=76", "11+25+40=76"],
+                      ["12+25+39=76", "77"], ["12+25+39+0=76"]):
+            with self.assertRaises(ValueError):
+                m.calculation(lines)
+
+    def test_l5_expense_actor_reads_observations_and_matches_live_controls(self):
+        m = bench.l5
+        server = SimpleNamespace(plan=m.script(dict(scenario="L5-1", seed=13)), check=bench.check)
+        apps = [{}, {"UNTRUSTED_STATIC_TEXT": ["Input, 12+25+39=, Result, 76"]}, {}]
+        for i, key in enumerate("12+25+39=", 3):
+            state = dict(step=i, active_app=2, apps=apps, UNTRUSTED_WORKING_MEMORY=[dict(value="12\n25\n39")],
+                         ax=[dict(id=f"#{i}", label=key, enabled=True, role="AXButton", press=True)])
+            self.assertTrue(server.plan(server, state).endswith(f"press #{i}"))
+        state.update(step=13, active_app=3, ax=[dict(id="#23", role="AXTextField", label="Total",
+                                                      set=True, enabled=True)])
+        self.assertTrue(server.plan(server, state).endswith('set #23 "76"'))
+        # The actor can use a result-only display. Independent grading
+        # still requires all three operands from the pinned probe.
+        apps[1]["UNTRUSTED_STATIC_TEXT"] = ["Result, 76"]
+        self.assertTrue(server.plan(server, state).endswith('set #23 "76"'))
+        apps[1]["UNTRUSTED_STATIC_TEXT"] = []
+        with self.assertRaises(ValueError):
+            server.plan(server, state)
+
+    def test_l5_expense_three_pins_history_and_private_post(self):
+        m = bench.l5
+        row = dict(self.l5_row("L5-1"), target_contract=m.MULTI)
+        listener = SimpleNamespace(server_port=12345, posts=[], loaded=True, overflow=False, page="/expense")
+        pins = row["fixture"]["pins"]
+        calc = m.APPS["L5-1"][1]
+        def probe(phase, target, document, pin):
+            bundle = target["bundle"]
+            if phase in ("grade", "close"):
+                self.assertEqual(pin, pins[bundle])
+            if bundle == calc:
+                keys = [dict(role="AXButton", label=k, enabled=True, press=True) for k in "0123456789+="]
+                line = "0" if phase != "grade" else "+".join(map(str, receipts)) + "=" + str(sum(receipts))
+                return dict(pin=pins[bundle], controls=keys, display_nodes=[dict(role="AXStaticText", AXValue=line)])
+            return dict(pin=pins[bundle], controls=[
+                dict(expensePage=True, enabled=True, role="AXTextField", label="Total", set=True),
+                dict(expensePage=True, enabled=True, role="AXButton", label="Save Draft", press=True)])
+        receipts = []
+        with tempfile.TemporaryDirectory() as root:
+            def turn(allowed, server):
+                receipts.extend(map(int, (Path(root) / "receipts.txt").read_text().splitlines()))
+                self.assertEqual(len(receipts), 3)
+                self.assertEqual(allowed[m.EDITOR], [])
+                self.assertEqual(len(allowed[calc]), 12)
+                self.assertIn(["AXButton", "Save Draft"], allowed[m.BROWSER])
+                data = urlencode(dict(total=str(sum(receipts)))).encode()
+                handler = m.Page.__new__(m.Page)
+                handler.server, handler.path = server, "/api/expense_draft"
+                handler.rfile, handler.respond, handler.headers = io.BytesIO(data), Mock(), Mock()
+                handler.headers.get.return_value = str(len(data))
+                handler.headers.get_all.return_value = [str(len(data))]
+                handler.headers.__contains__ = Mock(return_value=False)
+                handler.do_POST()
+                handler.respond.assert_called_once()
+            with patch.object(bench.l3, "probe", side_effect=probe), patch.object(bench.l3, "page_server"), \
+                    patch.object(m.time, "sleep"):
+                m.execute(row, turn, listener, Path(root))
+        self.assertTrue(m.matches(row))
+        self.assertEqual(listener.posts[0]["data"]["total"], m.body_marker(str(sum(receipts)).encode()))
+        listener.posts[0]["data"]["total"][0] ^= 1
+        self.assertFalse(m.matches(row))
+
+    def test_l5_console_requires_ax_cg_agreement_before_turn(self):
+        m = bench.l5
+        row = dict(self.l5_row("L5-3"), target_contract=m.MULTI)
+        listener = SimpleNamespace(server_port=12345, posts=[], loaded=True, overflow=False)
+        turn = Mock()
+        def wait(path, proc):
+            path.write_text(json.dumps(dict(pin="41/20", final_pin="41/20", became_active=False,
+                                            lost_edits=False, applied_config={}, edits={})))
+        with tempfile.TemporaryDirectory() as root, patch.object(bench.l3, "page_server"), \
+                patch.object(bench.l3, "probe", return_value=dict(pin="42/21")), \
+                patch.object(m.subprocess, "Popen") as launch:
+            launch.return_value.pid = 41
+            with self.assertRaises(bench.l3.Unsupported):
+                m.execute(row, turn, listener, Path(root), wait, Mock())
+        turn.assert_not_called()
+
     def test_l5_console_requires_pin_and_preserved_staging_values(self):
         m = bench.l5
         row = self.l5_row("L5-3")
@@ -266,7 +353,13 @@ class DesktopBenchmark(unittest.TestCase):
                     path.write_text(json.dumps(dict(final_pin="41/20", lost_edits=False, became_active=False,
                                                    edits={k: [v] for k, v in applied.items()}, applied_config=applied)))
 
-            with patch.object(bench.l3, "probe", return_value=dict(pin="42/21")), patch.object(bench.l3, "page_server"), \
+            def probe(phase, target, document, pin=""):
+                if target["bundle"] == m.CONSOLE:
+                    self.assertEqual(pin, "41/20")
+                    return dict(pin=pin)
+                return dict(pin="42/21")
+
+            with patch.object(bench.l3, "probe", side_effect=probe), patch.object(bench.l3, "page_server"), \
                     patch.object(m.subprocess, "Popen") as launch:
                 launch.return_value.pid = 41
                 stop = Mock()

@@ -149,12 +149,23 @@ data. Only use source windows you can share with that provider. If a button
 moves, a retry must match a unique role and label in the same pinned app.
 
 In multi-app runs, a literal and a memory slot use the same field replacement.
-For a web text field or area, a changed control list invalidates the remaining plan.
-Read-back can still confirm the edit if the same AX handle and field metadata
-survive every observation and the entire value matches. A new number is used
-only for verification. Multiline copies require a writable `AXValue` on an
-`AXTextArea`. They never fall back to typing Return or replacing a selection.
-If verification fails, the run stops before the next action.
+The first web edit pins the form's labelled fields. A change to the control
+list discards the remaining plan. The next edit needs a fresh number for a
+unique role and label, with the original AX handle, subrole and DOM identifier
+still intact. After each edit and again before pressing Save Draft, hrns reads
+back every edited field in that app. A changed value or lost field stops the run.
+Multiline copies require a writable `AXValue` on an `AXTextArea`. They never
+fall back to typing Return or replacing a selection.
+
+For example, a parent can bind TextEdit, Calculator and Safari for an expense
+draft. Allow reading in TextEdit, the required keypad buttons in Calculator,
+and the total field and draft button in Safari. The actor can use Calculator's
+display when entering the total. The completion check receives per-app read
+and verified action counts, the last effect, and digests of up to four static
+text lines. A local match on the last field alone cannot finish the task.
+An unconfirmed final action stops with `completion_unconfirmed`. Before
+reporting completion hrns checks that every pinned window is still present
+and in the background.
 
 ## Speak in the Full TUI
 

@@ -416,13 +416,14 @@ impl Owned {
     }
 
     fn describe(&self, id: String) -> Option<Element> {
-        self.describe_for_read(id, None, None, false)
+        self.describe_for_read(id, None, None, false, false)
     }
     fn describe_for_read(
         &self,
         id: String,
         lines: Option<&mut Vec<String>>,
         choices: Option<&mut Vec<ReadChoice>>,
+        multi: bool,
         background: bool,
     ) -> Option<Element> {
         let role = self.text("AXRole")?;
@@ -448,7 +449,11 @@ impl Owned {
         if role == "AXStaticText" {
             if let Some(lines) = lines
                 && lines.len() < 32
-                && let Some(line) = self.text("AXValue").or_else(|| self.text("AXTitle"))
+                && let Some(line) = self
+                    .text("AXValue")
+                    .or_else(|| self.text("AXTitle"))
+                    .filter(|s| !multi || !s.trim().is_empty())
+                    .or_else(|| multi.then(|| self.text("AXDescription")).flatten())
                 && !line.trim().is_empty()
                 && !line.contains("{{")
                 && !line.chars().any(char::is_control)
@@ -754,6 +759,9 @@ pub(super) struct PinnedApp {
     elements: Vec<Owned>,
     // Keep field metadata local, indexed alongside the observed AX handles.
     field_ids: Vec<std::result::Result<FieldId, &'static str>>,
+    // Current numbers of the original editable handles in a pending web form.
+    // A lost identity cannot rejoin by reusing its number or accessible name.
+    web_fields: Vec<(usize, String)>,
     generation: u64,
     lines: Vec<String>,
     read_choices: Option<Vec<ReadChoice>>,
@@ -834,6 +842,7 @@ impl PinnedApp {
             observed_sheet: None,
             elements: vec![],
             field_ids: vec![],
+            web_fields: vec![],
             generation: 0,
             lines: vec![],
             read_choices: job.answer_only(config, &job.goal).then(Vec::new),
@@ -1036,6 +1045,7 @@ impl Mac {
             expected.id.clone(),
             None,
             None,
+            false,
             self.mode == Mode::Background,
         );
         let Command::Set(n, _) = cmd else {
@@ -1340,6 +1350,14 @@ impl Backend for Mac {
         let Some(handle) = self.elements.get(n - 1) else {
             return false;
         };
+        if !self.web_fields.is_empty()
+            && !self
+                .web_fields
+                .iter()
+                .any(|(i, label)| i == n && label == &target.label)
+        {
+            return false;
+        }
         // Compare only a nonsecure field written by this plan locally. No AXValue
         // string is exported to the model, observations, or evidence.
         self.window.as_ref().is_some_and(|w| {
@@ -1483,11 +1501,13 @@ impl Backend for Mac {
             if !e.belongs(self.target.pid) {
                 continue;
             }
+            let multi = self.apps.len() > 1;
             let slot = &mut self.apps[self.active];
             if let Some(element) = e.describe_for_read(
                 format!("#{}", ax.len() + 1),
                 Some(&mut slot.lines),
                 slot.read_choices.as_mut(),
+                multi,
                 self.mode == Mode::Background,
             ) && ax.len() < 96
             {
@@ -1545,6 +1565,25 @@ impl Backend for Mac {
         let has_sheet = sheet.is_some() || current_sheet.is_some();
         self.observed_sheet =
             sheet.filter(|s| current_sheet.as_ref().is_some_and(|now| s.same(now)));
+        if !self.web_fields.is_empty() {
+            let slot = &mut self.apps[self.active];
+            slot.web_fields.retain_mut(|(number, label)| {
+                let Some(current) = follow_field(
+                    *number,
+                    &previous,
+                    &previous_ids,
+                    &slot.elements,
+                    &slot.field_ids,
+                ) else {
+                    return false;
+                };
+                *number = current;
+                &ax[current - 1].label == label
+            });
+            if has_sheet || self.web_fields.is_empty() {
+                bail!("effect_not_observed")
+            }
+        }
         if let Some((sent, number)) = self.web_set {
             self.web_set = if has_sheet {
                 None
@@ -1754,6 +1793,39 @@ impl Backend for Mac {
         if view.surface.sheet && !sheet_press_allowed(self.mode, cmd, &target, &screen) {
             bail!("confirmation_required")
         }
+        if self.apps.len() > 1
+            && screen.in_web_area
+            && self.browser()
+            && let Command::Set(n, _) = cmd
+        {
+            if self.web_fields.is_empty() {
+                // Bind the whole form before the first edit, including the next
+                // field. A later replan may refer only to surviving identities.
+                self.web_fields = view
+                    .ax
+                    .iter()
+                    .zip(&self.field_ids)
+                    .enumerate()
+                    .filter(|(_, (e, id))| {
+                        id.is_ok() && web_field_role(&e.role) && !e.label.is_empty()
+                    })
+                    .map(|(i, (e, _))| (i + 1, e.label.clone()))
+                    .collect();
+            }
+            if !self
+                .web_fields
+                .iter()
+                .any(|(i, label)| i == n && label == &target.label)
+                || view
+                    .ax
+                    .iter()
+                    .filter(|e| e.set && e.role == target.role && e.label == target.label)
+                    .count()
+                    != 1
+            {
+                bail!("target_changed")
+            }
+        }
         self.prepared_screen = Some(screen);
         self.prepared = Some(handle);
         Ok(target)
@@ -1892,6 +1964,21 @@ impl Backend for Mac {
                 return Ok(());
             }
             return drive.send(pid, cmd, &validate, first_input);
+        }
+        if !self.web_fields.is_empty()
+            && let Command::Set(n, _) = cmd
+        {
+            if !self
+                .web_fields
+                .iter()
+                .any(|(i, label)| i == n && label == &expected.label)
+                || !prepared.in_web_area
+            {
+                bail!("target_changed")
+            }
+            if expected.role == "AXTextField" && self.web_fields.len() > 1 {
+                self.focus_web_field(&element, cmd, expected, &live, first_input)?;
+            }
         }
         self.send_ax(&element, cmd, expected, &live, first_input)?;
         if self.apps.len() > 1
