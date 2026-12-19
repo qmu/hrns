@@ -2,7 +2,7 @@
 use super::{
     pointer::{self, PointerSpeed},
     policy::*,
-    run::{Backend, Input, Surface, TargetChanged, View},
+    run::{Backend, Input, ReadChoice, Surface, TargetChanged, View},
     spoken,
 };
 use crate::error::{Context, Result};
@@ -370,12 +370,13 @@ impl Owned {
     }
 
     fn describe(&self, id: String) -> Option<Element> {
-        self.describe_for_read(id, None, false)
+        self.describe_for_read(id, None, None, false)
     }
     fn describe_for_read(
         &self,
         id: String,
         lines: Option<&mut Vec<String>>,
+        choices: Option<&mut Vec<ReadChoice>>,
         background: bool,
     ) -> Option<Element> {
         let role = self.text("AXRole")?;
@@ -415,19 +416,26 @@ impl Owned {
         let press = selectable
             || self.pressable()
             || (background && role == "AXPopUpButton" && self.supports("AXShowMenu"));
-        let selected = match role.as_str() {
-            "AXRow" | "AXTab" => self.attr("AXSelected").and_then(|v| unsafe {
-                if CFEqual(v.0, kCFBooleanTrue) != 0 {
-                    Some(true)
-                } else if CFEqual(v.0, kCFBooleanFalse) != 0 {
-                    Some(false)
-                } else {
-                    None
-                }
-            }),
-            "AXRadioButton" => self.number("AXValue").map(|v| v == 1.0),
-            _ => None,
-        };
+        let selected = control_selection(&role, |key| self.attr(key));
+        // SwiftUI can expose a labelled choice with no AXPress, focus or
+        // frame. Keep it out of the numbered action targets.
+        if let Some(choices) = choices
+            && matches!(role.as_str(), "AXRadioButton" | "AXCheckBox")
+            && choices.len() < 32
+        {
+            let label = ["AXTitle", "AXLabel", "AXDescription"]
+                .into_iter()
+                .find_map(|key| self.text(key).filter(|v| !v.trim().is_empty()))
+                .or_else(|| self.row_label())
+                .unwrap_or_default();
+            if label.len() <= 512 && !label.contains("{{") && !label.chars().any(char::is_control) {
+                choices.push(ReadChoice {
+                    role: role.clone(),
+                    label,
+                    selected,
+                });
+            }
+        }
         let focus = self.writable("AXFocused");
         let set = matches!(role.as_str(), "AXTextField" | "AXTextArea")
             && (self.writable("AXValue")
@@ -440,7 +448,16 @@ impl Owned {
         let label = self
             .text("AXTitle")
             .filter(|s| !s.is_empty())
-            .or_else(|| self.text("AXDescription").filter(|s| !s.is_empty()))
+            // NSTextView's description can mirror the document contents.
+            // Keep WebKit's accessible name for labelled single-line fields.
+            .or_else(|| {
+                self.text(if role == "AXTextArea" && set {
+                    "AXLabel"
+                } else {
+                    "AXDescription"
+                })
+                .filter(|s| !s.is_empty())
+            })
             .or_else(|| self.text("AXPlaceholderValue"))
             .or_else(|| {
                 (role == "AXPopUpButton")
@@ -497,7 +514,12 @@ impl FieldId {
         // attribute. Never substitute for subrole (secure-field boundary).
         let optional = |key: &str| text(key).or_else(|| (!advertised(key)?).then(String::new));
         Ok(Self {
-            label: screen::control_label(optional)?,
+            // AXDescription can change or become unreadable after a write.
+            // Only stable names belong in the retained field metadata.
+            label: match optional("AXTitle").ok_or("AXTitle")? {
+                title if !title.is_empty() => title,
+                _ => optional("AXPlaceholderValue").ok_or("AXPlaceholderValue")?,
+            },
             subrole: text("AXSubrole").ok_or("AXSubrole")?,
             dom_id: optional("AXDOMIdentifier").ok_or("AXDOMIdentifier")?,
         })
@@ -566,6 +588,7 @@ pub(super) struct Mac {
     field_ids: Vec<std::result::Result<FieldId, &'static str>>,
     generation: u64,
     lines: Vec<String>,
+    read_choices: Option<Vec<ReadChoice>>,
     complete: bool,
     tap: Option<escape::Tap>,
     drive: Option<drive::Drive>,
@@ -656,6 +679,7 @@ impl Mac {
             mode: job.mode,
             generation: 0,
             lines: vec![],
+            read_choices: Job::answer_only(config, &job.goal).then(Vec::new),
             complete: false,
             overlay,
             restricted: config.desktop_ax_targets.is_some(),
@@ -758,8 +782,12 @@ impl Mac {
         if !owned {
             return Err(Box::new(TargetChanged("pid_or_window")));
         }
-        let current =
-            handle.describe_for_read(expected.id.clone(), None, self.mode == Mode::Background);
+        let current = handle.describe_for_read(
+            expected.id.clone(),
+            None,
+            None,
+            self.mode == Mode::Background,
+        );
         let Command::Set(n, _) = cmd else {
             return unchanged(expected, current.as_ref(), owned)
                 .then_some(())
@@ -789,9 +817,9 @@ impl Mac {
             }
             let w = self.window.as_ref().ok_or(TargetChanged("window"))?;
             match handle.native_path(w, self.target.pid) {
-                Some(true) => {}
-                Some(false) => return Err(Box::new(TargetChanged("document_ancestor"))),
-                None => return Err(Box::new(TargetChanged("ancestor_unavailable"))),
+                Ok(true) => {}
+                Ok(false) => return Err(Box::new(TargetChanged("document_ancestor"))),
+                Err(_) => return Err(Box::new(TargetChanged("ancestor_unavailable"))),
             }
         }
         Ok(())
@@ -953,6 +981,9 @@ impl Backend for Mac {
     fn static_text(&self) -> &[String] {
         &self.lines
     }
+    fn read_choices(&self) -> &[ReadChoice] {
+        self.read_choices.as_deref().unwrap_or_default()
+    }
     fn complete_tree(&self) -> bool {
         self.complete
     }
@@ -1062,13 +1093,16 @@ impl Backend for Mac {
         self.window = Some(w);
         let previous = std::mem::take(&mut self.elements);
         self.lines.clear();
+        if let Some(choices) = &mut self.read_choices {
+            choices.clear();
+        }
         self.complete = false;
         let mut ax = Vec::new();
         let mut scroll = Vec::new();
         let start = Instant::now();
         for visited in 1..=512 {
             let Some(e) = queue.pop_front() else {
-                self.complete = self.lines.len() < 32;
+                self.complete = self.lines.len() < 32 && ax.len() < 96;
                 break;
             };
             if self.cancelled() || start.elapsed() > Duration::from_secs(4) {
@@ -1080,8 +1114,10 @@ impl Backend for Mac {
             if let Some(element) = e.describe_for_read(
                 format!("#{}", ax.len() + 1),
                 Some(&mut self.lines),
+                self.read_choices.as_mut(),
                 self.mode == Mode::Background,
-            ) {
+            ) && ax.len() < 96
+            {
                 if element.role == "AXMenuItem"
                     && self.mode == Mode::Background
                     && self
@@ -1096,7 +1132,7 @@ impl Backend for Mac {
                     scroll.push(self.scroll_positions(&e));
                 }
                 ax.push(element);
-                if ax.len() == 96 {
+                if ax.len() == 96 && self.read_choices.is_none() {
                     break;
                 }
             }
@@ -1412,5 +1448,51 @@ impl Backend for Mac {
         self.send_ax(&element, cmd, expected, &live, first_input)?;
         first_input.get_or_insert_with(|| Input::Ax(super::run::clock_ns()));
         Ok(())
+    }
+}
+
+fn control_selection(role: &str, attr: impl Fn(&str) -> Option<Owned>) -> Option<bool> {
+    match role {
+        "AXRow" | "AXTab" => attr("AXSelected")?.as_bool(),
+        "AXRadioButton" | "AXCheckBox" => match attr("AXValue") {
+            Some(value) => value.binary_flag().or_else(|| {
+                if value.same(&Owned::string("1")) {
+                    Some(true)
+                } else if value.same(&Owned::string("0")) {
+                    Some(false)
+                } else {
+                    None
+                }
+            }),
+            None => attr("AXSelected")?.binary_flag(),
+        },
+        _ => None,
+    }
+}
+
+#[test]
+fn l3fix10_read_selection_handles_swiftui_checkboxes_and_radio_buttons() {
+    for role in ["AXCheckBox", "AXRadioButton"] {
+        for (value, expected) in [("0", Some(false)), ("1", Some(true)), ("2", None)] {
+            assert_eq!(
+                control_selection(role, |key| (key == "AXValue").then(|| Owned::string(value))),
+                expected,
+                "{role}"
+            );
+        }
+        assert_eq!(
+            control_selection(role, |key| (key == "AXValue")
+                .then(|| Owned::new(unsafe { CFRetain(kCFBooleanTrue) }).unwrap())),
+            Some(true)
+        );
+        assert_eq!(control_selection(role, |_| None), None);
+    }
+    for role in [
+        "AXStaticText",
+        "AXSecureTextField",
+        "AXTextField",
+        "AXTextArea",
+    ] {
+        assert_eq!(control_selection(role, |_| panic!()), None);
     }
 }

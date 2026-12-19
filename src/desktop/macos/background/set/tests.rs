@@ -409,3 +409,22 @@ fn l3fix9_unlabelled_nstextview_in_native_scroll_area() {
         assert_eq!(id.difference(&changed), Some(field));
     }
 }
+
+#[test]
+fn l3fix10_nstextview_description_is_not_set_identity() {
+    let read = |description: Option<&str>| {
+        FieldId::read(
+            |key| match key {
+                "AXDescription" => description.map(String::from),
+                "AXSubrole" => Some(String::new()),
+                _ => None,
+            },
+            |key| Some(key == "AXDescription"),
+        )
+    };
+    let before = read(Some("Status: Pending")).unwrap();
+    for description in [None, Some(""), Some("Status: Approved")] {
+        let after = read(description).expect("advertised description can become unreadable");
+        assert_eq!(before.difference(&after), None);
+    }
+}

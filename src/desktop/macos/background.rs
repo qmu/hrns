@@ -29,11 +29,22 @@ impl Owned {
     }
 
     pub(super) fn number(&self, key: &str) -> Option<f64> {
-        let value = self.attr(key)?;
+        self.attr(key)?.as_number()
+    }
+
+    pub(super) fn binary_flag(&self) -> Option<bool> {
+        self.as_bool().or_else(|| match self.as_number()? {
+            0.0 => Some(false),
+            1.0 => Some(true),
+            _ => None,
+        })
+    }
+
+    fn as_number(&self) -> Option<f64> {
         let mut n: f64 = 0.;
         unsafe {
-            (CFGetTypeID(value.0) == CFNumberGetTypeID()
-                && CFNumberGetValue(value.0, 13, &mut n) != 0
+            (CFGetTypeID(self.0) == CFNumberGetTypeID()
+                && CFNumberGetValue(self.0, 13, &mut n) != 0
                 && n.is_finite())
             .then_some(n)
         }
@@ -803,5 +814,13 @@ fn l3policy_file_save_is_exact_and_command_only() {
         ("File", "Save", "e", 0., false),
     ] {
         assert_eq!(file_save(menu, title, key, modifiers), valid);
+    }
+}
+
+#[test]
+fn l3fix10_numeric_ax_modal_flags_are_binary_only() {
+    for (n, expected) in [(0., Some(false)), (1., Some(true)), (2., None)] {
+        let v = Owned::new(unsafe { CFNumberCreate(ptr::null(), 13, &n) }).unwrap();
+        assert_eq!(v.binary_flag(), expected);
     }
 }

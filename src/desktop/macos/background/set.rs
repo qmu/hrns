@@ -347,9 +347,12 @@ impl SetBackend for NativeSet<'_> {
                         | "AXSecureTextField"
                         | "AXComboBox"
                         | "AXEditableText"
-                ) || node.optional_flag("AXEditable")?
+                ) || node.optional_flag("AXEditable").ok_or("AXEditable")?
                 {
-                    if node.attr("AXFocused")?.as_bool()?
+                    if node
+                        .attr("AXFocused")
+                        .and_then(|v| v.as_bool())
+                        .ok_or("AXFocused")?
                         && !web_focus_proxy(role, self.mac.drive.is_none(), || {
                             self.web_ancestor(node)
                         })
@@ -357,21 +360,21 @@ impl SetBackend for NativeSet<'_> {
                         // Capture this node at the conflict. Re-reading the
                         // app's focused element would lose the conflicting field.
                         conflict = Some(self.mismatch(Some(node)));
-                        return Some(false);
+                        return Ok(false);
                     }
                 }
-                Some(true)
+                Ok(true)
             },
         );
-        if clear == Some(true) && found {
+        if clear == Ok(true) && found {
             return Ok(false);
         }
         let mut info = conflict.unwrap_or_else(|| self.mismatch(None));
         info.app_focus_matches = None;
         info.scan = Some(match clear {
-            Some(false) => "other_focused_input",
-            Some(true) => "target_missing",
-            None => "incomplete",
+            Ok(false) => "other_focused_input",
+            Ok(true) => "target_missing",
+            Err(_) => "incomplete",
         });
         Err(Box::new(info))
     }

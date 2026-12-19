@@ -154,7 +154,9 @@ into the operator config and open a test document first.
 - “What does this say?” or 「画面を読んで」 reads one short static text item
   directly when unambiguous. For specific questions like 「画面のコードは何？」,
   or if more context is needed, the session actor receives bounded AX text.
-  It also gets an image for visual questions or insufficient AX text. Only an answer or refusal is accepted. No input is sent.
+  Read-only observations include up to 32 radio buttons and checkboxes, even
+  when they have no press action. An unavailable selection stays unknown.
+  The actor also gets an image for visual questions or insufficient AX text. Only an answer or refusal is accepted. No input is sent.
   The TUI speaks short answers through the existing Mac synthesizer.
 - With Clef or Jev, try “Switch to the Billing tab and tell me the current
   balance” or 「請求タブに切り替えて、現在の残高を教えて」. After the action,
@@ -342,7 +344,9 @@ records `model_calls.actor_press` and the gate reason. A safe score passes,
 an unsure score uses the same `parent_target` checks, and a consequential or
 invalid score stops input. A changed target voids the score. If the budget
 cannot cover both this call and verification, the usual `actor_gate` review
-applies. Earlier label, structural and risk vetoes still apply.
+applies. Earlier label, structural and risk vetoes still apply. If the
+native snapshot fails, `native_unavailable` records the probe or branch
+that failed, capped at 64 characters and without AX values.
 
 There is no session approval. Headless calls such as `-p` and RPC return
 `blocked` with `confirmation_required` when approval is needed.
@@ -364,6 +368,8 @@ conversation. The Web worker retains its existing restriction on desktop tools.
   Local proof, model judgment and unverified changes are distinct. This history
   omits typed values and resets on redirection. After actions the next observation
   can include bounded static text, for example the contents of a new tab.
+  When static text changes, Call B receives up to 4 KiB of lines from each
+  observation, including text from web pages. The journal omits these lines.
   The planner includes a changed window JPEG when AX is incomplete or the
   goal needs visual information. Replanning includes the current frame even
   if unchanged when the previous request had images or the task still needs

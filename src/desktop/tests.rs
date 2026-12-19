@@ -174,6 +174,7 @@ struct Fake {
     stale_prefetch: bool,
     voice_goal: Option<&'static str>,
     lines: Vec<String>,
+    choices: Vec<run::ReadChoice>,
     previews: Vec<Command>,
     sequence: Vec<&'static str>,
     speeds: Vec<pointer::PointerSpeed>,
@@ -186,12 +187,34 @@ struct Fake {
     controls: Option<Vec<Element>>,
     modal: Option<&'static str>,
     native: Option<gate::NativePress>,
+    native_unavailable: Option<&'static str>,
     target_app: Option<&'static str>,
     document: Option<&'static str>,
     actor_model: Option<&'static str>,
     planner_model: Option<&'static str>,
 }
 impl Backend for Fake {
+    fn read_choices(&self) -> &[run::ReadChoice] {
+        &self.choices
+    }
+    fn inspect_state(&self, phase: &str, state: &Value) {
+        if self.change == Some("appearance") && phase == "answer" {
+            assert_eq!(
+                state["choices"],
+                json!([
+                    {"role":"AXRadioButton","label":"Dark","selected":false},
+                    {"role":"AXCheckBox","label":"Light","selected":true},
+                    {"role":"AXCheckBox","label":"Auto","selected":null}
+                ])
+            );
+            assert_eq!(state["static_text"], json!(["Appearance"]));
+        }
+        if self.change == Some("receipt") && phase == "B" {
+            assert_eq!(state["after_static_text"], json!(["Recorded"]));
+            assert_eq!(state["static_text"], json!(["Category", "Summary"]));
+            assert_eq!(state["after_ax"], json!([]));
+        }
+    }
     fn save_clear(&self) -> bool {
         self.modal.is_none()
             && (self.actions.is_empty() || self.change != Some("save_dialog"))
@@ -202,6 +225,7 @@ impl Backend for Fake {
             window_role: "AXWindow".into(),
             modal_role: self.modal.map(str::to_owned),
             native: self.native.clone(),
+            native_unavailable: self.native_unavailable,
             save_document: self.document.map(str::to_owned),
             title: if self.document.is_some() {
                 target.label.clone()
@@ -396,6 +420,11 @@ impl Backend for Fake {
                 label: "Subject".into(),
                 ..ax[1].clone()
             });
+        }
+        if self.change == Some("receipt") && !self.actions.is_empty() {
+            self.lines = vec!["Recorded".into()];
+            ax.clear();
+            surface.generation = 1;
         }
         if self.change == Some("no_controls") {
             ax.clear();
@@ -3788,5 +3817,102 @@ fn l3fix9_logs_the_conflicting_field_even_without_app_focus() {
     assert_eq!(info["role"], "AXTextField");
     assert_eq!(info["label"], format!("Address{}", "あ".repeat(41)));
     assert!(info["app_focus_matches"].is_null());
+    assert!(b.actions.is_empty());
+}
+
+#[test]
+fn l3fix10_receipt_text_reaches_b_but_does_not_prove_success() {
+    let mut b = Fake {
+        change: Some("receipt"),
+        lines: vec!["Category".into(), "Summary".into()],
+        controls: Some(vec![Element {
+            label: "Save Draft".into(),
+            ..element(1)
+        }]),
+        ..Default::default()
+    };
+    let mut miss = landed();
+    miss["answers"]["effect_landed"]["noul"] = json!(0.28);
+    miss["answers"]["goal_done"]["noul"] = json!(0.26);
+    let mut ask = decision();
+    ask["answers"]["pick_action"] =
+        json!({"choice":"ask_actor","confidence":0.8,"probabilities":{"ask_actor":0.9}});
+    let done = actor(r#"done "Saved""#);
+    let (result, rows) = simulate(
+        &mut b,
+        false,
+        vec![decision(), miss, ask.clone(), done.clone(), ask, done],
+        3,
+        5,
+    );
+    assert_eq!(result["stop_reason"], "completion_unconfirmed", "{result}");
+    assert_eq!(b.actions, [Command::Press(1)]);
+    assert!(!json!(rows).to_string().contains("Recorded"));
+}
+
+#[test]
+fn l3fix10_settings_falls_back_to_frame_when_only_sidebar_text_is_present() {
+    let mut b = Fake {
+        target_app: Some("com.apple.systempreferences"),
+        voice_goal: Some(
+            "Read System Settings and tell me which appearance mode is currently selected.",
+        ),
+        ax_targets: Some(vec![]),
+        lines: vec!["Appearance".into(), "General".into()],
+        ..Default::default()
+    };
+    let (_, rows) = simulate(&mut b, false, vec![actor(r#"fail "Unknown""#)], 1, 2);
+    assert_eq!(rows[0]["image_counts"]["answer"], 1);
+    assert!(b.actions.is_empty());
+}
+
+#[test]
+fn l3fix10_non_actionable_choices_reach_the_read_actor() {
+    let mut b = Fake {
+        target_app: Some("com.apple.systempreferences"),
+        voice_goal: Some("Which appearance mode is currently selected?"),
+        ax_targets: Some(vec![]),
+        change: Some("appearance"),
+        lines: vec!["Appearance".into()],
+        choices: vec![
+            run::ReadChoice {
+                role: "AXRadioButton".into(),
+                label: "Dark".into(),
+                selected: Some(false),
+            },
+            run::ReadChoice {
+                role: "AXCheckBox".into(),
+                label: "Light".into(),
+                selected: Some(true),
+            },
+            run::ReadChoice {
+                role: "AXCheckBox".into(),
+                label: "Auto".into(),
+                selected: None,
+            },
+        ],
+        ..Default::default()
+    };
+    let (result, rows) = simulate(&mut b, false, vec![actor(r#"done "Light""#)], 1, 2);
+    assert_eq!(result["answer"], "Light");
+    assert_eq!(rows[0]["image_counts"]["answer"], 0);
+    assert!(b.actions.is_empty());
+}
+
+#[test]
+fn l3fix10_native_probe_failure_is_logged_and_keeps_review() {
+    let mut b = allowed_press();
+    b.native = None;
+    b.native_unavailable = Some("AXModal.read");
+    let (_, rows) = simulate(
+        &mut b,
+        false,
+        vec![binary_decision(0.35, 0.9), review(true)],
+        1,
+        3,
+    );
+    assert_eq!(rows[0]["native_unavailable"], "AXModal.read");
+    assert_eq!(rows[0]["parent_target_checks"]["native_available"], false);
+    assert_eq!(rows[0]["gate_layer"], "actor_gate");
     assert!(b.actions.is_empty());
 }

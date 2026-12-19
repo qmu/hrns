@@ -3,6 +3,8 @@
 use super::*;
 use crate::desktop::gate::{NativePress, Screen};
 
+type Probe<T> = std::result::Result<T, &'static str>;
+
 fn is_modal(role: &str) -> bool {
     matches!(role, "AXAlert" | "AXSheet" | "AXDialog" | "AXSystemDialog")
 }
@@ -171,6 +173,41 @@ fn absent_attribute(key: &str, code: i32, advertised: impl FnOnce() -> Option<bo
         }
 }
 
+// Only for structural traversal. The secure-field and retained Set
+// probes continue to require their original, strict AXSubrole reads.
+fn modal_subrole_absent(code: i32, advertised: impl FnOnce() -> Option<bool>) -> bool {
+    matches!(code, -25205 | -25212)
+        || (matches!(code, -25200 | -25201 | -25208) && advertised() == Some(false))
+}
+
+fn modal_metadata(
+    role: &str,
+    subrole: Probe<String>,
+    optional: impl Fn(&str) -> Option<Option<Owned>>,
+) -> Probe<bool> {
+    if is_modal(role) || is_modal(&subrole?) {
+        return Ok(false);
+    }
+    if let Some(flag) = optional("AXModal").ok_or("AXModal.read")?
+        && flag.binary_flag().ok_or("AXModal.type")?
+    {
+        return Ok(false);
+    }
+    if role == "AXWindow" {
+        // An empty optional array may reject a range/count request.
+        // Inspect the array itself, without enumerating its children.
+        if let Some(sheets) = optional("AXSheets").ok_or("AXSheets.read")? {
+            unsafe {
+                if CFGetTypeID(sheets.0) != CFArrayGetTypeID() {
+                    return Err("AXSheets.type");
+                }
+                return Ok(CFArrayGetCount(sheets.0) == 0);
+            }
+        }
+    }
+    Ok(true)
+}
+
 fn list_size(count: std::result::Result<isize, i32>, limit: usize) -> Option<usize> {
     let count = usize::try_from(count.ok()?).ok()?;
     (count <= limit).then_some(count)
@@ -249,26 +286,48 @@ impl Owned {
         }
     }
 
-    pub(super) fn native_path(&self, window: &Owned, pid: i32) -> Option<bool> {
+    fn structural_subrole(&self) -> Probe<String> {
+        match self.attr_status("AXSubrole") {
+            Ok(value) => {
+                let s = value.as_text().ok_or("AXSubrole.type_or_size")?;
+                value
+                    .same(&Self::string(&s))
+                    .then_some(s)
+                    .ok_or("AXSubrole.invalid")
+            }
+            Err(code)
+                if modal_subrole_absent(code, || {
+                    Some(self.attribute_names()?.lists_name("AXSubrole"))
+                }) =>
+            {
+                Ok(String::new())
+            }
+            Err(_) => Err("AXSubrole.read"),
+        }
+    }
+
+    pub(super) fn native_path(&self, window: &Owned, pid: i32) -> Probe<bool> {
         let mut parent = self.attr("AXParent");
         for _ in 0..16 {
-            let node = parent?;
+            let node = parent.ok_or("ancestor.AXParent")?;
             if !node.belongs(pid) {
-                return None;
+                return Err("ancestor.ownership");
             }
             if node.same(window) {
-                return Some(true);
+                return Ok(true);
             }
             if !native_container(
-                &node.text("AXRole")?,
-                &node.optional_text("AXSubrole")?,
+                &node.text("AXRole").ok_or("ancestor.AXRole")?,
+                &node.structural_subrole()?,
                 node.optional_flag("AXEditable"),
-            )? {
-                return Some(false);
+            )
+            .ok_or("ancestor.AXEditable")?
+            {
+                return Ok(false);
             }
             parent = node.attr("AXParent");
         }
-        None
+        Err("ancestor.depth")
     }
 }
 
@@ -278,34 +337,35 @@ impl Mac {
     pub(super) fn inspect_tree(
         &self,
         roots: Vec<Owned>,
-        mut visit: impl FnMut(&Owned, &str) -> Option<bool>,
-    ) -> Option<bool> {
+        mut visit: impl FnMut(&Owned, &str) -> Probe<bool>,
+    ) -> Probe<bool> {
         let start = Instant::now();
         let mut queue = std::collections::VecDeque::from(roots);
         let mut remaining = 512usize;
         while let Some(node) = queue.pop_front() {
-            if self.cancelled()
-                || start.elapsed() > Duration::from_secs(2)
-                || !node.belongs(self.target.pid)
-            {
-                return None;
+            if self.cancelled() || start.elapsed() > Duration::from_secs(2) {
+                return Err("tree.interrupted");
             }
-            if !visit(&node, &node.text("AXRole")?)? {
-                return Some(false);
+            if !node.belongs(self.target.pid) {
+                return Err("tree.ownership");
+            }
+            if !visit(&node, &node.text("AXRole").ok_or("tree.AXRole")?)? {
+                return Ok(false);
             }
             remaining -= 1;
-            queue.extend(node.bounded_list("AXChildren", remaining.checked_sub(queue.len())?)?);
+            let limit = remaining.checked_sub(queue.len()).ok_or("tree.limit")?;
+            queue.extend(
+                node.bounded_list("AXChildren", limit)
+                    .ok_or("tree.AXChildren")?,
+            );
         }
-        (start.elapsed() <= Duration::from_secs(2)).then_some(true)
+        (start.elapsed() <= Duration::from_secs(2))
+            .then_some(true)
+            .ok_or("tree.timeout")
     }
 
-    fn modal_free(node: &Owned, role: &str) -> Option<bool> {
-        Some(
-            !is_modal(role)
-                && !is_modal(&node.optional_text("AXSubrole")?)
-                && !node.optional_flag("AXModal")?
-                && (role != "AXWindow" || node.bounded_list("AXSheets", 1)?.is_empty()),
-        )
+    fn modal_free(node: &Owned, role: &str) -> Probe<bool> {
+        modal_metadata(role, node.structural_subrole(), |key| node.optional(key))
     }
 
     pub(super) fn no_modals(&self) -> Option<bool> {
@@ -314,14 +374,10 @@ impl Mac {
         if !windows.iter().any(|window| window.same(w)) {
             return None;
         }
-        self.inspect_tree(windows, Self::modal_free)
+        self.inspect_tree(windows, Self::modal_free).ok()
     }
 
-    fn native_press(
-        &self,
-        handle: &Owned,
-        target: &Element,
-    ) -> std::result::Result<NativePress, &'static str> {
+    fn native_press(&self, handle: &Owned, target: &Element) -> Probe<NativePress> {
         let w = self.window.as_ref().ok_or("window")?;
         let pid = self.target.pid;
         if !self.complete {
@@ -336,41 +392,33 @@ impl Mac {
         }
         let mut found = false;
         let mut matches = 0;
-        let mut failure = "window_tree";
-        let no_modals = self
-            .inspect_tree(windows, |node, role| {
-                failure = "modal_metadata";
-                if !Self::modal_free(node, role)? {
-                    return Some(false);
+        let no_modals = self.inspect_tree(windows, |node, role| {
+            if !Self::modal_free(node, role)? {
+                return Ok(false);
+            }
+            if role == target.role {
+                // Missing metadata for a potential duplicate cannot prove uniqueness.
+                let label = control_label(|key| node.optional_text(key))?;
+                if label.is_empty() && matches!(role, "AXRow" | "AXPopUpButton") {
+                    return Err("ambiguous_label");
                 }
-                if role == target.role {
-                    // Missing metadata for a potential duplicate cannot prove uniqueness.
-                    let label = control_label(|key| node.optional_text(key))
-                        .inspect_err(|&key| failure = key)
-                        .ok()?;
-                    if label.is_empty() && matches!(role, "AXRow" | "AXPopUpButton") {
-                        failure = "ambiguous_label";
-                        return None;
-                    }
-                    failure = "AXEnabled";
-                    if label == target.label
-                        && node
-                            .optional("AXEnabled")?
-                            .is_none_or(|v| unsafe { CFEqual(v.0, kCFBooleanFalse) == 0 })
-                    {
-                        matches += 1;
-                        found |= node.same(handle);
-                    }
+                if label == target.label
+                    && node
+                        .optional("AXEnabled")
+                        .ok_or("AXEnabled")?
+                        .is_none_or(|v| unsafe { CFEqual(v.0, kCFBooleanFalse) == 0 })
+                {
+                    matches += 1;
+                    found |= node.same(handle);
                 }
-                failure = "window_tree";
-                Some(true)
-            })
-            .ok_or(failure)?;
+            }
+            Ok(true)
+        })?;
         Ok(NativePress {
             same_app: found,
             standard_window: w.text("AXSubrole").ok_or("window_subrole")? == "AXStandardWindow",
             no_modals,
-            native_ancestors: handle.native_path(w, pid).ok_or("ancestors")?,
+            native_ancestors: handle.native_path(w, pid)?,
             matches,
         })
     }
@@ -451,4 +499,54 @@ fn l3fix9_native_path_checks_unadvertised_flags_for_keypad_and_editor() {
     assert!(!absent_attribute("AXModal", -25200, || Some(true)));
     assert!(!absent_attribute("AXEditable", -25200, || None));
     assert_eq!(native_container("AXWebArea", "", Some(false)), Some(false));
+}
+
+#[test]
+fn l3fix10_native_tree_handles_unadvertised_subrole_on_keypad_group() {
+    // A non-window child can reject a probe even when the attribute list
+    // positively excludes the optional subrole. Never ignore a timeout.
+    for code in [-25200, -25201, -25208] {
+        assert!(modal_subrole_absent(code, || Some(false)));
+        assert!(!modal_subrole_absent(code, || Some(true)));
+        assert!(!modal_subrole_absent(code, || None));
+    }
+    assert!(!modal_subrole_absent(-25204, || Some(false)));
+}
+
+#[test]
+fn l3fix10_modal_metadata_identifies_every_failed_probe_and_stops_on_dialogs() {
+    let window = || Ok("AXStandardWindow".into());
+    assert_eq!(
+        modal_metadata("AXWindow", window(), |_| Some(None)),
+        Ok(true)
+    );
+    assert_eq!(
+        modal_metadata("AXGroup", Err("AXSubrole.read"), |_| panic!()),
+        Err("AXSubrole.read")
+    );
+    assert_eq!(
+        modal_metadata("AXWindow", window(), |_| None),
+        Err("AXModal.read")
+    );
+    assert_eq!(
+        modal_metadata("AXWindow", window(), |key| (key == "AXModal")
+            .then_some(None)),
+        Err("AXSheets.read")
+    );
+    assert_eq!(
+        modal_metadata("AXWindow", window(), |key| Some(
+            (key == "AXSheets").then(|| Owned::string(""))
+        )),
+        Err("AXSheets.type")
+    );
+    assert_eq!(
+        modal_metadata("AXWindow", Ok("AXDialog".into()), |_| panic!()),
+        Ok(false)
+    );
+    assert_eq!(
+        modal_metadata("AXGroup", Ok(String::new()), |_| Some(Owned::new(unsafe {
+            CFRetain(kCFBooleanTrue)
+        }))),
+        Ok(false)
+    );
 }
