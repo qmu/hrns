@@ -271,6 +271,24 @@ impl Mac {
         (start.elapsed() <= Duration::from_secs(2)).then_some(true)
     }
 
+    fn modal_free(node: &Owned, role: &str) -> Option<bool> {
+        Some(
+            !is_modal(role)
+                && !is_modal(&node.optional_text("AXSubrole")?)
+                && !node.optional_flag("AXModal")?
+                && (role != "AXWindow" || node.bounded_list("AXSheets", 1)?.is_empty()),
+        )
+    }
+
+    pub(super) fn no_modals(&self) -> Option<bool> {
+        let w = self.window.as_ref()?;
+        let windows = self.app.bounded_list("AXWindows", 32)?;
+        if !windows.iter().any(|window| window.same(w)) {
+            return None;
+        }
+        self.inspect_tree(windows, Self::modal_free)
+    }
+
     fn native_press(&self, handle: &Owned, target: &Element) -> Option<NativePress> {
         let w = self.window.as_ref()?;
         let pid = self.target.pid;
@@ -284,11 +302,7 @@ impl Mac {
         let mut found = false;
         let mut matches = 0;
         let no_modals = self.inspect_tree(windows, |node, role| {
-            if is_modal(role)
-                || is_modal(&node.optional_text("AXSubrole")?)
-                || node.optional_flag("AXModal")?
-                || (role == "AXWindow" && !node.bounded_list("AXSheets", 1)?.is_empty())
-            {
+            if !Self::modal_free(node, role)? {
                 return Some(false);
             }
             if role == target.role {
@@ -324,6 +338,13 @@ impl Mac {
         cmd: &Command,
     ) -> Result<Screen> {
         let mut screen = self.screen_for(handle, target)?;
+        if self.unattended_background && cmd.save() && self.save_clear() {
+            screen.save_document = self
+                .window
+                .as_ref()
+                .and_then(Owned::local_document)
+                .filter(|url| self.observed_document.as_ref() == Some(url));
+        }
         if self.restricted && self.mode == Mode::Background && matches!(cmd, Command::Press(_)) {
             screen.native = self.native_press(handle, target);
         }

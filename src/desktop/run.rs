@@ -148,6 +148,9 @@ pub(super) trait Backend {
     fn interrupted(&self) -> bool {
         false
     }
+    fn save_clear(&self) -> bool {
+        false
+    }
     fn gate_screen(&self, target: &Element) -> Result<gate::Screen>;
     fn prepare(&mut self, action: &Command, view: &View) -> Result<Element> {
         Ok(action.target(&view.ax).context("invalid_target")?.1.clone())
@@ -356,6 +359,7 @@ struct Runner<'a> {
     misses: u8,
     replan: bool,
     done_recheck: bool,
+    watch_save: bool,
     recent: History,
 }
 
@@ -700,7 +704,13 @@ impl Runner<'_> {
 
     fn observe(&mut self) -> Result<View> {
         self.check()?;
-        let view = self.backend.observe().map_err(|_| {
+        let view = self.backend.observe();
+        if self.watch_save {
+            // A separate panel may also have replaced AXFocusedWindow,
+            // making the observation of the pinned window fail.
+            self.check_save(view.as_ref().is_ok_and(|v| v.surface.sheet))?;
+        }
+        let view = view.map_err(|_| {
             if self.backend.locked() {
                 err!("screen_locked")
             } else {
@@ -717,6 +727,14 @@ impl Runner<'_> {
         Ok(view)
     }
 
+    fn check_save(&mut self, sheet: bool) -> Result<()> {
+        if sheet || !self.backend.save_clear() {
+            self.gate_record("structure", "save_dialog");
+            bail!("confirmation_required")
+        }
+        Ok(())
+    }
+
     fn settle(&mut self, before: &View) -> Result<View> {
         let start = Instant::now();
         let mut last = None;
@@ -731,7 +749,7 @@ impl Runner<'_> {
             }
             let settled = next != *before && quiet >= 2;
             last = Some(next);
-            if settled || start.elapsed() >= Duration::from_millis(600) {
+            if (!self.watch_save && settled) || start.elapsed() >= Duration::from_millis(600) {
                 break;
             }
         }
@@ -897,6 +915,9 @@ impl Runner<'_> {
         let step_ns = clock_ns();
         let start = Instant::now();
         self.check()?;
+        if !self.job.can_observe(self.config, &self.goal) {
+            bail!("target_denied")
+        }
         let warm = if step == 1 && !self.backend.locked() {
             self.backend.first()
         } else {
@@ -940,9 +961,7 @@ impl Runner<'_> {
             }
             state["static_text"] = json!(lines);
         }
-        if self.config.desktop_ax_targets.as_ref().is_some_and(Vec::is_empty)
-            || spoken::question(&self.goal)
-        {
+        if Job::answer_only(self.config, &self.goal) {
             return self.read(&view, &mut state);
         }
         // A redirect cannot turn a read-only voice question into an action.
@@ -1112,14 +1131,36 @@ impl Runner<'_> {
         &mut self,
         screen: &gate::Screen,
         target: &Element,
-        cmd: &Command,
-        rating: Rating,
-        uncertain_pick: bool,
-        fallback: bool,
+        proposal: &Proposal,
+        state: &Value,
+        view: &View,
     ) -> Result<bool> {
+        let Proposal {
+            ref cmd,
+            rating,
+            uncertain_pick,
+            fallback,
+            ..
+        } = *proposal;
         let app = &self.job.target_app;
         if let Some((layer, reason)) = screen.guard(app, target, cmd) {
             self.gate_record(layer, reason);
+            return Ok(true);
+        }
+        if self.job.mode == Mode::Background
+            && self.config.desktop_unattended
+            && !cmd.save()
+            && screen.protected_menu(target)
+        {
+            self.gate_record("structure", "protected_menu");
+            return Ok(true);
+        }
+        if cmd.save()
+            && (self.job.mode != Mode::Background
+                || !self.config.desktop_unattended
+                || view.surface.sheet)
+        {
+            self.gate_record("structure", "protected_shortcut");
             return Ok(true);
         }
         if self.job.mode == Mode::Drive && matches!(cmd,Command::Set(_,text) if text.is_empty()) {
@@ -1136,6 +1177,10 @@ impl Runner<'_> {
                 },
             );
             return Ok(true);
+        }
+        if cmd.save() {
+            self.gate_record("structure", "local_save");
+            return Ok(false);
         }
         if uncertain_pick && !self.config.desktop_unattended {
             self.gate_record("decider", "uncertain_target");
@@ -1187,6 +1232,46 @@ impl Runner<'_> {
             self.gate_record("parent_target", "allowlisted_unsure");
             return Ok(false);
         }
+        // Call A could not score the actor's command. Only this retained,
+        // scoped Press can use the new score. Keep one decision for B.
+        if fallback && checks.eligible_press() {
+            let budget = self.model.budget_status();
+            if decider::available(self.config, &budget)
+                && budget["decision_calls_remaining"].as_u64().unwrap_or(0) >= 2
+            {
+                if cmd.target(&view.ax).map(|(_, e)| e) != Some(target) {
+                    bail!("target_changed")
+                }
+                let images = (!self.last_sent.is_empty())
+                    .then_some(view.jpeg.as_slice())
+                    .into_iter()
+                    .collect::<Vec<_>>();
+                let mut question = gate::question();
+                question["instructions"] = json!(format!(
+                    "Is proposed_action on target consequential? Rate only this exact Press. {}",
+                    gate::JUDGE
+                ));
+                let q = json!({"consequential":question});
+                let answer = self
+                    .decide("actor_press", state, q, &images)
+                    .inspect_err(|_| {
+                        self.gate_record("decider", "actor_press_failed");
+                    })?;
+                match gate::rate(&answer["consequential"]) {
+                    Rating::Safe => self.gate_record("decider", "actor_press_safe"),
+                    Rating::Unsure => self.gate_record("parent_target", "actor_press_unsure"),
+                    Rating::Stop => {
+                        self.gate_record("decider", "actor_press_consequential");
+                        bail!("confirmation_required")
+                    }
+                    Rating::Invalid => {
+                        self.gate_record("decider", "actor_press_invalid");
+                        bail!("confirmation_required")
+                    }
+                }
+                return Ok(false);
+            }
+        }
         let descriptor = screen.descriptor(app, target, cmd);
         for value in screen.strings() {
             self.clean(value)?;
@@ -1223,24 +1308,22 @@ impl Runner<'_> {
         proposal: Proposal,
     ) -> Result<&'static str> {
         let Proposal {
-            cmd,
+            ref cmd,
             local,
-            uncertain_pick,
-            rating,
-            fallback,
             done,
             flow,
+            ..
         } = proposal;
         let step = self.steps;
         if !cmd.permitted(self.job.mode, view.window)
             || (!local
                 && self.job.mode == Mode::Drive
-                && matches!(&cmd,Command::Key(k) if actor_key(k).is_none()))
+                && matches!(cmd,Command::Key(k) if actor_key(k).is_none()))
         {
             bail!("invalid_actor_command")
         }
         self.row["action"] = json!(cmd.action());
-        match &cmd {
+        match cmd {
             Command::Done(answer) => {
                 if done >= 0.85 && (self.landed || step == 1 || self.done_recheck) {
                     self.answer = Some(answer.clone());
@@ -1263,7 +1346,7 @@ impl Runner<'_> {
             if matches!(cmd, Command::Circle(..)) && cmd.target(&view.ax).is_none() {
                 bail!("invalid_target")
             }
-            self.backend.guide(&cmd, &view)?;
+            self.backend.guide(cmd, &view)?;
             self.wait(35)?;
             if self.steer()? {
                 return Ok("continue");
@@ -1281,7 +1364,7 @@ impl Runner<'_> {
             bail!("screen_locked")
         }
         let decision = clock_ns();
-        let target = self.backend.prepare(&cmd, &view).inspect_err(|e| {
+        let target = self.backend.prepare(cmd, &view).inspect_err(|e| {
             if e.to_string() == "confirmation_required" {
                 self.gate_record("structure", "protected_target");
             }
@@ -1298,7 +1381,7 @@ impl Runner<'_> {
                 || !(gate::allowed_target(allowed, &target)
                     || gate::allowed_document_set(
                         allowed,
-                        &cmd,
+                        cmd,
                         &target,
                         &view.ax,
                         self.backend.complete_tree(),
@@ -1310,7 +1393,7 @@ impl Runner<'_> {
         }
         self.clean(&target.label)?;
         if self.job.mode != Mode::DryRun {
-            self.backend.preview(&cmd, Some(&target))?;
+            self.backend.preview(cmd, Some(&target))?;
             let now = clock_ns();
             self.row["target_feedback_us"] = json!((now - decision) / 1000);
             self.row["feedback_ms"] = json!((now - step_ns) / 1_000_000);
@@ -1322,9 +1405,8 @@ impl Runner<'_> {
         state["target"] = json!(target);
         let gate = Instant::now();
         let screen = self.backend.gate_screen(&target)?;
-        self.row["submit_key"] = json!(screen.submit_key(&target, &cmd));
-        let needs_confirmation =
-            self.gate(&screen, &target, &cmd, rating, uncertain_pick, fallback)?;
+        self.row["submit_key"] = json!(screen.submit_key(&target, cmd));
+        let needs_confirmation = self.gate(&screen, &target, &proposal, &state, &view)?;
         let can_prompt = self.ui.session.is_some()
             && self.job.mode != Mode::DryRun
             && !self.config.desktop_unattended;
@@ -1355,7 +1437,7 @@ impl Runner<'_> {
             // A human wait has no bound but the run deadline: say so in the journal first.
             self.row["outcome"] = json!("awaiting_approval");
             self.publish(false)?;
-            self.backend.confirm(&cmd, &target, &|| {
+            self.backend.confirm(cmd, &target, &|| {
                 (self.active)() && Instant::now() < self.deadline
             })?;
             if self.steer()? {
@@ -1372,10 +1454,11 @@ impl Runner<'_> {
         }
         self.check()?;
         self.row["pointer_speed"] = json!(self.speed);
-        let live = || (self.active)() && Instant::now() < self.deadline;
+        let (active, deadline) = (self.active, self.deadline);
+        let live = || active() && Instant::now() < deadline;
         let result = self
             .backend
-            .glide(&cmd, &target, approval, self.speed, &live);
+            .glide(cmd, &target, approval, self.speed, &live);
         let result = if result.is_ok() {
             let now = clock_ns();
             self.pointer_ns.get_or_insert(now);
@@ -1385,9 +1468,12 @@ impl Runner<'_> {
             self.check()?;
             let start = Instant::now();
             let mut first_input = None;
+            if self.watch_save {
+                self.check_save(false)?;
+            }
             let result = self
                 .backend
-                .dispatch(&cmd, &target, approval, &live, &mut first_input);
+                .dispatch(cmd, &target, approval, &live, &mut first_input);
             self.row["act_ms"] = json!(start.elapsed().as_millis());
             if let Err(err) = &result
                 && let Some(info) = err.downcast_ref::<FocusMismatch>()
@@ -1409,6 +1495,13 @@ impl Runner<'_> {
             result
         };
         self.check()?;
+        if self.row["model_calls"]["actor_press"].is_object()
+            && result
+                .as_ref()
+                .is_err_and(|e| e.to_string() == "target_changed")
+        {
+            self.gate_record("structure", "actor_press_invalidated");
+        }
         if approval.is_some()
             && result
                 .as_ref()
@@ -1422,6 +1515,11 @@ impl Runner<'_> {
             self.replan = true;
             return Ok("continue");
         }
+        self.watch_save =
+            cmd.save() && self.job.mode == Mode::Background && self.config.desktop_unattended;
+        if self.watch_save {
+            self.check_save(false)?;
+        }
         result?;
         self.row["ax_reverified"] = json!(true);
         let start = Instant::now();
@@ -1434,11 +1532,11 @@ impl Runner<'_> {
         self.row["after_frame"] = json!(after.frame);
         self.row["pixels_changed"] = json!(pixels);
         self.row["ax_changed"] = json!(view.ax != after.ax || view.surface != after.surface);
-        self.recent.push(step, &cmd, &target, &self.row);
+        self.recent.push(step, cmd, &target, &self.row);
         if local {
             if self.job.mode == Mode::Background && matches!(cmd, Command::Set(..)) {
                 if view.surface.generation != after.surface.generation
-                    || !self.backend.value_matches(&cmd, &target)
+                    || !self.backend.value_matches(cmd, &target)
                 {
                     bail!("effect_not_observed")
                 }
@@ -1453,7 +1551,7 @@ impl Runner<'_> {
             }
             return Ok("answered");
         }
-        let proof = plan::effect(&cmd, &target, &view, &after, self.backend);
+        let proof = plan::effect(cmd, &target, &view, &after, self.backend);
         if let Some(proof) = proof {
             self.row["effect"] = json!(proof);
             self.recent.effect(proof);
@@ -1464,7 +1562,7 @@ impl Runner<'_> {
         if flow == Some(plan::Flow::More)
             && (!complete
                 || !self.backend.complete_tree()
-                || !plan::stable(&view, &after, &cmd, &target))
+                || !plan::stable(&view, &after, cmd, &target))
         {
             self.row["plan_invalidated"] = json!(true);
             self.replan = true;
@@ -1522,6 +1620,9 @@ impl Runner<'_> {
             vec![]
         };
         let b = self.decide("B", &state, verification(), &images)?;
+        if self.watch_save {
+            self.check_save(false)?;
+        }
         if visual {
             self.last_sent.clone_from(&after);
         } else {
@@ -1618,6 +1719,7 @@ pub(super) fn execute(
         misses: 0,
         replan: false,
         done_recheck: false,
+        watch_save: false,
         recent: History::default(),
     };
     let mut reason = String::from("step_limit");

@@ -119,7 +119,36 @@ fn scroll_value(current: f64, amount: i32, viewport: f64, content: Option<f64>) 
     (current - amount.signum() as f64 * step).clamp(0., 1.)
 }
 
+fn file_save(menu: &str, title: &str, key: &str, modifiers: f64) -> bool {
+    matches!(menu, "File" | "ファイル")
+        && matches!(title, "Save" | "保存")
+        && key.eq_ignore_ascii_case("s")
+        && modifiers == 0.
+}
+
 impl Mac {
+    // A pop-up or a similarly named item in a submenu is not File > Save.
+    fn file_save_item(&self, item: &Owned) -> Option<bool> {
+        let menu = item.attr("AXParent")?;
+        let file = menu.attr("AXParent")?;
+        let bar = file.attr("AXParent")?;
+        Some(
+            [&menu, &file, &bar]
+                .iter()
+                .all(|e| e.belongs(self.target.pid))
+                && menu.text("AXRole")? == "AXMenu"
+                && file.text("AXRole")? == "AXMenuBarItem"
+                && bar.text("AXRole")? == "AXMenuBar"
+                && bar.same(&self.app.attr("AXMenuBar")?)
+                && file_save(
+                    &file.optional_text("AXTitle")?,
+                    &item.optional_text("AXTitle")?,
+                    &item.optional_text("AXMenuItemCmdChar")?,
+                    item.number("AXMenuItemCmdModifiers")?,
+                ),
+        )
+    }
+
     pub(super) fn in_window(&self, e: &Owned, window: &Owned) -> bool {
         e.belongs(self.target.pid) && e.attr("AXWindow").is_some_and(|w| w.same(window))
     }
@@ -172,6 +201,7 @@ impl Mac {
             bail!("unsupported_in_background")
         }
         self.check_main(window)?;
+        let saving = self.unattended_background && key == "cmd+s";
         let mut stack = vec![(self.app.attr("AXMenuBar").context(UNSUPPORTED)?, 0)];
         let start = Instant::now();
         for visited in 1..=400 {
@@ -190,8 +220,26 @@ impl Mac {
                     .is_some_and(|c| c.eq_ignore_ascii_case(ch))
                 && item.number("AXMenuItemCmdModifiers") == Some(0.)
                 && item.flag("AXEnabled")
-                && item.pressable()
+                && (saving || item.pressable())
             {
+                let press = !saving
+                    || item
+                        .action_available("AXPress")
+                        .context("confirmation_required")?;
+                if saving && self.file_save_item(&item) != Some(true) {
+                    bail!("confirmation_required")
+                }
+                // Choose a PID chord only before dispatch, never as a retry
+                // for an AXPress that could already have reached the app.
+                if !press
+                    && (locked()
+                        || !self
+                            .app
+                            .attr("AXFocusedWindow")
+                            .is_some_and(|w| w.same(window)))
+                {
+                    bail!("confirmation_required")
+                }
                 let label = item
                     .text("AXTitle")
                     .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
@@ -209,7 +257,7 @@ impl Mac {
                         enabled: true,
                         focused: false,
                         selected: None,
-                        press: true,
+                        press,
                         focus: false,
                         set: false,
                     },
@@ -741,4 +789,18 @@ fn an_inactive_window_scroll_bar_is_usable_when_its_value_is_writable() {
     assert!(!bar_usable(Some("AXScrollBar"), true, false));
     assert!(!bar_usable(Some("AXButton"), false, true));
     assert!(!bar_usable(None, false, true));
+}
+
+#[test]
+fn l3policy_file_save_is_exact_and_command_only() {
+    for (menu, title, key, modifiers, valid) in [
+        ("File", "Save", "s", 0., true),
+        ("ファイル", "保存", "S", 0., true),
+        ("File", "Save As…", "S", 0., false),
+        ("File", "Save", "s", 1., false),
+        ("Edit", "Save", "s", 0., false),
+        ("File", "Save", "e", 0., false),
+    ] {
+        assert_eq!(file_save(menu, title, key, modifiers), valid);
+    }
 }

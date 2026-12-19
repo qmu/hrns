@@ -26,7 +26,29 @@ pub(super) enum Mode {
     Drive,
 }
 
+pub(super) const SETTINGS: &str = "com.apple.systempreferences";
+
+pub(super) fn settings_name(name: &str) -> bool {
+    matches!(
+        name,
+        SETTINGS | "System Settings" | "System Preferences" | "システム設定" | "システム環境設定"
+    )
+}
+
 impl Job {
+    pub fn answer_only(config: &Config, goal: &str) -> bool {
+        config
+            .desktop_ax_targets
+            .as_ref()
+            .is_some_and(Vec::is_empty)
+            || super::spoken::question(goal)
+    }
+
+    pub fn can_observe(&self, config: &Config, goal: &str) -> bool {
+        !denied(&self.target_app)
+            || (settings_name(&self.target_app) && Self::answer_only(config, goal))
+    }
+
     pub fn parse(input: &str, config: &Config) -> Result<Self> {
         if input.len() > 16384 {
             bail!("input too large")
@@ -205,6 +227,10 @@ impl Command {
             Self::Scroll(_, _, dy) if *dy != 0 => Some(if *dy < 0 { "pagedown" } else { "pageup" }),
             _ => None,
         }
+    }
+
+    pub fn save(&self) -> bool {
+        matches!(self, Self::Key(k) if k == "cmd+s")
     }
 
     pub fn locked_menu(&self) -> bool {

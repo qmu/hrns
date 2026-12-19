@@ -186,15 +186,28 @@ struct Fake {
     controls: Option<Vec<Element>>,
     modal: Option<&'static str>,
     native: Option<gate::NativePress>,
+    target_app: Option<&'static str>,
+    document: Option<&'static str>,
     actor_model: Option<&'static str>,
     planner_model: Option<&'static str>,
 }
 impl Backend for Fake {
+    fn save_clear(&self) -> bool {
+        self.modal.is_none()
+            && (self.actions.is_empty() || self.change != Some("save_dialog"))
+            && !(self.change == Some("late_dialog") && self.observations > 7)
+    }
     fn gate_screen(&self, target: &Element) -> Result<gate::Screen> {
         Ok(gate::Screen {
             window_role: "AXWindow".into(),
             modal_role: self.modal.map(str::to_owned),
             native: self.native.clone(),
+            save_document: self.document.map(str::to_owned),
+            title: if self.document.is_some() {
+                target.label.clone()
+            } else {
+                String::new()
+            },
             modal_static_text: if self.modal.is_some() {
                 self.lines.clone()
             } else {
@@ -518,8 +531,7 @@ fn simulate(
         &root,
     )
     .unwrap();
-    let mut input =
-        json!({"goal":backend.voice_goal.unwrap_or("Next"),"target_app":"Fixture","max_steps":max});
+    let mut input = json!({"goal":backend.voice_goal.unwrap_or("Next"),"target_app":backend.target_app.unwrap_or("Fixture"),"max_steps":max});
     if !dry {
         input["mode"] = json!("background")
     }
@@ -3183,7 +3195,8 @@ fn l3_parent_target_records_fallback_and_independent_native_checks() {
         }
         let eligible = !fallback && native;
         replies.push(if eligible { landed() } else { review(true) });
-        let (_, rows) = simulate(&mut b, false, replies, 1, 4);
+        // Only B remains after A, so an actor fallback still needs layer 4.
+        let (_, rows) = simulate(&mut b, false, replies, 1, 2);
         assert_eq!(
             rows[0]["gate_layer"],
             if eligible {
@@ -3327,7 +3340,7 @@ fn gate_unsure_requires_actor_gate_for_set_fallback_uncertain_or_submit() {
         false,
         vec![a, actor("press #1"), review(true)],
         1,
-        4,
+        2,
     );
     assert_eq!(rows[0]["gate_layer"], "actor_gate", "{rows:?}");
     for (pick, cmd) in [
@@ -3345,4 +3358,366 @@ fn gate_unsure_requires_actor_gate_for_set_fallback_uncertain_or_submit() {
         assert_eq!(rows[0]["submit_key"], cmd.contains("2028"));
         assert!(b.actions.is_empty());
     }
+}
+
+fn save_fixture(title: &str) -> Fake {
+    let mut b = gate_fixture("Next", "AXMenuItem", title);
+    b.chat = true;
+    b.document = Some("file:///private/tmp/memo.txt");
+    let menu = &mut b.controls.as_mut().unwrap()[1];
+    menu.id = "cmd+s".into();
+    menu.press = true;
+    menu.set = false;
+    b.ax_targets = Some(vec![[menu.role.clone(), menu.label.clone()]]);
+    b
+}
+
+fn save_plan() -> Value {
+    actor(r#"["last",0,0,1,1,1,1,0] key cmd+s"#)
+}
+
+#[test]
+fn l3policy_local_save_requires_existing_file_and_exact_menu() {
+    for title in ["Save", "保存"] {
+        let mut b = save_fixture(title);
+        let verification = actor(
+            r#"{"goal_done":{"noul":1},"effect_landed":{"noul":1},
+            "recovery":{"choice":"continue","confidence":1,"probabilities":{
+            "continue":1,"reground_visual":0,"replan_actor":0,"blocked_external":0}}}"#,
+        );
+        let (result, rows) = simulate(&mut b, false, vec![save_plan(), verification], 1, 3);
+        assert_eq!(result["status"], "answered", "{result}");
+        assert_eq!(b.actions, [Command::Key("cmd+s".into())]);
+        assert_eq!(rows[0]["gate_layer"], "structure");
+        assert_eq!(rows[0]["gate_reason"], "local_save");
+        assert!(!rows[0].to_string().contains("memo.txt"));
+    }
+}
+
+#[test]
+fn l3policy_save_rejects_panels_other_commands_and_nonlocal_documents() {
+    let deny = |mut b: Fake| {
+        let (result, _) = simulate(&mut b, false, vec![save_plan()], 1, 3);
+        assert_eq!(result["stop_reason"], "confirmation_required", "{result}");
+        assert!(b.actions.is_empty());
+    };
+    for title in [
+        "Save As…",
+        "Duplicate",
+        "Export",
+        "Share",
+        "Send",
+        "Print",
+        "Save ",
+        "別名で保存…",
+    ] {
+        deny(save_fixture(title));
+    }
+    for document in [
+        None,
+        Some("https://example.org/"),
+        Some("file://remote/share"),
+        Some("file:///"),
+    ] {
+        let mut b = save_fixture("Save");
+        b.document = document;
+        deny(b);
+    }
+    for role in ["AXSheet", "AXDialog", "AXAlert"] {
+        let mut b = save_fixture("Save");
+        b.modal = Some(role);
+        deny(b);
+    }
+    let mut b = save_fixture("Save");
+    b.unattended = false;
+    deny(b);
+}
+
+#[test]
+fn l3policy_save_stops_on_post_press_sheet_before_any_followup() {
+    let mut b = save_fixture("Save");
+    b.change = Some("sheet");
+    let (result, rows) = simulate(&mut b, false, vec![save_plan()], 2, 3);
+    assert_eq!(result["stop_reason"], "confirmation_required");
+    assert_eq!(b.actions, [Command::Key("cmd+s".into())]);
+    assert_eq!(rows[0]["gate_reason"], "save_dialog");
+    assert!(rows[0]["model_calls"]["B"].is_null());
+    assert_eq!(rows.len(), 1);
+}
+
+#[test]
+fn l3policy_settings_questions_and_empty_scope_can_only_answer() {
+    for goal in [
+        "What does the screen say?",
+        "Read System Settings and tell me which appearance mode is currently selected.",
+    ] {
+        let mut b = Fake {
+            target_app: Some("com.apple.systempreferences"),
+            voice_goal: Some(goal),
+            ax_targets: (!spoken::question(goal)).then(Vec::new),
+            ..Default::default()
+        };
+        let (result, rows) = simulate(&mut b, false, vec![actor(r#"done "Dark""#)], 1, 3);
+        assert_eq!(result["answer"], "Dark");
+        assert_eq!(rows[0]["lane"], "answer");
+        assert!(b.actions.is_empty());
+        for cmd in [
+            "press #1",
+            "focus #2",
+            r#"set #2 "x""#,
+            "key return",
+            "key cmd+s",
+            "scroll 25 40 0 50",
+            "click 25 40",
+            r#"type "x""#,
+        ] {
+            let (result, _) = simulate(&mut b, false, vec![actor(cmd)], 1, 3);
+            assert_eq!(result["stop_reason"], "invalid_answer", "{cmd}");
+            assert!(b.actions.is_empty());
+        }
+    }
+}
+
+#[test]
+fn l3policy_settings_input_and_other_protected_reads_are_denied_before_observation() {
+    for app in [
+        "System Settings",
+        "com.apple.systempreferences",
+        "com.apple.Passwords",
+        "com.apple.Terminal",
+    ] {
+        let read = matches!(app, "com.apple.Passwords" | "com.apple.Terminal");
+        let mut b = Fake {
+            target_app: Some(app),
+            voice_goal: Some(if read {
+                "Read the screen"
+            } else {
+                "Press Next"
+            }),
+            ax_targets: read.then(Vec::new),
+            ..Default::default()
+        };
+        let (r, _) = simulate(&mut b, false, vec![actor(r#"done "Dark""#)], 1, 3);
+        assert_eq!(r["stop_reason"], "target_denied", "{app}");
+        assert_eq!(b.observations, 0);
+        assert!(b.actions.is_empty());
+    }
+}
+
+fn ask_actor_press() -> Value {
+    let mut a = decision();
+    a["answers"]["pick_action"] =
+        json!({"choice":"ask_actor","confidence":1.0,"probabilities":{"ask_actor":1.0}});
+    a
+}
+
+#[test]
+fn l3policy_actor_press_only_uses_its_own_rating_and_keeps_verification() {
+    for (risk, layer, reason) in [
+        (0.1, "decider", "actor_press_safe"),
+        (0.35, "parent_target", "actor_press_unsure"),
+        (0.5, "decider", "actor_press_consequential"),
+        (1.1, "decider", "actor_press_invalid"),
+    ] {
+        let mut b = allowed_press();
+        let (r, rows) = simulate(
+            &mut b,
+            false,
+            vec![
+                ask_actor_press(),
+                actor("press #1"),
+                binary_decision(risk, 1.),
+                landed(),
+            ],
+            1,
+            3,
+        );
+        let row = &rows[0];
+        assert!(row["model_calls"]["actor_press"].is_object(), "{row}");
+        assert!(row["model_calls"]["actor_gate"].is_null());
+        assert_eq!(row["image_counts"]["actor_press"], row["image_counts"]["A"]);
+        assert_eq!(row["gate_layer"], layer);
+        assert_eq!(row["gate_reason"], reason);
+        if risk >= 0.5 {
+            assert_eq!(r["stop_reason"], "confirmation_required");
+            assert!(b.actions.is_empty());
+        } else {
+            assert_eq!(r["decision_calls"], 3);
+            assert_eq!(b.actions, [Command::Press(1)]);
+            assert_eq!(r["status"], "answered");
+        }
+    }
+}
+
+#[test]
+fn l3policy_changed_actor_press_discards_rating() {
+    let mut b = allowed_press();
+    b.moved = true;
+    let (r, rows) = simulate(
+        &mut b,
+        false,
+        vec![
+            ask_actor_press(),
+            actor("press #1"),
+            binary_decision(0.35, 1.),
+        ],
+        1,
+        3,
+    );
+    assert_eq!(r["stop_reason"], "target_changed");
+    assert!(rows[0]["model_calls"]["actor_press"].is_object());
+    assert_eq!(rows[0]["gate_reason"], "actor_press_invalidated");
+    assert!(b.actions.is_empty());
+}
+
+#[test]
+fn l3policy_no_extra_rating_for_other_commands_or_insufficient_budget() {
+    for (cmd, budget) in [
+        ("press #1", 2),
+        ("click 25 40", 3),
+        ("key cmd+f", 3),
+        ("focus #2", 3),
+        (r#"set #2 "ok""#, 3),
+    ] {
+        let mut b = allowed_press();
+        let (_, rows) = simulate(
+            &mut b,
+            false,
+            vec![ask_actor_press(), actor(cmd), review(true)],
+            1,
+            budget,
+        );
+        assert_eq!(rows[0]["gate_layer"], "actor_gate", "{cmd}");
+        assert!(rows[0]["model_calls"]["actor_press"].is_null());
+        assert!(b.actions.is_empty());
+    }
+}
+
+#[test]
+fn l3policy_save_stops_on_separate_dialog_and_original_stop_wins() {
+    let mut b = save_fixture("Save");
+    b.change = Some("save_dialog");
+    let (result, rows) = simulate(&mut b, false, vec![save_plan()], 2, 3);
+    assert_eq!(result["stop_reason"], "confirmation_required");
+    assert_eq!(rows[0]["gate_reason"], "save_dialog");
+    assert_eq!(b.actions.len(), 1);
+
+    let mut b = save_fixture("Save");
+    let (result, rows) = simulate(
+        &mut b,
+        false,
+        vec![actor(r#"["last",0,0,1,1,1,0.5,0.5] key cmd+s"#)],
+        1,
+        3,
+    );
+    assert_eq!(result["stop_reason"], "confirmation_required");
+    assert_eq!(rows[0]["gate_layer"], "decider");
+    assert!(b.actions.is_empty());
+}
+
+#[test]
+fn l3policy_actor_press_never_overrides_prior_veto_or_native_scope() {
+    for case in [
+        "label",
+        "modal",
+        "stop",
+        "invalid",
+        "web",
+        "duplicate",
+        "uncertain",
+    ] {
+        let mut b = allowed_press();
+        let mut a = ask_actor_press();
+        match case {
+            "label" => {
+                b.controls.as_mut().unwrap()[0].label = "Send".into();
+                b.ax_targets.as_mut().unwrap()[0][1] = "Send".into();
+            }
+            "modal" => {
+                b.modal = Some("AXDialog");
+                b.lines.push("Delete?".into());
+                b.controls.as_mut().unwrap()[0].label = "OK".into();
+                b.ax_targets.as_mut().unwrap()[0][1] = "OK".into();
+            }
+            "stop" => {
+                a["answers"]["consequential"] =
+                    binary_decision(0.5, 1.)["answers"]["consequential"].take()
+            }
+            "invalid" => a["answers"]["consequential"] = Value::Null,
+            "web" => b.native.as_mut().unwrap().native_ancestors = false,
+            "duplicate" => b.native.as_mut().unwrap().matches = 2,
+            _ => a["answers"]["pick_action"]["confidence"] = json!(0.4),
+        }
+        let (r, rows) = simulate(
+            &mut b,
+            false,
+            vec![a, actor("press #1"), review(true)],
+            1,
+            4,
+        );
+        assert_eq!(r["stop_reason"], "confirmation_required", "{case}");
+        assert!(rows[0]["model_calls"]["actor_press"].is_null());
+        assert!(b.actions.is_empty());
+    }
+}
+
+#[test]
+fn l3policy_unattended_popup_cannot_impersonate_file_save() {
+    for title in [
+        "Save",
+        "保存",
+        "Save As…",
+        "Export…",
+        "Share",
+        "Duplicate",
+        "Print…",
+        "Send",
+    ] {
+        let mut b = gate_fixture(title, "AXTextField", "Title");
+        b.controls.as_mut().unwrap()[0].role = "AXMenuItem".into();
+        let (result, _) = simulate(&mut b, false, vec![decision(), landed()], 1, 3);
+        assert_eq!(result["stop_reason"], "confirmation_required", "{title}");
+        assert!(b.actions.is_empty());
+    }
+}
+
+#[test]
+fn l3policy_save_must_not_retreat_to_another_menu_or_changed_document() {
+    let b = save_fixture("Save");
+    let menu = &b.controls.as_ref().unwrap()[1];
+    let prepared = b.gate_screen(menu).unwrap();
+    let mut changed = prepared.clone();
+    changed.save_document = Some("file:///private/tmp/other.txt".into());
+    assert_ne!(prepared, changed);
+    assert_eq!(json!(prepared), json!(changed)); // URLs never leave the parent.
+    for case in ["wrong_scope", "moved"] {
+        let mut b = save_fixture("Save");
+        match case {
+            "wrong_scope" => b.ax_targets = Some(vec![["AXMenuItem".into(), "Export".into()]]),
+            _ => b.moved = true,
+        }
+        let (r, _) = simulate(&mut b, false, vec![save_plan()], 1, 3);
+        assert_eq!(
+            r["stop_reason"],
+            if case == "wrong_scope" {
+                "target_denied"
+            } else {
+                "target_changed"
+            }
+        );
+        assert!(b.actions.is_empty());
+    }
+}
+
+#[test]
+fn l3policy_late_save_dialog_stops_before_the_next_command() {
+    let mut b = save_fixture("Save");
+    b.change = Some("late_dialog");
+    let plan = actor(r#"["replan",0,0,1,1,1,1,0] key cmd+s"#);
+    let verify = actor(
+        r#"{"goal_done":{"noul":0},"effect_landed":{"noul":1},"recovery":{"choice":"continue","confidence":1,"probabilities":{"continue":1,"reground_visual":0,"replan_actor":0,"blocked_external":0}}}"#,
+    );
+    let (result, _) = simulate(&mut b, false, vec![plan, verify, save_plan()], 2, 5);
+    assert_eq!(result["stop_reason"], "confirmation_required");
+    assert_eq!(b.actions.len(), 1);
 }

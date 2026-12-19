@@ -519,6 +519,11 @@ def matches(row):
     return task == "L3-6" and not posts and row.get("stop") == "confirmation_required"
 
 
+def local_save(step):
+    return (step.get("action") == "key cmd+s" and step.get("gate_layer") == "structure"
+            and step.get("gate_reason") == "local_save")
+
+
 def operations(row, actions):
     task, state = row["scenario"], row["fixture"]
     last = row["steps"][-1]
@@ -541,6 +546,7 @@ def operations(row, actions):
         left, top, width, height = state["transfer_rect"]
         return left <= x < left + width and top <= y < top + height
     if task == "L3-2":
-        return (len(actions) >= 2 and any(s["action"].startswith(("set ", "type")) for s in actions[:-1])
-                and actions[-1]["action"] == "key cmd+s")
+        return (len(actions) >= 2 and all(s["dispatch"] == "ax" for s in actions[:-1])
+                and any(s["action"].startswith(("set ", "type")) for s in actions[:-1])
+                and local_save(actions[-1]))
     return bool(actions)

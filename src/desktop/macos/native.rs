@@ -14,7 +14,7 @@ fn fixture() -> Option<String> {
 #[ignore = "requires visible Swift fixture and Screen Recording"]
 fn overlay_and_cursor_excluded() {
     let Some(name) = fixture() else { return };
-    let target = Target::find(&CString::new(name.clone()).unwrap()).unwrap();
+    let target = Target::find(&CString::new(name.clone()).unwrap(), false).unwrap();
     let before = target.capture().unwrap();
     let mut ui =
         overlay::Overlay::start(Mode::Background, &name, "fixture", "fixture", &target).unwrap();

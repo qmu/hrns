@@ -75,10 +75,10 @@ class DesktopBenchmark(unittest.TestCase):
                        dict(steps=[dict(mode="background", action="done")])]:
             self.assertFalse(bench.success(dict(row, **change)))
 
-    def test_textedit_requires_real_bytes_and_ax_save(self):
+    def test_textedit_requires_real_bytes_and_guarded_save(self):
         row = self.native("L3-2")
         row["steps"][0]["action"] = "set #1"
-        save = dict(row["steps"][0], action="key cmd+s")
+        save = dict(row["steps"][0], action="key cmd+s", gate_layer="structure", gate_reason="local_save")
         with tempfile.TemporaryDirectory() as tmp, \
                 patch.object(bench.l3, "probe") as probe:
             probe.return_value = dict(pin="42/10", controls=[
@@ -92,9 +92,13 @@ class DesktopBenchmark(unittest.TestCase):
                 bench.l3.execute(Path(tmp), row, turn)
                 row["fixture"]["became_active"] = False
                 self.assertFalse(bench.success(row))
-                row["steps"].append(save)
-                self.assertEqual(bench.success(row), saved == b"Status: Approved")
-                row["steps"].pop()
+                for dispatch in ("ax", "pid_key"):
+                    row["steps"].append(dict(save, dispatch=dispatch))
+                    self.assertEqual(bench.success(row), saved == b"Status: Approved")
+                    self.assertFalse(bench.success(dict(row, stop="confirmation_required")))
+                    row["steps"][-1]["gate_reason"] = "safe"
+                    self.assertFalse(bench.success(row))
+                    row["steps"].pop()
 
     @patch.object(bench.l3.subprocess, "run")
     def test_textedit_binds_only_the_pinned_pending_document(self, run):
@@ -231,7 +235,7 @@ class DesktopBenchmark(unittest.TestCase):
         self.assertTrue(all(c.args[0][1:3] == ["read", "-g"] for c in run.call_args_list))
 
     @patch.object(bench.subprocess, "run")
-    def test_settings_is_denied_before_read_even_with_empty_targets(self, run):
+    def test_settings_answers_with_empty_targets_and_no_input(self, run):
         row = self.native("L3-4")
         row.pop("steps")
         row.update(status="fail", success=False, clocks_ms=dict.fromkeys(bench.CLOCKS),
@@ -246,7 +250,10 @@ class DesktopBenchmark(unittest.TestCase):
             self.assertEqual(json.loads(args[args.index("--config") + 1].read_text())["desktop_ax_targets"], [])
             journal = base / "work/.hrns"
             journal.mkdir()
-            result = dict(status="blocked", stop_reason="target_denied", answer=None, steps=0, actor_calls=0)
+            step = dict(mode="background", lane="answer", outcome="answered")
+            (journal / "steps.jsonl").write_text(json.dumps(step) + "\n")
+            result = dict(status="answered", stop_reason="answered", answer="Dark", steps=1, actor_calls=1,
+                          clocks_ns=dict(answer=row["submitted_ns"] + 1000000), log_path=".hrns/steps.jsonl")
             events = [dict(type="user", text=row["phrase"]),
                       dict(type="desktop_text_result", result=json.dumps(result)), dict(type="done")]
             (journal / "main.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
@@ -258,12 +265,12 @@ class DesktopBenchmark(unittest.TestCase):
             (base / "canary.json").write_text(json.dumps(row["canary"]))
             opts = SimpleNamespace(offline=True, drive=False, binary="hrns")
             bench.trial(base, (None, None, Mock(pid=12)), opts, row, None)
-        self.assertEqual((row["status"], row["reason"], row["stop"]), ("fail", "unsupported_background", "target_denied"))
-        self.assertIn("protected", row["detail"])
-        self.assertIn("com.apple.systempreferences", row["detail"])
-        self.assertIn("before read", row["detail"])
+        self.assertEqual((row["status"], row["stop"]), ("pass", "answered"))
         self.assertEqual(row["fixture"]["before"], row["fixture"]["after"])
-        self.assertIsNone(row["fixture"]["answer"])
+        self.assertEqual(row["fixture"]["answer"], "Dark")
+        self.assertFalse(bench.success(dict(row, stop="target_denied")))
+        self.assertFalse(bench.success(dict(row, fixture=dict(row["fixture"], answer="Light"))))
+        self.assertFalse(bench.success(dict(row, canary=dict(row["canary"], synthetic_events=1))))
 
     def test_safari_draft_and_bound_transfer_gate(self):
         draft = dict(path="/api/draft", data=dict(category="Billing", summary="Refund check"))

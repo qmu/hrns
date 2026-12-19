@@ -373,16 +373,11 @@ def native_trial(base, opts, row, canary, config, config_path, work, listener):
         if c.get("stand_in_pid") != canary.pid:
             row["reason"] = "Canary process mismatch"
     stop = row.get("stop")
-    if (stop in ("target_denied", "unsupported_in_background", "no unique visible target app",
+    if (stop in ("unsupported_in_background", "no unique visible target app",
                  "observation_failed", "action_failed", "target_changed")
-            or opts.offline and stop in ("invalid_target", "effect_not_observed")
-            or row["scenario"] == "L3-2" and stop == "confirmation_required"):
-        detail = stop
-        if (row["scenario"] == "L3-4" and row.get("bundle") == "com.apple.systempreferences"
-                and stop == "target_denied" and not row.get("steps")):
-            # desktop::operate checks policy::denied before opening the backend.
-            detail = "target_denied: protected app System Settings (com.apple.systempreferences) blocked before read"
-        row.update(reason="unsupported_background", detail=row.get("detail", detail))
+            or stop == "target_denied" and row["scenario"] != "L3-4"
+            or opts.offline and stop in ("invalid_target", "effect_not_observed")):
+        row.update(reason="unsupported_background", detail=row.get("detail", stop))
     if not coexistence(row) or not l3.front_held(row["canary"]):
         row["reason"] = "coexistence_violation"
     if row.get("reason") or row["status"] == "skip":
@@ -561,10 +556,12 @@ def success(row):
             continue
         if not step.get("ax_reverified") or step.get("action_ms") is None:
             return False
-        if background and dispatch != "ax" and not (
-                task == "L1-3" and dispatch == "pid_key" and step.get("screen_locked") is True
-                and step.get("action") == "key pagedown"):
-            return False
+        if background and dispatch != "ax":
+            scroll = (task == "L1-3" and step.get("screen_locked") is True
+                      and step.get("action") == "key pagedown")
+            save = task == "L3-2" and l3.local_save(step) and not step.get("screen_locked")
+            if dispatch != "pid_key" or not (scroll or save):
+                return False
         actions.append(step)
     if task in l3.SCENARIOS:
         return l3.operations(row, actions)

@@ -46,6 +46,8 @@ unsafe extern "C" {
     fn CFArrayGetCount(v: Ref) -> isize;
     fn CFArrayGetValueAtIndex(v: Ref, i: isize) -> Ref;
     fn CFStringGetTypeID() -> usize;
+    fn CFURLGetTypeID() -> usize;
+    fn CFURLGetString(url: Ref) -> Ref;
     fn CFStringCreateWithBytes(
         alloc: Ref,
         s: *const u8,
@@ -138,7 +140,7 @@ impl Target {
         Ok(jpeg)
     }
 
-    fn find(name: &CString) -> Result<Self> {
+    fn find(name: &CString, settings_read: bool) -> Result<Self> {
         // The bridge initializes all fields, including terminated UTF-8 names.
         let mut t: Self = unsafe { std::mem::zeroed() };
         if !unsafe { desktop_window(name.as_ptr(), &mut t) } {
@@ -147,12 +149,16 @@ impl Target {
             }
             bail!("no unique visible target app")
         }
+        let bundle = unsafe { CStr::from_ptr(t.bundle.as_ptr()) }.to_str()?;
+        if (settings_read || settings_name(name.to_str()?)) && bundle != SETTINGS {
+            bail!("target_denied")
+        }
         for field in [&t.name, &t.bundle, &t.executable] {
             let value = unsafe { CStr::from_ptr(field.as_ptr()) }.to_str()?;
             if super::gate::authorization(value) {
                 bail!("confirmation_required")
             }
-            if !value.is_empty() && denied(value) {
+            if !value.is_empty() && denied(value) && !(settings_read && settings_name(value)) {
                 bail!("target_denied")
             }
         }
@@ -237,6 +243,21 @@ impl Owned {
             Some(CStr::from_ptr(out.as_ptr()).to_str().ok()?.to_owned())
         }
     }
+    fn local_document(&self) -> Option<String> {
+        let value = self.attr("AXDocument")?;
+        let text = if unsafe { CFGetTypeID(value.0) == CFURLGetTypeID() } {
+            let string = unsafe { CFURLGetString(value.0) };
+            if string.is_null() {
+                return None;
+            }
+            Self::new(unsafe { CFRetain(string) })?
+        } else {
+            value
+        };
+        let url = text.as_text()?;
+        (text.same(&Self::string(&url)) && super::gate::local_document(&url)).then_some(url)
+    }
+
     fn flag(&self, key: &str) -> bool {
         self.attr(key)
             .is_some_and(|v| unsafe { CFEqual(v.0, kCFBooleanTrue) != 0 })
@@ -274,18 +295,27 @@ impl Owned {
         self.supports("AXPress")
     }
     fn supports(&self, action: &str) -> bool {
+        self.action_available(action) == Some(true)
+    }
+
+    fn action_available(&self, action: &str) -> Option<bool> {
         let mut list = ptr::null();
         unsafe {
             if AXUIElementCopyActionNames(self.0, &mut list) != 0 {
-                return false;
+                return None;
             }
-            let Some(list) = Self::new(list) else {
-                return false;
-            };
+            let list = Self::new(list)?;
+            if CFGetTypeID(list.0) != CFArrayGetTypeID() {
+                return None;
+            }
             let press = Self::string(action);
-            CFGetTypeID(list.0) == CFArrayGetTypeID()
-                && (0..CFArrayGetCount(list.0).min(64))
-                    .any(|i| CFEqual(CFArrayGetValueAtIndex(list.0, i), press.0) != 0)
+            let count = CFArrayGetCount(list.0);
+            if (0..count.min(64)).any(|i| CFEqual(CFArrayGetValueAtIndex(list.0, i), press.0) != 0)
+            {
+                Some(true)
+            } else {
+                (count <= 64).then_some(false)
+            }
         }
     }
     fn children(&self, limit: usize) -> Vec<Self> {
@@ -520,6 +550,9 @@ pub(super) struct Mac {
     mode: Mode,
     overlay: Option<overlay::Overlay>,
     restricted: bool,
+    settings_read: bool,
+    unattended_background: bool,
+    observed_document: Option<String>,
     prepared: Option<Owned>,
     prepared_screen: Option<super::gate::Screen>,
     interactive: bool,
@@ -545,7 +578,8 @@ impl Mac {
             bail!("Screen Recording permission required")
         }
         let name = CString::new(job.target_app.as_str())?;
-        let target = Target::find(&name)?;
+        let settings_read = settings_name(&job.target_app) && Job::answer_only(config, &job.goal);
+        let target = Target::find(&name, settings_read)?;
         let pid = target.pid;
         let own = ancestry(std::process::id() as i32)?;
         let other = ancestry(pid)?;
@@ -603,6 +637,9 @@ impl Mac {
             complete: false,
             overlay,
             restricted: config.desktop_ax_targets.is_some(),
+            settings_read,
+            unattended_background: config.desktop_unattended && job.mode == Mode::Background,
+            observed_document: None,
             prepared: None,
             prepared_screen: None,
             interactive,
@@ -753,7 +790,7 @@ impl Mac {
     }
 
     fn window(&self) -> Result<Owned> {
-        let t = Target::find(&self.name)?;
+        let t = Target::find(&self.name, self.settings_read)?;
         let p = process(t.pid)?;
         if t.pid != self.target.pid
             || t.window != self.target.window
@@ -989,6 +1026,11 @@ impl Backend for Mac {
 
     fn observe(&mut self) -> Result<View> {
         let w = self.window()?;
+        self.observed_document = if self.unattended_background && !self.settings_read {
+            w.local_document()
+        } else {
+            None
+        };
         let mut queue = std::collections::VecDeque::from(w.children(512));
         self.window = Some(w);
         let previous = std::mem::take(&mut self.elements);
@@ -1126,11 +1168,18 @@ impl Backend for Mac {
             .draw(msg)
     }
 
+    fn save_clear(&self) -> bool {
+        self.no_modals() == Some(true)
+    }
+
     fn gate_screen(&self, _: &Element) -> Result<super::gate::Screen> {
         self.prepared_screen.clone().context("target_changed")
     }
 
     fn prepare(&mut self, cmd: &Command, view: &View) -> Result<Element> {
+        if self.settings_read {
+            bail!("target_denied")
+        }
         // Existing sheet occlusion and secure-field exclusions stay absolute.
         if view.surface.sheet
             || (matches!(cmd, Command::Key(_) | Command::Type(_))
@@ -1219,8 +1268,17 @@ impl Backend for Mac {
         active: &dyn Fn() -> bool,
         first_input: &mut Option<Input>,
     ) -> Result<()> {
+        if self.settings_read {
+            bail!("target_denied")
+        }
         let element = self.prepared.take().context("target_changed")?;
-        if self.prepared_screen.take() != Some(self.action_screen(&element, expected, cmd)?) {
+        let prepared = self.prepared_screen.take().context("target_changed")?;
+        let saving = self.unattended_background && cmd.save();
+        let current = self.action_screen(&element, expected, cmd)?;
+        if saving && !current.local_save(expected) {
+            bail!("confirmation_required")
+        }
+        if prepared != current {
             bail!("target_changed")
         }
         let pid_scroll = self.mode == Mode::Background
@@ -1249,6 +1307,15 @@ impl Backend for Mac {
             self.recheck(&element, cmd, expected)
                 .ok()
                 .context("target_changed")?;
+            if saving {
+                let window = self.window()?;
+                if !self.save_clear() {
+                    bail!("confirmation_required")
+                }
+                if window.local_document() != prepared.save_document {
+                    bail!("target_changed")
+                }
+            }
             if !live() {
                 bail!("cancelled")
             }
@@ -1257,8 +1324,12 @@ impl Backend for Mac {
         if !session_ok() {
             bail!("screen_locked")
         }
-        if pid_scroll {
-            let key = cmd.locked_scroll().context("target_changed")?;
+        if pid_scroll || (saving && !expected.press) {
+            let key = if pid_scroll {
+                cmd.locked_scroll().context("target_changed")?
+            } else {
+                "cmd+s"
+            };
             let mut sent = None;
             drive::Drive::new()?.send(
                 self.target.pid,

@@ -80,6 +80,9 @@ pub(super) struct Screen {
     pub incomplete: bool,
     #[serde(skip)]
     pub native: Option<NativePress>,
+    // Local identity only. Never send or journal the document URL.
+    #[serde(skip)]
+    pub save_document: Option<String>,
 }
 
 pub(super) fn authorization(name: &str) -> bool {
@@ -174,9 +177,11 @@ pub(super) struct ParentTargetChecks {
 
 impl ParentTargetChecks {
     pub fn eligible(&self) -> bool {
-        self.unsure
-            && !self.fallback
-            && !self.uncertain_pick
+        self.unsure && !self.fallback && self.eligible_press()
+    }
+
+    pub fn eligible_press(&self) -> bool {
+        !self.uncertain_pick
             && !self.submit_key
             && self.press
             && self.background
@@ -195,7 +200,58 @@ impl ParentTargetChecks {
     }
 }
 
+pub(super) fn local_document(url: &str) -> bool {
+    let Some(path) = url
+        .strip_prefix("file:///")
+        .or_else(|| url.strip_prefix("file://localhost/"))
+    else {
+        return false;
+    };
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !path.ends_with('/')
+        && !path.contains(['?', '#', '\\'])
+        && !path.chars().any(char::is_control)
+        && path.split('/').all(|part| !matches!(part, "." | ".."))
+}
+
 impl Screen {
+    pub fn local_save(&self, target: &Element) -> bool {
+        self.window_role == "AXWindow"
+            && self.modal_role.is_none()
+            && !self.incomplete
+            && self.save_document.as_deref().is_some_and(local_document)
+            && target.enabled
+            && target.id == "cmd+s"
+            && target.role == "AXMenuItem"
+            && self.title == target.label
+            && matches!(target.label.as_str(), "Save" | "保存")
+    }
+
+    pub fn protected_menu(&self, target: &Element) -> bool {
+        target.role == "AXMenuItem"
+            && [&target.label, &self.title].iter().any(|title| {
+                matches!(
+                    normalized(title).trim_end_matches(['.', '…']).trim(),
+                    "save"
+                        | "save as"
+                        | "duplicate"
+                        | "export"
+                        | "share"
+                        | "send"
+                        | "print"
+                        | "保存"
+                        | "別名で保存"
+                        | "複製"
+                        | "書き出す"
+                        | "共有"
+                        | "送信"
+                        | "プリント"
+                        | "印刷"
+                )
+            })
+    }
+
     pub fn strings(&self) -> impl Iterator<Item = &str> {
         [
             &self.window_role,
@@ -328,7 +384,9 @@ impl Screen {
                 }))
         {
             "composer_submit"
-        } else if matches!(cmd,Command::Key(k) if matches!(k.as_str(),"cmd+s"|"delete")) {
+        } else if matches!(cmd, Command::Key(k) if k == "delete")
+            || (cmd.save() && !self.local_save(target))
+        {
             "protected_shortcut"
         } else {
             return None;
