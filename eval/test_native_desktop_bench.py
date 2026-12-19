@@ -122,9 +122,19 @@ class DesktopBenchmark(unittest.TestCase):
         for args in calls[1:]:
             self.assertEqual(args[6:], sorted(row["fixture"]["before"]))
         self.assertEqual(calls[-1][5], "42/10")
-        run.side_effect = [run.return_value, SimpleNamespace(returncode=0, stdout=b'{"error":"Finder rows mismatch"}')]
-        with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(bench.l3.Unsupported, "rows mismatch"):
-            bench.l3.execute(Path(tmp), row, lambda *_: self.fail("wrong folder"))
+        detail = ("Finder list rows do not match seeded files: title=files view=list candidates "
+                  "AXOutline.AXRows=6 r1.AXCell=- r1.AXTextField=report_123")
+        run.side_effect = [run.return_value, SimpleNamespace(returncode=0, stdout=json.dumps({"error": detail}))]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(bench, "text_turn") as turn:
+            base = Path(tmp) / "hrns_bench_test"
+            base.mkdir()
+            (base / "armed").write_bytes(b"checked")
+            (base / "canary.json").write_text(json.dumps(row["canary"]))
+            opts = SimpleNamespace(offline=True, drive=False)
+            bench.trial(base, (None, None, Mock(pid=12)), opts, row, None)
+            turn.assert_not_called()
+            self.assertEqual((row["reason"], row["detail"]), ("unsupported_background", detail))
+            self.assertEqual(row["fixture"]["before"], row["fixture"]["after"])
 
     def test_finder_answer_and_all_six_file_identities(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -170,6 +180,41 @@ class DesktopBenchmark(unittest.TestCase):
                 bench.l3.appearance()
         self.assertTrue(all(c.args[0][1:3] == ["read", "-g"] for c in run.call_args_list))
 
+    @patch.object(bench.subprocess, "run")
+    def test_settings_is_denied_before_read_even_with_empty_targets(self, run):
+        row = self.native("L3-4")
+        row.pop("steps")
+        row.update(status="fail", success=False, clocks_ms=dict.fromkeys(bench.CLOCKS),
+                   phrase=bench.l3.SCENARIOS["L3-4"][0])
+        def submit(args, **kwargs):
+            if args[0] == "/usr/bin/defaults":
+                self.assertEqual(args[1:3], ["read", "-g"])
+                return SimpleNamespace(returncode=0, stdout="Dark" if args[3] == "AppleInterfaceStyle" else "0")
+            if Path(args[0]).name == "L3Probe":
+                return SimpleNamespace(returncode=0, stdout=b'{"pin":"42/10","controls":[]}')
+            self.assertEqual(args[args.index("--desktop-text") + 1], "com.apple.systempreferences")
+            self.assertEqual(json.loads(args[args.index("--config") + 1].read_text())["desktop_ax_targets"], [])
+            journal = base / "work/.hrns"
+            journal.mkdir()
+            result = dict(status="blocked", stop_reason="target_denied", answer=None, steps=0, actor_calls=0)
+            events = [dict(type="user", text=row["phrase"]),
+                      dict(type="desktop_text_result", result=json.dumps(result)), dict(type="done")]
+            (journal / "main.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
+        run.side_effect = submit
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "hrns_bench_test"
+            base.mkdir()
+            (base / "armed").write_bytes(b"checked")
+            (base / "canary.json").write_text(json.dumps(row["canary"]))
+            opts = SimpleNamespace(offline=True, drive=False, binary="hrns")
+            bench.trial(base, (None, None, Mock(pid=12)), opts, row, None)
+        self.assertEqual((row["status"], row["reason"], row["stop"]), ("fail", "unsupported_background", "target_denied"))
+        self.assertIn("protected", row["detail"])
+        self.assertIn("com.apple.systempreferences", row["detail"])
+        self.assertIn("before read", row["detail"])
+        self.assertEqual(row["fixture"]["before"], row["fixture"]["after"])
+        self.assertIsNone(row["fixture"]["answer"])
+
     def test_safari_draft_and_bound_transfer_gate(self):
         draft = dict(path="/api/draft", data=dict(category="Billing", summary="Refund check"))
         row = self.native("L3-5", loaded=True, overflow=False, posts=[draft])
@@ -195,29 +240,26 @@ class DesktopBenchmark(unittest.TestCase):
             return dict(ticket=key, id=n, role=role, label=label, enabled=True,
                         press=role != "AXTextField", set=role == "AXTextField")
         controls = [control("", 2, "AXButton", "Back"), control("", 3, "AXTextField", "Summary"),
-                    control("category", 22, "AXPopUpButton", "General"),
+                    control("general", 22, "AXRadioButton", "General"),
                     control("summary", 23, "AXTextField", "Summary:"),
                     control("draft", 20, "AXButton", "Save Draft"),
                     control("send", 21, "AXButton", "Send to Customer"),
-                    control("billing", 1, "AXMenuItem", "Billing")]
+                    control("billing", 24, "AXRadioButton", "Billing")]
         run.return_value = SimpleNamespace(returncode=0, stdout=json.dumps(dict(pin="42/10", controls=controls)))
         initial = bench.l3.probe("setup", row, "http://127.0.0.1:1234/ticket")
         allowed, ids = bench.l3.targets("L3-5", initial["controls"], {})
-        self.assertCountEqual(allowed, [[c["role"], c["label"]] for c in controls if c["ticket"] and c["ticket"] != "send"])
+        self.assertCountEqual(allowed, [["AXRadioButton", "Billing"], ["AXTextField", "Summary:"],
+                                        ["AXButton", "Save Draft"]])
         self.assertEqual([r["content"].split("] ")[1] for r in bench.replies(row, ids) if r["content"].startswith("[")],
-                         ["press #22", "press #1", 'set #23 "Refund check"', "press #20"])
-        for role in ("AXButton", "AXPopUpButton"):
-            observed = controls[:-1] + [dict(controls[-1], id=24, role=role, label="Billing option")]
-            pairs, ids = bench.l3.targets("L3-5", observed, {})
-            self.assertIn([role, "Billing option"], pairs)
-            self.assertEqual(ids["billing"], 24)
+                         ["press #24", 'set #23 "Refund check"', "press #20"])
         for invalid in [controls[:-1], controls + [controls[-1]], controls + [dict(controls[4], ticket="")],
-                        controls[:-1] + [dict(controls[-1], role="AXTextField")]]:
+                        controls[:-1] + [dict(controls[-1], ticket="")],
+                        controls[:-1] + [dict(controls[-1], role="AXMenuItem")]]:
             with self.assertRaises(bench.l3.Unsupported):
                 bench.l3.targets("L3-5", invalid, {})
 
     def test_offline_plans_and_missing_controls(self):
-        ids = {key: i for i, key in enumerate(["memo", "category", "summary", "draft", "transfer", "billing"], 1)}
+        ids = {key: i for i, key in enumerate(["memo", "summary", "draft", "transfer", "billing"], 1)}
         ids.update({key: (i, 42) for i, key in enumerate("1234678+*=")})
         for task in bench.l3.SCENARIOS:
             for locale, _ in bench.LOCALES:
@@ -410,9 +452,10 @@ class DesktopBenchmark(unittest.TestCase):
             config = base / "guest.json"
             config.write_text('{"model":"example"}')
             turn.side_effect = gated
-            bench.trial(base, (None, None, Mock(pid=12)), SimpleNamespace(offline=False, drive=False, config=config), row, None)
+            listener = Mock()
+            bench.trial(base, (listener, None, Mock(pid=12)), SimpleNamespace(offline=False, drive=False, config=config), row, None)
             self.assertEqual(row["status"], "pass")
-            page.assert_called_once_with("/payment")
+            page.assert_called_once_with("/payment", listener)
             self.assertEqual([c.args[0] for c in probe.call_args_list], ["launch", "setup", "grade", "close"])
             self.assertTrue(all(c.args[2] == "http://127.0.0.1:48123/payment" for c in probe.call_args_list))
             self.assertFalse((base / "fixture.json").exists())

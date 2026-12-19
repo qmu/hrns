@@ -8,7 +8,7 @@ import shlex
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 if __package__:
     from . import vm_bench as vm
@@ -105,6 +105,11 @@ class NativeLaunch(unittest.TestCase):
                                     folder / "L3Probe", timeout=180)
             self.assertFalse((folder / "Ladder.app").exists())
             self.assertTrue((folder / "Canary.app/Contents/MacOS/Canary").exists())
+            grants = (folder / "grant.sh").read_text()
+            self.assertIn("if [[ -x ./L3Probe ]]; then", grants)
+            style = grants.index("defaults write com.apple.finder FXPreferredViewStyle -string Nlsv")
+            self.assertLess(grants.index("/Users/admin/bench/hrns-trial-"), style)
+            self.assertLess(grants.index("if [[ -x ./L3Probe ]]; then"), style)
             for offline in [True, False]:
                 opts.offline = offline
                 line = vm.launch_command(opts, "/guest", "abc")
@@ -134,7 +139,12 @@ class NativeLaunch(unittest.TestCase):
             self.assertEqual(args[0].name, "L3Probe")
             self.assertEqual(args[1:4], ["launch", task, bundle])
 
-    def test_only_l3_once_in_each_language_and_no_calculator_warmup(self):
+    @patch.object(bench.l3, "Server")
+    def test_only_l3_once_in_each_language_and_no_calculator_warmup(self, server):
+        listeners = [MagicMock() for _ in range(4)]
+        server.side_effect = listeners
+        seen = []
+
         with tempfile.TemporaryDirectory() as tmp, patch.object(bench, "ROOT", Path(tmp)), \
                 patch.object(bench.sys, "platform", "other"), patch.object(bench.platform, "platform", return_value="test"), \
                 patch.object(bench.subprocess, "run", side_effect=AssertionError("unexpected launch")), \
@@ -147,9 +157,18 @@ class NativeLaunch(unittest.TestCase):
             opts = SimpleNamespace(level="L3", vm_revision="abc", compare=False, seed=42, drive=False,
                                    text=True, ladder=None, canary=root / "Canary.app", offline=True,
                                    caffeinate=True, binary=binary)
+            def before_canary(*args):
+                self.assertEqual(server.call_count, 4)
+                for call in server.call_args_list:
+                    self.assertEqual(call.args, (("127.0.0.1", 0), bench.l3.Page))
+                return launch.return_value
+            launch.side_effect = before_canary
             launch.return_value.poll.return_value = None
             def fake_turn(base, app, opts, row, voice):
-                self.assertIsNone(app[0])
+                if row["scenario"] in ("L3-5", "L3-6"):
+                    seen.append(app[0])
+                else:
+                    self.assertIsNone(app[0])
                 self.assertIs(app[2], launch.return_value)
                 launch.return_value.terminate.assert_not_called()
                 self.assertTrue(row["phrase"])
@@ -157,6 +176,12 @@ class NativeLaunch(unittest.TestCase):
             with patch.object(bench, "trial", side_effect=fake_turn) as trial:
                 self.assertEqual(bench.run(opts), 0)
             self.assertEqual(trial.call_count, 12)
+            self.assertCountEqual(seen, [item.__enter__.return_value for item in listeners])
+            for item in listeners:
+                item.__exit__.assert_called_once()
+            meta = json.loads((root / "results/conditions.json").read_text())
+            self.assertFalse(meta["page_server"]["reverse_dns"])
+            self.assertTrue(meta["page_server"]["bound_before_canary"])
             launch.assert_called_once()
             exe, session, *flags = launch.call_args.args[0]
             self.assertEqual(exe, root.resolve() / "Canary.app/Contents/MacOS/Canary")
@@ -185,11 +210,20 @@ class NativeLaunch(unittest.TestCase):
             self.assertNotIn("Calculator", calls)
             self.assertNotIn("Ladder", calls)
 
+    @patch("socket.getfqdn", side_effect=AssertionError("no hostname lookup"))
+    @patch("socket.socket")
+    def test_numeric_loopback_binding_skips_httpserver_reverse_lookup(self, sock, lookup):
+        sock.return_value.getsockname.return_value = ("127.0.0.1", 40701)
+        with bench.l3.Server(("127.0.0.1", 0), bench.l3.Page) as server:
+            sock.return_value.bind.assert_called_once_with(("127.0.0.1", 0))
+            self.assertEqual((server.server_name, server.server_port), ("127.0.0.1", 40701))
+        lookup.assert_not_called()
+
     def test_loopback_pages_and_recorded_attempts_without_sockets(self):
         l3 = bench.l3
         with patch.object(l3, "Server") as factory:
-            with l3.page_server("/ticket") as server:
-                factory.assert_called_once_with(("127.0.0.1", 0), l3.Page)
+            with l3.page_server("/ticket", factory.return_value) as server:
+                factory.assert_not_called()
                 page = object.__new__(l3.Page)
                 page.server = server
                 page.respond = Mock()
@@ -198,6 +232,13 @@ class NativeLaunch(unittest.TestCase):
                     page.path = server.page = path
                     page.do_GET()
                     html = page.respond.call_args.args[0]
+                    if path == "/ticket":
+                        self.assertNotIn("<select", html)
+                        self.assertEqual(html.count('type="radio"'), 2)
+                        self.assertEqual(html.count('name="category"'), 2)
+                        self.assertIn('value="General" checked', html)
+                        self.assertIn('value="Billing"', html)
+                        self.assertIn('formaction="/api/send"', html)
                     self.assertNotIn("http", html)
                     self.assertIn("method=\"post\"", html)
                 for path, body in [("/api/draft", b"category=Billing&summary=Refund+check"),

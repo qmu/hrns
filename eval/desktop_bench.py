@@ -313,7 +313,7 @@ def stop_process(proc):
     proc.wait(timeout=10)
 
 
-def native_trial(base, opts, row, canary, config, config_path, work):
+def native_trial(base, opts, row, canary, config, config_path, work, listener):
     def turn(allowed, ids):
         config["desktop_ax_targets"] = allowed
         config_path.write_text(json.dumps(config))
@@ -352,7 +352,7 @@ def native_trial(base, opts, row, canary, config, config_path, work):
         if receipt != b"checked":
             row["reason"] = "Canary permission receipt missing"
             return
-        l3.execute(base, row, turn)
+        l3.execute(base, row, turn, listener)
     except l3.Unsupported as exc:
         row.update(reason="unsupported_background", detail=str(exc))
     finally:
@@ -377,7 +377,12 @@ def native_trial(base, opts, row, canary, config, config_path, work):
                  "observation_failed", "action_failed", "target_changed")
             or opts.offline and stop in ("invalid_target", "effect_not_observed")
             or row["scenario"] == "L3-2" and stop == "confirmation_required"):
-        row.update(reason="unsupported_background", detail=row.get("detail", stop))
+        detail = stop
+        if (row["scenario"] == "L3-4" and row.get("bundle") == "com.apple.systempreferences"
+                and stop == "target_denied" and not row.get("steps")):
+            # desktop::operate checks policy::denied before opening the backend.
+            detail = "target_denied: protected app System Settings (com.apple.systempreferences) blocked before read"
+        row.update(reason="unsupported_background", detail=row.get("detail", detail))
     if not coexistence(row) or not l3.front_held(row["canary"]):
         row["reason"] = "coexistence_violation"
     if row.get("reason") or row["status"] == "skip":
@@ -390,7 +395,6 @@ def native_trial(base, opts, row, canary, config, config_path, work):
 
 
 def trial(base, app_info, opts, row, voice):
-    exe, bundle, canary_exe = app_info
     scenario = row["scenario"]
     text = row.get("input") == "text"
     if not text:
@@ -400,12 +404,14 @@ def trial(base, app_info, opts, row, voice):
     config = (dict(model="fixture", desktop_decider="chat", desktop_decider_model="fixture-planner",
                    elastic=dict(models=["fixture-planner"])) if opts.offline else json.loads(opts.config.read_text()))
     config.update(desktop_allow_drive=opts.drive, desktop_unattended=True)
-    if not text:
-        config.update(voice_locale=row["locale"], voice_mode="push-to-talk", voice_target_app=bundle)
     config_path = base / "config.json"
     config_path.touch(mode=0o600)
     if scenario in l3.SCENARIOS:
-        return native_trial(base, opts, row, canary_exe, config, config_path, work)
+        listener, _, canary = app_info
+        return native_trial(base, opts, row, canary, config, config_path, work, listener)
+    exe, bundle, canary_exe = app_info
+    if not text:
+        config.update(voice_locale=row["locale"], voice_mode="push-to-talk", voice_target_app=bundle)
     config_path.write_text(json.dumps(config))
     args = [exe, "--bench", base, scenario, row["locale"], str(row["seed"])]
     if opts.drive:
@@ -737,6 +743,7 @@ def run(opts):
     with tempfile.TemporaryDirectory(dir="/tmp" if native else None) as tmp, ExitStack() as session:
         base = Path(tmp)
         app = None
+        listeners = {}
         error = None
         # Python has no TCC grants on the clone. hrns and Canary check their own access.
         reason = None if opts.vm_revision else unavailable(opts.drive)
@@ -744,10 +751,17 @@ def run(opts):
             try:
                 app = build_ladder(base, opts.drive, opts.ladder, opts.canary, native=native)
                 if native:
+                    # Bind before Canary starts. Separate ephemeral ports keep stale
+                    # tabs and late POSTs from contributing to another trial.
+                    for scenario in l3.SAFARI:
+                        for locale, _ in LOCALES:
+                            listeners[scenario, locale] = session.enter_context(l3.Server(("127.0.0.1", 0), l3.Page))
+                    meta["page_server"] = dict(host="127.0.0.1", bound_before_canary=True,
+                                               reverse_dns=False, per_trial_port=True)
+                    (evidence / "conditions.json").write_text(json.dumps(meta, indent=2) + "\n")
                     # Keep the direct BenchRunner descendant and its TCC attribution.
                     canary = subprocess.Popen([app[2], base, "--check-access", "--front"])
                     session.callback(stop_process, canary)
-                    app = (None, None, canary)
             except (OSError, subprocess.SubprocessError) as exc:
                 error = "fixture build failed " + type(exc).__name__
         if app and opts.vm_revision and not opts.drive and not native:
@@ -790,7 +804,8 @@ def run(opts):
                     try:
                         with tempfile.TemporaryDirectory(dir=base, prefix="hrns_bench_" if native else None) as run:
                             try:
-                                trial(Path(run), app, opts, row, voice)
+                                fixture = (listeners.get((scenario, locale)), None, canary) if native else app
+                                trial(Path(run), fixture, opts, row, voice)
                             except TimeoutError:
                                 record_timeout(row, Path(run) / "work")
                     except Exception as exc:

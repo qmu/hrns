@@ -2,6 +2,11 @@
 # Only in the disposable, SIP-disabled guest. Bind grants to the signed runner.
 set -euo pipefail
 [[ $PWD == /Users/admin/bench/hrns-trial-<->-<->-<-> && $(id -u) == 501 ]] || exit 2
+if [[ -x ./L3Probe ]]; then
+    # Only L3 stages this probe. Set the default for new folders before
+    # Canary starts. The probe still verifies the actual view and rows.
+    /usr/bin/defaults write com.apple.finder FXPreferredViewStyle -string Nlsv
+fi
 db="/Library/Application Support/com.apple.TCC/TCC.db"
 sudo -n test -f "$db"
 app="$PWD/BenchRunner.app"

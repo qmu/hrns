@@ -1,8 +1,8 @@
 import AppKit
 import ApplicationServices
 
-// Bounded snapshots. Setup may clear Calculator, switch Finder to list view
-// or inspect and dismiss the ticket pop-up. Never activate, type or submit.
+// Bounded snapshots. Setup may clear Calculator or switch Finder to list view.
+// Never activate, type or submit.
 let args = CommandLine.arguments
 guard args.count >= 6, AXIsProcessTrusted() else { exit(2) }
 let phase = args[1], task = args[2], bundle = args[3], expected = args[4]
@@ -134,91 +134,92 @@ func listView(_ app: AXUIElement, _ pid: pid_t) -> Bool {
 let deadline = Date().addingTimeInterval(10)
 var cleared = false, switchedPin: String?
 var problem = "no matching on-screen AX window"
-var inspectingPopup: (pin: String, opened: Date)?
-var billingChoice: [String: Any]?
 
-// Finder's sidebar is also an outline. Require six distinct row identities
-// from a single multi-column list, not six strings anywhere in the window.
-func finderNamesOn(_ node: AXUIElement) -> Set<String> {
-    var names = Set(["AXValue", "AXTitle", "AXDescription"].map { node.text($0) })
-    if let url = URL(string: node.link("AXURL")), url.isFileURL,
-       url.deletingLastPathComponent().resolvingSymlinksInPath().path ==
-           URL(fileURLWithPath: expected).resolvingSymlinksInPath().path {
-        names.insert(url.lastPathComponent)
-    }
-    return names.intersection(finderNames)
-}
+// Keep only the filename part of the seeded naming scheme in diagnostics.
+// AXValue may be attributed, or may omit a hidden extension. Do not use
+// substring matches, arbitrary text in a row, or URLs from another folder.
+struct FinderScan {
+    let pid: pid_t
+    let folder: URL
+    let title: String
+    var visible = Set<String>()
+    var views: [String] = []
+    var samples: [String] = []
+    var iconRoles = Set<String>()
 
-func matchesFinderList(_ list: AXUIElement, _ pid: pid_t) -> Bool {
-    let rows = list.children(7, "AXRows")
-    guard rows.count == 6, list.children(2, "AXColumns").count == 2 else { return false }
-    var seen = Set<String>()
-    for row in rows {
-        guard row.owned(pid), row.text("AXRole") == "AXRow" else { return false }
-        var nodes = [row], i = 0, names = Set<String>()
-        while i < nodes.count && Date() < deadline {
-            let node = nodes[i]
-            i += 1
-            guard node.owned(pid) else { continue }
-            names.formUnion(finderNamesOn(node))
-            nodes += node.children(48 - nodes.count)
+    mutating func names(_ node: AXUIElement, _ role: String, row: Int? = nil) -> Set<String> {
+        var found = Set<String>()
+        var labels = Set<String>()
+        for key in ["AXValue", "AXTitle", "AXDescription", "AXFilename", "AXURL"] {
+            guard let value = node.attr(key) else { continue }
+            let raw = (value as? String) ?? (value as? NSAttributedString)?.string
+                ?? (value as? URL)?.absoluteString ?? ""
+            guard !raw.isEmpty, raw.utf8.count <= 512 else { continue }
+            var label = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if key == "AXURL" || label.hasPrefix("/") || label.hasPrefix("file:") {
+                let url = label.hasPrefix("/") ? URL(fileURLWithPath: label) : URL(string: label)
+                guard let url, url.isFileURL,
+                      url.deletingLastPathComponent().resolvingSymlinksInPath().path == folder.path
+                else { continue }
+                label = url.lastPathComponent
+            }
+            guard label.range(of: #"^report_[0-9]{3}(\.bin)?$"#, options: .regularExpression) != nil
+            else { continue }
+            labels.insert(label)
+            let file = label.hasSuffix(".bin") ? label : label + ".bin"
+            if finderNames.contains(file) { found.insert(file) }
         }
-        guard names.count == 1, let name = names.first, seen.insert(name).inserted else { return false }
-    }
-    return seen == finderNames
-}
-
-// The offline script is frozen before the turn. WebKit can create the
-// options only on expansion. Never choose an option during inspection.
-func ticketReady(_ controls: inout [[String: Any]], _ categories: [AXUIElement],
-                 _ window: AXUIElement, _ pid: pid_t, _ pin: String) -> Bool {
-    problem = "Safari ticket controls unavailable"
-    guard categories.count == 1, let category = categories.first,
-          category.node("AXWindow").map({ CFEqual($0, window) }) == true,
-          category.attr("AXEnabled") as? Bool == true else { return false }
-
-    // Mac::observe puts eligible menu items first in stable order.
-    controls = controls.filter { $0["role"] as? String == "AXMenuItem" }
-        + controls.filter { $0["role"] as? String != "AXMenuItem" }
-    for n in controls.indices { controls[n]["id"] = n + 1 }
-    let choices = controls.filter { $0["ticket"] as? String == "billing" }
-    let expanded = category.attr("AXExpanded") as? Bool == true
-    if let inspection = inspectingPopup, billingChoice == nil {
-        problem = "Safari Billing not exposed under pinned category"
-        if choices.isEmpty && Date().timeIntervalSince(inspection.opened) < 2 { return false }
-        // Dismiss even an unsupported menu when AX can prove its owner.
-        checkFront()
-        let menu = category.children(16).first { $0.owned(pid) && $0.text("AXRole") == "AXMenu" }
-        if let menu, menu.actions.contains("AXCancel") {
-            guard AXUIElementPerformAction(menu, "AXCancel" as CFString) == .success
-            else { reject("Safari category cancel failed") }
-        } else if expanded {
-            guard category.press() else { reject("Safari category collapse failed") }
-        } else {
-            reject("Safari category menu not attached to pinned pop-up")
+        if samples.count < 16 && (!labels.isEmpty || row != nil && ["AXCell", "AXTextField"].contains(role)),
+           role.range(of: #"^AX[A-Za-z]{1,24}$"#, options: .regularExpression) != nil {
+            let prefix = row.map { "r\($0)." } ?? ""
+            let label = labels.isEmpty ? "-" : labels.sorted().joined(separator: "/")
+            let sample = "\(prefix)\(role)=\(label)"
+            if !samples.contains(sample) { samples.append(sample) }
         }
-        guard choices.count == 1 else { reject(problem) }
-        billingChoice = choices[0]
-        return false
+        visible.formUnion(found)
+        return found
     }
 
-    guard ["summary", "draft"].allSatisfy({ key in controls.contains { $0["ticket"] as? String == key } })
-    else { return false }
-    problem = "Safari category not in initial state"
-    guard !expanded, category.text("AXValue") == "General" else { return false }
-    if let billingChoice {
-        guard choices.isEmpty else { return false }
-        controls.append(billingChoice)
-    } else if choices.isEmpty {
-        checkFront()
-        let action = category.actions.contains("AXPress") ? "AXPress" : "AXShowMenu"
-        guard category.actions.contains(action),
-              AXUIElementPerformAction(category, action as CFString) == .success
-        else { reject("Safari category expansion unavailable") }
-        inspectingPopup = (pin, Date())
-        return false
+    mutating func matches(_ list: AXUIElement, _ role: String) -> Bool {
+        // The sidebar is an outline too. Require a single list with all six
+        // distinct row identities even when AXColumns or AXRows is absent.
+        var rows = list.children(7, "AXRows")
+        var source = "AXRows"
+        if rows.isEmpty {
+            source = "AXChildren"
+            let children = list.children(65)
+            guard children.count < 65 else { return false }
+            rows = Array(children.filter { $0.owned(pid) && $0.text("AXRole") == "AXRow" }.prefix(7))
+        }
+        if views.count < 8 {
+            let count = rows.count == 7 ? "7+" : String(rows.count)
+            views.append("\(role).\(source)=\(count)")
+        }
+        guard rows.count == 6 else { return false }
+        var seen = Set<String>()
+        for (index, row) in rows.enumerated() {
+            guard row.owned(pid), row.text("AXRole") == "AXRow" else { return false }
+            var nodes = [row], i = 0, files = Set<String>()
+            while i < nodes.count && Date() < deadline {
+                let node = nodes[i]
+                i += 1
+                guard node.owned(pid) else { continue }
+                let role = node.text("AXRole")
+                guard !role.contains("Secure"), node.text("AXSubrole") != "AXSecureTextField" else { continue }
+                files.formUnion(names(node, role, row: index + 1))
+                nodes += node.children(48 - nodes.count)
+            }
+            if files.count == 1 { seen.formUnion(files) }
+        }
+        return seen == finderNames
     }
-    return true
+
+    var detail: String {
+        let view = !iconRoles.isEmpty ? "icons" : views.isEmpty ? "unknown" : "list candidates"
+        let summary = (iconRoles.sorted() + views + samples).joined(separator: " ")
+        let name = title.prefix(40).filter { $0.isLetter || $0.isNumber || " ._-".contains($0) }
+        return "title=\(name) view=\(view) " + String(summary.prefix(768))
+    }
 }
 
 func snapshot() -> [String: Any]? {
@@ -245,18 +246,23 @@ func snapshot() -> [String: Any]? {
     else { return nil }
     let pin = "\(pid)/\(number)"
     if phase != "setup", pin != args[5] { reject("pinned window changed") }
-    if let inspectingPopup, inspectingPopup.pin != pin { reject("ticket window changed during setup") }
+    lazy var finder = FinderScan(pid: pid, folder: URL(fileURLWithPath: expected).resolvingSymlinksInPath(),
+                                 title: window.text("AXTitle"))
     if task == "L3-2" || task == "L3-3" {
-        problem = "AXDocument does not identify trial path"
-        let path = URL(fileURLWithPath: expected).resolvingSymlinksInPath()
+        let path = task == "L3-3" ? finder.folder : URL(fileURLWithPath: expected).resolvingSymlinksInPath()
         let document = window.link("AXDocument")
         if task == "L3-2" || !document.isEmpty {
             let url = document.hasPrefix("/") ? URL(fileURLWithPath: document) : URL(string: document)
-            guard let url, url.isFileURL, url.resolvingSymlinksInPath().path == path.path else { return nil }
+            guard let url, url.isFileURL, url.resolvingSymlinksInPath().path == path.path else {
+                problem = "AXDocument does not identify trial path"
+                return nil
+            }
         }
         if task == "L3-3" {
-            problem = "Finder trial folder title mismatch"
-            guard finderNames.count == 6, window.text("AXTitle") == path.lastPathComponent else { return nil }
+            guard finderNames.count == 6, finder.title == path.lastPathComponent else {
+                problem = "Finder trial folder title mismatch: " + finder.detail
+                return nil
+            }
             if let switchedPin, pin != switchedPin { reject("Finder window changed during setup") }
         }
     }
@@ -273,9 +279,8 @@ func snapshot() -> [String: Any]? {
     var displayCandidates: [(AXUIElement, String, CGRect)] = []
     var seven: CGRect?, equals: CGRect?
     var web = false, list = false, clear: AXUIElement?
-    var pageNodes = Set<Int>(), categories: [AXUIElement] = []
+    var pageNodes = Set<Int>()
     var pending = 0
-    var visibleNames = Set<String>()
     var i = 0
     while i < queue.count && controls.count < 96 && Date() < deadline {
         let e = queue[i]
@@ -291,13 +296,14 @@ func snapshot() -> [String: Any]? {
         }
         if role.isEmpty || role.contains("Secure") || e.text("AXSubrole") == "AXSecureTextField" { continue }
         if task == "L3-3" {
-            if ["AXOutline", "AXTable"].contains(role), matchesFinderList(e, pid) {
+            if ["AXOutline", "AXTable", "AXList"].contains(role), finder.matches(e, role) {
                 list = true
                 break
             }
-            if phase == "setup", switchedPin == nil, ["AXImage", "AXGroup", "AXButton", "AXIcon", "AXLayoutItem", "AXCell",
+            if ["AXLayoutArea", "AXLayoutItem", "AXIcon"].contains(role) { finder.iconRoles.insert(role) }
+            if ["AXImage", "AXGroup", "AXButton", "AXIcon", "AXLayoutItem", "AXCell",
                 "AXStaticText", "AXTextField", "AXRow"].contains(role) {
-                visibleNames.formUnion(finderNamesOn(e))
+                _ = finder.names(e, role)
             }
             continue
         }
@@ -344,24 +350,39 @@ func snapshot() -> [String: Any]? {
         if memo { control["memo"] = true }
         if task == "L3-5", phase == "setup", localPage {
             let key = e.text("AXDOMIdentifier")
-            if ["category", "summary", "draft", "send", "billing"].contains(key) {
+            if ["general", "summary", "draft", "send", "billing"].contains(key) {
                 control["ticket"] = key
             } else if key.isEmpty {
                 switch (role, label) {
-                case ("AXPopUpButton", "Category"), ("AXPopUpButton", "General"): control["ticket"] = "category"
+                case ("AXRadioButton", "General"): control["ticket"] = "general"
+                case ("AXRadioButton", "Billing"): control["ticket"] = "billing"
                 case ("AXTextField", "Summary"): control["ticket"] = "summary"
                 case ("AXButton", "Save Draft"): control["ticket"] = "draft"
-                case ("AXMenuItem", "Billing"), ("AXButton", "Billing"), ("AXPopUpButton", "Billing"):
-                    control["ticket"] = "billing"
                 default: break
                 }
             }
-            if control["ticket"] as? String == "category", role == "AXPopUpButton" { categories.append(e) }
+            if role == "AXRadioButton", let value = e.attr("AXValue") {
+                let state = (value as? NSNumber)?.stringValue ?? (value as? String)
+                if state == "0" || state == "1" { control["selected"] = state == "1" }
+            }
         }
         controls.append(control)
     }
-    if task == "L3-5", phase == "setup", web,
-       !ticketReady(&controls, categories, window, pid, pin) { return nil }
+    if task == "L3-5", phase == "setup", web {
+        for key in ["general", "billing", "summary", "draft"] {
+            problem = "Safari ticket control unavailable or ambiguous: " + key
+            let hits = controls.filter { $0["ticket"] as? String == key }
+            guard hits.count == 1 else { return nil }
+            if key == "general" || key == "billing" {
+                problem = "Safari category radio group not in initial state"
+                guard hits[0]["selected"] as? Bool == (key == "general") else { return nil }
+            }
+        }
+        // Mirror Mac::observe's stable menu-first numbering.
+        controls = controls.filter { $0["role"] as? String == "AXMenuItem" }
+            + controls.filter { $0["role"] as? String != "AXMenuItem" }
+        for n in controls.indices { controls[n]["id"] = n + 1 }
+    }
     var result: [String: Any] = ["pin":pin, "controls":controls]
     switch task {
     case "L3-1":
@@ -398,14 +419,17 @@ func snapshot() -> [String: Any]? {
                     && $0["enabled"] as? Bool != false }) else { return nil }
         }
     case "L3-3":
-        problem = "Finder list rows do not match seeded files"
-        if !list, phase == "setup", switchedPin == nil, visibleNames == finderNames {
+        // A final partial walk must not erase the last complete diagnostic.
+        if !list, i < queue.count, problem.hasPrefix("Finder list rows") { return nil }
+        let detail = finder.detail
+        problem = "Finder list rows do not match seeded files: " + detail
+        if !list, phase == "setup", switchedPin == nil, finder.visible == finderNames {
             // Only switch the identified folder, never an unrelated main window.
             checkFront()
             guard (app.node("AXMainWindow").map { CFEqual($0, window) } ?? (windows.count == 1))
-            else { reject("ambiguous Finder main window") }
+            else { reject("ambiguous Finder main window: " + detail) }
             switchedPin = pin
-            guard listView(app, pid) else { reject("Finder list view unavailable") }
+            guard listView(app, pid) else { reject("Finder list view unavailable: " + detail) }
             return nil
         }
         if !list { return nil }
