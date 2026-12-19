@@ -276,6 +276,9 @@ into the operator config and open a test document first.
   While the target is frontmost, it refuses focus changes, selection-based
   replacement and typing. Unsupported actions stop with
   `unsupported_in_background`. There is no automatic switch to drive.
+  Direct canvas manipulation stops with `mode_escalation_required`. The
+  background actor can use `wait` to observe again after one second. Each
+  wait consumes a step and remains subject to cancellation and the deadline.
   Use `press #N` on a pop-up, then choose an item from the next observation.
   The menu must still belong to the pop-up in the pinned window. A press can
   select a table or outline row through writable AXSelected and switch a tab.
@@ -290,6 +293,9 @@ into the operator config and open a test document first.
   The actor uses global screen coordinates in points from the upper left,
   with y increasing downward. A target must resolve to an enabled AX control
   in the pinned window. An unrecognized surface cannot receive input.
+  For `drag x1 y1 x2 y2` both ends must hit the same retained canvas or
+  focusable, non-pressable image. The pointer moves to the start and the
+  pinned process receives a mouse-down, drag and release as one gesture.
   Drive also accepts `press #N`, `focus #N` and `set #N "text"` and can match
   a unique spoken label. The control under its center must match the original
   AX handle before motion and again at dispatch. A set clicks the field,
@@ -706,6 +712,26 @@ the fixture region in memory and keeps no guide frames. Any loss of Canary
 focus during a trial still fails that row.
 Missing display evidence fails the row. Scripted responses exercise the
 driver only. Speech and model quality are unmeasured.
+
+L7 runs five tasks once per language, with a single Canary. The first three
+use background mode. The last two explicitly grant drive to Safari inside
+the disposable VM. Do not add the global `--drive` flag.
+
+```sh
+python3 eval/vm_bench.py --offline --level L7 --seed 42
+python3 eval/vm_bench.py --live --config /operator/vm-chat.json --level L7 --seed 42
+```
+
+The order task opens the policy directly in TextEdit to fit four bound apps.
+The invoice trial submits four text clauses at 0, 3, 7 and 10 seconds to one
+TUI turn. It requires a tab switch before the final clause and an answer within
+1.8 seconds of that clause. The live metrics panel records the first reading
+above 5% and every toggle. The two canvas pages report crop bounds or tile
+moves. A correction follows the first selection. A typed stop follows the
+sixth move and must terminate the desktop loop within 300 ms, with no extra
+input. In interactive trials a fixed parent selects one tool and binds the
+target and mode. Live desktop model calls still use the host proxy.
+The clocks measure text input. Offline responses exercise the driver only.
 
 The driver builds Full and the Swift apps on the host. Supply `--binary`,
 `--ladder` and `--canary` to reuse builds from this version. It boots a fresh

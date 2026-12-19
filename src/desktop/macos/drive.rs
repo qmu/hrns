@@ -159,16 +159,21 @@ impl Drive {
             y: p[1] as f64,
         };
         match cmd {
-            Command::Click(p) => {
-                let mouse = |kind| -> Result<Owned> {
+            Command::Click(p) | Command::Drag(p, _) => {
+                let mouse = |kind, at| -> Result<Owned> {
                     let e = self.event(
-                        unsafe { CGEventCreateMouseEvent(source, kind, point(*p), 0) },
+                        unsafe { CGEventCreateMouseEvent(source, kind, point(at), 0) },
                         0,
                     )?;
                     unsafe { CGEventSetIntegerValueField(e.0, 1, 1) }
                     Ok(e)
                 };
-                post(&[mouse(1)?, mouse(2)?])
+                if let Command::Drag(_, end) = cmd {
+                    // One bounded gesture, allocated and revalidated as a unit.
+                    post(&[mouse(1, *p)?, mouse(6, *end)?, mouse(2, *end)?])
+                } else {
+                    post(&[mouse(1, *p)?, mouse(2, *p)?])
+                }
             }
             Command::Scroll(p, dx, dy) => {
                 let e = self.event(

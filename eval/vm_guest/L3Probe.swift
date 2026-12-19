@@ -11,10 +11,10 @@ if args.count == 2, args[1] == "capture-alert" { captureAlert() }
 guard args.count >= 6 else { exit(2) }
 let phase = args[1], bundle = args[3], expected = args[4]
 // Use the same bounded Basic Calculator reset and current-display scan.
-let expenseCalculator = args[2] == "L5-1" && bundle == "com.apple.calculator"
+let expenseCalculator = ["L5-1", "L7-1"].contains(args[2]) && bundle == "com.apple.calculator"
 let watchingCalculator = expenseCalculator && phase == "history"
 let task = expenseCalculator ? "L3-1" : args[2]
-let sourceMemo = ["L5-1", "L5-2", "L5-5"].contains(task) && bundle == "com.apple.TextEdit"
+let sourceMemo = ["L5-1", "L5-2", "L5-5", "L7-1"].contains(task) && bundle == "com.apple.TextEdit"
 let logFolder = task == "L5-2" && bundle == "com.apple.finder"
 let finderNames: Set<String> = {
     if logFolder {
@@ -30,7 +30,31 @@ func emit(_ result: [String: Any]) -> Never {
 }
 func reject(_ reason: String) -> Never { emit(["error": reason]) }
 
+let canvas = ["L7-4", "L7-5"].contains(task)
+if canvas {
+    let cwd = FileManager.default.currentDirectoryPath
+    var model = [CChar](repeating: 0, count: 128), length = 128
+    guard getuid() == 501, NSUserName() == "admin", bundle == "com.apple.Safari",
+          cwd.range(of: #"^/Users/admin/bench/hrns-trial-[0-9]+-[0-9]+-[0-9]+$"#,
+                    options: .regularExpression) != nil,
+          Bundle.main.executableURL?.path == cwd + "/L3Probe",
+          expected.range(of: #"^http://127\.0\.0\.1:[0-9]+/(crop|tiles)$"#, options: .regularExpression) != nil,
+          sysctlbyname("hw.model", &model, &length, nil, 0) == 0,
+          String(cString: model).hasPrefix("VirtualMac") else { exit(2) }
+}
+let foreground = canvas && !["launch", "setup"].contains(phase)
 func checkFront() {
+    if foreground {
+        if phase == "foreground" {
+            let until = Date().addingTimeInterval(3)
+            while NSWorkspace.shared.frontmostApplication?.bundleIdentifier != bundle && Date() < until {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+            }
+        }
+        guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundle
+        else { reject("Safari not in front") }
+        return
+    }
     guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier?
         .hasPrefix("org.example.desktopfixture.canary.") == true
     else { reject("canary not in front") }
@@ -85,7 +109,8 @@ extension AXUIElement {
         guard let raw = attr(name), CFGetTypeID(raw) != CFBooleanGetTypeID() else { return nil }
         let value = (raw as? String) ?? (raw as? NSAttributedString)?.string ?? (raw as? NSNumber)?.stringValue
         guard let value, value.utf8.count <= 256,
-              value.contains(where: \.isNumber) || (expenseCalculator && ["+", "="].contains(value))
+              value.contains(where: \.isNumber) || (expenseCalculator && ["+", "="].contains(value)) ||
+              (args[2] == "L7-1" && ["−", "-"].contains(value))
         else { return nil }
         return value
     }
@@ -452,11 +477,12 @@ struct FinderScan {
 func snapshot() -> [String: Any]? {
     checkFront()
     let console = task == "L5-3" && bundle == "ConsoleFixture"
-    let apps = console ? NSWorkspace.shared.runningApplications.filter {
-        $0.localizedName == bundle && $0.bundleIdentifier?.hasPrefix("org.example.desktopfixture.consolefixture.") == true
+    let panel = ["L7-1", "L7-3"].contains(task) && bundle == "ParityFixture"
+    let apps = (console || panel) ? NSWorkspace.shared.runningApplications.filter {
+        $0.localizedName == bundle && $0.bundleIdentifier?.hasPrefix("org.example.desktopfixture." + bundle.lowercased() + ".") == true
     } : NSRunningApplication.runningApplications(withBundleIdentifier: bundle)
     guard apps.count == 1, let running = apps.first else { return nil }
-    if running.isActive { reject("target became active") }
+    if running.isActive != foreground { reject("target became active") }
     let pid = running.processIdentifier
     if watchingCalculator && !args[5].hasPrefix("\(pid)/") { reject("pinned window changed") }
     let app = AXUIElementCreateApplication(pid)
@@ -493,9 +519,9 @@ func snapshot() -> [String: Any]? {
         // never let a different AX window stand in for the pinned CG ID.
         guard windows.count == 1, CFEqual(windows[0], window) else { return nil }
     }
-    if console {
+    if console || panel {
         problem = "console window not ready"
-        guard pin == args[5], window.text("AXTitle") == "Service Console",
+        guard pin == args[5], window.text("AXTitle") == (console ? "Service Console" : task == "L7-3" ? "Live metrics" : "Approval console"),
               attachedSheets(window).isEmpty, app.attr("AXFrontmost") as? Bool == false else { return nil }
         checkFront()
         return ["pin": pin]
@@ -539,6 +565,7 @@ func snapshot() -> [String: Any]? {
     var web = false, list = false
     var clearKeys: [(button: AXUIElement, all: Bool)] = []
     var buttonChildren = Set<Int>()
+    var canvasRects = [[CGFloat]]()
     var pageNodes = Set<Int>()
     var summaries: [AXUIElement] = []
     var pending = 0
@@ -556,6 +583,10 @@ func snapshot() -> [String: Any]? {
         }
         if localPage {
             web = true
+            if canvas, ["AXImage", "AXCanvas"].contains(role), e.children(1).isEmpty,
+               let rect = e.bounds(), bounds.contains(rect), rect.width == 440, rect.height == 440 {
+                canvasRects.append([rect.minX, rect.minY, rect.width, rect.height])
+            }
             pageNodes.formUnion(start..<queue.count)
         }
         if role.isEmpty || role.contains("Secure") || e.text("AXSubrole") == "AXSecureTextField" { continue }
@@ -792,7 +823,11 @@ func snapshot() -> [String: Any]? {
             }
         }
         result["display_nodes"] = nodes
-    case "L5-1", "L5-2", "L5-5":
+    case "L7-4", "L7-5":
+        problem = "local canvas bounds unavailable"
+        guard web, canvasRects.count == 1 else { return nil }
+        result["canvas"] = canvasRects[0]
+    case "L5-1", "L5-2", "L5-5", "L7-1", "L7-2":
         if logFolder {
             problem = "Finder log files unavailable"
             guard finder.visible == finderNames else { return nil }
@@ -831,7 +866,7 @@ func snapshot() -> [String: Any]? {
     }
     checkFront()
     if phase == "close" {
-        guard ["L3-2", "L3-3", "L3-5", "L3-6", "L4-2", "L4-5", "L5-1", "L5-2", "L5-3", "L5-4", "L5-5"].contains(task) else { reject("invalid cleanup") }
+        guard ["L3-2", "L3-3", "L3-5", "L3-6", "L4-2", "L4-5", "L5-1", "L5-2", "L5-3", "L5-4", "L5-5", "L7-1", "L7-2", "L7-4", "L7-5"].contains(task) else { reject("invalid cleanup") }
         guard let button = window.node("AXCloseButton"), button.owned(pid)
         else { reject("trial window close unavailable") }
         if task == "L3-2" || (sourceMemo && task == "L5-5") { closeMemo(app, window, pid, button) }

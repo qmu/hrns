@@ -192,6 +192,26 @@ pub(super) fn shortcut(text: &str, browser: bool) -> Option<Command> {
     Some(Command::Key(key.into()))
 }
 
+// An explicit request for direct canvas manipulation cannot be implemented
+// by pressing a nearby AX control. This guard never grants drive authority.
+pub(super) fn canvas_input(text: &str) -> bool {
+    let s = normalized(text);
+    (s.split_whitespace()
+        .any(|word| word.trim_matches(|c: char| !c.is_alphabetic()) == "canvas")
+        || s.contains("キャンバス"))
+        && (s
+            .split_whitespace()
+            .any(|word| matches!(word, "drag" | "draw" | "play" | "paint" | "crop"))
+            || ["ドラッグ", "描", "操作", "トリミング"]
+                .iter()
+                .any(|word| s.contains(word)))
+}
+
+pub(super) fn followup_question(text: &str) -> bool {
+    let s = normalized(phrase(text));
+    s.starts_with("tell me ") || s.starts_with("and tell me ") || s.ends_with("を教えて")
+}
+
 pub(super) fn question(text: &str) -> bool {
     let s = normalized(phrase(text));
     let s = s.strip_prefix("please ").unwrap_or(&s);

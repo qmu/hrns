@@ -189,9 +189,9 @@ def display_lines(nodes):
 
 
 @contextmanager
-def calculator_watch(pin):
+def calculator_watch(pin, task="L5-1"):
     history = []
-    args = [l3.PROBE, "history", "L5-1", CALCULATOR, "", pin]
+    args = [l3.PROBE, "history", task, CALCULATOR, "", pin]
     with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         try:
             yield history

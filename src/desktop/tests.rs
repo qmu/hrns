@@ -398,7 +398,7 @@ impl Backend for Fake {
         if self.change == Some("memo_frame") {
             return Err(Box::new(run::TargetChanged("frame")));
         }
-        if matches!(cmd, Command::Click([25, 40])) {
+        if matches!(cmd, Command::Click([25, 40]) | Command::Drag([25, 40], _)) {
             return Ok(view.ax[0].clone());
         }
         #[cfg(target_os = "macos")]
@@ -5696,5 +5696,139 @@ fn l5_three_app_read_compute_write_verifies_all_pins_on_completion() {
             assert_eq!(evidence[i]["app_index"], i + 1);
         }
         assert!(!json!(rows).to_string().contains("app_evidence"));
+    }
+}
+
+#[test]
+fn canvas_background_requests_escalation_before_pointer_motion() {
+    for goal in ["Drag a box on the canvas", "キャンバスをドラッグして"] {
+        let mut b = Fake {
+            chat: true,
+            voice_goal: Some(goal),
+            ..Default::default()
+        };
+        let (result, _) = simulate(&mut b, false, vec![mail_plan("click 25 40")], 1, 3);
+        assert_eq!(result["stop_reason"], "mode_escalation_required");
+        assert!(b.previews.is_empty() && b.speeds.is_empty() && b.actions.is_empty());
+    }
+    let mut b = Fake {
+        chat: true,
+        ..Default::default()
+    };
+    let (result, _) = simulate(&mut b, false, vec![mail_plan("drag 25 40 36 55")], 1, 3);
+    assert_eq!(result["stop_reason"], "mode_escalation_required");
+    assert!(b.previews.is_empty() && b.speeds.is_empty() && b.actions.is_empty());
+}
+
+#[test]
+fn canvas_drag_requires_drive_and_two_distinct_in_window_points() {
+    let window = [10., 20., 30., 40.];
+    let cmd = Command::parse("drag 25 40 36 55").unwrap();
+    assert_eq!(cmd.action(), "drag 25 40 36 55");
+    assert!(cmd.permitted(Mode::Drive, window));
+    for mode in [Mode::Background, Mode::Guide, Mode::DryRun] {
+        assert!(!cmd.permitted(mode, window));
+    }
+    for bad in ["drag 9 40 36 55", "drag 25 40 40 55", "drag 25 40 25 40"] {
+        assert!(!Command::parse(bad).unwrap().permitted(Mode::Drive, window));
+    }
+}
+
+#[test]
+fn canvas_wait_reobserves_without_input_and_charges_step() {
+    let mut b = Fake {
+        chat: true,
+        ..Default::default()
+    };
+    let (result, rows) = simulate(
+        &mut b,
+        false,
+        vec![mail_plan("wait"), mail_plan("wait")],
+        2,
+        3,
+    );
+    assert_eq!(result["stop_reason"], "step_limit");
+    assert_eq!(b.observations, 2);
+    assert!(b.previews.is_empty() && b.speeds.is_empty() && b.actions.is_empty());
+    assert!(rows[0]["end_ns"].as_u64().unwrap() >= rows[0]["start_ns"].as_u64().unwrap());
+    assert!(rows[1]["start_ns"].as_u64().unwrap() >= rows[0]["end_ns"].as_u64().unwrap());
+}
+
+#[test]
+fn timed_followup_question_uses_read_only_answer_after_wait() {
+    for note in ["and tell me its title.", "そのタイトルを教えて"] {
+        let mut b = Fake {
+            interactive: true,
+            chat: true,
+            on_tick: Some(note),
+            lines: vec!["Title".into()],
+            ..Default::default()
+        };
+        let redirect = json!({"for_agent":{"noul":1},"intent":{"choice":"redirect_goal","confidence":1,
+            "probabilities":{"redirect_goal":1,"ignore":0,"stop_now":0,"approve_pending":0}}});
+        let replies = vec![
+            mail_plan("wait"),
+            actor(&redirect.to_string()),
+            actor(r#"done "Title""#),
+        ];
+        let (result, rows) = simulate(&mut b, false, replies, 2, 4);
+        assert_eq!(result["answer"], "Title", "{rows:?}");
+        assert_eq!(rows[1]["lane"], "answer");
+        assert!(b.actions.is_empty() && b.speeds.is_empty());
+    }
+}
+
+#[test]
+fn canvas_target_blocks_background_click_or_game_key_without_goal_keywords() {
+    for command in ["click 25 40", "key right"] {
+        let surface = Element {
+            role: "AXCanvas".into(),
+            focused: true,
+            press: false,
+            ..element(1)
+        };
+        let mut b = Fake {
+            controls: Some(vec![surface]),
+            chat: true,
+            voice_goal: Some("Move the tile"),
+            ..Default::default()
+        };
+        let (result, _) = simulate(&mut b, false, vec![mail_plan(command)], 1, 3);
+        assert_eq!(result["stop_reason"], "mode_escalation_required");
+        assert!(b.previews.is_empty() && b.speeds.is_empty() && b.actions.is_empty());
+    }
+}
+
+#[test]
+fn canvas_drive_accounts_for_a_gesture_and_rechecks_takeover_before_input() {
+    for interrupt in [true, false] {
+        let surface = Element {
+            role: "AXImage".into(),
+            focused: true,
+            press: false,
+            ..element(1)
+        };
+        let mut b = Fake {
+            mode: Some(Mode::Drive),
+            controls: Some(vec![surface]),
+            chat: true,
+            interrupt_glide: interrupt,
+            ..Default::default()
+        };
+        let replies = vec![
+            mail_plan("drag 25 40 36 55"),
+            actor(
+                r#"{"goal_done":{"noul":1},"effect_landed":{"noul":1},"recovery":{"choice":"continue","confidence":1,"probabilities":{"continue":1,"reground_visual":0,"replan_actor":0,"blocked_external":0}}}"#,
+            ),
+        ];
+        let (result, rows) = simulate(&mut b, false, replies, 2, 3);
+        if interrupt {
+            assert_eq!(result["stop_reason"], "interrupted_by_user");
+            assert!(b.actions.is_empty());
+        } else {
+            assert_eq!(rows[0]["dispatch"], "events");
+            assert!(rows[0]["dispatch_ns"].is_u64());
+            assert_eq!(b.actions.len(), 1);
+        }
     }
 }

@@ -967,9 +967,10 @@ impl Mac {
             | Command::Focus(_)
             | Command::Set(..)
             | Command::Click(_)
+            | Command::Drag(..)
             | Command::Scroll(..) => {
                 let p = match cmd {
-                    Command::Click(p) | Command::Scroll(p, ..) => *p,
+                    Command::Click(p) | Command::Drag(p, _) | Command::Scroll(p, ..) => *p,
                     _ => cmd.point(expected.context("invalid_target")?),
                 };
                 if !contains(window.rect().context("target_changed")?, p) {
@@ -992,6 +993,14 @@ impl Mac {
                 .context("invalid_target")?,
             _ => bail!("invalid_target"),
         };
+        if let Command::Drag(_, end) = cmd {
+            // Both ends must still hit the same retained opaque surface.
+            // Never allow a drop on another control, window or application.
+            let drop = self.drive_target(&Command::Click(*end), None)?;
+            if !drop.same(&target) {
+                bail!("target_changed")
+            }
+        }
         if !target.belongs(self.target.pid)
             || !target
                 .attr("AXWindow")
@@ -1395,7 +1404,7 @@ impl Backend for Mac {
         }
         let target = target.context("invalid_target")?;
         let rect = match cmd {
-            Command::Click([x, y]) | Command::Scroll([x, y], ..) => {
+            Command::Click([x, y]) | Command::Drag([x, y], _) | Command::Scroll([x, y], ..) => {
                 [*x as f64 - 8., *y as f64 - 8., 16., 16.]
             }
             _ => target.rect,

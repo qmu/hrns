@@ -220,6 +220,8 @@ pub(super) enum Command {
     Arrow(Point, Point),
     Say(String),
     Click(Point),
+    Drag(Point, Point),
+    Wait,
     Type(String),
     Key(String),
     Scroll(Point, i32, i32),
@@ -265,6 +267,10 @@ pub(super) fn actor_key(key: &str) -> Option<(u16, u64)> {
 }
 
 impl Element {
+    pub fn canvas(&self) -> bool {
+        self.role == "AXCanvas" || (self.role == "AXImage" && self.focus && !self.press)
+    }
+
     pub fn center(&self) -> Point {
         let [x, y, w, h] = self.rect;
         [(x + w / 2.).floor() as i32, (y + h / 2.).floor() as i32]
@@ -301,7 +307,7 @@ impl Command {
 
     pub fn point(&self, target: &Element) -> Point {
         match self {
-            Self::Click(p) | Self::Scroll(p, ..) => *p,
+            Self::Click(p) | Self::Drag(p, _) | Self::Scroll(p, ..) => *p,
             _ => target.center(),
         }
     }
@@ -310,6 +316,9 @@ impl Command {
         let line = line.strip_suffix('\n').unwrap_or(line);
         if line.len() > 4096 || line.chars().any(char::is_control) {
             bail!("invalid actor line")
+        }
+        if line == "wait" {
+            return Ok(Self::Wait);
         }
         let (verb, rest) = line.split_once(' ').context("missing argument")?;
         let id = |s: &str| -> Result<usize> {
@@ -351,7 +360,7 @@ impl Command {
                 let (n, text) = rest.split_once(' ').context("missing hint")?;
                 Self::Circle(id(n)?, nonempty(text)?)
             }
-            "label" | "arrow" | "scroll" => {
+            "label" | "arrow" | "drag" | "scroll" => {
                 let mut fields = rest.splitn(3, ' ');
                 let x = fields.next().unwrap();
                 let y = fields.next().context("missing y")?;
@@ -359,6 +368,7 @@ impl Command {
                 let arg = fields.next().context("missing argument")?;
                 match verb {
                     "label" => Self::Label(p, nonempty(arg)?),
+                    "drag" => Self::Drag(p, pair(arg)?),
                     "arrow" => Self::Arrow(p, pair(arg)?),
                     _ => {
                         let [dx, dy] = pair(arg)?;
@@ -434,6 +444,8 @@ impl Command {
             Self::Label([x, y], _) => format!("label {x} {y}"),
             Self::Arrow([x, y], [a, b]) => format!("arrow {x} {y} {a} {b}"),
             Self::Say(_) => "say".into(),
+            Self::Wait => "wait".into(),
+            Self::Drag([x, y], [a, b]) => format!("drag {x} {y} {a} {b}"),
             Self::Click([x, y]) => format!("click {x} {y}"),
             Self::Scroll([x, y], dx, dy) => format!("scroll {x} {y} {dx} {dy}"),
             Self::Type(_) => "type".into(),
@@ -473,6 +485,10 @@ impl Command {
             }
             Self::Circle(..) | Self::Say(_) => mode == Mode::Guide,
             Self::Label(p, _) => mode == Mode::Guide && contains(window, *p),
+            Self::Wait => mode == Mode::Background,
+            Self::Drag(p, q) => {
+                mode == Mode::Drive && p != q && contains(window, *p) && contains(window, *q)
+            }
             Self::Arrow(p, q) => {
                 mode == Mode::Guide && p != q && contains(window, *p) && contains(window, *q)
             }

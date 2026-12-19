@@ -146,6 +146,8 @@ A yellow ring and label mark the target before a cyan pointer glides there and p
 
 Grant Input Monitoring for `background` Accessibility actions and for `drive`. Drive also requires `"desktop_allow_drive": true` in the parent configuration and sends pointer and keyboard input to the frontmost target. Press Esc twice within one second to stop. A key, click or mouse movement over 12 pixels interrupts active drive.
 
+A canvas drag in background mode stops with `mode_escalation_required`. The agent cannot switch modes on its own. In `drive`, both ends of a drag must lie on the same canvas or the same focusable image without a press action. When watching for a change in the background, each one-second wait for a fresh observation uses one step.
+
 You can keep typing and moving the mouse in another app during `background` actions. Feedback sits just above the target window. Two separate unmodified Esc presses within one second cancel even unattended runs.
 
 In supported apps, background can choose pop-up items, select table and outline rows, and switch tabs. If a multiline text area does not support `AXEnabled`, background can replace its contents when Accessibility confirms it is writable. Explicitly disabled fields stay blocked. Field replacement checks the entire resulting value. The model sees the last five actions and their effects for one app or the last twelve across multiple apps. With multiple apps, the actor receives static text from the first observation and can retry a button press only within the same app.

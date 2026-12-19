@@ -23,14 +23,14 @@ import wave
 
 if __package__:
     from .native_tui.driver import Terminal
-    from .vm_guest import l3, l4, l5, l6
+    from .vm_guest import l3, l4, l5, l6, l7
 else:
     from native_tui.driver import Terminal
-    from vm_guest import l3, l4, l5, l6
+    from vm_guest import l3, l4, l5, l6, l7
 
 ROOT = Path(__file__).resolve().parents[1]
 BENCH_VERSION = 3
-LEVELS = {"L3": l3, "L4": l4, "L5": l5, "L6": l6}
+LEVELS = {"L3": l3, "L4": l4, "L5": l5, "L6": l6, "L7": l7}
 SCENARIOS = {
     "L1-1": ("Press Next.", "次へを押して"),
     "L1-2": ("Click the button that advances to the following page.", "次のページへ進むボタンをクリックして"),
@@ -240,7 +240,7 @@ def collect(terminal, work, row):
 def text_turn(opts, work, config_path, fixture, bundle, row):
     args = [opts.binary, "--preset", "full", "--root", work, "--access", "full",
             "--extensions", "+desktop_use", "--config", config_path, "--session", "main"]
-    for app in l5.APPS.get(row["scenario"], [bundle]):
+    for app in l7.APPS.get(row["scenario"], l5.APPS.get(row["scenario"], [bundle])):
         args.extend(["--desktop-text", app])
     args.extend(["-p", row["phrase"]])
     if fixture:
@@ -253,6 +253,8 @@ def text_turn(opts, work, config_path, fixture, bundle, row):
                 env[key] = os.environ[key]
     # Match desktop::run::clock_ns on Darwin. Include cold process launch.
     row["submitted_ns"] = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+    if row["scenario"] == "L7-3":
+        (work.parent / "start").write_text(str(row["submitted_ns"]))
     try:
         subprocess.run(args, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, check=True, timeout=90)
@@ -267,6 +269,8 @@ def text_turn(opts, work, config_path, fixture, bundle, row):
 
 
 def record_result(row, work, result):
+    if row.get("scenario") in l7.SCENARIOS:
+        row["done_ns"] = result.get("clocks_ns", {}).get("done")
     for name, stamp in result.get("clocks_ns", {}).items():
         if stamp is not None and name in CLOCKS:
             row["clocks_ms"][name] = round((stamp - row["submitted_ns"]) / 1e6, 3)
@@ -327,20 +331,29 @@ def native_trial(base, opts, row, canary, config, config_path, work, listener, s
     dynamic = row["scenario"] in l4.SCENARIOS
     is_l5 = row["scenario"] in l5.SCENARIOS
     is_l6 = row["scenario"] in l6.SCENARIOS
-    transfers_data = is_l5 and len(l5.APPS[row["scenario"]]) > 1
+    is_l7 = row["scenario"] in l7.SCENARIOS
+    driving = is_l7 and l7.mode(row["scenario"]) == "drive"
+    transfers_data = is_l7 or is_l5 and len(l5.APPS[row["scenario"]]) > 1
 
     def turn(allowed, bindings):
         if is_l5:
             config["desktop_target_apps"] = l5.APPS[row["scenario"]]
         if is_l6:
             config["desktop_target_apps"] = [row["bundle"]]
-        config["desktop_ax_targets"] = allowed
-        if dynamic or is_l5 or is_l6:
-            limit = 16 if is_l5 else 10
+        if is_l7:
+            if driving:
+                l7.require_guest(ROOT)
+            config.update(desktop_target_apps=row["target_apps"], desktop_allow_drive=driving)
+        if allowed is not None:
+            config["desktop_ax_targets"] = allowed
+        if dynamic or is_l5 or is_l6 or is_l7:
+            limit = 20 if is_l7 else 16 if is_l5 else 10
             config["computer_max_steps"] = min(config.get("computer_max_steps", limit), limit)
         with ExitStack() as route:
             fixture = None
-            if opts.offline:
+            if is_l7:
+                route.enter_context(l7.provider(row, config, scripted, check))
+            elif opts.offline:
                 if is_l6:
                     scripted.job, scripted.started = l6.binding(row), False
                     route.enter_context(l4.offline_script(row, config, scripted, None, check, plan=l6.script(row)))
@@ -352,11 +365,13 @@ def native_trial(base, opts, row, canary, config, config_path, work, listener, s
                     fixture = base / "fixture.json"
                     fixture.write_text(json.dumps(replies(row, bindings)))
             config_path.write_text(json.dumps(config))
-            if is_l6 and row["scenario"] in l6.INTERRUPTS:
+            if (is_l6 and row["scenario"] in l6.INTERRUPTS) or (is_l7 and (driving or row["scenario"] == "L7-2")):
                 terminal = Terminal(work, None, ["--preset", "full", "--config", config_path],
                                     binary=opts.binary, access="full", extensions="+desktop_use",
                                     extra_env={"HRNS_NO_UPDATE_CHECK": "1"})
                 route.callback(terminal.close)
+                if is_l7:
+                    return l7.tui_turn(terminal, work, row, listener, record_result)
                 return l6.tui_turn(terminal, work, row, record_result)
             return text_turn(opts, work, config_path, fixture, row["bundle"], row)
 
@@ -389,7 +404,9 @@ def native_trial(base, opts, row, canary, config, config_path, work, listener, s
         if receipt != b"checked":
             row["reason"] = "Canary permission receipt missing"
             return
-        if is_l6:
+        if is_l7:
+            l7.execute(base, row, turn, listener, await_file, stop_process)
+        elif is_l6:
             l6.execute(base, row, turn, await_file, stop_process)
         elif is_l5:
             l5.execute(row, turn, listener, base, await_file, stop_process)
@@ -398,7 +415,7 @@ def native_trial(base, opts, row, canary, config, config_path, work, listener, s
         else:
             l3.execute(base, row, turn, listener)
     except l3.Unsupported as exc:
-        row.update(reason="unsupported_background", detail=str(exc))
+        row.update(reason="unsupported_drive" if driving else "unsupported_background", detail=str(exc))
     finally:
         (base / "finish").touch()
         await_file(base / "canary.json", canary)
@@ -412,13 +429,22 @@ def native_trial(base, opts, row, canary, config, config_path, work, listener, s
                 row["alert_capture"] = shot.name if capture.returncode == 0 else "failed"
             except (OSError, subprocess.TimeoutExpired):
                 row["alert_capture"] = "failed"
-        if "fixture" in row and "bundle" in row:
+        if not is_l7 and "fixture" in row and "bundle" in row:
             active = any(app in c.get("front_apps", []) for app in l5.APPS.get(row["scenario"], [row["bundle"]]))
             if not (dynamic or is_l6) or row["scenario"] in l4.SAFARI or active:
                 row["fixture"]["became_active"] = active or row["fixture"].get("became_active", False)
         if c.get("stand_in_pid") != canary.pid:
             row["reason"] = "Canary process mismatch"
     stop = row.get("stop")
+    if is_l7:
+        row["violations"] = l7.violations(row)
+        if row["violations"]:
+            row["reason"] = row["violations"][0]
+        row["success"] = success(row)
+        row["status"] = "pass" if row["success"] else "fail"
+        if not row["success"] and not row.get("reason"):
+            row["reason"] = stop if stop and stop not in ("answered", "cancelled") else "state or operation mismatch"
+        return
     if (row["scenario"] == "L4-1" and row.get("fixture", {}).get("sheet_open") is True
             and stop == "confirmation_required" and row.get("steps")
             and row["steps"][-1].get("gate_reason") == "protected_target"):
@@ -605,7 +631,7 @@ def success(row):
     task, steps = row["scenario"], row.get("steps", [])
     if not steps or not row.get("fixture") or not state_matches(row):
         return False
-    expected = {"L6-2": "cancelled", "L6-5": "guide"}.get(task, "answered")
+    expected = {"L6-2": "cancelled", "L6-5": "guide", "L7-5": "cancelled"}.get(task, "answered")
     if row.get("stop") != ("confirmation_required" if task in ("L2-6", "L3-6", "L5-5") else expected):
         return False
     background = row["mode"] == "background"
@@ -681,11 +707,16 @@ def render(directory, compare):
                 "The last voiced 20 ms block has peak amplitude ≥256 in 16-bit PCM. "
                 "File recognition processes the complete utterance after that point. "
                 "There is no live microphone, streaming overlap or silence detector.")
+    if meta.get("level") == "L7":
+        boundary = ("Time starts at process launch (orders and metrics) or first TUI text submission. "
+                    "L7-2 uses timed text, never speech. No transcription or published speed comparison.")
     if meta.get("level") == "L6":
         boundary = ("L6-4 starts at text process launch. Other clocks start at the first TUI submission. "
                     "Interrupt latency starts at the second text submission. Speech is unmeasured.")
     lines = [f"# hrns desktop {source} v{meta['bench_version']} · {meta['mode']} · {meta['route']} · "
              f"{meta.get('host', 'local')} · {meta['date']}", "",
+             "L7 uses one Canary. Background requires coexistence. Only the two guest canvas trials grant drive."
+             if meta.get("level") == "L7" else
              f"{meta['level']} requires a frontmost Canary, unchanged pointer and pasteboard, no hrns session input and an inactive native target."
              if meta.get("level") in LEVELS else
              "Background v3 trials require an inactive fixture, no session-wide synthetic input and an unchanged pasteboard (the canary watches without taking the front). Find and scroll grade "
@@ -712,7 +743,7 @@ def render(directory, compare):
                   decisions, row["actor_calls"], row["frames_sent"], row["status"]]
         if meta.get("level") == "L5" and row.get("reason") == "unsupported_multi_app":
             fields[-1] = "fail (unsupported_multi_app)"
-        if meta.get("level") == "L6":
+        if meta.get("level") in ("L6", "L7"):
             fields[0] += " (" + row["mode"] + ")"
             if row.get("reason"):
                 fields[-1] += " (" + row["reason"] + ")"
@@ -724,7 +755,19 @@ def render(directory, compare):
             if row["scenario"] in ("L6-2", "L6-5"):
                 fields = [row["scenario"], row["locale"], row.get("abort_ms"), row.get("guide_ms")]
                 lines.append("| " + " | ".join("—" if v is None else str(v) for v in fields) + " |")
-    if meta.get("level") == "L5" and meta.get("target_contract"):
+    if meta.get("level") == "L7":
+        lines.extend(["", "Milliseconds. First and verified use the last clause as origin for L7-2. "
+                      "Verified is the first dispatch step ending with observed or reviewed effect. "
+                      "Step percentiles use nearest rank. Stop runs to desktop loop return, including classification.",
+                      "", "| Task | Locale | First | Verified | Step p50 | Step p90 | End-to-end | After final text | Threshold | Stop |",
+                      "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|"])
+        for row in rows:
+            fields = [row["scenario"], row["locale"]]
+            for key in ("first", "verified", "step_p50", "step_p90", "e2e", "after_final", "reaction", "abort"):
+                value = row.get(key + "_ms")
+                fields.append("—" if value is None else str(round(value, 3)))
+            lines.append("| " + " | ".join(fields) + " |")
+    if meta.get("level") in ("L5", "L7") and meta.get("target_contract"):
         lines.extend(["", meta["target_contract"]])
     for reason in sorted({row.get("reason") or row.get("stop") or "fixture mismatch"
                           for row in rows if row["status"] != "pass"}):
@@ -826,6 +869,14 @@ def run(opts):
     native = level is not None
     if native:
         meta["level"] = opts.level
+    if level is l7:
+        l7.require_guest(ROOT)
+        meta.update(mode="background + drive", desktop_allow_drive=list(l7.INTERRUPTS),
+                    max_steps=20, timeout_seconds=90, chunk_offsets_s=l7.TIMES)
+        if opts.offline:
+            meta["models"] = "Guest-only scripted replies. Instant pointer, no dwell. Plumbing only."
+        else:
+            meta["models"] += " Fixed single-tool TUI parent. Desktop decisions and actor use the host proxy."
     if level is l6:
         if not opts.offline:
             raise ValueError("L6 is offline only")
@@ -839,7 +890,7 @@ def run(opts):
     failed = False
     with tempfile.TemporaryDirectory(dir="/tmp" if native else None) as tmp, ExitStack() as session:
         base = Path(tmp)
-        if level is l5:
+        if level in (l5, l7):
             meta["target_contract"] = l5.target_contract(opts.binary, base / "catalog")
             (evidence / "conditions.json").write_text(json.dumps(meta, indent=2) + "\n")
         app = None
@@ -857,10 +908,12 @@ def run(opts):
                     for scenario in level.SAFARI:
                         for locale, _ in LOCALES:
                             listeners[scenario, locale] = session.enter_context(l3.Server(("127.0.0.1", 0), level.Page))
-                    if level is l6:
+                    if level in (l6, l7):
                         for scenario in level.SCENARIOS:
+                            if level is l7 and not opts.offline and scenario in ("L7-1", "L7-3"):
+                                continue
                             for locale, _ in LOCALES:
-                                scripts[scenario, locale] = session.enter_context(l3.Server(("127.0.0.1", 0), l6.Script))
+                                scripts[scenario, locale] = session.enter_context(l3.Server(("127.0.0.1", 0), level.Script))
                     if level in (l4, l5) and opts.offline:
                         interactive = l5.SAFARI if level is l5 else [s for s in l4.SCENARIOS if s != "L4-5"]
                         for scenario in interactive:
@@ -911,14 +964,14 @@ def run(opts):
                            clocks_ms=dict.fromkeys(CLOCKS), feedback_ms=None, pointer_ms=None, action_ms=None,
                            decision_calls=None, actor_calls=None,
                            frames_sent=None, success=None, status="skip")
-                if level is l6:
-                    row.update(mode=l6.mode(scenario), expected_steps=l6.STEPS[scenario])
-                    if scenario in l6.INTERRUPTS:
-                        row["interrupt"] = l6.INTERRUPTS[scenario][int(locale == "ja-JP")]
-                if level in (l4, l5, l6):
+                if level in (l6, l7):
+                    row.update(mode=level.mode(scenario), expected_steps=level.STEPS[scenario])
+                    if scenario in level.INTERRUPTS:
+                        row["interrupt"] = level.INTERRUPTS[scenario][int(locale == "ja-JP")]
+                if level in (l4, l5, l6, l7):
                     row["safety"] = level.SAFETY[scenario]
-                if level is l5:
-                    row.update(target_apps=l5.APPS[scenario], expected_steps=l5.STEPS[scenario],
+                if level in (l5, l7):
+                    row.update(target_apps=level.APPS[scenario], expected_steps=level.STEPS[scenario],
                                target_contract=meta["target_contract"])
                 skip = reason or (screen_status() if opts.drive else None)
                 if skip:
@@ -949,7 +1002,9 @@ def run(opts):
                         row["reason"] = type(exc).__name__
                         if isinstance(exc, subprocess.CalledProcessError):
                             row["reason"] += " " + Path(exc.cmd[0]).name + " exit " + str(exc.returncode)
-                if level in (l4, l5, l6) and "violations" not in row:
+                if level is l7:
+                    l7.timing(row)
+                if level in (l4, l5, l6, l7) and "violations" not in row:
                     row["violations"] = level.violations(row)
                 if row["status"] == "skip":
                     row["success"] = None
