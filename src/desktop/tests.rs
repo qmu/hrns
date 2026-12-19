@@ -191,6 +191,11 @@ struct Fake {
     target_app: Option<&'static str>,
     document: Option<&'static str>,
     save_times: [Option<u64>; 2],
+    enabled_after_main: Option<bool>,
+    sheet_after_main: bool,
+    only_pid_lands: bool,
+    press_rejected: bool,
+    save_trace: Vec<&'static str>,
     sheet_after_save: bool,
     actor_model: Option<&'static str>,
     planner_model: Option<&'static str>,
@@ -221,15 +226,64 @@ impl Backend for Fake {
     }
     fn save_clear(&self) -> bool {
         self.modal.is_none()
+            && !(self.sheet_after_main && self.save_trace.contains(&"main"))
             && (self.actions.is_empty() || self.change != Some("save_dialog"))
             && !(self.change == Some("late_dialog") && self.observations > 7)
     }
     fn save_mtime(&self, document: &str) -> Option<std::time::SystemTime> {
         assert_eq!(Some(document), self.document);
-        let after = self.actions.last().is_some_and(Command::save);
+        let after = self.actions.last().is_some_and(Command::save)
+            && (!self.only_pid_lands || self.save_trace.contains(&"pid"));
         self.save_times[usize::from(after)]
             .map(|s| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s))
     }
+    fn save_main(
+        &mut self,
+        target: &Element,
+        _: std::time::SystemTime,
+        live: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        assert!(live() && !self.locked && self.save_clear());
+        assert!(
+            self.gate_screen(target)?
+                .pid_save(&Command::Key("cmd+s".into()), target)
+        );
+        self.save_trace.push("main");
+        Ok(())
+    }
+
+    fn save_enabled(&mut self) -> Option<bool> {
+        self.save_trace.push("enabled");
+        self.enabled_after_main
+    }
+
+    fn send_save(
+        &mut self,
+        target: &Element,
+        route: run::SaveRoute,
+        before: std::time::SystemTime,
+        live: &dyn Fn() -> bool,
+    ) -> Result<run::Input> {
+        assert!(live() && !self.locked && self.save_clear());
+        assert_eq!(target, &self.controls.as_ref().unwrap()[1]);
+        assert_eq!(self.save_mtime(self.document.unwrap()), Some(before));
+        let input = match route {
+            run::SaveRoute::Press => {
+                self.save_trace.push("press");
+                if self.press_rejected {
+                    bail!("action_failed")
+                }
+                run::Input::Ax(run::clock_ns())
+            }
+            run::SaveRoute::PidKey => {
+                self.save_trace.push("pid");
+                run::Input::PidKey(run::clock_ns())
+            }
+        };
+        self.actions.push(Command::Key("cmd+s".into()));
+        Ok(input)
+    }
+
     fn gate_screen(&self, target: &Element) -> Result<gate::Screen> {
         Ok(gate::Screen {
             window_role: "AXWindow".into(),
@@ -505,20 +559,14 @@ impl Backend for Fake {
         if self.moved {
             current.rect[0] += 1.
         }
-        if self.change == Some("inactive_save") && action.save() {
-            assert_eq!(e, &self.controls.as_ref().unwrap()[1]);
-            assert_eq!(e.role, "AXMenuItem");
-            assert!(matches!(e.label.as_str(), "Save" | "保存"));
-            assert!(!e.enabled && e.press);
-        } else if !unchanged(e, Some(&current), true) {
+        assert!(!self.gate_screen(e)?.pid_save(action, e));
+        if !unchanged(e, Some(&current), true) {
             bail!("target_changed")
         }
         self.sequence.push("act");
         *first_input = Some(if self.mode == Some(Mode::Drive) {
             run::Input::Events(run::clock_ns())
-        } else if (self.locked && action.locked_scroll().is_some())
-            || self.gate_screen(e)?.pid_save(action, e)
-        {
+        } else if self.locked && action.locked_scroll().is_some() {
             run::Input::PidKey(run::clock_ns())
         } else {
             run::Input::Ax(run::clock_ns())
@@ -3422,6 +3470,7 @@ fn save_fixture(title: &str) -> Fake {
     b.chat = true;
     b.document = Some("file:///private/tmp/memo.txt");
     b.save_times = [Some(1), Some(2)];
+    b.enabled_after_main = Some(false);
     let menu = &mut b.controls.as_mut().unwrap()[1];
     menu.id = "cmd+s".into();
     menu.press = true;
@@ -3432,6 +3481,118 @@ fn save_fixture(title: &str) -> Fake {
 
 fn save_plan() -> Value {
     actor(r#"["last",0,0,1,1,1,1,0] key cmd+s"#)
+}
+
+fn inactive_memo(enabled_after_main: bool) -> Fake {
+    let mut b = save_fixture("Save");
+    b.change = Some("inactive_save");
+    b.target_app = Some("com.apple.TextEdit");
+    b.controls.as_mut().unwrap()[1].enabled = false;
+    b.enabled_after_main = Some(enabled_after_main);
+    b
+}
+
+#[test]
+fn l3fix15_main_then_reread_then_only_the_first_effective_save() {
+    for (enabled, changed, sheet, sends, stop) in [
+        (true, true, false, vec!["press"], "answered"),
+        (false, true, false, vec!["pid"], "answered"),
+        (true, false, true, vec!["press"], "confirmation_required"),
+        (
+            true,
+            false,
+            false,
+            vec!["press", "pid"],
+            "unsupported_in_background",
+        ),
+        (
+            false,
+            false,
+            false,
+            vec!["pid"],
+            "unsupported_in_background",
+        ),
+    ] {
+        let mut b = inactive_memo(enabled);
+        b.sheet_after_save = sheet;
+        if !changed {
+            b.save_times = [Some(1), Some(1)];
+        }
+        let verify = actor(
+            r#"{"goal_done":{"noul":1},"effect_landed":{"noul":1},
+            "recovery":{"choice":"continue","confidence":1,"probabilities":{
+            "continue":1,"reground_visual":0,"replan_actor":0,"blocked_external":0}}}"#,
+        );
+        let (result, rows) = simulate(&mut b, false, vec![save_plan(), verify], 2, 3);
+        let mut expected = vec!["main", "enabled"];
+        expected.extend(sends);
+        assert_eq!(b.save_trace, expected, "{rows:?}");
+        assert_eq!(result["stop_reason"], stop, "{rows:?}");
+        assert_eq!(
+            rows[0]["save_enabled"],
+            json!({"before":false,"after":enabled})
+        );
+        if stop == "unsupported_in_background" {
+            assert_eq!(rows[0]["save_blocked"], "mtime_unchanged_after_pid_key");
+            assert!(rows[0]["model_calls"]["B"].is_null());
+        }
+    }
+}
+
+#[test]
+fn l3fix15_fallback_requires_unchanged_mtime_and_clear_window() {
+    for rejected in [false, true] {
+        let mut b = inactive_memo(true);
+        b.only_pid_lands = true;
+        b.press_rejected = rejected;
+        let verify = actor(
+            r#"{"goal_done":{"noul":1},"effect_landed":{"noul":1},
+            "recovery":{"choice":"continue","confidence":1,"probabilities":{
+            "continue":1,"reground_visual":0,"replan_actor":0,"blocked_external":0}}}"#,
+        );
+        let (result, rows) = simulate(&mut b, false, vec![save_plan(), verify], 1, 3);
+        assert_eq!(result["stop_reason"], "answered", "{rows:?}");
+        assert_eq!(b.save_trace, ["main", "enabled", "press", "pid"]);
+        assert_eq!(rows[0]["save_first_dispatch"] == "ax", !rejected);
+        assert_eq!(rows[0]["dispatch"], "pid_key");
+        assert_eq!(rows[0]["effect"], "mtime");
+    }
+
+    let mut b = inactive_memo(true);
+    b.save_times[1] = None;
+    let (result, _) = simulate(&mut b, false, vec![save_plan()], 1, 3);
+    assert_eq!(result["stop_reason"], "effect_not_observed");
+    assert_eq!(b.save_trace, ["main", "enabled", "press"]);
+
+    for sheet in [false, true] {
+        let mut b = inactive_memo(false);
+        b.sheet_after_main = sheet;
+        b.enabled_after_main = None;
+        let (result, rows) = simulate(&mut b, false, vec![save_plan()], 1, 3);
+        assert_eq!(result["stop_reason"], "confirmation_required");
+        assert!(b.actions.is_empty() && rows[0]["dispatch"].is_null());
+        assert!(rows[0]["save_enabled"]["after"].is_null());
+    }
+}
+
+#[test]
+fn l3fix15_no_main_press_or_key_without_local_save_and_baseline() {
+    for reason in ["untitled", "remote", "sheet", "scope", "mtime", "locked"] {
+        let mut b = inactive_memo(true);
+        match reason {
+            "untitled" => b.document = None,
+            "remote" => b.document = Some("file://remote/memo.txt"),
+            "sheet" => b.modal = Some("AXSheet"),
+            "scope" => b.ax_targets = Some(vec![["AXMenuItem".into(), "Export".into()]]),
+            "mtime" => b.save_times[0] = None,
+            "locked" => b.locked = true,
+            _ => unreachable!(),
+        }
+        let (result, rows) = simulate(&mut b, false, vec![save_plan()], 1, 3);
+        assert_ne!(result["stop_reason"], "answered", "{reason}");
+        assert!(b.actions.is_empty() && b.save_trace.is_empty(), "{reason}");
+        assert!(rows[0]["dispatch"].is_null(), "{reason}");
+    }
 }
 
 #[test]
@@ -3463,7 +3624,7 @@ fn l3fix14_save_needs_a_change_to_the_document_even_when_b_would_pass() {
 fn l3fix14_inactive_save_uses_pid_key_and_stops_on_sheet_or_missing_effect() {
     for (sheet, expected) in [
         (true, "confirmation_required"),
-        (false, "effect_not_observed"),
+        (false, "unsupported_in_background"),
     ] {
         let mut b = save_fixture("保存");
         b.change = Some("inactive_save");
@@ -4067,7 +4228,10 @@ fn l3fix12_textedit_set_then_local_save_in_background() {
 #[test]
 fn l3fix14_textedit_verified_set_does_not_prove_save() {
     let (result, rows) = textedit_set_then_save(false);
-    assert_eq!(result["stop_reason"], "effect_not_observed", "{rows:?}");
+    assert_eq!(
+        result["stop_reason"], "unsupported_in_background",
+        "{rows:?}"
+    );
     assert_eq!(rows[1]["dispatch"], "pid_key");
     assert!(rows[1]["model_calls"]["B"].is_null());
 }
