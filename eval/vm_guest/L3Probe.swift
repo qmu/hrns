@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 
 // Bounded snapshots. Setup may clear Calculator or switch Finder to list view.
+// Cleanup may discard edits only in the pinned disposable memo after grading.
 // Never activate, type or submit.
 let args = CommandLine.arguments
 guard args.count >= 6, AXIsProcessTrusted() else { exit(2) }
@@ -131,9 +132,66 @@ func listView(_ app: AXUIElement, _ pid: pid_t) -> Bool {
     return false
 }
 
-let deadline = Date().addingTimeInterval(10)
+var deadline = Date().addingTimeInterval(10)
+var retainedSummary: AXUIElement?
 var cleared = false, switchedPin: String?
 var problem = "no matching on-screen AX window"
+
+func matchesDocument(_ window: AXUIElement, _ path: URL) -> Bool {
+    let document = window.link("AXDocument")
+    let url = document.hasPrefix("/") ? URL(fileURLWithPath: document) : URL(string: document)
+    return url?.isFileURL == true && url?.resolvingSymlinksInPath().path == path.path
+}
+
+func attachedSheets(_ window: AXUIElement) -> [AXUIElement] {
+    let sheets = window.children(2, "AXSheets")
+    if !sheets.isEmpty { return sheets }
+    return window.children(16).filter { $0.text("AXRole") == "AXSheet" }
+}
+
+// AXPress on Close can leave a document-modal sheet attached to an edited
+// memo. Keep the trial directory alive until that exact window disappears.
+func closeMemo(_ app: AXUIElement, _ window: AXUIElement, _ pid: pid_t, _ button: AXUIElement) -> Never {
+    let path = URL(fileURLWithPath: expected).resolvingSymlinksInPath()
+    guard bundle == "com.apple.TextEdit", path.lastPathComponent == "memo.txt",
+          path.deletingLastPathComponent().lastPathComponent.hasPrefix("hrns_bench_"),
+          path.path.hasPrefix("/private/tmp/"), matchesDocument(window, path),
+          attachedSheets(window).isEmpty, button.press()
+    else { reject("memo close unavailable") }
+    var discarded = false
+    while Date() < deadline {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        checkFront()
+        guard let windows = app.attr("AXWindows") as? [AXUIElement] else { continue }
+        if !windows.contains(where: { CFEqual($0, window) }) {
+            emit(["closed": true, "discarded": discarded])
+        }
+        if discarded { continue }
+        let sheets = attachedSheets(window)
+        guard sheets.count == 1, let sheet = sheets.first, sheet.owned(pid),
+              sheet.text("AXRole") == "AXSheet" else { continue }
+        var nodes = sheet.children(48), index = 0, choices: [AXUIElement] = []
+        while index < nodes.count && Date() < deadline {
+            let node = nodes[index]
+            index += 1
+            guard node.owned(pid) else { continue }
+            if node.text("AXRole") == "AXButton",
+               ["Don’t Save", "Don't Save", "Discard Changes", "Revert Changes",
+                "保存しない", "変更内容を破棄", "変更を元に戻す"].contains(node.text("AXTitle")) {
+                choices.append(node)
+            }
+            nodes += node.children(48 - nodes.count)
+        }
+        checkFront()
+        guard nodes.count < 48, choices.count == 1, let discard = choices.first,
+              discard.attr("AXEnabled") as? Bool == true, matchesDocument(window, path),
+              attachedSheets(window).elementsEqual([sheet], by: { CFEqual($0, $1) })
+        else { continue }
+        guard discard.press() else { reject("memo discard unavailable") }
+        discarded = true
+    }
+    reject("pinned memo did not close")
+}
 
 // Keep only the filename part of the seeded naming scheme in diagnostics.
 // AXValue may be attributed, or may omit a hidden extension. Do not use
@@ -230,9 +288,19 @@ func snapshot() -> [String: Any]? {
     let pid = running.processIdentifier
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.3)
-    guard let windows = app.attr("AXWindows") as? [AXUIElement],
-          let window = app.node("AXFocusedWindow") ?? app.node("AXMainWindow") ??
-              (windows.count == 1 ? windows.first : nil),
+    guard let windows = app.attr("AXWindows") as? [AXUIElement] else { return nil }
+    // Mac::window uses the focused, main or sole window. A matching title
+    // elsewhere does not authorize editing an arbitrary TextEdit window.
+    let candidate = app.node("AXFocusedWindow") ?? app.node("AXMainWindow") ??
+        (windows.count == 1 ? windows.first : nil)
+    if task == "L3-2", phase == "setup" {
+        let path = URL(fileURLWithPath: expected).resolvingSymlinksInPath()
+        let hits = windows.filter { $0.owned(pid) && matchesDocument($0, path) }
+        problem = "memo window mismatch: windows=\(windows.count) matching=\(hits.count)"
+        guard hits.count == 1, let candidate, CFEqual(hits[0], candidate) else { return nil }
+        problem = "memo AX window does not match on-screen window"
+    }
+    guard let window = candidate,
           window.owned(pid), let bounds = window.bounds(),
           let infos = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
                                                 kCGNullWindowID) as? [[String: Any]],
@@ -250,10 +318,8 @@ func snapshot() -> [String: Any]? {
                                  title: window.text("AXTitle"))
     if task == "L3-2" || task == "L3-3" {
         let path = task == "L3-3" ? finder.folder : URL(fileURLWithPath: expected).resolvingSymlinksInPath()
-        let document = window.link("AXDocument")
-        if task == "L3-2" || !document.isEmpty {
-            let url = document.hasPrefix("/") ? URL(fileURLWithPath: document) : URL(string: document)
-            guard let url, url.isFileURL, url.resolvingSymlinksInPath().path == path.path else {
+        if task == "L3-2" || !window.link("AXDocument").isEmpty {
+            guard matchesDocument(window, path) else {
                 problem = "AXDocument does not identify trial path"
                 return nil
             }
@@ -280,6 +346,7 @@ func snapshot() -> [String: Any]? {
     var seven: CGRect?, equals: CGRect?
     var web = false, list = false, clear: AXUIElement?
     var pageNodes = Set<Int>()
+    var summaries: [AXUIElement] = []
     var pending = 0
     var i = 0
     while i < queue.count && controls.count < 96 && Date() < deadline {
@@ -336,7 +403,10 @@ func snapshot() -> [String: Any]? {
                   menu.children(96).contains(where: { CFEqual($0, e) }) else { continue }
         }
         let label = e.controlLabel(role)
-        if task == "L3-1", role == "AXButton", press {
+        let keypad = task == "L3-1" && role == "AXButton" && press
+            && e.node("AXWindow").map { CFEqual($0, window) } == true
+            && bounds.contains(CGPoint(x: rect.midX, y: rect.midY))
+        if keypad {
             switch label.lowercased() {
             case "7": seven = rect
             case "=", "equals", "equal", "イコール", "等号", "計算実行": equals = rect
@@ -345,10 +415,11 @@ func snapshot() -> [String: Any]? {
             }
         }
         var control: [String: Any] = ["id": controls.count + 1, "role":role, "label":label,
-                                     "press": press, "set": set, "enabled": e.enabled(writableMemo: memo && set),
+                                     "press": task == "L3-1" ? keypad : press,
+                                     "set": set, "enabled": e.enabled(writableMemo: memo && set),
                                      "rect":[rect.minX, rect.minY, rect.width, rect.height]]
         if memo { control["memo"] = true }
-        if task == "L3-5", phase == "setup", localPage {
+        if task == "L3-5", (phase == "setup" || phase == "watch"), localPage {
             let key = e.text("AXDOMIdentifier")
             if ["general", "summary", "draft", "send", "billing"].contains(key) {
                 control["ticket"] = key
@@ -365,8 +436,30 @@ func snapshot() -> [String: Any]? {
                 let state = (value as? NSNumber)?.stringValue ?? (value as? String)
                 if state == "0" || state == "1" { control["selected"] = state == "1" }
             }
+            if phase == "watch", role == "AXTextField", control["ticket"] as? String == "summary",
+               e.node("AXWindow").map({ CFEqual($0, window) }) == true {
+                summaries.append(e)
+            }
         }
         controls.append(control)
+    }
+    if phase == "watch" {
+        // Compare AX handles, not control numbers, DOM ids or labels. Re-run
+        // pin, page and secure-field checks after the turn before reading.
+        guard task == "L3-5", summaries.count == 1, let summary = summaries.first
+        else { reject("summary unavailable") }
+        if let original = retainedSummary {
+            var result = ["same_element": CFEqual(original, summary)]
+            if let value = summary.attr("AXValue") as? String {
+                result["value_matches"] = value == "Refund check"
+            }
+            emit(result)
+        }
+        retainedSummary = summary
+        FileHandle.standardOutput.write(Data("ready\n".utf8))
+        guard readLine() == "check" else { exit(0) }
+        deadline = Date().addingTimeInterval(3)
+        return nil
     }
     if task == "L3-5", phase == "setup", web {
         for key in ["general", "billing", "summary", "draft"] {
@@ -378,6 +471,8 @@ func snapshot() -> [String: Any]? {
                 guard hits[0]["selected"] as? Bool == (key == "general") else { return nil }
             }
         }
+    }
+    if task == "L3-1" || task == "L3-5" {
         // Mirror Mac::observe's stable menu-first numbering.
         controls = controls.filter { $0["role"] as? String == "AXMenuItem" }
             + controls.filter { $0["role"] as? String != "AXMenuItem" }
@@ -441,8 +536,10 @@ func snapshot() -> [String: Any]? {
     checkFront()
     if phase == "close" {
         guard ["L3-2", "L3-3", "L3-5", "L3-6"].contains(task) else { reject("invalid cleanup") }
-        guard let button = window.node("AXCloseButton"), button.owned(pid),
-              button.press() else { reject("trial window close unavailable") }
+        guard let button = window.node("AXCloseButton"), button.owned(pid)
+        else { reject("trial window close unavailable") }
+        if task == "L3-2" { closeMemo(app, window, pid, button) }
+        guard button.press() else { reject("trial window close unavailable") }
         emit(["closed": true])
     }
     return result

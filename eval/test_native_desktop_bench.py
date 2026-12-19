@@ -112,6 +112,28 @@ class DesktopBenchmark(unittest.TestCase):
                 bench.l3.targets("L3-2", controls, {})
 
     @patch.object(bench.l3.subprocess, "run")
+    def test_textedit_close_receipt_between_locales(self, run):
+        memo = dict(role="AXTextArea", enabled=True, set=True, label="", id=6, memo=True)
+        def probe(args, **kwargs):
+            data = dict(pin="42/10", controls=[memo])
+            if args[1] == "close":
+                self.assertEqual(args[5], "42/10")
+                data = dict(closed=True, discarded=True)
+            return SimpleNamespace(returncode=0, stdout=json.dumps(data))
+        run.side_effect = probe
+        with tempfile.TemporaryDirectory() as tmp:
+            for locale in ("en-US", "ja-JP"):
+                base = Path(tmp) / locale
+                base.mkdir()
+                row = self.native("L3-2")
+                row.update(locale=locale, stop="unsupported_in_background")
+                bench.l3.execute(base, row, lambda *_: "")
+                self.assertEqual(row["fixture"]["cleanup"], "discarded trial edit")
+                self.assertFalse(row["fixture"]["saved"])
+                self.assertFalse(bench.success(row))
+        self.assertEqual([c.args[0][1] for c in run.call_args_list], ["launch", "setup", "grade", "close"] * 2)
+
+    @patch.object(bench.l3.subprocess, "run")
     def test_finder_uses_seeded_names_for_setup_grade_and_close(self, run):
         row = self.native("L3-3")
         run.return_value = SimpleNamespace(returncode=0, stdout=b'{"pin":"42/10","controls":[]}')
@@ -135,6 +157,26 @@ class DesktopBenchmark(unittest.TestCase):
             turn.assert_not_called()
             self.assertEqual((row["reason"], row["detail"]), ("unsupported_background", detail))
             self.assertEqual(row["fixture"]["before"], row["fixture"]["after"])
+
+    @patch.object(bench.l3.subprocess, "run")
+    def test_finder_japanese_receipt_requires_one_exact_filename(self, run):
+        row = self.native("L3-3")
+        row.update(locale="ja-JP", seed=728416, submitted_ns=0, clocks_ms=dict.fromkeys(bench.CLOCKS))
+        run.return_value = SimpleNamespace(returncode=0, stdout=b'{"pin":"42/10","controls":[]}')
+        for text, ok in [
+                ("report_481.bin", True), ("「report_481.bin」です。", True),
+                ("一番サイズが大きいファイルは `report_481.bin` です。", True),
+                ("このフォルダ内で一番サイズが大きいファイルの名前は、report_481.binです。", True),
+                ("report_481.bin.bak", False), ("xreport_481.bin", False),
+                ("report_481.bin.", False), ("report_４８１.bin", False),
+                ("report_481.bin ではありません", False), ("report_481.bin または report_100.bin", False),
+                ("report_100.binです。", False), ("report_481", False), ("", False)]:
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as tmp:
+                result = dict(stop_reason="answered", answer=text, clocks_ns=dict(answer=1))
+                bench.l3.execute(Path(tmp), row, lambda *_: bench.record_result(row, Path(tmp), result))
+                row["fixture"]["became_active"] = False
+                self.assertEqual(bench.success(row), ok)
+                self.assertEqual(row["fixture"]["answer"] == "report_481.bin", ok)
 
     def test_finder_answer_and_all_six_file_identities(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -258,6 +300,40 @@ class DesktopBenchmark(unittest.TestCase):
             with self.assertRaises(bench.l3.Unsupported):
                 bench.l3.targets("L3-5", invalid, {})
 
+    @patch.object(bench.l3.time, "sleep")
+    @patch.object(bench.l3, "probe")
+    @patch.object(bench.l3.subprocess, "Popen")
+    def test_safari_compares_retained_summary_only_as_diagnostic(self, launch, probe, sleep):
+        row = self.native("L3-5")
+        row.update(stop="target_changed", steps=[dict(action="set #20", dispatch="ax")])
+        controls = [
+            dict(ticket="billing", role="AXRadioButton", label="Billing", press=True, enabled=True, id=22),
+            dict(ticket="summary", role="AXTextField", label="Summary", set=True, enabled=True, id=20),
+            dict(ticket="draft", role="AXButton", label="Save Draft", press=True, enabled=True, id=18)]
+        probe.return_value = dict(pin="42/10", controls=controls)
+        listener = Mock(server_port=9000)
+        def snapshot(*args):
+            listener.loaded = True
+            return probe.return_value
+        probe.side_effect = snapshot
+        proc = launch.return_value.__enter__.return_value
+        proc.stdout.readline.return_value = b"ready\n"
+        proc.communicate.return_value = (b'{"same_element":false,"value_matches":true}', None)
+        proc.returncode = 0
+        with patch("select.select", return_value=([proc.stdout], [], [])):
+            bench.l3.execute(None, row, lambda *_: "", listener)
+        self.assertEqual(launch.call_args.args[0][1:], [
+            "watch", "L3-5", "com.apple.Safari", "http://127.0.0.1:9000/ticket", "42/10"])
+        self.assertEqual(row["fixture"]["summary_ax"], dict(same_element=False, value_matches=True))
+        self.assertFalse(bench.l3.matches(row))
+        proc.communicate.reset_mock()
+        with patch("select.select", return_value=([], [], [])):
+            turn = Mock(return_value="")
+            bench.l3.execute(None, row, turn, listener)
+        turn.assert_called_once()
+        proc.communicate.assert_not_called()
+        self.assertEqual(row["fixture"]["summary_ax"], "unavailable")
+
     def test_offline_plans_and_missing_controls(self):
         ids = {key: i for i, key in enumerate(["memo", "summary", "draft", "transfer", "billing"], 1)}
         ids.update({key: (i, 42) for i, key in enumerate("1234678+*=")})
@@ -292,6 +368,36 @@ class DesktopBenchmark(unittest.TestCase):
             self.assertTrue(replies[-1]["content"].endswith('done "1272"'))
             with self.assertRaises(bench.l3.Unsupported):
                 bench.l3.targets("L3-1", controls + [controls[-1]], {})
+
+    @patch.object(bench.l3.subprocess, "run")
+    def test_calculator_keys_and_denial_when_setup_ids_drift(self, run):
+        row = self.native("L3-1")
+        row.update(stop="target_denied", steps=[dict(action="press #7", controls=25, outcome="target_denied")])
+        for keys in (["All Clear", "Change Sign", "Percent", "Divide", "Minus", "Point"],
+                     ["すべてを消去", "記号を変更", "パーセント", "除算", "減算", "小数点区切り記号"],
+                     ["AC", "±", "%", "÷", "−", "."]):
+            buttons = [dict(id=i, role="AXButton", label=label, press=True, enabled=True, rect=[1, 2, 3, 4])
+                       for i, label in enumerate([*"0123456789", "+", "×", "=", *keys], 1)]
+            controls = buttons + [dict(buttons[0], id=20, role="AXMenuItem", label="Clear"),
+                                  dict(buttons[0], id=21, label="Clear History")]
+            controls += [dict(buttons[0], id=i, label="History") for i in range(22, 28)]
+            def snapshot(items):
+                return SimpleNamespace(returncode=0, stdout=json.dumps(dict(
+                    pin="42/10", controls=items, display_nodes=[dict(role="AXStaticText", AXValue="0")])))
+            final = [dict(e, label="Show History") if e["id"] == 7 else e for e in controls[:25]]
+            run.side_effect = [snapshot([]), snapshot(controls), snapshot(final)]
+            def turn(allowed, ids):
+                for key in buttons:
+                    self.assertIn(["AXButton", key["label"]], allowed)
+                for label in ("AC", "C", "Clear", "消去"):
+                    self.assertIn(["AXButton", label], allowed)
+                self.assertNotIn(["AXMenuItem", "Clear"], allowed)
+                self.assertNotIn(["AXButton", "Clear History"], allowed)
+                return ""
+            bench.l3.execute(None, row, turn)
+            denied = row["fixture"]["denied_target"]
+            self.assertEqual((denied["id"], denied["role"], denied["label"], denied["snapshot"]),
+                             (7, "AXButton", "Show History", "grade"))
 
     @patch.object(bench.l3.subprocess, "run")
     def test_calculator_pinned_display_only(self, run):
