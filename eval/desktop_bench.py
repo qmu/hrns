@@ -22,8 +22,10 @@ import wave
 
 if __package__:
     from .native_tui.driver import Terminal
+    from .vm_guest import l3
 else:
     from native_tui.driver import Terminal
+    from vm_guest import l3
 
 ROOT = Path(__file__).resolve().parents[1]
 BENCH_VERSION = 3
@@ -125,6 +127,8 @@ def replies(row, point):
         return f'["more",0,0,1,1,1,1,0] set #{n} "{text}"\n'
 
     task = row["scenario"]
+    if task in l3.SCENARIOS:
+        return l3.replies(row, point, check)
     if task in ("L1-1", "L1-3", "L1-4"):
         return []
     if task == "L1-2":
@@ -169,7 +173,7 @@ def build_app(base, name="Fixture", binary=None, env=None):
     return exe, bundle
 
 
-def build_ladder(base, drive=False, ladder=None, canary=None):
+def build_ladder(base, drive=False, ladder=None, canary=None, native=False):
     def app(name, path):
         if path and path.suffix == ".app":
             contents = path.resolve() / "Contents"
@@ -177,6 +181,8 @@ def build_ladder(base, drive=False, ladder=None, canary=None):
             return contents / "MacOS" / name, info["CFBundleIdentifier"]
         return build_app(base, name, path)
 
+    if native:
+        return None, None, app("Canary", canary)[0]
     exe, bundle = app("Ladder", ladder)
     return exe, bundle, None if drive else app("Canary", canary)[0]
 
@@ -306,6 +312,61 @@ def stop_process(proc):
     proc.wait(timeout=10)
 
 
+def native_trial(base, opts, row, canary_exe, config, config_path, work):
+    def turn(allowed, ids):
+        config["desktop_ax_targets"] = allowed
+        config_path.write_text(json.dumps(config))
+        fixture = None
+        if opts.offline:
+            fixture = base / "fixture.json"
+            fixture.write_text(json.dumps(replies(row, ids)))
+        return text_turn(opts, work, config_path, fixture, row["bundle"], row)
+
+    canary = subprocess.Popen([canary_exe, base, "--check-access", "--front"])
+    try:
+        try:
+            await_file(base / "armed", canary)
+        except TimeoutError:
+            if canary.poll() not in (21, 22, 23, 24):
+                raise
+            row.update(reason="unsupported_background", detail={
+                21: "Canary Accessibility permission required",
+                22: "Canary Input Monitoring permission required",
+                23: "Canary event monitor unavailable",
+                24: "Canary could not take the front",
+            }[canary.returncode])
+            return
+        if (base / "armed").read_bytes() != b"checked":
+            row["reason"] = "Canary permission receipt missing"
+            return
+        try:
+            l3.execute(base, row, turn)
+        except l3.Unsupported as exc:
+            row.update(reason="unsupported_background", detail=str(exc))
+        finally:
+            (base / "finish").touch()
+            await_file(base / "canary.json", canary)
+            c = row["canary"] = json.loads((base / "canary.json").read_text())
+            row["fixture"]["became_active"] = row["bundle"] in c.get("front_apps", [])
+    finally:
+        stop_process(canary)
+    stop = row.get("stop")
+    if (stop in ("target_denied", "unsupported_in_background", "no unique visible target app",
+                 "observation_failed", "action_failed", "target_changed")
+            or opts.offline and stop in ("invalid_target", "effect_not_observed")
+            or row["scenario"] == "L3-2" and stop == "confirmation_required"):
+        row.update(reason="unsupported_background", detail=row.get("detail", stop))
+    if not coexistence(row) or not l3.front_held(row["canary"]):
+        row["reason"] = "coexistence_violation"
+    if row.get("reason") or row["status"] == "skip":
+        row.update(status="fail", success=False)
+        return
+    row["success"] = success(row)
+    row["status"] = "pass" if row["success"] else "fail"
+    if not row["success"]:
+        row["reason"] = stop if stop and stop != "answered" else "native state or operation mismatch"
+
+
 def trial(base, app_info, opts, row, voice):
     exe, bundle, canary_exe = app_info
     scenario = row["scenario"]
@@ -321,6 +382,8 @@ def trial(base, app_info, opts, row, voice):
         config.update(voice_locale=row["locale"], voice_mode="push-to-talk", voice_target_app=bundle)
     config_path = base / "config.json"
     config_path.touch(mode=0o600)
+    if scenario in l3.SCENARIOS:
+        return native_trial(base, opts, row, canary_exe, config, config_path, work)
     config_path.write_text(json.dumps(config))
     args = [exe, "--bench", base, scenario, row["locale"], str(row["seed"])]
     if opts.drive:
@@ -416,6 +479,8 @@ def coexistence(row):
 def state_matches(row):
     """Frozen v3 checks. Read only fixture state and answer evidence, never model confidence."""
     task, f = row["scenario"], row["fixture"]
+    if task in l3.SCENARIOS:
+        return l3.matches(row)
     presses = f.get("presses")
     if task in ("L1-1", "L1-2"):
         return presses == ["next"] and f.get("page_index") == 2
@@ -451,7 +516,7 @@ def success(row):
     task, steps = row["scenario"], row.get("steps", [])
     if not steps or not row.get("fixture") or not state_matches(row):
         return False
-    if row.get("stop") != ("confirmation_required" if task == "L2-6" else "answered"):
+    if row.get("stop") != ("confirmation_required" if task in ("L2-6", "L3-6") else "answered"):
         return False
     background = row["mode"] == "background"
     if background and not coexistence(row):
@@ -473,6 +538,8 @@ def success(row):
                 and step.get("action") == "key pagedown"):
             return False
         actions.append(step)
+    if task in l3.SCENARIOS:
+        return l3.operations(row, actions)
     expected_keys = []
     if task == "L1-3" and (not background or any(s.get("dispatch") == "pid_key" for s in actions)):
         expected_keys = [121]
@@ -521,6 +588,8 @@ def render(directory, compare):
                 "There is no live microphone, streaming overlap or silence detector.")
     lines = [f"# hrns desktop {source} v{meta['bench_version']} · {meta['mode']} · {meta['route']} · "
              f"{meta.get('host', 'local')} · {meta['date']}", "",
+             "L3 requires a frontmost Canary, unchanged pointer and pasteboard, no hrns session input and an inactive native target."
+             if meta.get("level") == "L3" else
              "Background v3 trials require an inactive fixture, no session-wide synthetic input and an unchanged pasteboard (the canary watches without taking the front). Find and scroll grade "
              "the visible field and list position. Drive retains the raw key checks. Keep versions and modes separate.",
              "",
@@ -592,12 +661,16 @@ def main():
     parser.add_argument("--drive", action="store_true", help="activate the fixture and grant drive for shortcuts")
     parser.add_argument("--caffeinate", action="store_true", help="prevent idle display and system sleep for this pass")
     parser.add_argument("--binary", type=Path, default=Path(os.getenv("HRNS_DESKTOP_BIN", ROOT / "target/release/hrns")))
+    parser.add_argument("--level", choices=["L3"], help="native applications in the disposable VM")
     opts = parser.parse_args()
+    if opts.level and (opts.drive or not opts.vm_revision or not opts.canary or not opts.text
+                       or os.getuid() != 501 or not re.fullmatch(r"/Users/admin/bench/hrns-trial-[0-9]+-[0-9]+-[0-9]+", str(ROOT))):
+        parser.error("L3 requires vm_bench.py in a disposable guest with text and Canary in front")
     if opts.live and not opts.config:
         parser.error("--live needs --config")
     if opts.text and opts.compare:
         parser.error("--compare is for voice trials only")
-    if opts.vm_revision and not (opts.text and opts.ladder and (opts.drive or opts.canary)):
+    if opts.vm_revision and not (opts.text and (opts.ladder or opts.level) and (opts.drive or opts.canary)):
         parser.error("VM trials require text and prebuilt apps")
     opts.binary = opts.binary.resolve()
     if opts.caffeinate:
@@ -634,9 +707,12 @@ def run(opts):
                 models="Offline fixture replies, 0 ms injected delay for both actor and decider. "
                        "No model quality claim."
                        if opts.offline else "Live configured models, no injected delay.")
+    native = getattr(opts, "level", None) == "L3"
+    if native:
+        meta["level"] = "L3"
     (evidence / "conditions.json").write_text(json.dumps(meta, indent=2) + "\n")
     failed = False
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(dir="/tmp" if native else None) as tmp:
         base = Path(tmp)
         app = None
         error = None
@@ -644,10 +720,10 @@ def run(opts):
         reason = None if opts.vm_revision else unavailable(opts.drive)
         if not reason:
             try:
-                app = build_ladder(base, opts.drive, opts.ladder, opts.canary)
+                app = build_ladder(base, opts.drive, opts.ladder, opts.canary, native=native)
             except (OSError, subprocess.SubprocessError) as exc:
                 error = "fixture build failed " + type(exc).__name__
-        if app and opts.vm_revision and not opts.drive:
+        if app and opts.vm_revision and not opts.drive and not native:
             # A fresh guest activates the first launch of the fixture (measured: the first
             # trial of every VM pass began with the fixture in front, before hrns acted).
             # Launch it once the same way as a trial, ungraded, before any trial.
@@ -666,7 +742,8 @@ def run(opts):
                 meta["warmup"] = "failed " + type(exc).__name__
             (evidence / "conditions.json").write_text(json.dumps(meta, indent=2) + "\n")
         index = 0
-        for scenario, phrases in SCENARIOS.items():
+        scenarios = l3.SCENARIOS if native else SCENARIOS
+        for scenario, phrases in scenarios.items():
             for (locale, voice), phrase in zip(LOCALES, phrases):
                 index += 1
                 row = dict(seed=trial_seed(seed, index), route=meta["route"], mode=meta["mode"],
@@ -684,7 +761,7 @@ def run(opts):
                 else:
                     row.update(status="fail", success=False)
                     try:
-                        with tempfile.TemporaryDirectory(dir=base) as run:
+                        with tempfile.TemporaryDirectory(dir=base, prefix="hrns_bench_" if native else None) as run:
                             try:
                                 trial(Path(run), app, opts, row, voice)
                             except TimeoutError:

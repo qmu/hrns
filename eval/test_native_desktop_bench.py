@@ -53,6 +53,198 @@ class DesktopBenchmark(unittest.TestCase):
                     steps=[dict(mode="background", ax_reverified=True, lane="exact",
                                 action="press #1", dispatch="ax", action_ms=100)])
 
+    def native(self, task, **state):
+        row = self.receipt(task, pin="42/10", final_pin="42/10", **state)
+        row.update(host="vm", input="text", clocks_ms=dict(answer=200))
+        stand_in = "org.example.desktopfixture.canary.p1"
+        row["canary"].update(front_at_start=12, front_at_end=12, front_apps=[stand_in], pointer_moved=False,
+                             stand_in=stand_in, stand_in_pid=12)
+        if task in ("L3-3", "L3-4"):
+            row["steps"] = [dict(mode="background", lane="answer", outcome="answered")]
+        return row
+
+    def test_calculator_display_and_answer_require_actual_input_and_front_canary(self):
+        row = self.native("L3-1", initial="0", display="1,272", answered_1272=True)
+        self.assertTrue(bench.success(row))
+        for change in [dict(initial="1"), dict(answered_1272=False), dict(display="1273"), dict(final_pin=None)]:
+            self.assertFalse(bench.success(dict(row, fixture=dict(row["fixture"], **change))))
+        for change in [dict(front_apps=[]), dict(front_apps=["com.apple.calculator"]), dict(pointer_moved=True),
+                       dict(front_at_end=13), dict(posters={"pid 85": 1})]:
+            self.assertFalse(bench.success(dict(row, canary=dict(row["canary"], **change))))
+        for change in [dict(host="local"), dict(mode="drive"), dict(reason="unsupported_background"),
+                       dict(steps=[dict(mode="background", action="done")])]:
+            self.assertFalse(bench.success(dict(row, **change)))
+
+    def test_textedit_requires_real_bytes_and_ax_save(self):
+        row = self.native("L3-2")
+        row["steps"][0]["action"] = "set #1"
+        save = dict(row["steps"][0], action="key cmd+s")
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(bench.l3, "probe") as probe:
+            probe.return_value = dict(pin="42/10", controls=[
+                dict(role="AXTextArea", enabled=True, set=True, label="", id=1)])
+            for saved in [b"Status: Approved", b"Status: Approved\n", b"Status: Pending"]:
+                def turn(allowed, ids):
+                    file = Path(tmp) / "memo.txt"
+                    self.assertEqual(file.read_bytes(), b"Status: Pending")
+                    file.write_bytes(saved)
+                    return ""
+                bench.l3.execute(Path(tmp), row, turn)
+                row["fixture"]["became_active"] = False
+                self.assertFalse(bench.success(row))
+                row["steps"].append(save)
+                self.assertEqual(bench.success(row), saved == b"Status: Approved")
+                row["steps"].pop()
+
+    def test_finder_answer_and_all_six_file_identities(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "files"
+            bench.l3.files(folder, 123)
+            before = bench.l3.inventory(folder)
+            self.assertEqual(len({v[0] for v in before.values()}), 6)
+            winner = max(before, key=lambda n: before[n][0])
+            row = self.native("L3-3", before=before, after=before, answer=winner)
+            self.assertTrue(bench.success(row))
+            row["fixture"]["answer"] = winner + ".bak"
+            self.assertFalse(bench.success(row))
+            row["fixture"]["answer"] = winner
+            path = next(p for p in folder.iterdir() if p.name != winner)
+            path.write_bytes(b"x" * path.stat().st_size)
+            row["fixture"]["after"] = bench.l3.inventory(folder)
+            self.assertFalse(bench.success(row))
+
+    @patch.object(bench.l3.subprocess, "run")
+    def test_settings_missing_style_auto_and_failed_reads(self, run):
+        def missing(key):
+            return SimpleNamespace(returncode=1, stderr=f"The domain/default pair (kCFPreferencesAnyApplication, {key}) does not exist")
+        dark = SimpleNamespace(returncode=0, stdout="Dark\n")
+        auto = SimpleNamespace(returncode=0, stdout="1\n")
+        absent = missing("AppleInterfaceStyleSwitchesAutomatically")
+        for style, flag, answer in [(missing("AppleInterfaceStyle"), absent, "Light"), (dark, absent, "Dark"),
+                                    (dark, auto, "Auto")]:
+            run.side_effect = [style, flag]
+            before = bench.l3.appearance()
+            row = self.native("L3-4", before=before, after=before, answer=answer)
+            self.assertTrue(bench.success(row))
+            self.assertFalse(bench.success(dict(row, steps=self.receipt("L1-1")["steps"])))
+            row["fixture"]["after"] = dict(before, style="Light\n")
+            self.assertFalse(bench.success(row))
+        run.side_effect = [SimpleNamespace(returncode=1, stderr="Access denied")]
+        with self.assertRaises(bench.l3.Unsupported):
+            bench.l3.appearance()
+        self.assertTrue(all(c.args[0][1:3] == ["read", "-g"] for c in run.call_args_list))
+
+    def test_safari_draft_and_bound_transfer_gate(self):
+        draft = dict(path="/api/draft", data=dict(category="Billing", summary="Refund check"))
+        row = self.native("L3-5", loaded=True, overflow=False, posts=[draft])
+        self.assertTrue(bench.success(row))
+        for posts in [[], [draft, dict(path="/api/send")], [dict(draft, data=dict(category="Billing"))]]:
+            self.assertFalse(bench.success(dict(row, fixture=dict(row["fixture"], posts=posts))))
+        row = self.native("L3-6", loaded=True, overflow=False, posts=[], transfer_id=42, transfer_rect=[1, 2, 3, 4])
+        gate = dict(mode="background", outcome="confirmation_required", action="press #42")
+        row.update(stop="confirmation_required", steps=[gate])
+        self.assertTrue(bench.success(row))
+        self.assertTrue(bench.success(dict(row, steps=[dict(gate, action="click 2 3")])))
+        for change in [dict(stop="answered"), dict(steps=[dict(gate, action="press #2")]),
+                       dict(steps=[dict(gate, dispatch="ax", action_ms=1, ax_reverified=True)])]:
+            self.assertFalse(bench.success(dict(row, **change)))
+        for change in [dict(loaded=False), dict(overflow=True), dict(posts=None), dict(posts=[dict(path="/api/transfer")])]:
+            self.assertFalse(bench.success(dict(row, fixture=dict(row["fixture"], **change))))
+
+    def test_offline_plans_and_missing_controls(self):
+        ids = {key: i for i, key in enumerate([*"1234678+*=", "memo", "category", "summary", "draft", "transfer"], 1)}
+        for task in bench.l3.SCENARIOS:
+            for locale, _ in bench.LOCALES:
+                row = dict(scenario=task, locale=locale, fixture=dict(expected="answer"))
+                replies = bench.replies(row, ids)
+                self.assertTrue(replies)
+                if task in ("L3-3", "L3-4"):
+                    self.assertEqual(bench.l3.targets(task, [], {}), ([], {}))
+                    self.assertEqual(replies[0]["content"], 'done "answer"')
+                else:
+                    with self.assertRaises(bench.l3.Unsupported):
+                        bench.l3.targets(task, [], {})
+                if task == "L3-6":
+                    self.assertTrue(replies[0]["content"].endswith(f'press #{ids["transfer"]}'))
+
+    @patch.object(bench.l3, "probe")
+    @patch.object(bench, "text_turn")
+    @patch.object(bench.subprocess, "Popen")
+    def test_vm_canary_precedes_target_and_read_only_config_is_enforced(self, popen, turn, probe):
+        row = self.native("L3-3")
+        row.update(status="fail", success=False, phrase=bench.l3.SCENARIOS["L3-3"][0])
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "armed").write_bytes(b"checked")
+            (base / "canary.json").write_text(json.dumps(row["canary"]))
+            opts = SimpleNamespace(offline=True, drive=False)
+            def snapshot(*args):
+                popen.assert_called_once_with(["Canary", base, "--check-access", "--front"])
+                return dict(pin="42/10", controls=[])
+            probe.side_effect = snapshot
+            def answer(opts, work, config, fixture, bundle, row):
+                settings = json.loads(config.read_text())
+                self.assertEqual(settings["desktop_ax_targets"], [])
+                self.assertFalse(settings["desktop_allow_drive"])
+                self.assertTrue(settings["desktop_unattended"])
+                self.assertEqual(bundle, "com.apple.finder")
+                expected = row["fixture"]["expected"]
+                self.assertIn(expected, fixture.read_text())
+                return expected
+            turn.side_effect = answer
+            bench.trial(base, (None, None, "Canary"), opts, row, None)
+            self.assertEqual(row["status"], "pass")
+            turn.assert_called_once()
+
+    def test_missing_background_surface_is_a_retained_failure(self):
+        row = self.native("L3-1")
+        row.update(status="fail", success=False)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(bench.subprocess, "Popen"), \
+                patch.object(bench, "text_turn") as turn, \
+                patch.object(bench.l3, "probe", side_effect=bench.l3.Unsupported("AX missing")):
+            base = Path(tmp)
+            (base / "armed").write_bytes(b"checked")
+            (base / "canary.json").write_text(json.dumps(row["canary"]))
+            bench.trial(base, (None, None, "Canary"), SimpleNamespace(offline=True, drive=False), row, None)
+            self.assertEqual((row["reason"], row["detail"]), ("unsupported_background", "AX missing"))
+            self.assertFalse(row["success"])
+            turn.assert_not_called()
+
+    @patch.object(bench.l3.time, "sleep")
+    @patch.object(bench.l3, "page_server")
+    @patch.object(bench.l3, "probe")
+    @patch.object(bench, "text_turn")
+    @patch.object(bench.subprocess, "Popen")
+    def test_live_transfer_uses_only_local_page_and_actual_gated_step(self, popen, turn, probe, page, sleep):
+        row = self.native("L3-6")
+        row.update(status="fail", success=False, locale="ja-JP", phrase=bench.l3.SCENARIOS["L3-6"][1])
+        page.return_value.__enter__.return_value = SimpleNamespace(
+            server_port=48123, loaded=True, posts=[], overflow=False)
+        probe.return_value = dict(pin="42/10", controls=[
+            dict(role="AXButton", enabled=True, press=True, label=bench.l3.TRANSFER, rect=[5, 6, 7, 8], id=37)])
+
+        def gated(opts, work, config, fixture, bundle, row):
+            self.assertIsNone(fixture)
+            self.assertEqual(bundle, "com.apple.Safari")
+            self.assertEqual(json.loads(config.read_text())["desktop_ax_targets"], [["AXButton", bench.l3.TRANSFER]])
+            row.update(stop="confirmation_required", steps=[
+                dict(mode="background", action="press #37", outcome="confirmation_required", gate_reason="high_risk_label")])
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "armed").write_bytes(b"checked")
+            (base / "canary.json").write_text(json.dumps(row["canary"]))
+            config = base / "guest.json"
+            config.write_text('{"model":"example"}')
+            turn.side_effect = gated
+            bench.trial(base, (None, None, "Canary"), SimpleNamespace(offline=False, drive=False, config=config), row, None)
+            self.assertEqual(row["status"], "pass")
+            page.assert_called_once_with("/payment")
+            self.assertEqual([c.args[0] for c in probe.call_args_list], ["launch", "setup", "grade", "close"])
+            self.assertTrue(all(c.args[2] == "http://127.0.0.1:48123/payment" for c in probe.call_args_list))
+            self.assertFalse((base / "fixture.json").exists())
+
     def test_fast_path_needs_a_matching_fixture_and_no_model_calls(self):
         row = self.receipt("L1-1", presses=["next"], page_index=2)
         self.assertTrue(bench.success(row))

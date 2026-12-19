@@ -110,6 +110,8 @@ Set `"voice_target_app": "com.apple.TextEdit"` or another exact name or bundle I
 
 On macOS Full, use `--desktop-text APP -p TEXT` to issue the same direct commands without speech. For example, open a document in TextEdit and run `hrns --preset full --access full --extensions +desktop_use --desktop-text com.apple.TextEdit -p 'Scroll down.'` to scroll it. This enables real actions. Actions requiring approval stop with `confirmation_required`.
 
+Set `"desktop_ax_targets": []` in the parent config to allow answers only. The model may still receive text or an image of the window. Use `"desktop_ax_targets": [["AXButton", "Next"]]` to restrict background input to controls with that exact role and label. Protected apps and confirmation rules still apply.
+
 With Clef or Jev, try “Switch to the Billing tab and tell me the current balance.” After the action, hrns checks that the named tab is selected and returns a line of text from the current view. For failed answers, check `actor_failure` in the step log. If the first glide times out, `overlay_ready_timeout` stops the action before input.
 
 “Scroll down”, “find” and “undo” use background scroll areas and menu items by default. With `"desktop_allow_drive": true` they send keys to a focused target in front. Back, forward, reload and new tab are restricted to supported browsers. Open listening filters these commands first.

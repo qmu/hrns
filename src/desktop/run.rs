@@ -790,7 +790,9 @@ impl Runner<'_> {
             line.clone()
         } else {
             state["static_text"] = json!(lines);
-            let visual = self.visual(view);
+            let visual = self.visual(view)
+                || (self.config.desktop_ax_targets.as_ref().is_some_and(Vec::is_empty)
+                    && lines.is_empty());
             if visual {
                 view.frame.require()?;
             }
@@ -900,7 +902,9 @@ impl Runner<'_> {
             }
             state["static_text"] = json!(lines);
         }
-        if spoken::question(&self.goal) {
+        if self.config.desktop_ax_targets.as_ref().is_some_and(Vec::is_empty)
+            || spoken::question(&self.goal)
+        {
             return self.read(&view, &mut state);
         }
         // A redirect cannot turn a read-only voice question into an action.
@@ -1212,6 +1216,20 @@ impl Runner<'_> {
                 self.gate_record("structure", "protected_target");
             }
         })?;
+        // A parent may narrow AX input. Never translate a restricted operation
+        // into drive, focused typing, scrolling or a PID key event.
+        if let Some(allowed) = &self.config.desktop_ax_targets {
+            let direct = matches!(
+                cmd,
+                Command::Press(_) | Command::Set(..) | Command::Click(_) | Command::Focus(_)
+            );
+            if self.job.mode != Mode::Background
+                || !(direct || cmd.locked_menu())
+                || !allowed.iter().any(|[role, label]| *role == target.role && *label == target.label)
+            {
+                bail!("target_denied")
+            }
+        }
         self.clean(&target.label)?;
         if self.job.mode != Mode::DryRun {
             self.backend.preview(&cmd, Some(&target))?;

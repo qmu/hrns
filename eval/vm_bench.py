@@ -351,15 +351,19 @@ def stage(directory, opts):
         binary = ROOT / "target/release/hrns"
     shutil.copy(binary, directory / "hrns")
     build_runner(directory)
+    native = getattr(opts, "level", None) == "L3"
+    if native:
+        command("swiftc", ROOT / "eval/vm_guest/L3Probe.swift", "-o", directory / "L3Probe", timeout=180)
     for name, path in (("Ladder", opts.ladder), ("Canary", opts.canary)):
-        if name == "Canary" and opts.drive:
+        if (name == "Canary" and opts.drive) or (name == "Ladder" and native):
             continue
         if path and path.suffix == ".app":
             path = path / "Contents/MacOS" / name
         bench.build_app(directory, name, path, env=ENV)
     driver = directory / "eval"
     (driver / "native_tui").mkdir(parents=True)
-    for file in ("desktop_bench.py", "native_tui/__init__.py", "native_tui/driver.py"):
+    (driver / "vm_guest").mkdir()
+    for file in ("vm_guest/l3.py", "desktop_bench.py", "native_tui/__init__.py", "native_tui/driver.py"):
         shutil.copy(ROOT / "eval" / file, driver / file)
     shutil.copy(ROOT / "eval/vm_guest/grant.sh", directory / "grant.sh")
 
@@ -399,7 +403,9 @@ def wait_gui(ssh):
 
 def launch_command(opts, remote, revision):
     args = [PYTHON, "eval/desktop_bench.py", "--text", "--vm-revision", revision,
-            "--binary", "./hrns", "--ladder", "Ladder.app", "--caffeinate"]
+            "--binary", "./hrns"]
+    args += ["--level", "L3"] if getattr(opts, "level", None) == "L3" else ["--ladder", "Ladder.app"]
+    args.append("--caffeinate")
     args += ["--offline"] if opts.offline else ["--live", "--config", "guest.json"]
     args += ["--drive"] if opts.drive else ["--canary", "Canary.app"]
     if opts.seed is not None:
@@ -407,7 +413,7 @@ def launch_command(opts, remote, revision):
     return GUI + " " + shlex.join(["open", "-W", "-n", f"{remote}/BenchRunner.app", "--args", *args])
 
 
-def check_results(evidence):
+def check_results(evidence, level=None):
     # open -W waits for the app but does not return the Python exit status.
     for name in ("runner.stdout", "runner.stderr", "runner.exit"):
         if not (evidence / name).is_file():
@@ -419,7 +425,13 @@ def check_results(evidence):
     if code:
         raise BenchError(f"VM benchmark exit {code}. See the retained results.", code)
     rows = [json.loads(p.read_text()) for p in evidence.glob("run-*.json")]
-    if len(rows) != len(bench.SCENARIOS) * len(bench.LOCALES) or any(
+    scenarios = bench.l3.SCENARIOS if level == "L3" else bench.SCENARIOS
+    if level == "L3" and (
+            {(r.get("scenario"), r.get("locale")) for r in rows} !=
+            {(task, locale) for task in scenarios for locale, _ in bench.LOCALES}
+            or any(r.get("mode") != "background" or r.get("success") is not True for r in rows)):
+        raise BenchError("Incomplete or invalid L3 VM trials. See the retained results.")
+    if len(rows) != len(scenarios) * len(bench.LOCALES) or any(
             r.get("status") != "pass" or r.get("input") != "text" or r.get("host") != "vm" for r in rows):
         raise BenchError("Incomplete, skipped or failed VM trials. See the retained results.")
 
@@ -435,16 +447,18 @@ def run_guest(opts, stage_dir, evidence, vm, ip, forward):
     command(*ssh, f"umask 077 && mkdir -p /Users/admin/bench && mkdir {remote}")
     command("scp", *options, "-r", *sorted(stage_dir.iterdir()), f"{target}:{remote}/", timeout=300)
     command(*ssh, f"cd {remote} && /bin/zsh ./grant.sh")
-    # A person's app is frontmost on a real Mac. In a freshly booted guest nothing is,
-    # and the first launch of the fixture is activated by macOS (measured: the first two
-    # trials began with the fixture in front, before hrns acted). Before any trial, launch
-    # the fixture once and quit it, then put a stand-in app in front and wait until it is.
-    warm = f"{remote}/warmup"
-    command(*ssh, f"mkdir -p {warm} && {GUI} {remote}/Ladder.app/Contents/MacOS/Ladder --bench {warm} L1-1 en-US 1 "
-                  f">/dev/null 2>&1 & sleep 4; pkill -f '{remote}/Ladder.app' ; sleep 1; rm -rf {warm}")
-    command(*ssh, f"{GUI} open -a Calculator; for i in $(seq 1 30); do "
-                  "lsappinfo info -only bundleid $(lsappinfo front) | grep -q com.apple.calculator && exit 0; "
-                  f"{GUI} open -a Calculator; sleep 1; done; exit 1")
+    level = getattr(opts, "level", None)
+    if level != "L3":
+        # A person's app is frontmost on a real Mac. In a freshly booted guest nothing is,
+        # and the first launch of the fixture is activated by macOS (measured: the first two
+        # trials began with the fixture in front, before hrns acted). Before any trial, launch
+        # the fixture once and quit it, then put a stand-in app in front and wait until it is.
+        warm = f"{remote}/warmup"
+        command(*ssh, f"mkdir -p {warm} && {GUI} {remote}/Ladder.app/Contents/MacOS/Ladder --bench {warm} L1-1 en-US 1 "
+                      f">/dev/null 2>&1 & sleep 4; pkill -f '{remote}/Ladder.app' ; sleep 1; rm -rf {warm}")
+        command(*ssh, f"{GUI} open -a Calculator; for i in $(seq 1 30); do "
+                      "lsappinfo info -only bundleid $(lsappinfo front) | grep -q com.apple.calculator && exit 0; "
+                      f"{GUI} open -a Calculator; sleep 1; done; exit 1")
     revision = command("git", "rev-parse", "HEAD", capture_output=True, text=True).stdout.strip()
     try:
         command("ssh", *options, *forward, target, launch_command(opts, remote, revision),
@@ -466,11 +480,11 @@ def run_guest(opts, stage_dir, evidence, vm, ip, forward):
         except subprocess.CalledProcessError:
             # Python may have failed before creating results/*. Prefer its
             # recorded failure, but never accept a failed transfer as a pass.
-            check_results(evidence)
+            check_results(evidence, level)
             raise
         if (evidence / "README.md").exists():
             print((evidence / "README.md").read_text())
-    check_results(evidence)
+    check_results(evidence, level)
 
 
 def main():
@@ -484,7 +498,10 @@ def main():
     parser.add_argument("--canary", type=Path)
     parser.add_argument("--seed", type=int)
     parser.add_argument("--drive", action="store_true")
+    parser.add_argument("--level", choices=["L3"], help="native apps only (default: L1 + L2)")
     opts = parser.parse_args()
+    if opts.level and opts.drive:
+        parser.error("L3 is background only")
     if opts.live != bool(opts.config):
         parser.error("supply --config only and always with --live")
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")

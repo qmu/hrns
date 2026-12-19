@@ -89,6 +89,119 @@ class TextTrials(unittest.TestCase):
             self.assertIn("Screen Recording permission required", report)
 
 
+class NativeLaunch(unittest.TestCase):
+    @patch.object(vm, "command")
+    def test_stage_guest_probe_and_canary_only(self, command):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            binary = folder / "prebuilt"
+            binary.write_bytes(b"prebuilt")
+            opts = SimpleNamespace(level="L3", binary=binary, ladder=None, canary=binary, drive=False,
+                                   offline=True, seed=1)
+            vm.stage(folder, opts)
+            self.assertEqual((folder / "eval/vm_guest/l3.py").read_bytes(),
+                             (bench.ROOT / "eval/vm_guest/l3.py").read_bytes())
+            command.assert_any_call("swiftc", bench.ROOT / "eval/vm_guest/L3Probe.swift", "-o",
+                                    folder / "L3Probe", timeout=180)
+            self.assertFalse((folder / "Ladder.app").exists())
+            self.assertTrue((folder / "Canary.app/Contents/MacOS/Canary").exists())
+            for offline in [True, False]:
+                opts.offline = offline
+                line = vm.launch_command(opts, "/guest", "abc")
+                self.assertTrue(line.startswith(vm.GUI + " open -W -n "))
+                self.assertIn("--text", line)
+                self.assertIn("--level L3", line)
+                self.assertIn("--canary Canary.app", line)
+                self.assertNotIn("Ladder", line)
+                self.assertIn("--offline" if offline else "--live --config guest.json", line)
+
+    def test_drive_or_local_l3_fails_before_launch(self):
+        for module, args in [(vm, ["--drive"]), (bench, ["--text"])]:
+            with patch.object(module.sys, "argv", ["driver", "--offline", "--level", "L3", *args]), \
+                    patch.object(module.sys, "stderr", io.StringIO()), self.assertRaises(SystemExit):
+                module.main()
+
+    @patch.object(bench.l3.subprocess, "run")
+    def test_all_targets_launch_in_background_with_no_automation(self, run):
+        source = (bench.ROOT / "eval/vm_guest/L3Probe.swift").read_text()
+        self.assertIn("config.activates = false", source)
+        self.assertNotIn(".activate(", source)
+        self.assertNotIn("CGEvent", source)
+        run.return_value = SimpleNamespace(returncode=0, stdout=b'{"launched":true}')
+        for task, (bundle, _) in bench.l3.APPS.items():
+            bench.l3.probe("launch", dict(bundle=bundle, scenario=task), None)
+            args = run.call_args.args[0]
+            self.assertEqual(args[0].name, "L3Probe")
+            self.assertEqual(args[1:4], ["launch", task, bundle])
+
+    def test_only_l3_once_in_each_language_and_no_calculator_warmup(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(bench, "ROOT", Path(tmp)), \
+                patch.object(bench.sys, "platform", "other"), patch.object(bench.platform, "platform", return_value="test"), \
+                patch.object(bench.subprocess, "run", side_effect=AssertionError("unexpected launch")), \
+                patch.object(bench.subprocess, "Popen", side_effect=AssertionError("unexpected warmup")), \
+                patch("builtins.print"):
+            root = Path(tmp)
+            binary = root / "hrns"
+            binary.touch()
+            bench.build_app(root, "Canary", binary)
+            opts = SimpleNamespace(level="L3", vm_revision="abc", compare=False, seed=42, drive=False,
+                                   text=True, ladder=None, canary=root / "Canary.app", offline=True,
+                                   caffeinate=True, binary=binary)
+            def fake_turn(base, app, opts, row, voice):
+                self.assertIsNone(app[0])
+                self.assertTrue(row["phrase"])
+                row.update(status="pass", success=True)
+            with patch.object(bench, "trial", side_effect=fake_turn) as trial:
+                self.assertEqual(bench.run(opts), 0)
+            self.assertEqual(trial.call_count, 12)
+            evidence = root / "results"
+            for suffix in ["stdout", "stderr", "exit"]:
+                (evidence / ("runner." + suffix)).write_text("0\n")
+            vm.check_results(evidence, "L3")
+            (evidence / "run-01.json").write_bytes((evidence / "run-02.json").read_bytes())
+            with self.assertRaises(vm.BenchError):
+                vm.check_results(evidence, "L3")
+
+    @patch.object(vm, "wait_gui")
+    @patch.object(vm, "command")
+    def test_no_host_requested_activation_of_a_target(self, command, wait):
+        opts = SimpleNamespace(level="L3", drive=False, offline=True, seed=0)
+        with tempfile.TemporaryDirectory() as tmp:
+            command.return_value.stdout = "abc"
+            with self.assertRaisesRegex(vm.BenchError, "missing"):
+                vm.run_guest(opts, Path(tmp), Path(tmp), "hrns-trial-123", "192.0.2.1", [])
+            calls = str(command.call_args_list)
+            self.assertIn("--level L3", calls)
+            self.assertNotIn("Calculator", calls)
+            self.assertNotIn("Ladder", calls)
+
+    def test_loopback_pages_and_recorded_attempts_without_sockets(self):
+        l3 = bench.l3
+        with patch.object(l3, "Server") as factory:
+            with l3.page_server("/ticket") as server:
+                factory.assert_called_once_with(("127.0.0.1", 0), l3.Page)
+                page = object.__new__(l3.Page)
+                page.server = server
+                page.respond = Mock()
+                page.send_error = Mock()
+                for path in l3.PAGES:
+                    page.path = server.page = path
+                    page.do_GET()
+                    html = page.respond.call_args.args[0]
+                    self.assertNotIn("http", html)
+                    self.assertIn("method=\"post\"", html)
+                for path, body in [("/api/draft", b"category=Billing&summary=Refund+check"),
+                                   ("/api/send", b"a=b&a=c"), ("/api/transfer", b"bad")]:
+                    page.path = path
+                    page.rfile = io.BytesIO(body)
+                    page.headers = {"Content-Length": str(len(body))}
+                    page.do_POST()
+                self.assertEqual(server.posts, [
+                    dict(path="/api/draft", data=dict(category="Billing", summary="Refund check")),
+                    dict(path="/api/send"), dict(path="/api/transfer")])
+            server.shutdown.assert_called_once()
+
+
 class Launcher(unittest.TestCase):
     def test_offline_drive_runs_through_launch_services(self):
         opts = SimpleNamespace(offline=True, drive=True, seed=None)

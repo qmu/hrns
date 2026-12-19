@@ -890,6 +890,9 @@ pub struct Config {
     /// Never show the approval panel: doubt is settled by the actor_gate review, risk stops the run.
     #[cfg(feature = "full")]
     pub desktop_unattended: bool,
+    /// Limit background input to these AX role/label pairs. Empty means answer only.
+    #[cfg(feature = "full")]
+    pub desktop_ax_targets: Option<Vec<[String; 2]>>,
     #[cfg(feature = "full")]
     pub desktop_pointer_speed: crate::desktop::pointer::PointerSpeed,
     #[cfg(feature = "full")]
@@ -1013,6 +1016,8 @@ impl Default for Config {
             desktop_allow_drive: false,
             #[cfg(feature = "full")]
             desktop_unattended: false,
+            #[cfg(feature = "full")]
+            desktop_ax_targets: None,
             #[cfg(feature = "full")]
             desktop_pointer_speed: Default::default(),
             #[cfg(feature = "full")]
@@ -1407,6 +1412,18 @@ impl Config {
                     #[cfg(feature = "full")]
                     "desktop_unattended" => c.desktop_unattended = value.as_bool().context("desktop_unattended must be boolean")?,
                     #[cfg(feature = "full")]
+                    "desktop_ax_targets" => {
+                        let pairs: Vec<[String; 2]> = serde_json::from_value(value.clone())
+                            .context("desktop_ax_targets requires AX role and label pairs")?;
+                        if pairs.len() > 96 || pairs.iter().any(|[role, label]| {
+                            !role.starts_with("AX") || role.len() > 48 || label.chars().count() >= 48
+                                || role.chars().chain(label.chars()).any(char::is_control)
+                        }) {
+                            bail!("invalid desktop_ax_targets")
+                        }
+                        c.desktop_ax_targets = Some(pairs);
+                    }
+                    #[cfg(feature = "full")]
                     "desktop_pointer_speed" => c.desktop_pointer_speed = serde_json::from_value(value.clone())
                         .context("desktop_pointer_speed must be slow, normal, fast or instant")?,
                     #[cfg(feature = "full")]
@@ -1611,6 +1628,8 @@ impl Config {
         if self.desktop_allow_drive { value["desktop_allow_drive"] = json!(true); }
         #[cfg(feature = "full")]
         if self.desktop_unattended { value["desktop_unattended"] = json!(true); }
+        #[cfg(feature = "full")]
+        if let Some(targets) = &self.desktop_ax_targets { value["desktop_ax_targets"] = json!(targets); }
         #[cfg(feature = "full")]
         {
             if self.desktop_pointer_speed != Default::default() {
