@@ -14,14 +14,20 @@ fn document_role(role: &str) -> bool {
     )
 }
 
-pub(super) fn control_label(text: impl Fn(&str) -> Option<String>) -> Option<String> {
+fn native_container(role: &str, subrole: &str, editable: Option<bool>) -> Option<bool> {
+    Some(!document_role(role) && !document_role(subrole) && !editable?)
+}
+
+pub(super) fn control_label(
+    text: impl Fn(&str) -> Option<String>,
+) -> std::result::Result<String, &'static str> {
     for key in ["AXTitle", "AXDescription", "AXPlaceholderValue"] {
-        let value = text(key)?;
+        let value = text(key).ok_or(key)?;
         if !value.is_empty() {
-            return Some(value);
+            return Ok(value);
         }
     }
-    Some(String::new())
+    Ok(String::new())
 }
 
 impl Owned {
@@ -149,13 +155,34 @@ impl Mac {
     }
 }
 
+// An empty array has no valid index 0. Also, a nonstandard AX name
+// can be rejected as an invalid argument instead of "unsupported". In
+// that case require a complete attribute list before treating it as absent.
+fn absent_attribute(key: &str, code: i32, advertised: impl FnOnce() -> Option<bool>) -> bool {
+    key != "AXWindows"
+        && match code {
+            -25205 | -25212 => true,
+            -25200 | -25201 | -25208
+                if matches!(key, "AXEditable" | "AXModal" | "AXSheets" | "AXChildren") =>
+            {
+                advertised() == Some(false)
+            }
+            _ => false,
+        }
+}
+
+fn list_size(count: std::result::Result<isize, i32>, limit: usize) -> Option<usize> {
+    let count = usize::try_from(count.ok()?).ok()?;
+    (count <= limit).then_some(count)
+}
+
 // Unlike the observation path, these probes must distinguish an absent optional
 // attribute from a failed read. Neither a partial tree nor a timeout proves absence.
 impl Owned {
     fn optional(&self, key: &str) -> Option<Option<Self>> {
         match self.attr_status(key) {
             Ok(v) => Some(Some(v)),
-            Err(-25205 | -25212) => Some(None), // unsupported / no value
+            Err(code) if self.absent(key, code) => Some(None),
             Err(_) => None,
         }
     }
@@ -190,33 +217,33 @@ impl Owned {
         }
     }
 
+    fn absent(&self, key: &str, code: i32) -> bool {
+        absent_attribute(key, code, || Some(self.attribute_names()?.lists_name(key)))
+    }
+
     fn bounded_list(&self, key: &str, limit: usize) -> Option<Vec<Self>> {
+        let name = Self::string(key);
+        let mut size = 0;
+        let code = unsafe { AXUIElementGetAttributeValueCount(self.0, name.0, &mut size) };
+        if self.absent(key, code) {
+            return Some(vec![]);
+        }
+        let count = list_size(if code == 0 { Ok(size) } else { Err(code) }, limit)?;
+        if count == 0 {
+            return Some(vec![]);
+        }
         let mut items = ptr::null();
-        let status = unsafe {
-            AXUIElementCopyAttributeValues(
-                self.0,
-                Self::string(key).0,
-                0,
-                (limit + 1) as isize,
-                &mut items,
-            )
-        };
-        if matches!(status, -25205 | -25212) && key != "AXWindows" {
-            return Some(Vec::new());
-        }
-        if status != 0 {
-            return None;
-        }
-        let items = Self::new(items)?;
         unsafe {
-            if CFGetTypeID(items.0) != CFArrayGetTypeID() {
+            // One extra slot detects growth between count and copy. Never
+            // certify uniqueness on a truncated or changing child list.
+            if AXUIElementCopyAttributeValues(self.0, name.0, 0, size + 1, &mut items) != 0 {
                 return None;
             }
-            let count = CFArrayGetCount(items.0);
-            if count > limit as isize {
+            let items = Self::new(items)?;
+            if CFGetTypeID(items.0) != CFArrayGetTypeID() || CFArrayGetCount(items.0) != size {
                 return None;
             }
-            (0..count)
+            (0..size)
                 .map(|i| Self::new(CFRetain(CFArrayGetValueAtIndex(items.0, i))))
                 .collect()
         }
@@ -232,10 +259,11 @@ impl Owned {
             if node.same(window) {
                 return Some(true);
             }
-            if document_role(&node.text("AXRole")?)
-                || document_role(&node.optional_text("AXSubrole")?)
-                || node.optional_flag("AXEditable")?
-            {
+            if !native_container(
+                &node.text("AXRole")?,
+                &node.optional_text("AXSubrole")?,
+                node.optional_flag("AXEditable"),
+            )? {
                 return Some(false);
             }
             parent = node.attr("AXParent");
@@ -289,44 +317,60 @@ impl Mac {
         self.inspect_tree(windows, Self::modal_free)
     }
 
-    fn native_press(&self, handle: &Owned, target: &Element) -> Option<NativePress> {
-        let w = self.window.as_ref()?;
+    fn native_press(
+        &self,
+        handle: &Owned,
+        target: &Element,
+    ) -> std::result::Result<NativePress, &'static str> {
+        let w = self.window.as_ref().ok_or("window")?;
         let pid = self.target.pid;
-        if !self.complete || !self.in_window(handle, w) || !self.app.belongs(pid) {
-            return None;
+        if !self.complete {
+            return Err("incomplete_observation");
         }
-        let windows = self.app.bounded_list("AXWindows", 32)?;
+        if !self.in_window(handle, w) || !self.app.belongs(pid) {
+            return Err("ownership");
+        }
+        let windows = self.app.bounded_list("AXWindows", 32).ok_or("AXWindows")?;
         if !windows.iter().any(|window| window.same(w)) {
-            return None;
+            return Err("pinned_window");
         }
         let mut found = false;
         let mut matches = 0;
-        let no_modals = self.inspect_tree(windows, |node, role| {
-            if !Self::modal_free(node, role)? {
-                return Some(false);
-            }
-            if role == target.role {
-                // Missing metadata for a potential duplicate cannot prove uniqueness.
-                let label = control_label(|key| node.optional_text(key))?;
-                if label.is_empty() && matches!(role, "AXRow" | "AXPopUpButton") {
-                    return None;
+        let mut failure = "window_tree";
+        let no_modals = self
+            .inspect_tree(windows, |node, role| {
+                failure = "modal_metadata";
+                if !Self::modal_free(node, role)? {
+                    return Some(false);
                 }
-                if label == target.label
-                    && node
-                        .optional("AXEnabled")?
-                        .is_none_or(|v| unsafe { CFEqual(v.0, kCFBooleanFalse) == 0 })
-                {
-                    matches += 1;
-                    found |= node.same(handle);
+                if role == target.role {
+                    // Missing metadata for a potential duplicate cannot prove uniqueness.
+                    let label = control_label(|key| node.optional_text(key))
+                        .inspect_err(|&key| failure = key)
+                        .ok()?;
+                    if label.is_empty() && matches!(role, "AXRow" | "AXPopUpButton") {
+                        failure = "ambiguous_label";
+                        return None;
+                    }
+                    failure = "AXEnabled";
+                    if label == target.label
+                        && node
+                            .optional("AXEnabled")?
+                            .is_none_or(|v| unsafe { CFEqual(v.0, kCFBooleanFalse) == 0 })
+                    {
+                        matches += 1;
+                        found |= node.same(handle);
+                    }
                 }
-            }
-            Some(true)
-        })?;
-        Some(NativePress {
+                failure = "window_tree";
+                Some(true)
+            })
+            .ok_or(failure)?;
+        Ok(NativePress {
             same_app: found,
-            standard_window: w.text("AXSubrole")? == "AXStandardWindow",
+            standard_window: w.text("AXSubrole").ok_or("window_subrole")? == "AXStandardWindow",
             no_modals,
-            native_ancestors: handle.native_path(w, pid)?,
+            native_ancestors: handle.native_path(w, pid).ok_or("ancestors")?,
             matches,
         })
     }
@@ -346,7 +390,10 @@ impl Mac {
                 .filter(|url| self.observed_document.as_ref() == Some(url));
         }
         if self.restricted && self.mode == Mode::Background && matches!(cmd, Command::Press(_)) {
-            screen.native = self.native_press(handle, target);
+            match self.native_press(handle, target) {
+                Ok(snapshot) => screen.native = Some(snapshot),
+                Err(reason) => screen.native_unavailable = Some(reason),
+            }
         }
         Ok(screen)
     }
@@ -362,4 +409,46 @@ fn native_press_excludes_document_ancestors_and_modal_roles() {
     }
     assert!(!document_role("AXGroup"));
     assert!(!is_modal("AXDefaultButton"));
+}
+
+#[test]
+fn l3fix9_native_optional_probes_require_evidence_of_absence() {
+    // AppKit nodes need not advertise AXEditable, AXModal or AXSheets.
+    // An unsupported array range can also mean an empty array.
+    for key in ["AXEditable", "AXModal", "AXSheets", "AXChildren"] {
+        assert!(absent_attribute(key, -25201, || Some(false)));
+        assert!(!absent_attribute(key, -25201, || Some(true)));
+        assert!(!absent_attribute(key, -25201, || None));
+        assert!(!absent_attribute(key, -25204, || Some(false)));
+    }
+    assert!(!absent_attribute("AXWindows", -25205, || Some(false)));
+    assert!(!absent_attribute("AXSubrole", -25201, || Some(false)));
+    assert_eq!(list_size(Ok(0), 1), Some(0));
+    assert_eq!(list_size(Ok(513), 512), None);
+    assert_eq!(list_size(Err(-25204), 512), None);
+    assert_eq!(list_size(Ok(25), 512), Some(25));
+}
+
+#[test]
+fn l3fix9_native_path_checks_unadvertised_flags_for_keypad_and_editor() {
+    // SwiftUI keypad groups and AppKit scroll views need not advertise
+    // AXEditable. An unknown extension name can fail the entire snapshot.
+    for role in ["AXGroup", "AXScrollArea"] {
+        for code in [-25200, -25201, -25205, -25208, -25212] {
+            let absent = absent_attribute("AXEditable", code, || Some(false));
+            assert_eq!(
+                native_container(role, "", absent.then_some(false)),
+                Some(true)
+            );
+        }
+        assert_eq!(native_container(role, "", Some(true)), Some(false));
+        assert_eq!(native_container(role, "", None), None);
+        assert_eq!(
+            native_container(role, "AXWebArea", Some(false)),
+            Some(false)
+        );
+    }
+    assert!(!absent_attribute("AXModal", -25200, || Some(true)));
+    assert!(!absent_attribute("AXEditable", -25200, || None));
+    assert_eq!(native_container("AXWebArea", "", Some(false)), Some(false));
 }

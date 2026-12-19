@@ -1,7 +1,7 @@
 //! AX dispatch and locked scroll targeting. Never raise or activate a window.
 use super::*;
 mod set;
-pub(super) use set::same_target_identity;
+pub(super) use set::target_difference;
 
 const UNSUPPORTED: &str = "unsupported_in_background";
 const VERTICAL: &str = "AXVerticalScrollBar";
@@ -298,7 +298,7 @@ impl Mac {
     pub(super) fn background_target(&self, cmd: &Command, view: &View) -> Result<(Owned, Element)> {
         let w = self.window()?;
         if self.sheet(&w) {
-            bail!("target_changed")
+            return Err(Box::new(TargetChanged("sheet")));
         }
         if locked() && !cmd.locked_menu() {
             let key = cmd.locked_scroll().context("screen_locked")?;
@@ -429,12 +429,13 @@ impl Mac {
         } else {
             self.in_window(e, w)
         };
-        if !contains(w.rect().context("target_changed")?, cmd.point(target))
-            || !self.matches_control(cmd, target, e, owned)
-        {
-            bail!("target_changed")
+        if !contains(
+            w.rect().ok_or(TargetChanged("window_frame"))?,
+            cmd.point(target),
+        ) {
+            return Err(Box::new(TargetChanged("outside_window")));
         }
-        Ok(())
+        self.check_control(cmd, target, e, owned)
     }
 
     pub(super) fn scroll_positions(&self, area: &Owned) -> [Option<u64>; 2] {

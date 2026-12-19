@@ -80,6 +80,8 @@ pub(super) struct Screen {
     pub incomplete: bool,
     #[serde(skip)]
     pub native: Option<NativePress>,
+    #[serde(skip)]
+    pub native_unavailable: Option<&'static str>,
     // Local identity only. Never send or journal the document URL.
     #[serde(skip)]
     pub save_document: Option<String>,

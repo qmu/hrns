@@ -16,25 +16,36 @@ trait SetBackend {
 
 // AXValue, focus and selection change as a consequence of the edit. The
 // caller independently pins the AX handle, process, window, subrole and DOM ID.
-pub(in crate::desktop::macos) fn same_target_identity(
+pub(in crate::desktop::macos) fn target_difference(
     expected: &Element,
     current: Option<&Element>,
     owned: bool,
-) -> bool {
-    owned
-        && expected.enabled
-        && expected.set
-        && current.is_some_and(|e| {
-            e.enabled
-                && e.set
-                && e.id == expected.id
-                && e.role == expected.role
-                && e.label == expected.label
-                && e.rect
-                    .iter()
-                    .zip(expected.rect)
-                    .all(|(a, b)| (a - b).abs() < 1.)
-        })
+) -> Option<&'static str> {
+    let Some(e) = current else {
+        return Some("description_unavailable");
+    };
+    if !owned {
+        Some("pid_or_window")
+    } else if !expected.enabled || !e.enabled {
+        Some("enabled")
+    } else if !expected.set || !e.set {
+        Some("settable")
+    } else if e.id != expected.id {
+        Some("id")
+    } else if e.role != expected.role {
+        Some("role")
+    } else if e.label != expected.label {
+        Some("label")
+    } else if !e
+        .rect
+        .iter()
+        .zip(expected.rect)
+        .all(|(a, b)| (a - b).abs() < 1.)
+    {
+        Some("frame")
+    } else {
+        None
+    }
 }
 
 fn chunks(text: &str) -> Result<Vec<&str>> {
@@ -70,6 +81,15 @@ fn chunks(text: &str) -> Result<Vec<&str>> {
         result.push(&text[start..]);
     }
     Ok(result)
+}
+
+fn scan_on_focus_error(code: i32, background: bool) -> bool {
+    // CannotComplete, unsupported attribute, not implemented, or no value.
+    background && matches!(code, -25204 | -25205 | -25208 | -25212)
+}
+
+fn web_focus_proxy(role: &str, background: bool, ancestor: impl FnOnce() -> bool) -> bool {
+    background && role == "AXWebArea" && ancestor()
 }
 
 fn check_focus(b: &impl SetBackend) -> Result<()> {
@@ -136,7 +156,7 @@ fn replace(b: &mut impl SetBackend, text: &str) -> Result<()> {
     }
     check_focus(b)?;
     if !b.value()?.same(&old) {
-        bail!("target_changed")
+        return Err(Box::new(TargetChanged("value_before_typing")));
     }
     let length = unsafe { CFStringGetLength(old.0) };
     if length > 0 {
@@ -146,7 +166,7 @@ fn replace(b: &mut impl SetBackend, text: &str) -> Result<()> {
             bail!("nonempty_unselectable")
         }
         if !b.value()?.same(&old) {
-            bail!("target_changed")
+            return Err(Box::new(TargetChanged("value_before_typing")));
         }
     }
     b.post(&chunks[0].encode_utf16().collect::<Vec<_>>())?;
@@ -201,7 +221,29 @@ impl NativeSet<'_> {
                     .map(|f| f.same(w))
             }),
             app_focus_matches: focused.map(|e| e.same(self.field)),
+            scan: None,
         }
+    }
+
+    fn web_ancestor(&self, node: &Owned) -> bool {
+        let Some(w) = self.mac.window.as_ref() else {
+            return false;
+        };
+        if !self.mac.in_window(node, w) {
+            return false;
+        }
+        let mut parent = self.field.attr("AXParent");
+        for _ in 0..16 {
+            let Some(ancestor) = parent else { return false };
+            if !ancestor.belongs(self.mac.target.pid) || ancestor.same(w) {
+                return false;
+            }
+            if ancestor.same(node) {
+                return true;
+            }
+            parent = ancestor.attr("AXParent");
+        }
+        false
     }
 
     fn active(&self) -> Result<()> {
@@ -267,45 +309,71 @@ impl SetBackend for NativeSet<'_> {
     }
 
     fn app_focus_matches(&self) -> Result<Option<bool>> {
+        let background = self.mac.drive.is_none();
         match self.mac.app.attr_status("AXFocusedUIElement") {
             Ok(e) if e.same(self.field) => Ok(Some(true)),
-            // Keep the exact element that failed the comparison. A second
-            // AXFocusedUIElement query may already name a different control.
+            // WebKit may expose the containing web area as first responder.
+            // This still requires a full scan, target focus and the canary.
+            Ok(e)
+                if e.belongs(self.mac.target.pid)
+                    && web_focus_proxy(
+                        &e.text("AXRole").unwrap_or_default(),
+                        background,
+                        || self.web_ancestor(&e),
+                    ) =>
+            {
+                Ok(None)
+            }
             Ok(e) => Err(Box::new(self.mismatch(Some(&e)))),
-            Err(-25204 | -25212) if self.mac.drive.is_none() => Ok(None), // CannotComplete / no value
+            Err(code) if scan_on_focus_error(code, background) => Ok(None),
             _ => bail!("focus_mismatch"),
         }
     }
 
     fn other_focused_input(&self) -> Result<bool> {
-        let w = self.mac.window.as_ref().context("target_changed")?;
+        let w = self.mac.window.as_ref().ok_or(TargetChanged("window"))?;
         let mut found = false;
-        let clear = self
-            .mac
-            .inspect_tree(
-                vec![Owned::new(unsafe { CFRetain(w.0) }).unwrap()],
-                |node, role| {
-                    if node.same(self.field) {
-                        found = true;
-                    } else if matches!(
-                        role,
-                        "AXTextField"
-                            | "AXTextArea"
-                            | "AXSearchField"
-                            | "AXSecureTextField"
-                            | "AXComboBox"
-                    ) || node.optional_flag("AXEditable")?
+        let mut conflict = None;
+        let clear = self.mac.inspect_tree(
+            vec![Owned::new(unsafe { CFRetain(w.0) }).unwrap()],
+            |node, role| {
+                if node.same(self.field) {
+                    found = true;
+                } else if matches!(
+                    role,
+                    "AXTextField"
+                        | "AXTextArea"
+                        | "AXSearchField"
+                        | "AXSecureTextField"
+                        | "AXComboBox"
+                        | "AXEditableText"
+                ) || node.optional_flag("AXEditable")?
+                {
+                    if node.attr("AXFocused")?.as_bool()?
+                        && !web_focus_proxy(role, self.mac.drive.is_none(), || {
+                            self.web_ancestor(node)
+                        })
                     {
-                        let focused = node.attr("AXFocused")?;
-                        if unsafe { CFEqual(focused.0, kCFBooleanFalse) == 0 } {
-                            return Some(false);
-                        }
+                        // Capture this node at the conflict. Re-reading the
+                        // app's focused element would lose the conflicting field.
+                        conflict = Some(self.mismatch(Some(node)));
+                        return Some(false);
                     }
-                    Some(true)
-                },
-            )
-            .context("focus_mismatch")?;
-        Ok(!clear || !found)
+                }
+                Some(true)
+            },
+        );
+        if clear == Some(true) && found {
+            return Ok(false);
+        }
+        let mut info = conflict.unwrap_or_else(|| self.mismatch(None));
+        info.app_focus_matches = None;
+        info.scan = Some(match clear {
+            Some(false) => "other_focused_input",
+            Some(true) => "target_missing",
+            None => "incomplete",
+        });
+        Err(Box::new(info))
     }
 
     fn select_all(&mut self, length: isize) -> Result<()> {

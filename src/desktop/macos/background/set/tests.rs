@@ -8,6 +8,7 @@ struct Field {
     direct: bool,
     focused: bool,
     app_focus: Option<bool>,
+    web_area: bool,
     other: bool,
     lost_after: Option<usize>,
     moved_after: Option<usize>,
@@ -16,6 +17,10 @@ struct Field {
     selection: Option<isize>,
     sent: Vec<String>,
     actions: Vec<&'static str>,
+}
+
+fn same_target_identity(expected: &Element, current: Option<&Element>, owned: bool) -> bool {
+    target_difference(expected, current, owned).is_none()
 }
 
 fn target() -> Element {
@@ -73,6 +78,13 @@ impl SetBackend for Field {
         self.focused
     }
     fn app_focus_matches(&self) -> Result<Option<bool>> {
+        if self.web_area {
+            return Ok(if web_focus_proxy("AXWebArea", true, || true) {
+                None
+            } else {
+                Some(false)
+            });
+        }
         Ok(self.app_focus)
     }
     fn other_focused_input(&self) -> Result<bool> {
@@ -127,12 +139,12 @@ fn l3_nstextview_set_pins_native_metadata_and_lands_without_typing() {
     assert!(b.focused && b.sent.is_empty());
     assert_eq!(b.actions, ["value"]);
     assert_eq!(b.value, "Draft");
-    assert!(read().as_ref() == Some(&original));
-    assert!(FieldId::read(metadata, |_| None).is_none());
+    assert!(read().as_ref() == Ok(&original));
+    assert!(FieldId::read(metadata, |_| None).is_err());
     for attr in ["AXTitle", "AXPlaceholderValue", "AXDOMIdentifier"] {
-        assert!(FieldId::read(metadata, |key| Some(key == attr)).is_none());
+        assert!(FieldId::read(metadata, |key| Some(key == attr)).is_err());
     }
-    assert!(FieldId::read(|_| Some("other".into()), |_| None).as_ref() != Some(&original));
+    assert!(FieldId::read(|_| Some("other".into()), |_| None).as_ref() != Ok(&original));
 }
 
 #[test]
@@ -311,5 +323,89 @@ fn set_identity_requires_the_same_enabled_field() {
         },
     ] {
         assert!(!same_target_identity(&target(), Some(&changed), true));
+    }
+}
+
+#[test]
+fn l3fix9_inactive_app_focus_requires_window_scan_and_canary() {
+    for code in [-25204, -25205, -25212, -25208] {
+        assert!(scan_on_focus_error(code, true));
+        assert!(!scan_on_focus_error(code, false));
+    }
+    assert!(!scan_on_focus_error(-25202, true));
+    assert!(!web_focus_proxy("AXTextField", true, || true));
+    assert!(!web_focus_proxy("AXWebArea", true, || false));
+    assert!(!web_focus_proxy("AXWebArea", false, || true));
+    let mut b = Field {
+        web_area: true,
+        ..Default::default()
+    };
+    replace(&mut b, "Draft").unwrap();
+    assert_eq!(b.sent, ["D", "raft"]);
+    let mut b = Field {
+        web_area: true,
+        other: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        replace(&mut b, "Draft").unwrap_err().to_string(),
+        "focus_mismatch"
+    );
+    assert!(b.sent.is_empty());
+    let mut b = Field {
+        web_area: true,
+        dropped: Some(1),
+        ..Default::default()
+    };
+    assert_eq!(
+        replace(&mut b, "Draft").unwrap_err().to_string(),
+        "key_delivery_unverified"
+    );
+    assert_eq!(b.sent, ["D"]);
+}
+
+#[test]
+fn l3fix9_unlabelled_nstextview_in_native_scroll_area() {
+    // The document body has no AXEnabled, no DOM identity and a nil
+    // description. Missing optional flags on the scroll view are not edits.
+    let mut memo = target();
+    memo.id = "#6".into();
+    memo.role = "AXTextArea".into();
+    memo.label.clear();
+    memo.enabled = enabled(Err(-25205), &memo.role, false, true, memo.set);
+    let mut after = memo.clone();
+    after.focused = true;
+    let read = || {
+        FieldId::read(
+            |key| match key {
+                "AXDescription" | "AXSubrole" => Some(String::new()),
+                _ => None,
+            },
+            |key| Some(key == "AXDescription"),
+        )
+        .unwrap()
+    };
+    let id = read();
+    assert_eq!(id.difference(&read()), None);
+    assert_eq!(target_difference(&memo, Some(&after), true), None);
+    after.rect[3] += 3.;
+    assert_eq!(target_difference(&memo, Some(&after), true), Some("frame"));
+    for (field, key) in [
+        ("label", "AXTitle"),
+        ("subrole", "AXSubrole"),
+        ("dom_id", "AXDOMIdentifier"),
+    ] {
+        let changed = FieldId::read(
+            |k| {
+                Some(if k == key {
+                    "other".into()
+                } else {
+                    String::new()
+                })
+            },
+            |_| None,
+        )
+        .unwrap();
+        assert_eq!(id.difference(&changed), Some(field));
     }
 }

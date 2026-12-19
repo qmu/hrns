@@ -80,6 +80,18 @@ pub(super) enum Input {
     PidKey(u64),
 }
 
+// Only a fixed comparison key crosses the backend boundary, never AX values.
+#[derive(Debug)]
+pub(super) struct TargetChanged(pub &'static str);
+
+impl std::fmt::Display for TargetChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("target_changed")
+    }
+}
+
+impl std::error::Error for TargetChanged {}
+
 #[derive(Debug)]
 pub(super) struct FocusMismatch {
     pub role: Option<String>,
@@ -88,6 +100,7 @@ pub(super) struct FocusMismatch {
     pub window_main: Option<bool>,
     pub window_key: Option<bool>,
     pub app_focus_matches: Option<bool>,
+    pub scan: Option<&'static str>,
 }
 
 impl std::fmt::Display for FocusMismatch {
@@ -625,14 +638,18 @@ impl Runner<'_> {
             self.clean(&text).ok()?;
             Some(text)
         };
-        json!({
+        let mut record = json!({
             "role": capped(&info.role),
             "label": capped(&info.label),
             "placeholder": capped(&info.placeholder),
             "window_main": info.window_main,
             "window_key": info.window_key,
             "app_focus_matches": info.app_focus_matches,
-        })
+        });
+        if let Some(scan) = info.scan {
+            record["scan"] = json!(scan);
+        }
+        record
     }
 
     fn decide(
@@ -854,7 +871,14 @@ impl Runner<'_> {
             }
             match self.actor(state, Some(if visual { &view.jpeg } else { &[] }))? {
                 Command::Done(text) if text.chars().count() <= 180 => text,
-                Command::Fail(_) => bail!("actor_stopped"),
+                Command::Fail(reason) => {
+                    // actor() already checked the complete reply with the broker.
+                    let short: String = reason.chars().take(180).collect();
+                    if self.clean(&short).is_ok() {
+                        self.row["actor_stop_reason"] = json!(short);
+                    }
+                    bail!("actor_stopped")
+                }
                 _ => {
                     self.row["actor_failure"] = json!("invalid_answer");
                     bail!("invalid_answer")
@@ -1228,6 +1252,9 @@ impl Runner<'_> {
             unique: native.is_some_and(|n| n.matches == 1),
         };
         self.row["parent_target_checks"] = json!(checks);
+        if let Some(reason) = screen.native_unavailable {
+            self.row["native_unavailable"] = json!(reason);
+        }
         if checks.eligible() {
             self.gate_record("parent_target", "allowlisted_unsure");
             return Ok(false);
@@ -1737,7 +1764,13 @@ pub(super) fn execute(
             {
                 "screen_locked".to_owned()
             }
-            Err(e) => e.to_string(),
+            Err(e) => {
+                if let Some(changed) = e.downcast_ref::<TargetChanged>() {
+                    r.row["target_changed"] =
+                        json!({"field":changed.0.chars().take(48).collect::<String>()});
+                }
+                e.to_string()
+            }
         };
         if r.record(&outcome).is_err() {
             reason = "log_failed".into();

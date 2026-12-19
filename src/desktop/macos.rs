@@ -2,7 +2,7 @@
 use super::{
     pointer::{self, PointerSpeed},
     policy::*,
-    run::{Backend, Input, Surface, View},
+    run::{Backend, Input, Surface, TargetChanged, View},
     spoken,
 };
 use crate::error::{Context, Result};
@@ -71,6 +71,7 @@ unsafe extern "C" {
     fn AXUIElementGetPid(e: Ref, pid: *mut i32) -> i32;
     fn AXUIElementCopyAttributeNames(e: Ref, names: *mut Ref) -> i32;
     fn AXUIElementCopyAttributeValue(e: Ref, key: Ref, out: *mut Ref) -> i32;
+    fn AXUIElementGetAttributeValueCount(e: Ref, key: Ref, count: *mut isize) -> i32;
     fn AXUIElementCopyAttributeValues(
         e: Ref,
         key: Ref,
@@ -476,27 +477,35 @@ struct FieldId {
 }
 
 impl FieldId {
+    fn difference(&self, now: &Self) -> Option<&'static str> {
+        if self.subrole != now.subrole {
+            Some("subrole")
+        } else if self.dom_id != now.dom_id {
+            Some("dom_id")
+        } else if self.label != now.label {
+            Some("label")
+        } else {
+            None
+        }
+    }
+
     fn read(
         text: impl Fn(&str) -> Option<String>,
         advertised: impl Fn(&str) -> Option<bool>,
-    ) -> Option<Self> {
+    ) -> std::result::Result<Self, &'static str> {
         // A missing optional name is not a failed read of an advertised
         // attribute. Never substitute for subrole (secure-field boundary).
         let optional = |key: &str| text(key).or_else(|| (!advertised(key)?).then(String::new));
-        Some(Self {
+        Ok(Self {
             label: screen::control_label(optional)?,
-            subrole: text("AXSubrole")?,
-            dom_id: optional("AXDOMIdentifier")?,
+            subrole: text("AXSubrole").ok_or("AXSubrole")?,
+            dom_id: optional("AXDOMIdentifier").ok_or("AXDOMIdentifier")?,
         })
     }
 }
 
 impl Owned {
-    fn text_area_attributes(&self) -> Option<Owned> {
-        // Only the writable AppKit pattern already accepted by enabled().
-        if !matches!(self.attr_status("AXEnabled"), Err(-25205)) || !self.writable("AXValue") {
-            return None;
-        }
+    fn attribute_names(&self) -> Option<Owned> {
         let mut names = ptr::null();
         unsafe {
             if AXUIElementCopyAttributeNames(self.0, &mut names) != 0 {
@@ -514,7 +523,15 @@ impl Owned {
         }
     }
 
-    fn field_id(&self, role: &str) -> Option<FieldId> {
+    fn lists_name(&self, key: &str) -> bool {
+        let name = Self::string(key);
+        unsafe {
+            (0..CFArrayGetCount(self.0))
+                .any(|i| CFEqual(CFArrayGetValueAtIndex(self.0, i), name.0) != 0)
+        }
+    }
+
+    fn field_id(&self, role: &str) -> std::result::Result<FieldId, &'static str> {
         let names = std::cell::OnceCell::new();
         FieldId::read(
             |key| self.optional_text(key),
@@ -522,12 +539,17 @@ impl Owned {
                 if role != "AXTextArea" {
                     return None;
                 }
-                let names = names.get_or_init(|| self.text_area_attributes()).as_ref()?;
-                let name = Owned::string(key);
-                Some(unsafe {
-                    (0..CFArrayGetCount(names.0))
-                        .any(|i| CFEqual(CFArrayGetValueAtIndex(names.0, i), name.0) != 0)
-                })
+                let names = names
+                    .get_or_init(|| {
+                        if !matches!(self.attr_status("AXEnabled"), Err(-25205))
+                            || !self.writable("AXValue")
+                        {
+                            return None;
+                        }
+                        self.attribute_names()
+                    })
+                    .as_ref()?;
+                Some(names.lists_name(key))
             },
         )
     }
@@ -541,7 +563,7 @@ pub(super) struct Mac {
     window: Option<Owned>,
     elements: Vec<Owned>,
     // Keep field metadata local, indexed alongside the observed AX handles.
-    field_ids: Vec<Option<FieldId>>,
+    field_ids: Vec<std::result::Result<FieldId, &'static str>>,
     generation: u64,
     lines: Vec<String>,
     complete: bool,
@@ -726,45 +748,53 @@ impl Mac {
         })
     }
 
-    fn matches_control(
+    fn check_control(
         &self,
         cmd: &Command,
         expected: &Element,
         handle: &Owned,
         owned: bool,
-    ) -> bool {
+    ) -> Result<()> {
         if !owned {
-            return false;
+            return Err(Box::new(TargetChanged("pid_or_window")));
         }
         let current =
             handle.describe_for_read(expected.id.clone(), None, self.mode == Mode::Background);
         let Command::Set(n, _) = cmd else {
-            return unchanged(expected, current.as_ref(), owned);
+            return unchanged(expected, current.as_ref(), owned)
+                .then_some(())
+                .context("target_changed");
         };
-        let Some(i) = n.checked_sub(1) else {
-            return false;
-        };
-        // A parent may explicitly name an unlabelled document body. Never
-        // apply that exception to an anonymous web field or a range-only edit.
-        if self.restricted
-            && expected.role == "AXTextArea"
-            && expected.label.is_empty()
-            && (!handle.writable("AXValue")
-                || self
-                    .window
-                    .as_ref()
-                    .and_then(|w| handle.native_path(w, self.target.pid))
-                    != Some(true))
-        {
-            return false;
+        let i = n.checked_sub(1).ok_or(TargetChanged("index"))?;
+        if !self.elements.get(i).is_some_and(|e| e.same(handle)) {
+            return Err(Box::new(TargetChanged("handle")));
         }
-        self.elements.get(i).is_some_and(|e| e.same(handle))
-            && self
-                .field_ids
-                .get(i)
-                .and_then(Option::as_ref)
-                .is_some_and(|id| handle.field_id(&expected.role).as_ref() == Some(id))
-            && background::same_target_identity(expected, current.as_ref(), owned)
+        if let Some(field) = background::target_difference(expected, current.as_ref(), owned) {
+            return Err(Box::new(TargetChanged(field)));
+        }
+        let original = self
+            .field_ids
+            .get(i)
+            .ok_or(TargetChanged("index"))?
+            .as_ref()
+            .map_err(|&field| TargetChanged(field))?;
+        let now = handle.field_id(&expected.role).map_err(TargetChanged)?;
+        if let Some(field) = original.difference(&now) {
+            return Err(Box::new(TargetChanged(field)));
+        }
+        // An unlabelled document grant cannot bind a web or range-only edit.
+        if self.restricted && expected.role == "AXTextArea" && expected.label.is_empty() {
+            if !handle.writable("AXValue") {
+                return Err(Box::new(TargetChanged("value_writable")));
+            }
+            let w = self.window.as_ref().ok_or(TargetChanged("window"))?;
+            match handle.native_path(w, self.target.pid) {
+                Some(true) => {}
+                Some(false) => return Err(Box::new(TargetChanged("document_ancestor"))),
+                None => return Err(Box::new(TargetChanged("ancestor_unavailable"))),
+            }
+        }
+        Ok(())
     }
 
     fn recheck(&self, element: &Owned, cmd: &Command, expected: &Element) -> Result<()> {
@@ -772,7 +802,7 @@ impl Mac {
         // A sheet may obscure a retained button without changing its handle
         // or the single-window capture (child windows are excluded).
         if self.sheet(&w) {
-            bail!("target_changed")
+            return Err(Box::new(TargetChanged("sheet")));
         }
         if self.mode == Mode::Background {
             return self.check_background(&w, element, cmd, expected);
@@ -783,10 +813,7 @@ impl Mac {
                 .is_some_and(|owner| unsafe { CFEqual(owner.0, w.0) != 0 })
             && (self.drive.is_none()
                 || unsafe { CFEqual(self.drive_target(cmd, Some(expected))?.0, element.0) != 0 });
-        if !self.matches_control(cmd, expected, element, same) {
-            bail!("target_changed")
-        }
-        Ok(())
+        self.check_control(cmd, expected, element, same)
     }
 
     fn window(&self) -> Result<Owned> {
@@ -798,7 +825,7 @@ impl Mac {
             || t.bundle != self.target.bundle
             || t.executable != self.target.executable
         {
-            bail!("target_changed")
+            return Err(Box::new(TargetChanged("process_or_window")));
         }
         let w = self
             .app
@@ -820,7 +847,7 @@ impl Mac {
                     Owned::new(CFRetain(CFArrayGetValueAtIndex(windows.0, 0)))
                 }
             })
-            .context("target_changed")?;
+            .ok_or(TargetChanged("window_unavailable"))?;
         if !w.belongs(t.pid)
             || !w
                 .rect()
@@ -830,7 +857,7 @@ impl Mac {
                 .as_ref()
                 .is_some_and(|prior| unsafe { CFEqual(prior.0, w.0) == 0 })
         {
-            bail!("target_changed")
+            return Err(Box::new(TargetChanged("window_identity")));
         }
         Ok(w)
     }
@@ -916,12 +943,12 @@ impl Backend for Mac {
         };
         // Compare only a nonsecure field written by this plan locally. No AXValue
         // string is exported to the model, observations, or evidence.
-        self.window
-            .as_ref()
-            .is_some_and(|w| self.matches_control(cmd, target, handle, self.in_window(handle, w)))
-            && handle.attr("AXValue").is_some_and(|v| unsafe {
-                CFGetTypeID(v.0) == CFStringGetTypeID() && CFEqual(v.0, Owned::string(text).0) != 0
-            })
+        self.window.as_ref().is_some_and(|w| {
+            self.check_control(cmd, target, handle, self.in_window(handle, w))
+                .is_ok()
+        }) && handle.attr("AXValue").is_some_and(|v| unsafe {
+            CFGetTypeID(v.0) == CFStringGetTypeID() && CFEqual(v.0, Owned::string(text).0) != 0
+        })
     }
     fn static_text(&self) -> &[String] {
         &self.lines
@@ -1099,7 +1126,7 @@ impl Backend for Mac {
                 if e.set {
                     handle.field_id(&e.role)
                 } else {
-                    None
+                    Err("not_settable")
                 }
             })
             .collect::<Vec<_>>();
@@ -1279,7 +1306,7 @@ impl Backend for Mac {
             bail!("confirmation_required")
         }
         if prepared != current {
-            bail!("target_changed")
+            return Err(Box::new(TargetChanged("screen")));
         }
         let pid_scroll = self.mode == Mode::Background
             && expected.role == "AXWindow"
@@ -1304,9 +1331,13 @@ impl Backend for Mac {
             if !live() {
                 bail!("cancelled")
             }
-            self.recheck(&element, cmd, expected)
-                .ok()
-                .context("target_changed")?;
+            self.recheck(&element, cmd, expected).map_err(|e| {
+                if e.is::<TargetChanged>() {
+                    e
+                } else {
+                    err!("target_changed")
+                }
+            })?;
             if saving {
                 let window = self.window()?;
                 if !self.save_clear() {

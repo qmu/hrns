@@ -224,6 +224,9 @@ impl Backend for Fake {
         })
     }
     fn prepare(&mut self, cmd: &Command, view: &View) -> Result<Element> {
+        if self.change == Some("memo_frame") {
+            return Err(Box::new(run::TargetChanged("frame")));
+        }
         if matches!(cmd, Command::Click([25, 40])) {
             return Ok(view.ax[0].clone());
         }
@@ -468,14 +471,16 @@ impl Backend for Fake {
         } else {
             run::Input::Ax(run::clock_ns())
         });
-        if self.change == Some("focus_mismatch") {
+        if matches!(self.change, Some("focus_mismatch" | "other_focused_input")) {
+            let scanned = self.change == Some("other_focused_input");
             return Err(Box::new(run::FocusMismatch {
                 role: Some("AXTextField".into()),
                 label: Some(format!("Address\n{}", "あ".repeat(64))),
                 placeholder: Some("Search".repeat(20)),
                 window_main: Some(true),
                 window_key: Some(false),
-                app_focus_matches: Some(false),
+                app_focus_matches: (!scanned).then_some(false),
+                scan: scanned.then_some("other_focused_input"),
             }));
         }
         self.actions.push(action.clone());
@@ -3720,4 +3725,68 @@ fn l3policy_late_save_dialog_stops_before_the_next_command() {
     let (result, _) = simulate(&mut b, false, vec![plan, verify, save_plan()], 2, 5);
     assert_eq!(result["stop_reason"], "confirmation_required");
     assert_eq!(b.actions.len(), 1);
+}
+
+#[test]
+fn l3fix9_settings_fail_keeps_a_bounded_reason_without_an_answer() {
+    let mut b = Fake {
+        target_app: Some("com.apple.systempreferences"),
+        voice_goal: Some("What does the screen say?"),
+        ax_targets: Some(vec![]),
+        ..Default::default()
+    };
+    let reason = "表示を判別できません".repeat(24);
+    let (r, rows) = simulate(
+        &mut b,
+        false,
+        vec![actor(&format!("fail {}", json!(reason)))],
+        1,
+        3,
+    );
+    assert_eq!(r["stop_reason"], "actor_stopped");
+    assert_eq!(
+        rows[0]["actor_stop_reason"],
+        reason.chars().take(180).collect::<String>()
+    );
+    assert!(r["answer"].is_null() && b.actions.is_empty());
+}
+
+#[test]
+fn l3fix9_memo_prepare_failure_records_only_the_identity_field() {
+    let mut controls = (1..=6).map(element).collect::<Vec<_>>();
+    controls[5].role = "AXTextArea".into();
+    controls[5].label.clear();
+    controls[5].set = true;
+    let mut b = Fake {
+        chat: true,
+        unattended: true,
+        change: Some("memo_frame"),
+        ax_targets: Some(vec![["AXTextArea".into(), String::new()]]),
+        controls: Some(controls),
+        ..Default::default()
+    };
+    let plan = r#"["last",0,0,1,1,1,1,0] set #6 "Status: Approved""#;
+    let (r, rows) = simulate(&mut b, false, vec![actor(plan)], 1, 3);
+    assert_eq!(r["stop_reason"], "target_changed");
+    assert_eq!(rows[0]["target_changed"]["field"], "frame");
+    assert!(!rows[0].to_string().contains("Status: Approved"));
+    assert!(b.previews.is_empty() && b.actions.is_empty());
+}
+
+#[test]
+fn l3fix9_logs_the_conflicting_field_even_without_app_focus() {
+    let mut b = Fake {
+        chat: true,
+        change: Some("other_focused_input"),
+        ..Default::default()
+    };
+    let plan = r#"["last",0,0,1,1,1,1,0] set #2 "typed data""#;
+    let (r, rows) = simulate(&mut b, false, vec![actor(plan)], 1, 3);
+    assert_eq!(r["stop_reason"], "focus_mismatch");
+    let info = &rows[0]["focus_mismatch"];
+    assert_eq!(info["scan"], "other_focused_input");
+    assert_eq!(info["role"], "AXTextField");
+    assert_eq!(info["label"], format!("Address{}", "あ".repeat(41)));
+    assert!(info["app_focus_matches"].is_null());
+    assert!(b.actions.is_empty());
 }

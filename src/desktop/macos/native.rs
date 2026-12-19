@@ -204,3 +204,59 @@ fn secure_field_is_never_an_edit_target() {
         assert!(mac.recheck(&secure, &cmd, field).is_err());
     }
 }
+
+// Use an inactive, disposable keypad fixture. Exercise observe -> prepare ->
+// gate_screen, without dispatching a Press or injecting a NativePress record.
+#[test]
+#[ignore = "requires a pinned inactive standard window with unique digit keys"]
+fn l3fix9_background_keypad_retains_native_snapshot() {
+    let job = Job {
+        target_app: fixture().expect("fixture with Screen Recording"),
+        goal: "probe".into(),
+        mode: Mode::Background,
+        max_steps: Some(1),
+    };
+    let mut config = crate::config::Config::default();
+    config.desktop_ax_targets = Some(vec![["AXButton".into(), "1".into()]]);
+    config.desktop_unattended = true;
+    let mut mac = Mac::open(&job, &config, "fixture", false).unwrap();
+    let view = mac.observe().unwrap();
+    assert!(!view.surface.frontmost);
+    let index = view
+        .ax
+        .iter()
+        .position(|e| e.role == "AXButton" && e.label == "1")
+        .unwrap();
+    let target = mac.prepare(&Command::Press(index + 1), &view).unwrap();
+    let screen = mac.gate_screen(&target).unwrap();
+    let snapshot = screen.native.expect("missing native keypad proof");
+    assert!(snapshot.same_app && snapshot.standard_window && snapshot.no_modals);
+    assert!(snapshot.native_ancestors);
+    assert_eq!(snapshot.matches, 1);
+}
+
+#[test]
+#[ignore = "requires an inactive disposable native editor with document body #6"]
+fn l3fix9_native_document_prepare_rechecks_handle_and_metadata() {
+    let job = Job {
+        target_app: fixture().expect("fixture with Screen Recording"),
+        goal: "probe".into(),
+        mode: Mode::Background,
+        max_steps: Some(1),
+    };
+    let mut config = crate::config::Config::default();
+    config.desktop_ax_targets = Some(vec![["AXTextArea".into(), String::new()]]);
+    config.desktop_unattended = true;
+    let mut mac = Mac::open(&job, &config, "fixture", false).unwrap();
+    let view = mac.observe().unwrap();
+    assert!(!view.surface.frontmost);
+    let field = &mac.elements[5];
+    assert!(matches!(field.attr_status("AXEnabled"), Err(-25205)));
+    assert!(field.writable("AXValue"));
+    let cmd = Command::Set(6, "Status: Approved".into());
+    let target = mac.prepare(&cmd, &view).unwrap();
+    assert_eq!(target.role, "AXTextArea");
+    assert!(target.label.is_empty());
+    mac.recheck(mac.prepared.as_ref().unwrap(), &cmd, &target)
+        .unwrap();
+}
