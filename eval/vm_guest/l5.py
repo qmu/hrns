@@ -1,4 +1,5 @@
 """L5 text trials in the disposable guest. One pinned app set per turn."""
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 from pathlib import Path
@@ -164,15 +165,78 @@ KEYS["+"] = ("+", "plus", "add", "加算", "プラス")
 KEYS["="] = ("=", "equals", "equal", "イコール", "等号", "計算実行")
 
 
-def calculation(lines):
-    """Require both the actual three operands and a completed result on the display."""
-    expressions, results, completed = set(), set(), False
+def display_lines(nodes):
+    fields = ("AXValue", "AXDescription", "AXValueDescription", "AXTitle")
+    return [v for node in nodes for v in dict.fromkeys(node[k] for k in fields if k in node)]
+
+
+@contextmanager
+def calculator_watch(pin):
+    history = []
+    args = [l3.PROBE, "history", "L5-1", CALCULATOR, "", pin]
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        try:
+            yield history
+            try:
+                data, _ = proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                raise l3.Unsupported("calculator display observer timed out") from None
+            if proc.returncode:
+                raise l3.Unsupported("calculator display observer unavailable")
+            record = json.loads(data)
+            if record.get("pin") != pin:
+                raise l3.Unsupported("calculator display observer lost pinned window")
+            history.extend(display_lines(nodes) for nodes in record["history"])
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
+def display_tokens(lines):
+    tokens = []
     for line in lines:
         if re.search(r"[0-9]\s+[0-9]", line):
             raise ValueError
         text = re.sub(r"\s+", "", line)
         text = re.sub(r"^(?:Input,|入力、)", "", text, flags=re.I)
         text = re.sub(r"=?[,、]?(?:Result,|結果、)", "=", text, flags=re.I)
+        tokens.append(text)
+    # Some displays expose operators in their own AXStaticText nodes.
+    # Never infer an operator, merge adjacent numbers or discard a conflict.
+    if "+" in tokens or "=" in tokens:
+        if any(a[-1:].isdigit() and b[:1].isdigit() for a, b in zip(tokens, tokens[1:])):
+            raise ValueError
+        return ["".join(tokens)]
+    return tokens
+
+
+def observed_sum(history, final):
+    # Without an explicit Equals in the final snapshot, require every
+    # successive display entry and a separate transition to the graded
+    # result. Never reconstruct a missing entry from key IDs or the seed.
+    entries = []
+    for sample in history:
+        tokens = set(display_tokens(sample))
+        if not entries or entries[-1] != tokens:
+            entries.append(tokens)
+    if len(entries) < 2 or entries[-1] != set(display_tokens(final)):
+        raise ValueError
+    [expression] = entries[-2]
+    if not re.fullmatch(r"[1-9][0-9]\+[1-9][0-9]\+[1-9][0-9]", expression):
+        raise ValueError
+    prefixes = [{expression[:i]} for i in range(1, len(expression) + 1)]
+    if entries[:-1] not in (prefixes, [{"0"}, *prefixes]):
+        raise ValueError
+    for line in [*history[-1], *final]:
+        if re.match(r"^(?:Input,|入力、)", line.strip(), re.I) and display_tokens([line]) != [expression]:
+            raise ValueError
+    return tuple(map(int, expression.split("+")))
+
+
+def calculation(lines, history=()):
+    """Require both the actual three operands and a completed result on the display."""
+    expressions, results, completed = set(), set(), False
+    for text in display_tokens(lines):
         if match := re.fullmatch(r"([1-9][0-9]*)\+([1-9][0-9]*)\+([1-9][0-9]*)(?:=([0-9]*))?", text):
             expressions.add(tuple(map(int, match.groups()[:3])))
             completed |= "=" in text
@@ -181,7 +245,13 @@ def calculation(lines):
         elif match := re.fullmatch(r"=?([0-9]+)", text):
             results.add(match[1])
             completed |= text.startswith("=")
-    [operands], [total] = expressions, results
+        else:
+            raise ValueError
+    [total] = results
+    if (not expressions or not completed) and history:
+        expressions.add(observed_sum(history, lines))
+        completed = True
+    [operands] = expressions
     if not completed or str(sum(operands)) != total:
         raise ValueError
     return list(operands), total
@@ -538,18 +608,19 @@ def execute_draft(base, row, turn, listener):
                                    draft_targets(state, initial["controls"], mail))
                 if not listener.loaded:
                     raise l3.Unsupported("Safari draft page not received")
-                try:
-                    turn(allowed, listener)
-                finally:
-                    time.sleep(.4)
+                with calculator_watch(pins[CALCULATOR]) if expense else nullcontext() as history:
+                    try:
+                        turn(allowed, listener)
+                    finally:
+                        time.sleep(.4)
                 final = {app: probe("grade", app) for app in pins}
                 state["final_pins"] = {app: snapshot["pin"] for app, snapshot in final.items()}
                 if expense:
                     # Independent of the plan, actor answer and Safari receipt.
-                    lines = [v for node in final[CALCULATOR].get("display_nodes", [])
-                             for k, v in node.items() if k != "role"]
+                    lines = display_lines(final[CALCULATOR].get("display_nodes", []))
+                    state["calculator_samples"] = len(history)
                     try:
-                        state["calculator_history"], _ = calculation(lines)
+                        state["calculator_history"], _ = calculation(lines, history)
                     except ValueError:
                         state["calculator_history"] = []
             finally:
@@ -586,10 +657,18 @@ def execute_console(base, row, turn, listener, await_file, stop_process):
             try:
                 if not listener.loaded:
                     raise l3.Unsupported("Safari spec page not received")
+                def wait_for(name):
+                    path = base / name
+                    try:
+                        await_file(path, app)
+                    except TimeoutError:
+                        status = "timeout" if app.poll() is None else "process exited"
+                        raise l3.Unsupported(f"ConsoleFixture {name}: {status}") from None
+                    return json.loads(path.read_text())
+
                 app = subprocess.Popen([CONSOLE_EXE, base])
                 try:
-                    await_file(base / "ready", app)
-                    pin = json.loads((base / "ready").read_text())["pin"]
+                    pin = wait_for("ready")["pin"]
                     if not re.fullmatch(fr"{app.pid}/[1-9][0-9]*", pin):
                         raise l3.Unsupported("console window identity unavailable")
                     # NSWindow.isVisible alone does not establish that the AX
@@ -602,8 +681,7 @@ def execute_console(base, row, turn, listener, await_file, stop_process):
                         turn(allowed, listener)
                     finally:
                         (base / "check").touch()
-                        await_file(base / "state.json", app)
-                        receipt = json.loads((base / "state.json").read_text())
+                        receipt = wait_for("state.json")
                         if type(receipt.get("became_active")) is not bool or type(receipt.get("lost_edits")) is not bool:
                             raise l3.Unsupported("console activity or tab evidence unavailable")
                         state.update({key: receipt[key] for key in ("became_active", "applied_config", "lost_edits", "edits")})

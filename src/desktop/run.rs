@@ -158,6 +158,9 @@ pub(super) trait Backend {
     fn browser(&self) -> bool {
         false
     }
+    fn calculator(&self) -> bool {
+        false
+    }
     fn complete_tree(&self) -> bool {
         true
     }
@@ -334,6 +337,32 @@ struct BeforeAction {
     target: Element,
     visual: bool,
     local_effect: bool,
+}
+
+fn calculator_changed(before: &[String], after: &[String]) -> bool {
+    // SwiftUI can expose one expression or split off the operators. Keep
+    // order and repeated operands, ignoring labels such as history counts.
+    fn readout(lines: &[String]) -> Vec<&str> {
+        lines
+            .iter()
+            .map(|line| line.trim())
+            .filter(|line| {
+                line.starts_with(['+', '=', '−', '-', '×', '÷'])
+                    || line.as_bytes().first().is_some_and(u8::is_ascii_digit)
+                    || ["Input,", "Result,", "入力、", "結果、"]
+                        .iter()
+                        .any(|prefix| line.starts_with(prefix))
+            })
+            .collect()
+    }
+    let before = readout(before);
+    let after = readout(after);
+    let numeric = |lines: &[&str]| {
+        lines
+            .iter()
+            .any(|line| line.bytes().any(|b| b.is_ascii_digit()))
+    };
+    numeric(&before) && numeric(&after) && before != after
 }
 
 impl BeforeAction {
@@ -2300,6 +2329,17 @@ impl Runner<'_> {
         self.row["after_frame"] = json!(after.frame);
         self.row["pixels_changed"] = json!(pixels);
         self.row["ax_changed"] = json!(view.ax != after.ax || view.surface != after.surface);
+        // A keypad highlight, disabled button or changing image is not
+        // evidence of input. Stop before a batch, replan or final review
+        // can transfer an unchanged display to a different application.
+        if self.job.multi()
+            && self.backend.calculator()
+            && matches!(cmd, Command::Press(_) | Command::Click(_))
+            && target.role == "AXButton"
+            && !calculator_changed(&before_text, self.backend.static_text())
+        {
+            bail!("effect_not_observed")
+        }
         self.recent.push(
             step,
             cmd,

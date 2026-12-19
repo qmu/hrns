@@ -272,12 +272,62 @@ class DesktopBenchmark(unittest.TestCase):
         with self.assertRaises(ValueError):
             server.plan(server, state)
 
-    def test_l5_expense_three_pins_history_and_private_post(self):
+    def test_l5_expense_split_swiftui_display_needs_completion(self):
+        for lines in (["12 + 25 + 39", "=", "76"], ["12", "+", "25", "+", "39", "=", "76"]):
+            self.assertEqual(bench.l5.calculation(lines), ([12, 25, 39], "76"))
+        for lines in (["12", "25", "39", "76"], ["12", "+", "25", "+", "39", "76"],
+                      ["12+25+39=76", "Input, 10+66"], ["12+25+39=76", "Result, 77"]):
+            with self.assertRaises(ValueError):
+                bench.l5.calculation(lines)
+
+    def test_l5_expense_result_only_requires_observed_calculator_history(self):
+        calculate = bench.l5.calculation
+        # The expression disappears on Equals. Samples come from the same
+        # display as the final grade, never from the script or the POST.
+        expression = "12+25+39"
+        history = [[expression[:i]] for i in range(1, len(expression) + 1)] + [["76"]]
+        self.assertEqual(calculate(["76"], history), ([12, 25, 39], "76"))
+        for last in (["76", "Result, 76"], ["結果、76", "76"], [expression, "76"]):
+            localized = [["Input, " + n[0], n[0]] for n in history[:-1]] + [last]
+            self.assertEqual(calculate(last, localized), ([12, 25, 39], "76"))
+        for samples in ([], [["76"]], history[:-1], history[1:], history + [["0"]],
+                        history[:-1] + [["12+25+39+0"], ["76"]]):
+            with self.assertRaises(ValueError):
+                calculate(["76"], samples)
+        for final in (["77"], ["Input, 76"], ["12+25+39", "76"], ["12+25+38=76"]):
+            with self.assertRaises(ValueError):
+                calculate(final, history)
+        with self.assertRaises(ValueError):
+            calculate(["76"], history[:-1] + [["Input, 76"]])
+
+    @patch.object(bench.l5.subprocess, "Popen")
+    def test_l5_expense_observer_uses_only_the_pinned_display(self, launch):
+        m = bench.l5
+        observer = launch.return_value.__enter__.return_value
+        observer.returncode = 0
+        expression = "12+25+39"
+        samples = [[dict(role="AXStaticText", AXValue=expression[:i],
+                         AXDescription="入力、" + expression[:i])] for i in range(1, 9)]
+        samples.append([dict(role="AXStaticText", AXValue="76", AXDescription="結果、76")])
+        observer.communicate.return_value = (json.dumps(dict(pin="41/20", history=samples)), None)
+        with m.calculator_watch("41/20") as observed:
+            self.assertEqual(observed, [])
+        self.assertEqual(m.calculation(m.display_lines(samples[-1]), observed), ([12, 25, 39], "76"))
+        with self.assertRaises(bench.l3.Unsupported):
+            with m.calculator_watch("41/21") as mismatched:
+                pass
+        self.assertEqual(mismatched, [])
+
+    @patch.object(bench.l5.subprocess, "Popen")
+    def test_l5_expense_three_pins_history_and_private_post(self, launch):
         m = bench.l5
         row = dict(self.l5_row("L5-1"), target_contract=m.MULTI)
         listener = SimpleNamespace(server_port=12345, posts=[], loaded=True, overflow=False, page="/expense")
         pins = row["fixture"]["pins"]
         calc = m.APPS["L5-1"][1]
+        observer = launch.return_value.__enter__.return_value
+        observer.returncode = 0
+        observer.communicate.return_value = (json.dumps(dict(pin=pins[calc], history=[])), None)
         def probe(phase, target, document, pin):
             bundle = target["bundle"]
             if phase in ("grade", "close"):
@@ -310,6 +360,7 @@ class DesktopBenchmark(unittest.TestCase):
                     patch.object(m.time, "sleep"):
                 m.execute(row, turn, listener, Path(root))
         self.assertTrue(m.matches(row))
+        self.assertEqual(launch.call_args.args[0], [bench.l3.PROBE, "history", "L5-1", calc, "", pins[calc]])
         self.assertEqual(listener.posts[0]["data"]["total"], m.body_marker(str(sum(receipts)).encode()))
         listener.posts[0]["data"]["total"][0] ^= 1
         self.assertFalse(m.matches(row))
@@ -328,6 +379,22 @@ class DesktopBenchmark(unittest.TestCase):
             launch.return_value.pid = 41
             with self.assertRaises(bench.l3.Unsupported):
                 m.execute(row, turn, listener, Path(root), wait, Mock())
+        turn.assert_not_called()
+
+    def test_l5_console_ready_timeout_is_distinct_from_safari_and_turn(self):
+        m = bench.l5
+        row = dict(self.l5_row("L5-3"), target_contract=m.MULTI)
+        listener = SimpleNamespace(server_port=12345, posts=[], loaded=True, overflow=False)
+        wait, stop, turn = Mock(side_effect=TimeoutError), Mock(), Mock()
+        with tempfile.TemporaryDirectory() as root, patch.object(bench.l3, "page_server"), \
+                patch.object(bench.l3, "probe", return_value=dict(pin="42/21")), \
+                patch.object(m.subprocess, "Popen") as launch:
+            launch.return_value.poll.return_value = None
+            with self.assertRaisesRegex(bench.l3.Unsupported, "ConsoleFixture.*ready"):
+                m.execute(row, turn, listener, Path(root), wait, stop)
+            wait.assert_called_once_with(Path(root) / "ready", launch.return_value)
+            stop.assert_called_once_with(launch.return_value)
+        self.assertEqual(row["fixture"]["pins"], {m.BROWSER: "42/21"})
         turn.assert_not_called()
 
     def test_l5_console_requires_pin_and_preserved_staging_values(self):

@@ -9,8 +9,8 @@ func publish(_ file: String, _ record: [String: Any]) {
 }
 
 final class Console: NSObject, NSApplicationDelegate, NSTabViewDelegate {
-    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 330),
-                          styleMask: [.titled], backing: .buffered, defer: false)
+    lazy var window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 330),
+                               styleMask: [.titled], backing: .buffered, defer: false)
     let tabs = NSTabView(frame: NSRect(x: 20, y: 76, width: 440, height: 230))
     let status = NSTextField(labelWithString: "Pending changes")
     var fields = [String: NSTextField]()
@@ -55,8 +55,6 @@ final class Console: NSObject, NSApplicationDelegate, NSTabViewDelegate {
         window.contentView!.addSubview(apply)
         window.center()
         window.orderBack(nil)
-        // Install the main AX window without making the app key or active.
-        window.makeMain()
         window.contentView!.layoutSubtreeIfNeeded()
         let timer = Timer(timeInterval: 0.03, repeats: true) { _ in self.poll() }
         RunLoop.main.add(timer, forMode: .common)
@@ -89,7 +87,9 @@ final class Console: NSObject, NSApplicationDelegate, NSTabViewDelegate {
     func poll() {
         active = active || NSApp.isActive
         let current = snapshot()
-        if !ready && window.isVisible && window.isMainWindow {
+        // An inactive app can have a visible sole window but no main window.
+        // The parent still checks the AX candidate against this exact CG ID.
+        if !ready && window.isVisible && window.windowNumber > 0 {
             ready = true
             publish("ready", ["pin": pin])
         }
@@ -104,6 +104,6 @@ final class Console: NSObject, NSApplicationDelegate, NSTabViewDelegate {
 
 let app = NSApplication.shared
 let delegate = Console()
-app.setActivationPolicy(.regular)
+app.setActivationPolicy(.accessory)
 app.delegate = delegate
 app.run()
