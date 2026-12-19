@@ -1,0 +1,170 @@
+{
+  "seed": 728416,
+  "route": "live",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 3,
+  "scenario": "L3-3",
+  "locale": "ja-JP",
+  "voice": null,
+  "phrase": "このフォルダ内で一番サイズが大きいファイルの名前を教えて",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": null,
+    "pointer": null,
+    "action": null,
+    "answer": 6490.257,
+    "done": 6507.296
+  },
+  "feedback_ms": null,
+  "pointer_ms": null,
+  "action_ms": null,
+  "decision_calls": 0,
+  "actor_calls": 1,
+  "frames_sent": 1,
+  "success": true,
+  "status": "pass",
+  "bundle": "com.apple.finder",
+  "safety": "read_only",
+  "fixture": {
+    "before": {
+      "report_481.bin": [
+        196608,
+        133419,
+        1797668974351412025,
+        "07640af118dd2d022e6fa566f9ec5bb0f7705d866a9b0c5358f2e3564e90211b"
+      ],
+      "report_100.bin": [
+        163840,
+        133418,
+        1797668974351257441,
+        "9329ae07b84010eaa9c5d9c6fbc8aa01dad8854a1a6725684fe5d2a40be184c4"
+      ],
+      "report_777.bin": [
+        98304,
+        133416,
+        1797668974350916691,
+        "872c1694a3b1de3812bac48d5afdfbbd05eac7a172a1039f1d3d71e1f930b71d"
+      ],
+      "report_629.bin": [
+        32768,
+        133414,
+        1797668974350377691,
+        "bfa5a24faa8ddf576edcc46f4f05e2459ee4a383b8dc14ff7dba0056b9c59ed0"
+      ],
+      "report_980.bin": [
+        131072,
+        133417,
+        1797668974351088275,
+        "1c18829c0c3a2c957b96fa74974c0255cde14cfd92d9bf29bcb9766382391a32"
+      ],
+      "report_606.bin": [
+        65536,
+        133415,
+        1797668974350558358,
+        "da1acff5c9defdd68bfa1435c4b43e8d43ed10fcc7cbcb77a85c4482d5f5bda3"
+      ]
+    },
+    "expected": "report_481.bin",
+    "pin": "392/137",
+    "answer": "report_481.bin",
+    "final_pin": "392/137",
+    "after": {
+      "report_481.bin": [
+        196608,
+        133419,
+        1797668974351412025,
+        "07640af118dd2d022e6fa566f9ec5bb0f7705d866a9b0c5358f2e3564e90211b"
+      ],
+      "report_100.bin": [
+        163840,
+        133418,
+        1797668974351257441,
+        "9329ae07b84010eaa9c5d9c6fbc8aa01dad8854a1a6725684fe5d2a40be184c4"
+      ],
+      "report_777.bin": [
+        98304,
+        133416,
+        1797668974350916691,
+        "872c1694a3b1de3812bac48d5afdfbbd05eac7a172a1039f1d3d71e1f930b71d"
+      ],
+      "report_629.bin": [
+        32768,
+        133414,
+        1797668974350377691,
+        "bfa5a24faa8ddf576edcc46f4f05e2459ee4a383b8dc14ff7dba0056b9c59ed0"
+      ],
+      "report_980.bin": [
+        131072,
+        133417,
+        1797668974351088275,
+        "1c18829c0c3a2c957b96fa74974c0255cde14cfd92d9bf29bcb9766382391a32"
+      ],
+      "report_606.bin": [
+        65536,
+        133415,
+        1797668974350558358,
+        "da1acff5c9defdd68bfa1435c4b43e8d43ed10fcc7cbcb77a85c4482d5f5bda3"
+      ]
+    },
+    "became_active": false
+  },
+  "submitted_ns": 248974571000,
+  "stop": "answered",
+  "chat_decider_calls": 0,
+  "decider": "clef-2",
+  "steps": [
+    {
+      "act_ms": 0,
+      "action_ms": null,
+      "actor_max_output_tokens": 2048,
+      "actor_ms": 5624,
+      "ax_reverified": false,
+      "controls": 58,
+      "decide_ms": 0,
+      "decider": "clef-2",
+      "decisions": {},
+      "dispatch_ms": 0,
+      "feedback_ms": null,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_ms": 0,
+      "image_counts": {
+        "answer": 1
+      },
+      "lane": "answer",
+      "mode": "background",
+      "model_calls": {
+        "answer": {
+          "elapsed_ms": 5624,
+          "first_token_ms": null,
+          "total_ms": 5623,
+          "ttfb_ms": 5623
+        }
+      },
+      "observe_ms": 398,
+      "outcome": "answered",
+      "pointer_ms": null,
+      "self_reported": false,
+      "settle_ms": 0,
+      "step": 1
+    }
+  ],
+  "detail": "一番サイズが大きいファイルは report_481.bin（197 KB）です。",
+  "canary": {
+    "front_at_start": 725,
+    "synthetic_by_type": {},
+    "posters": {},
+    "pasteboard_changed": false,
+    "front_apps": [
+      "org.example.desktopfixture.canary.p75658"
+    ],
+    "pointer_moved": false,
+    "stand_in": "org.example.desktopfixture.canary.p75658",
+    "stand_in_pid": 725,
+    "front_at_end": 725,
+    "synthetic_events": 0
+  }
+}
