@@ -261,7 +261,8 @@ into the operator config and open a test document first.
   corrections every 100 ms. The click-through overlay can circle a control,
   draw an arrow, place a label or show a message. It floats above normal windows
   without activating the target, moving the system pointer or sending input.
-  The outline alone uses a separate shareable panel. Keep the control visible
+  The outline alone uses a separate shareable panel. A correction moves that
+  panel to the new control and requires a fresh draw. Keep the control visible
   so the ring points to the intended item. The mode, target and model routes
   appear on the display containing the center of the target window.
 - `background` uses Accessibility while unlocked, even behind another app. It can press,
@@ -376,7 +377,9 @@ For a nonzero distance, the duration scales between half and 1.5 times
 these values. Even `instant` keeps the highlight and ripple.
 The first glide shares a one-second startup allowance across its draw
 acknowledgements. Glide frames normally have 150 ms. After startup, arrival
-and ripple frames allow 350 ms for the helper to acknowledge the pointer.
+and ripple frames normally allow 350 ms for the helper to acknowledge the
+pointer. In interactive `background` mode, the frames of each subsequent
+ripple share a one-second allowance. Stop requests interrupt that wait.
 A missing acknowledgement still prevents dispatch. If the helper times out
 during startup, `overlay_ready_timeout` stops the action before dispatch.
 
@@ -693,6 +696,8 @@ send a second line to the running Full TUI when the fixture observes the
 specified change. A new turn cannot earn credit. The stop clock runs from
 submission of the second line to desktop loop return. Guide requires visible
 rings around Codec and then Bitrate within 1.5 seconds of the correction.
+If a frame highlights multiple controls or the observation log overflows,
+the trial fails with `guide_observation_overflow` even with two timestamps.
 Before the first guide trial, the guest discards a 16 × 16 display sample
 and runs the existing alert check before arming Canary. The preflight result
 appears in `conditions.json`. Each guide trial uses a fresh fixture directly

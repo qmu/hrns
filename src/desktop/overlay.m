@@ -256,8 +256,6 @@ static void strokeHint(NSBezierPath *path) {
         _ink.origin = NSMakePoint(NSMinX(f),top-NSMaxY(f));
     }
     if (_guide) {
-        [_ring orderOut:nil];
-        _ring = nil;
         NSArray *r = msg[@"rect"];
         if (r) {
             CGFloat top = NSMaxY(NSScreen.screens.firstObject.frame);
@@ -265,15 +263,26 @@ static void strokeHint(NSBezierPath *path) {
                                       [r[2] doubleValue], [r[3] doubleValue]);
             if (NSIsEmptyRect(frame)) { reply('-'); return; }
             // Four points of stroke margin plus the usual seven-point outset.
-            _ring = panel(NSInsetRect(frame,-11,-11),YES);
-            _ring.level = NSFloatingWindowLevel;
-            _ring.sharingType = NSWindowSharingReadOnly;
+            frame = NSInsetRect(frame,-11,-11);
+            // Two independently ordered panels can overlap during a redirect.
+            // Move one WindowServer surface, but require a fresh draw receipt.
+            if (!_ring) {
+                _ring = panel(frame,YES);
+                _ring.animationBehavior = NSWindowAnimationBehaviorNone;
+                _ring.level = NSFloatingWindowLevel;
+                _ring.sharingType = NSWindowSharingReadOnly;
+            } else {
+                [_ring setFrame:frame display:NO animate:NO];
+            }
             GuideRing *outline = [[GuideRing alloc] initWithFrame:_ring.contentView.bounds];
             _ring.contentView = outline;
             [_ring orderFrontRegardless];
             [outline setNeedsDisplay:YES];
             [_ring displayIfNeeded];
             msg = @{@"rect":r, @"text":msg[@"text"] ?: @"", @"separateRing":@YES};
+        } else {
+            [_ring orderOut:nil];
+            _ring = nil;
         }
     }
     if (msg[@"fade"]) {

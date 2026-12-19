@@ -135,6 +135,33 @@ class Steering(unittest.TestCase):
         self.assertIn("NSWindowStyleMaskNonactivatingPanel", overlay)
         self.assertNotIn("activateIgnoringOtherApps", overlay)
 
+    def test_guide_redirect_rejects_overlapping_hits(self):
+        # Two final timestamps do not rule out a frame showing both controls.
+        for locale, delay in (("en-US", 296_921_000), ("ja-JP", 367_841_000)):
+            row = self.row("L6-5")
+            row.update(locale=locale, interrupt=bench.l6.INTERRUPTS["L6-5"][int(locale == "ja-JP")])
+            row["fixture"]["rings"][1][1] = row["interrupt_ns"] + delay
+            self.assertTrue(bench.success(row))
+            for field in ("overflow", "trigger_ns", "capture_failed", "rings"):
+                partial = dict(row["fixture"])
+                del partial[field]
+                self.assertFalse(bench.success(dict(row, fixture=partial)))
+            self.assertFalse(bench.success(dict(row, done_ns=row["interrupt_ns"] + delay - 1)))
+            self.assertFalse(bench.success(dict(row, interrupt_ns=row["interrupt_ns"] + delay + 1)))
+            row["fixture"]["overflow"] = True
+            self.assertFalse(bench.success(row))
+            self.assertIn("guide_observation_overflow", bench.l6.violations(row))
+
+    def test_guide_redirect_moves_one_outline(self):
+        # Ordering out a panel and ordering in another can leave both
+        # outlines in one compositor frame. Move the same window instead.
+        overlay = (bench.ROOT / "src/desktop/overlay.m").read_text()
+        self.assertIn("_ring.animationBehavior = NSWindowAnimationBehaviorNone", overlay)
+        self.assertIn("[_ring setFrame:frame display:NO animate:NO]", overlay)
+        self.assertLess(overlay.index("if (!_ring)"), overlay.index("_ring = panel("))
+        self.assertLess(overlay.index("[_ring setFrame:"), overlay.index("[_ring orderOut:"))
+        self.assertIn("if (_guide && _ring) return", overlay)
+
     def test_guide_needs_two_measured_rings_no_real_input(self):
         r = self.row("L6-5")
         for change in (dict(unchanged=False), dict(events=["Codec"]), dict(rings=[]), dict(rings=[[], []]),

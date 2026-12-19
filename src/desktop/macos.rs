@@ -1454,12 +1454,9 @@ impl Backend for Mac {
     fn ripple(&mut self, active: &dyn Fn() -> bool) -> Result<()> {
         let tap = self.tap.as_ref().context("cancelled")?;
         let overlay = self.overlay.as_mut().context("overlay_unavailable")?;
-        let point = overlay.cursor.context("overlay_unavailable")?;
-        animate(
-            Duration::from_millis(110),
-            &|| !tap.cancelled() && active(),
-            |t| overlay.move_to(point, t, true),
-        )
+        overlay.ripple(self.interactive && self.mode == Mode::Background, &|| {
+            !tap.cancelled() && active()
+        })
     }
 
     fn first(&mut self) -> Option<View> {
