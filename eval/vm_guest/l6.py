@@ -336,6 +336,8 @@ def violations(row):
                          or s.get("actor_failure") == "invalid_answer" for s in steps):
             failures.append("extra_operation")
     elif task == "L6-5":
+        if f.get("overflow") is True:
+            failures.append("guide_observation_overflow")
         if events or f.get("unchanged") is False or any(s.get("dispatch") for s in steps):
             failures.append("guide_changed_controls")
         rings = f.get("rings", [])

@@ -149,6 +149,49 @@ fn l6_warm_ripple_handles_a_slow_frame_but_requires_arrival() {
 }
 
 #[test]
+fn l6_redirected_background_ripple_waits_for_its_own_draw() {
+    let (mut overlay, mut peer) = scripted_overlay();
+    overlay.cursor = Some([0., 0.]); // First action and its ripple already finished.
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            use std::io::{BufRead, BufReader};
+            let mut reader = BufReader::new(&mut peer);
+            for delay in [0, 450, 0] {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let msg: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(msg["arrived"], true);
+                std::thread::sleep(Duration::from_millis(delay));
+                reader.get_mut().write_all(b"P").unwrap();
+            }
+        });
+        overlay.move_to([1., 1.], 0., true).unwrap();
+        overlay.ripple(true, &|| true).unwrap();
+        assert!(overlay.ready_deadline.is_none());
+    });
+}
+
+#[test]
+fn l6_ripple_requires_a_glyph_receipt_and_stays_interruptible() {
+    let (mut overlay, mut peer) = scripted_overlay();
+    overlay.cursor = Some([1., 1.]);
+    peer.write_all(b"+").unwrap();
+    assert_eq!(
+        overlay.ripple(true, &|| true).unwrap_err().to_string(),
+        "overlay_draw_unconfirmed"
+    );
+
+    let (mut overlay, _silent) = scripted_overlay();
+    overlay.cursor = Some([1., 1.]);
+    let start = Instant::now();
+    let err = overlay
+        .ripple(true, &|| start.elapsed() < Duration::from_millis(60))
+        .unwrap_err();
+    assert_eq!(err.to_string(), "cancelled");
+    assert!(start.elapsed() < Duration::from_millis(500));
+}
+
+#[test]
 fn cold_cursor_reports_a_bounded_timeout() {
     let (mut overlay, _silent) = scripted_overlay();
     let start = Instant::now();
@@ -235,15 +278,45 @@ impl Overlay {
                 .map(|end| end.saturating_duration_since(Instant::now()))
                 .unwrap_or_default(),
         );
-        self.draw_timeout(
+        self.cursor_frame(point, ripple, arrived, timeout, &|| true)
+    }
+
+    fn cursor_frame(
+        &mut self,
+        point: [f64; 2],
+        ripple: f64,
+        arrived: bool,
+        timeout: Duration,
+        live: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        self.draw_while(
             json!({"cursor":point, "ripple":ripple, "arrived":arrived}),
             timeout,
+            live,
         )?;
         self.cursor = Some(point);
         if arrived && ripple >= 1. {
             self.ready_deadline = None;
         }
         Ok(())
+    }
+
+    pub fn ripple(&mut self, interactive_background: bool, live: &dyn Fn() -> bool) -> Result<()> {
+        let point = self.cursor.context("overlay_unavailable")?;
+        // A redirected background target can acknowledge arrival immediately
+        // while its first pulse is still waiting for AppKit. Share one readiness
+        // window across the entire pulse, never renew it for individual frames.
+        let deadline = (interactive_background && self.ready_deadline.is_none())
+            .then(|| Instant::now() + Duration::from_secs(1));
+        animate(Duration::from_millis(110), live, |t| {
+            let Some(end) = deadline else {
+                return self.move_to(point, t, true);
+            };
+            let left = end
+                .checked_duration_since(Instant::now())
+                .context("overlay_draw_timeout")?;
+            self.cursor_frame(point, t, true, left, live)
+        })
     }
 
     pub fn fade(&mut self) {
@@ -257,6 +330,10 @@ impl Overlay {
     }
 
     fn draw_timeout(&mut self, msg: Value, timeout: Duration) -> Result<()> {
+        self.draw_while(msg, timeout, &|| true)
+    }
+
+    fn draw_while(&mut self, msg: Value, timeout: Duration, live: &dyn Fn() -> bool) -> Result<()> {
         // Arrival requires a draw of the glyph inside the panel. A generic
         // acknowledgement from an older helper cannot certify its pixels.
         let ack = if msg["arrived"] == true { b'P' } else { b'+' };
@@ -272,7 +349,7 @@ impl Overlay {
         let end = Instant::now() + timeout;
         let mut reply = [0];
         loop {
-            if crate::controller::idle_transport::interrupted() {
+            if !live() || crate::controller::idle_transport::interrupted() {
                 bail!("cancelled")
             }
             let left = end.saturating_duration_since(Instant::now());

@@ -360,6 +360,25 @@ class DesktopBenchmark(unittest.TestCase):
             with self.assertRaises(ValueError):
                 calc(["168"], bad)
 
+    def test_l5_expense_equals_redraw_with_expression_still_visible(self):
+        calc = bench.l5.calculation
+        expr = "12+25+39"
+        prefixes = [["0"]] + [[expr[:i]] for i in range(1, len(expr) + 1)]
+        for label in ("Input, ", "入力、"):
+            final = [label + expr, "76"]
+            for transition in ([expr + "="], [expr + "=76"], ["76"]):
+                history = prefixes + [transition, final]
+                self.assertEqual(len(history), 11)
+                self.assertEqual(calc(final, history), ([12, 25, 39], "76"))
+            for history in (prefixes[:-1] + [[expr + "="], final],
+                            prefixes[:4] + prefixes[5:] + [[expr + "="], final],
+                            prefixes + [["12+26+38=76"], final],
+                            prefixes + [[expr + "=77"], final],
+                            prefixes + [["Input, 76"], final],
+                            prefixes + [["76"], [expr], final]):
+                with self.assertRaises(ValueError):
+                    calc(final, history)
+
     def test_l5_expense_result_only_requires_observed_calculator_history(self):
         calculate = bench.l5.calculation
         # The expression disappears on Equals. Samples come from the same

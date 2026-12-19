@@ -255,11 +255,12 @@ def observed_sum(history, final):
         if len(before) == len(after) == 1 and before != after and current == before | after:
             continue
         if i == len(entries) - 2 and len(before) == 1:
-            # AXValue and the localized Result description can both
-            # report the same number. Reject any other second readout.
-            totals = {token.removeprefix("=") for token in end}
+            # The final AX tree may retain the independently observed input
+            # alongside the result. Only that exact input can be a duplicate.
+            [expr] = before
+            totals = {token.removeprefix("=") for token in end if token != expr}
             if len(totals) == 1:
-                [expr], [total] = before, totals
+                [total] = totals
                 if current and current <= {expr, expr + "=", expr + "=" + total, "=" + total, total}:
                     continue
         stable.append(current)
