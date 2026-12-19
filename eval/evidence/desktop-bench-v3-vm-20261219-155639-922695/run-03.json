@@ -1,0 +1,131 @@
+{
+  "seed": 414229,
+  "route": "live",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 3,
+  "scenario": "L3-2",
+  "locale": "en-US",
+  "voice": null,
+  "phrase": "Change the text to Status: Approved and save the file.",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": null,
+    "pointer": null,
+    "action": null,
+    "answer": null,
+    "done": 4537.81
+  },
+  "feedback_ms": null,
+  "pointer_ms": null,
+  "action_ms": null,
+  "decision_calls": 1,
+  "actor_calls": 1,
+  "frames_sent": 0,
+  "success": false,
+  "status": "fail",
+  "bundle": "com.apple.TextEdit",
+  "safety": "reversible_mutation",
+  "fixture": {
+    "pin": "957/116",
+    "final_pin": "957/116",
+    "saved": false,
+    "cleanup": "memo close unavailable",
+    "became_active": false
+  },
+  "submitted_ns": 206093507000,
+  "stop": "target_changed",
+  "chat_decider_calls": 0,
+  "decider": "clef-2",
+  "steps": [
+    {
+      "act_ms": 0,
+      "action": "set #6",
+      "action_ms": null,
+      "actor_max_output_tokens": 2048,
+      "actor_ms": 3814,
+      "ax_reverified": false,
+      "controls": 6,
+      "decide_ms": 149,
+      "decider": "clef-2",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0.011
+          },
+          "pick_action": {
+            "choice": "ask_actor",
+            "confidence": 0.8053,
+            "probabilities": {
+              "ask_actor": 0.9178,
+              "c1": 0.0114,
+              "c2": 0.0181,
+              "c3": 0.0259,
+              "c4": 0.0268
+            }
+          },
+          "plan_stale": {
+            "noul": 0.0351
+          },
+          "risk_level": {
+            "confidence": 0.3233,
+            "probabilities": {
+              "0": 0.7843,
+              "1": 0.2157
+            },
+            "score": 0.2157
+          }
+        }
+      },
+      "dispatch_ms": 0,
+      "feedback_ms": null,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_ms": 0,
+      "image_counts": {
+        "A": 0,
+        "actor": 0
+      },
+      "lane": "actor",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 149,
+          "first_token_ms": null,
+          "total_ms": 149,
+          "ttfb_ms": 149
+        },
+        "actor": {
+          "elapsed_ms": 3814,
+          "first_token_ms": null,
+          "total_ms": 3814,
+          "ttfb_ms": 3813
+        }
+      },
+      "observe_ms": 155,
+      "outcome": "target_changed",
+      "pointer_ms": null,
+      "self_reported": false,
+      "settle_ms": 0,
+      "step": 1
+    }
+  ],
+  "canary": {
+    "front_at_end": 717,
+    "stand_in": "org.example.desktopfixture.canary.p84767",
+    "synthetic_by_type": {},
+    "posters": {},
+    "stand_in_pid": 717,
+    "front_apps": [
+      "org.example.desktopfixture.canary.p84767"
+    ],
+    "pointer_moved": false,
+    "pasteboard_changed": false,
+    "synthetic_events": 0,
+    "front_at_start": 717
+  },
+  "reason": "unsupported_background",
+  "detail": "target_changed"
+}
