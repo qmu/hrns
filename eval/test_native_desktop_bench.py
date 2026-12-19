@@ -75,6 +75,22 @@ class DesktopBenchmark(unittest.TestCase):
                        dict(steps=[dict(mode="background", action="done")])]:
             self.assertFalse(bench.success(dict(row, **change)))
 
+    def test_textedit_probe_keeps_only_save_enabled_flags(self):
+        row = self.native("L3-2")
+        step = dict(action="key cmd+s", gate_layer="structure", gate_reason="local_save",
+                    save_enabled=dict(before=False, after=True, extra="discard"))
+        memo = dict(role="AXTextArea", enabled=True, set=True, label="", id=6, memo=True)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(bench.l3, "probe") as probe:
+            probe.return_value = dict(pin="42/10", controls=[memo])
+            for after in [False, True, None, "false", 1]:
+                step["save_enabled"]["after"] = after
+                row["steps"] = [step]
+                bench.l3.execute(Path(tmp), row, lambda *_: "")
+                flags = row["fixture"]["save_enabled"]
+                self.assertEqual(flags, dict(before=False, after=after if type(after) is bool else None))
+                self.assertFalse(row["fixture"]["saved"])
+                self.assertFalse(bench.success(row))
+
     def test_textedit_requires_real_bytes_and_guarded_save(self):
         row = self.native("L3-2")
         row["steps"][0]["action"] = "set #1"

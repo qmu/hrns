@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use std::{
     os::fd::AsRawFd,
     path::Path,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 #[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -78,6 +78,12 @@ pub(super) enum Input {
     Ax(u64),
     Events(u64),
     PidKey(u64),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum SaveRoute {
+    Press,
+    PidKey,
 }
 
 // Only a fixed comparison key crosses the backend boundary, never AX values.
@@ -188,9 +194,25 @@ pub(super) trait Backend {
     fn save_clear(&self) -> bool {
         false
     }
-    fn save_mtime(&self, _document: &str) -> Option<std::time::SystemTime> {
+    fn save_mtime(&self, _document: &str) -> Option<SystemTime> {
         None
     }
+    // Only for an initially disabled, exact local Save. Retain the prepared
+    // handle across AXMain and any fallback instead of resolving a new target.
+    fn save_main(
+        &mut self,
+        target: &Element,
+        before: SystemTime,
+        active: &dyn Fn() -> bool,
+    ) -> Result<()>;
+    fn save_enabled(&mut self) -> Option<bool>;
+    fn send_save(
+        &mut self,
+        target: &Element,
+        route: SaveRoute,
+        before: SystemTime,
+        active: &dyn Fn() -> bool,
+    ) -> Result<Input>;
     fn gate_screen(&self, target: &Element) -> Result<gate::Screen>;
     fn prepare(&mut self, action: &Command, view: &View) -> Result<Element> {
         Ok(action.target(&view.ax).context("invalid_target")?.1.clone())
@@ -803,6 +825,47 @@ impl Runner<'_> {
             bail!("confirmation_required")
         }
         Ok(())
+    }
+
+    fn start_inactive_save(
+        &mut self,
+        target: &Element,
+        before: Option<SystemTime>,
+        live: &dyn Fn() -> bool,
+    ) -> Result<Input> {
+        let before = before.context("effect_not_observed")?;
+        if self.backend.locked() {
+            bail!("screen_locked")
+        }
+        self.check_save(false)?;
+        self.row["save_enabled"] = json!({"before":target.enabled, "after":null});
+        self.backend.save_main(target, before, live)?;
+        self.check_save(false)?;
+        let enabled = self.backend.save_enabled().ok_or_else(|| {
+            self.row["save_blocked"] = json!("AXEnabled");
+            err!("confirmation_required")
+        })?;
+        self.row["save_enabled"]["after"] = json!(enabled);
+        self.check_save(false)?;
+        if enabled {
+            match self
+                .backend
+                .send_save(target, SaveRoute::Press, before, live)
+            {
+                // An AX error can be ambiguous. Watch for a late sheet or
+                // save before the PID route rechecks the original timestamp.
+                Err(e) if e.to_string() == "action_failed" => {
+                    self.check_save(false)?;
+                    for _ in 0..6 {
+                        self.wait(1)?;
+                        self.check_save(false)?;
+                    }
+                }
+                result => return result,
+            }
+        }
+        self.backend
+            .send_save(target, SaveRoute::PidKey, before, live)
     }
 
     fn settle(&mut self, before: &View) -> Result<View> {
@@ -1599,7 +1662,15 @@ impl Runner<'_> {
             .glide(cmd, &target, approval, self.speed, &live);
         let saving =
             cmd.save() && self.job.mode == Mode::Background && self.config.desktop_unattended;
+        let inactive_save = saving && screen.pid_save(cmd, &target);
+        let save_time = |backend: &dyn Backend| {
+            screen
+                .save_document
+                .as_deref()
+                .and_then(|url| backend.save_mtime(url))
+        };
         let mut save_before = None;
+        let mut pressed_save = false;
         let result = if result.is_ok() {
             let now = clock_ns();
             self.pointer_ns.get_or_insert(now);
@@ -1613,14 +1684,15 @@ impl Runner<'_> {
                 self.check_save(false)?;
             }
             if saving {
-                save_before = screen
-                    .save_document
-                    .as_deref()
-                    .and_then(|url| self.backend.save_mtime(url));
+                save_before = save_time(self.backend);
             }
-            let result = self
-                .backend
-                .dispatch(cmd, &target, approval, &live, &mut first_input);
+            let result = if inactive_save {
+                self.start_inactive_save(&target, save_before, &live)
+                    .map(|input| first_input = Some(input))
+            } else {
+                self.backend
+                    .dispatch(cmd, &target, approval, &live, &mut first_input)
+            };
             self.row["act_ms"] = json!(start.elapsed().as_millis());
             if let Err(err) = &result
                 && let Some(info) = err.downcast_ref::<FocusMismatch>()
@@ -1628,6 +1700,7 @@ impl Runner<'_> {
                 self.row["focus_mismatch"] = self.focus_record(info);
             }
             if let Some(input) = first_input {
+                pressed_save = inactive_save && matches!(input, Input::Ax(_));
                 let (kind, now) = match input {
                     Input::Ax(t) => ("ax", t),
                     Input::Events(t) => ("events", t),
@@ -1675,20 +1748,52 @@ impl Runner<'_> {
         let before_text = self.backend.static_text().to_vec();
         let after = self.settle(&view);
         self.row["settle_ms"] = json!(start.elapsed().as_millis());
-        let after = after?;
+        let mut after = after?;
+        let mut save_after = if saving {
+            save_time(self.backend)
+        } else {
+            None
+        };
+        // Only fall back after a full panel watch and a positive reading
+        // of the unchanged, originally pinned file.
+        if pressed_save
+            && let Some(baseline) = save_before
+            && save_after == Some(baseline)
+        {
+            self.check()?;
+            self.check_save(after.surface.sheet)?;
+            let retry = Instant::now();
+            let sent = self
+                .backend
+                .send_save(&target, SaveRoute::PidKey, baseline, &live);
+            let elapsed = retry.elapsed().as_millis();
+            self.row["act_ms"] = json!(self.row["act_ms"].as_u64().unwrap_or(0) as u128 + elapsed);
+            if matches!(sent, Ok(Input::PidKey(_))) {
+                self.row["save_first_dispatch"] = json!("ax");
+                self.row["dispatch"] = json!("pid_key");
+            }
+            self.check_save(false)?;
+            if !matches!(sent?, Input::PidKey(_)) {
+                bail!("action_failed")
+            }
+            after = self.settle(&after)?;
+            self.row["settle_ms"] = json!(start.elapsed().as_millis() - elapsed);
+            save_after = save_time(self.backend);
+        }
         let pixels = view.pixels_changed(&after);
         self.row["after_frame"] = json!(after.frame);
         self.row["pixels_changed"] = json!(pixels);
         self.row["ax_changed"] = json!(view.ax != after.ax || view.surface != after.surface);
         self.recent.push(step, cmd, &target, &self.row);
         if saving {
-            // Neither a previous Set nor a changed frame proves the file was saved.
-            // Require both readings for the original document before asking B.
-            let save_after = screen
-                .save_document
-                .as_deref()
-                .and_then(|url| self.backend.save_mtime(url));
-            if !matches!((save_before, save_after), (Some(a), Some(b)) if a != b) {
+            let (Some(a), Some(b)) = (save_before, save_after) else {
+                bail!("effect_not_observed")
+            };
+            if a == b {
+                if inactive_save {
+                    self.row["save_blocked"] = json!("mtime_unchanged_after_pid_key");
+                    bail!("unsupported_in_background")
+                }
                 bail!("effect_not_observed")
             }
             self.row["effect"] = json!("mtime");

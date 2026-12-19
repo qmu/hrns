@@ -503,6 +503,12 @@ def execute(base, row, turn, listener=None):
         if server:
             state.update(posts=server.posts, loaded=server.loaded, overflow=server.overflow)
         if task == "L3-2":
+            # Sample at the worker's AXMain boundary. Setup and grade occur
+            # outside that interval and a second AXMain would perturb the trial.
+            flags = next((s["save_enabled"] for s in row.get("steps", [])
+                          if s.get("action") == "key cmd+s" and isinstance(s.get("save_enabled"), dict)), {})
+            state["save_enabled"] = {key: flags.get(key) if type(flags.get(key)) is bool else None
+                                     for key in ("before", "after")}
             expected = b"Status: Approved"
             state["saved"] = (not document.is_symlink() and document.is_file()
                               and document.stat().st_size == len(expected) and document.read_bytes() == expected)

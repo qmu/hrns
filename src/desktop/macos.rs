@@ -2,7 +2,7 @@
 use super::{
     pointer::{self, PointerSpeed},
     policy::*,
-    run::{Backend, Input, ReadChoice, Surface, TargetChanged, View},
+    run::{Backend, Input, ReadChoice, SaveRoute, Surface, TargetChanged, View},
     spoken,
 };
 use crate::error::{Context, Result};
@@ -1290,6 +1290,47 @@ impl Backend for Mac {
         meta.modified().ok()
     }
 
+    fn save_main(
+        &mut self,
+        target: &Element,
+        before: std::time::SystemTime,
+        active: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        if self.validate_inactive_save(target, active, before)? {
+            bail!("target_changed")
+        }
+        self.make_document_main()
+    }
+
+    fn save_enabled(&mut self) -> Option<bool> {
+        self.prepared.as_ref()?.attr("AXEnabled")?.binary_flag()
+    }
+
+    fn send_save(
+        &mut self,
+        target: &Element,
+        route: SaveRoute,
+        before: std::time::SystemTime,
+        active: &dyn Fn() -> bool,
+    ) -> Result<Input> {
+        let cmd = Command::Key("cmd+s".into());
+        let validate = || self.validate_inactive_save(target, active, before);
+        if route == SaveRoute::Press {
+            if !validate()? {
+                bail!("target_changed")
+            }
+            let item = self.prepared.as_ref().context("target_changed")?;
+            self.send_ax(item, &cmd, target, active, &mut None)?;
+            return Ok(Input::Ax(super::run::clock_ns()));
+        }
+        let mut sent = None;
+        drive::Drive::new()?.send(self.target.pid, &cmd, &|| validate().map(|_| ()), &mut sent)?;
+        match sent {
+            Some(Input::Events(t)) => Ok(Input::PidKey(t)),
+            _ => bail!("action_failed"),
+        }
+    }
+
     fn gate_screen(&self, _: &Element) -> Result<super::gate::Screen> {
         self.prepared_screen.clone().context("target_changed")
     }
@@ -1393,7 +1434,7 @@ impl Backend for Mac {
         let prepared = self.prepared_screen.take().context("target_changed")?;
         let saving = self.unattended_background && cmd.save();
         let current = self.action_screen(&element, expected, cmd)?;
-        if saving && !current.local_save(expected) {
+        if saving && (!expected.enabled || !current.local_save(expected)) {
             bail!("confirmation_required")
         }
         if prepared != current {
@@ -1402,12 +1443,9 @@ impl Backend for Mac {
         let pid_scroll = self.mode == Mode::Background
             && expected.role == "AXWindow"
             && cmd.locked_scroll().is_some();
-        let pid_save = saving && current.pid_save(cmd, expected);
         let session_ok = || {
             if pid_scroll {
                 locked() && cmd.locked_scroll().is_some()
-            } else if pid_save {
-                !locked()
             } else {
                 !locked()
                     || (self.mode == Mode::Background && cmd.locked_menu() && approval.is_none())
@@ -1440,9 +1478,6 @@ impl Backend for Mac {
                 if window.local_document() != prepared.save_document {
                     bail!("target_changed")
                 }
-                if pid_save && !self.save_inactive() {
-                    bail!("target_changed")
-                }
             }
             if !live() {
                 bail!("cancelled")
@@ -1452,14 +1487,8 @@ impl Backend for Mac {
         if !session_ok() {
             bail!("screen_locked")
         }
-        if pid_scroll || pid_save {
-            // Use the private event source and the fixed Command-only chord.
-            // A disabled File > Save item identifies the shortcut, never press it.
-            let key = if pid_save {
-                "cmd+s"
-            } else {
-                cmd.locked_scroll().context("target_changed")?
-            };
+        if pid_scroll {
+            let key = cmd.locked_scroll().context("target_changed")?;
             let mut sent = None;
             drive::Drive::new()?.send(
                 self.target.pid,

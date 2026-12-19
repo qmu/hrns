@@ -317,8 +317,8 @@ impl Mac {
             && self.app.attr("AXFrontmost").and_then(|v| v.binary_flag()) == Some(false)
     }
 
-    // Menus are app-level objects. Do not redirect first responder by changing
-    // AXMain. Require the pinned main window or a single-window app.
+    // Menus are app-level objects. Even before attempting AXMain, require
+    // the pinned main window or a single-window app.
     fn check_main(&self, window: &Owned) -> Result<()> {
         if let Some(main) = self.app.attr("AXMainWindow") {
             if !main.same(window) {
@@ -330,6 +330,62 @@ impl Mac {
                 && CFEqual(CFArrayGetValueAtIndex(v.0, 0), window.0) != 0
         }) {
             bail!("target_changed")
+        }
+        Ok(())
+    }
+
+    // Keep the original disabled gate snapshot. Only AXEnabled may change
+    // on the same plain Save handle after making its document main.
+    pub(super) fn validate_inactive_save(
+        &self,
+        target: &Element,
+        active: &dyn Fn() -> bool,
+        before: std::time::SystemTime,
+    ) -> Result<bool> {
+        let cmd = Command::Key("cmd+s".into());
+        let item = self.prepared.as_ref().context("target_changed")?;
+        let screen = self.prepared_screen.as_ref().context("target_changed")?;
+        if self.settings_read || !self.unattended_background || !screen.pid_save(&cmd, target) {
+            bail!("confirmation_required")
+        }
+        let mut refreshed = target.clone();
+        refreshed.enabled = item
+            .attr("AXEnabled")
+            .and_then(|v| v.binary_flag())
+            .context(UNSUPPORTED)?;
+        self.recheck(item, &cmd, &refreshed)?;
+        if !self.save_clear() {
+            bail!("confirmation_required")
+        }
+        if !self.save_inactive() || self.action_screen(item, target, &cmd)? != *screen {
+            bail!("target_changed")
+        }
+        let url = screen.save_document.as_deref().context("target_changed")?;
+        if self.save_mtime(url).context("effect_not_observed")? != before {
+            bail!("target_changed")
+        }
+        if locked() {
+            bail!("screen_locked")
+        }
+        if !active()
+            || self.cancelled()
+            || self
+                .tap
+                .as_ref()
+                .is_none_or(|t| t.prompting.load(Ordering::Acquire))
+        {
+            bail!("cancelled")
+        }
+        Ok(refreshed.enabled)
+    }
+
+    pub(super) fn make_document_main(&self) -> Result<()> {
+        let w = self.window.as_ref().context("target_changed")?;
+        // Do not raise or activate the app. If the setter is rejected,
+        // retain only the original main/single-window authority. The next
+        // step still reads AXEnabled and revalidates before either input.
+        if w.set_attr("AXMain", unsafe { kCFBooleanTrue }).is_err() {
+            self.check_main(w)?;
         }
         Ok(())
     }

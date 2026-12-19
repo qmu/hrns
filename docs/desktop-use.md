@@ -330,17 +330,26 @@ AXMenuItem titled exactly `Save` or `保存` with the plain Cmd+S shortcut.
 It filters out same-title alternatives with different shortcuts. The item
 must support AXPress and be in any parent target list. The worker presses
 an enabled item. For a disabled item, both the frontmost process and the
-app's AXFrontmost must confirm that the app is inactive. While unlocked,
-the worker then sends Cmd+S only to the pinned PID using a private event
-source and only the Command modifier. An unreadable enabled flag stops the run.
+app's AXFrontmost must confirm that the app is inactive. With the screen
+unlocked, the worker requests AXMain on the pinned document window and
+reads AXEnabled again. It never requests activation or AXRaise. The window
+must still be the app's main or only window. If Save becomes enabled, the
+worker presses it and watches for panels. If Save stays disabled or the
+press leaves the same file's modification time unchanged, the worker
+rechecks the document, menu, session and panels before sending Cmd+S once
+to the pinned PID using a private event source and only the Command modifier.
+An unreadable enabled flag stops the run.
 
-After watching for panels, the worker compares the same file's modification
-time with its value before dispatch. If either reading is missing, the
-document changed or the times match, the run stops with `effect_not_observed`
-before model verification. The worker reads only file metadata. The journal
-records `structure` / `local_save`, `ax` or `pid_key` for dispatch and
-`effect: "mtime"` for a detected change. It can include a fixed `save_blocked`
-reason. The file URL and timestamps stay private. Untitled documents,
+Completion requires a change in the same file's modification time. Missing
+metadata stops verification with `effect_not_observed`. An unchanged time
+after the PID key stops the run with `unsupported_in_background` and
+`save_blocked` set to `mtime_unchanged_after_pid_key`. An initially enabled
+press with no change still stops with `effect_not_observed`. The journal
+records `structure` / `local_save`, the final dispatch (`ax` or `pid_key`)
+and `effect: "mtime"` for a detected change. A key following a press also
+records `save_first_dispatch` as `ax`. The VM's TextEdit trial copies only
+the two `save_enabled` flags from the AXMain step, using null for missing
+readings. The file URL and timestamps stay private. Untitled documents,
 Save As, Duplicate, Export, Share, Send and Print are outside this permission.
 A sheet, alert or dialog before or after Save stops the run with
 `confirmation_required`. The worker leaves the panel untouched.
