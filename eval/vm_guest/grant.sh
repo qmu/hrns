@@ -3,7 +3,7 @@
 set -euo pipefail
 [[ $PWD == /Users/admin/bench/hrns-trial-<->-<->-<-> && $(id -u) == 501 ]] || exit 2
 if [[ -x ./L3Probe ]]; then
-    if [[ ! -d ./DynamicFixture.app && ! -d ./SteeringFixture.app && ${1:-} != L5 ]]; then
+    if [[ ! -d ./DynamicFixture.app && ! -d ./ParityFixture.app && ! -d ./SteeringFixture.app && ${1:-} != L5 ]]; then
         # Only L3 uses Finder. The probe verifies the actual view and rows.
         /usr/bin/defaults write com.apple.finder FXPreferredViewStyle -string Nlsv
     fi

@@ -637,6 +637,7 @@ struct Runner<'a> {
     landed: bool,
     misses: u8,
     replan: bool,
+    waited: bool,
     done_recheck: bool,
     watch_save: bool,
     // Only for a model-selected background press. Never retain its AX number.
@@ -716,7 +717,7 @@ impl Runner<'_> {
         self.begin_attempt();
     }
     fn begin_attempt(&mut self) {
-        self.row = json!({"mode":self.job.mode,"decider":self.config.desktop_decider(),"self_reported":self.config.desktop_decider()=="chat",
+        self.row = json!({"start_ns":clock_ns(),"mode":self.job.mode,"decider":self.config.desktop_decider(),"self_reported":self.config.desktop_decider()=="chat",
             "step":self.steps,"observe_ms":0,"decide_ms":0,"actor_ms":0,"gate_ms":0,
             "feedback_ms":null,"pointer_ms":null,"action_ms":null,"act_ms":0,"settle_ms":0,
             "ax_reverified":false,"decisions":{},"model_calls":{}});
@@ -770,6 +771,7 @@ impl Runner<'_> {
         if outcome == "confirmation_required" && self.row["gate_layer"].is_null() {
             self.gate_record("structure", "blocked_submit");
         }
+        self.row["end_ns"] = json!(clock_ns());
         self.row["dispatch_ms"] = self.row["act_ms"].clone();
         self.row["outcome"] = json!(outcome);
         self.publish(true)
@@ -1459,6 +1461,7 @@ impl Runner<'_> {
 
     fn visual(&self, view: &View) -> bool {
         self.backend.locked()
+            || (self.job.mode == Mode::Drive && view.ax.iter().any(Element::canvas))
             || plan::visual(
                 &self.goal,
                 view,
@@ -1552,7 +1555,7 @@ impl Runner<'_> {
             observation.evidence.observed_steps += 1;
             observation.evidence.observed(&lines);
             observation.lines = lines;
-        } else if !self.recent.0.is_empty() {
+        } else if std::mem::take(&mut self.waited) || !self.recent.0.is_empty() {
             // New content after a tab switch may be static text only.
             let lines = self.backend.static_text();
             for line in lines {
@@ -1577,8 +1580,16 @@ impl Runner<'_> {
             state["UNTRUSTED_WORKING_MEMORY"] = self.memory.metadata();
             self.memory.mask_screen(&mut state);
         }
-        if self.job.answer_only(self.config, &self.goal) {
+        if self.job.answer_only(self.config, &self.goal)
+            || (self.job.mode == Mode::Background
+                && !self.job.multi()
+                && self.row["goal_redirected"] == true
+                && spoken::followup_question(&self.goal))
+        {
             return self.read(&view, &mut state);
+        }
+        if self.job.mode == Mode::Background && spoken::canvas_input(&self.goal) {
+            bail!("mode_escalation_required")
         }
         // A redirect cannot turn a read-only voice question into an action.
         if spoken::question(&self.job.goal) && self.job.mode == Mode::Background {
@@ -1987,6 +1998,18 @@ impl Runner<'_> {
             ..
         } = proposal;
         let step = self.steps;
+        if self.job.mode == Mode::Background
+            && match cmd {
+                Command::Drag(..) => true,
+                Command::Click(p) => view.ax.iter().any(|e| e.canvas() && contains(e.rect, *p)),
+                Command::Key(k) if matches!(k.as_str(), "left" | "right" | "up" | "down") => {
+                    view.ax.iter().any(|e| e.canvas() && e.focused)
+                }
+                _ => false,
+            }
+        {
+            bail!("mode_escalation_required")
+        }
         if !cmd.permitted(self.job.mode, view.window)
             || (!local
                 && self.job.mode == Mode::Drive
@@ -2004,6 +2027,13 @@ impl Runner<'_> {
             })));
         }
         match cmd {
+            Command::Wait => {
+                // A bounded observation cycle. Discard the rest of this batch.
+                self.wait(10)?;
+                self.waited = true;
+                self.replan = true;
+                return Ok("continue");
+            }
             Command::App(_) | Command::Read(_) => return self.memory_action(cmd, &view),
             Command::Done(answer) => {
                 if (proposal.fallback || self.job.multi())
@@ -2095,6 +2125,11 @@ impl Runner<'_> {
                 }
             }
         })?;
+        if let Command::Drag(start, end) = cmd
+            && (!target.canvas() || !contains(target.rect, *start) || !contains(target.rect, *end))
+        {
+            bail!("invalid_target")
+        }
         let multi_screen = if self.job.multi() {
             let mut screen = self.backend.gate_screen(&target)?;
             screen.direct_multiline = screen.writable_value
@@ -2294,6 +2329,7 @@ impl Runner<'_> {
                     Input::Events(t) => ("events", t),
                     Input::PidKey(t) => ("pid_key", t),
                 };
+                self.row["dispatch_ns"] = json!(now);
                 self.row["dispatch"] = json!(kind);
                 self.action_ns.get_or_insert(now);
                 self.row["action_ms"] = json!((now - step_ns) / 1_000_000);
@@ -2779,6 +2815,7 @@ fn execute_inner(
         landed: false,
         misses: 0,
         replan: false,
+        waited: false,
         done_recheck: false,
         watch_save: false,
         press_identity: None,
