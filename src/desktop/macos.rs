@@ -774,7 +774,7 @@ pub(super) struct Mac {
     unattended_background: bool,
     prepared: Option<Owned>,
     prepared_screen: Option<super::gate::Screen>,
-    // Original and current AX numbers of a multi-app web text area.
+    // Original and current AX numbers of a multi-app web field.
     web_set: Option<(usize, usize)>,
     interactive: bool,
 }
@@ -1896,7 +1896,7 @@ impl Backend for Mac {
         self.send_ax(&element, cmd, expected, &live, first_input)?;
         if self.apps.len() > 1
             && let Command::Set(n, _) = cmd
-            && expected.role == "AXTextArea"
+            && web_field_role(&expected.role)
             && prepared.in_web_area
             && self.browser()
         {
@@ -1905,6 +1905,18 @@ impl Backend for Mac {
         first_input.get_or_insert_with(|| Input::Ax(super::run::clock_ns()));
         Ok(())
     }
+}
+
+fn web_field_role(role: &str) -> bool {
+    matches!(role, "AXTextArea" | "AXTextField")
+}
+
+#[test]
+fn l5_incident_and_mail_fields_can_follow_webkit_renumbering() {
+    assert!(web_field_role("AXTextField"));
+    assert!(web_field_role("AXTextArea"));
+    assert!(!web_field_role("AXSecureTextField"));
+    assert!(!web_field_role("AXComboBox"));
 }
 
 // Observation replaces the whole AX vector. Follow only the same handle

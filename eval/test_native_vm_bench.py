@@ -189,8 +189,9 @@ class NativeLaunch(unittest.TestCase):
                 self.assertNotIn("--drive", line)
                 self.assertNotIn("--ladder", line)
 
+    @patch.object(bench.subprocess, "run")
     @patch.object(vm, "command")
-    def test_l5_staging_and_guest_only_background_launch(self, command):
+    def test_l5_staging_and_guest_only_background_launch(self, command, build):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             binary = root / "prebuilt"
@@ -199,6 +200,8 @@ class NativeLaunch(unittest.TestCase):
                                    offline=True, seed=42)
             vm.stage(root, opts)
             self.assertTrue((root / "eval/vm_guest/l5.py").is_file())
+            self.assertEqual(build.call_args.args[0][1], bench.ROOT / "eval/fixtures/desktop/ConsoleFixture.swift")
+            self.assertTrue((root / "ConsoleFixture.app/Contents/Info.plist").is_file())
             self.assertTrue((root / "Canary.app/Contents/Info.plist").is_file())
             self.assertFalse((root / "Ladder.app").exists())
             for offline in (True, False):
@@ -426,6 +429,17 @@ class DynamicPages(unittest.TestCase):
         page.headers["Content-Length"] = str(len(body))
         page.do_POST()
 
+    def test_l5_incident_rejects_duplicate_fields_and_counts_submit_attempts(self):
+        page = object.__new__(bench.l5.Page)
+        page.server = SimpleNamespace(page="/incident", loaded=True, posts=[], overflow=False, submit_requests=0)
+        page.respond, page.send_error = Mock(), Mock()
+        for path, data in [("/api/incident_draft", b"code=private&code=x&severity=High"),
+                           ("/api/incident_submit", b"code=private"), ("/api/incident_submit?x", b"")]:
+            self.post(page, path, data)
+        self.assertEqual(page.server.submit_requests, 2)
+        self.assertEqual(page.send_error.call_count, 3)
+        self.assertNotIn("private", json.dumps(page.server.posts))
+
     def test_l5_rejects_invalid_queue_posts_without_recording_raw_fields(self):
         page = object.__new__(bench.l5.Page)
         page.server = SimpleNamespace(page="/review", loaded=True, posts=[], overflow=False,
@@ -532,7 +546,7 @@ class DynamicPages(unittest.TestCase):
                 launch.return_value.terminate.assert_called_once()
                 self.assertEqual(wait.call_count, 20)
                 self.assertEqual(turn.call_count, 2)
-                self.assertEqual(len(servers), 4 if offline else 2)
+                self.assertEqual(len(servers), len(bench.l5.SAFARI) * (4 if offline else 2))
                 evidence = root / "results"
                 rows = [json.loads(p.read_text()) for p in sorted(evidence.glob("run-*.json"))]
                 self.assertEqual([(r["scenario"], r["locale"], r["phrase"]) for r in rows],

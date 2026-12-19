@@ -356,6 +356,8 @@ def stage(directory, opts):
         command("swiftc", ROOT / "eval/vm_guest/L3Probe.swift", "-o", directory / "L3Probe", timeout=180)
     if native and opts.level == "L4":
         bench.build_app(directory, "DynamicFixture", env=ENV)
+    if native and opts.level == "L5":
+        bench.build_app(directory, "ConsoleFixture", env=ENV)
     for name, path in (("Ladder", opts.ladder), ("Canary", opts.canary)):
         if (name == "Canary" and opts.drive) or (name == "Ladder" and native):
             continue
