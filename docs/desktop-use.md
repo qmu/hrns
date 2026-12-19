@@ -40,6 +40,14 @@ lines, including a local check of every value set earlier in the plan.
 An unexpected change to a value, control, focus, window or sheet discards
 the remaining commands and triggers replanning. Each command consumes a step.
 
+When a model-selected background press fails with `target_changed` before
+input, the worker can observe again and request a fresh decision up to twice
+in that step. It reserves a call for verification and keeps the original
+deadline. A new press must match the same unique AX role and label, pass the
+gate again and use the current observation's control number. The step's
+`recoveries` array preserves the discarded attempts. An attached sheet
+can expose its own controls for observation while input stays blocked.
+
 Chat planning and typed chat judgments have a 256-token output cap, subject
 to the parent's lower limit. The worker requests minimal or low reasoning
 when granted (low first on Gemini and Claude). Set the optional top-level

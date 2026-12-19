@@ -27,7 +27,7 @@ pid_t desktop_frontmost_pid(void) {
     }
 }
 
-bool desktop_window(const char *target, Target *out) {
+bool desktop_window(const char *target, Target *out, CGWindowID pinned) {
     @autoreleasepool {
         NSString *wanted = [NSString stringWithUTF8String:target];
         NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
@@ -41,8 +41,10 @@ bool desktop_window(const char *target, Target *out) {
             NSString *exe = app.executableURL.lastPathComponent;
             if (![wanted isEqual:name] && ![wanted isEqual:bundle]) continue;
             if (out->pid && out->pid != pid) return false; // ambiguous app
-            if (out->pid) continue; // only its frontmost ordinary window
             out->pid = pid;
+            // Only observation of an attached sheet may request the already
+            // pinned parent. Dispatch still requires the frontmost window.
+            if (out->window || (pinned && [entry[(id)kCGWindowNumber] unsignedIntValue] != pinned)) continue;
             out->window = [entry[(id)kCGWindowNumber] unsignedIntValue];
             if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)entry[(id)kCGWindowBounds], &out->bounds)
                 || ![name getCString:out->name maxLength:sizeof(out->name) encoding:NSUTF8StringEncoding]

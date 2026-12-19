@@ -96,7 +96,7 @@ unsafe extern "C" {
     fn hrns_query_session_state() -> bool;
     fn CGPreflightScreenCaptureAccess() -> bool;
     fn desktop_frontmost_pid() -> i32;
-    fn desktop_window(name: *const c_char, out: *mut Target) -> bool;
+    fn desktop_window(name: *const c_char, out: *mut Target, pinned: u32) -> bool;
     fn desktop_capture(pid: i32, id: u32, bytes: *mut u8, size: usize) -> usize;
 }
 
@@ -184,9 +184,13 @@ impl Target {
     }
 
     fn find(name: &CString, settings_read: bool) -> Result<Self> {
+        Self::find_window(name, settings_read, 0)
+    }
+
+    fn find_window(name: &CString, settings_read: bool, pinned: u32) -> Result<Self> {
         // The bridge initializes all fields, including terminated UTF-8 names.
         let mut t: Self = unsafe { std::mem::zeroed() };
-        if !unsafe { desktop_window(name.as_ptr(), &mut t) } {
+        if !unsafe { desktop_window(name.as_ptr(), &mut t, pinned) } {
             if locked() {
                 bail!("screen_locked")
             }
@@ -807,11 +811,32 @@ impl Mac {
     }
 
     fn sheet(&self, w: &Owned) -> bool {
-        w.attr("AXSheets").is_some_and(|sheets| unsafe {
-            CFGetTypeID(sheets.0) != CFArrayGetTypeID() || CFArrayGetCount(sheets.0) > 0
-        }) || w.children(16).iter().any(|child| {
-            child.belongs(self.target.pid) && child.text("AXRole").as_deref() == Some("AXSheet")
-        })
+        !matches!(self.attached_sheet(w), Ok(None))
+    }
+
+    fn attached_sheet(&self, w: &Owned) -> Result<Option<Owned>> {
+        let is_sheet = |e: &Owned| {
+            e.belongs(self.target.pid) && e.text("AXRole").as_deref() == Some("AXSheet")
+        };
+        if let Some(sheets) = w.attr("AXSheets") {
+            unsafe {
+                if CFGetTypeID(sheets.0) != CFArrayGetTypeID() {
+                    return Err(Box::new(TargetChanged("sheet")));
+                }
+                match CFArrayGetCount(sheets.0) {
+                    0 => {}
+                    1 => {
+                        let child = Owned::new(CFRetain(CFArrayGetValueAtIndex(sheets.0, 0)));
+                        return child
+                            .filter(is_sheet)
+                            .map(Some)
+                            .ok_or_else(|| err!("target_changed"));
+                    }
+                    _ => return Err(Box::new(TargetChanged("sheet"))),
+                }
+            }
+        }
+        Ok(w.children(16).into_iter().find(is_sheet))
     }
 
     fn check_control(
@@ -886,8 +911,8 @@ impl Mac {
         self.check_control(cmd, expected, element, same)
     }
 
-    fn window(&self) -> Result<Owned> {
-        let t = Target::find(&self.name, self.settings_read)?;
+    fn pinned_target(&self, window: u32) -> Result<Target> {
+        let t = Target::find_window(&self.name, self.settings_read, window)?;
         let p = process(t.pid)?;
         if t.pid != self.target.pid
             || t.window != self.target.window
@@ -897,6 +922,11 @@ impl Mac {
         {
             return Err(Box::new(TargetChanged("process_or_window")));
         }
+        Ok(t)
+    }
+
+    fn window(&self) -> Result<Owned> {
+        let t = self.pinned_target(0)?;
         let w = self
             .app
             .attr("AXFocusedWindow")
@@ -930,6 +960,32 @@ impl Mac {
             return Err(Box::new(TargetChanged("window_identity")));
         }
         Ok(w)
+    }
+
+    // AppKit can make a sheet the first CG window and AXFocusedWindow.
+    // Follow only a direct attachment of the retained parent, never a
+    // replacement window. All preparation and dispatch still use window().
+    fn observation_window(&self) -> Result<(Owned, Option<Owned>)> {
+        let Some(parent) = &self.window else {
+            let w = self.window()?;
+            let sheet = self.attached_sheet(&w)?;
+            return Ok((w, sheet));
+        };
+        if !parent.belongs(self.target.pid) {
+            return Err(Box::new(TargetChanged("window_identity")));
+        }
+        let Some(sheet) = self.attached_sheet(parent)? else {
+            return Ok((self.window()?, None));
+        };
+        let t = self.pinned_target(self.target.window)?;
+        if !parent
+            .rect()
+            .is_some_and(|rect| rect.iter().zip(t.bounds).all(|(a, b)| (a - b).abs() <= 1.0))
+        {
+            return Err(Box::new(TargetChanged("window_identity")));
+        }
+        let w = Owned::new(unsafe { CFRetain(parent.0) }).unwrap();
+        Ok((w, Some(sheet)))
     }
 }
 
@@ -1125,13 +1181,14 @@ impl Backend for Mac {
     }
 
     fn observe(&mut self) -> Result<View> {
-        let w = self.window()?;
+        let (w, sheet) = self.observation_window()?;
         self.observed_document = if self.unattended_background && !self.settings_read {
             w.local_document()
         } else {
             None
         };
-        let mut queue = std::collections::VecDeque::from(w.children(512));
+        let mut queue =
+            std::collections::VecDeque::from(sheet.as_ref().unwrap_or(&w).children(512));
         self.window = Some(w);
         let previous = std::mem::take(&mut self.elements);
         self.lines.clear();
@@ -1210,7 +1267,7 @@ impl Backend for Mac {
             .collect::<Vec<_>>();
         let previous_ids = std::mem::replace(&mut self.field_ids, field_ids);
         let (frame, jpeg) = self.frame();
-        self.window()?;
+        let (_, current_sheet) = self.observation_window()?;
         let window = self
             .window
             .as_ref()
@@ -1229,7 +1286,7 @@ impl Backend for Mac {
         use sha2::{Digest, Sha256};
         let surface = Surface {
             generation: self.generation,
-            sheet: self.sheet(self.window.as_ref().unwrap()),
+            sheet: sheet.is_some() || current_sheet.is_some(),
             frontmost: self.app.flag("AXFrontmost"),
             windows: self.app.attr("AXWindows").and_then(|v| unsafe {
                 (CFGetTypeID(v.0) == CFArrayGetTypeID()).then(|| CFArrayGetCount(v.0) as usize)

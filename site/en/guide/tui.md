@@ -102,6 +102,8 @@ hrns --preset full --access full --config /operator/hrns.json --extensions +desk
 
 Set `desktop_call_timeout_ms` in the config file to limit each model call. The default is 15000 ms. An expired call stops without retry and reports `actor_timeout` for actions or screen answers, or `decision_timeout` for judgments. Inspect individual steps in `.hrns/desktop-use/<run>/steps.jsonl`.
 
+If a button moves before a model-selected background press, hrns can inspect the window and ask the model to choose again up to twice per step. The new selection must uniquely match the original role and label and pass the safety checks again. The step records discarded attempts in `recoveries`. When a sheet opens, hrns can inspect its controls while input remains blocked.
+
 Add `--voice` or type `/voice` in the TUI. Allow Microphone and Speech Recognition. Press Ctrl+T to start recording and again to finish. Type `/voice` to disable it. Recognition runs on the Mac. By default, final transcripts go to the parent model. The Mac speaks short replies. Say “stop stop” or press Esc twice to stop.
 
 The system locale is the default. Set `"voice_locale": "en-US"` to choose US English. With `"voice_mode": "open"`, continuous listening sends final transcripts, including background speech, to the decider except for local controls. Only speech with a `for_agent` probability of at least 0.70 is accepted. Speech cannot approve actions.

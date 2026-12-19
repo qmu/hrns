@@ -205,6 +205,12 @@ impl Backend for Fake {
         &self.choices
     }
     fn inspect_state(&self, phase: &str, state: &Value) {
+        if self.change == Some("insert_row") && matches!(phase, "A" | "actor") {
+            assert_eq!(state["step"], 1);
+            let index = self.observations - 1;
+            assert_eq!(state["ax"][index]["label"], "Next");
+            assert_eq!(state["ax"][index]["id"], format!("#{}", index + 1));
+        }
         if self.change == Some("appearance") && phase == "answer" {
             assert_eq!(
                 state["choices"],
@@ -313,6 +319,9 @@ impl Backend for Fake {
         })
     }
     fn prepare(&mut self, cmd: &Command, view: &View) -> Result<Element> {
+        if self.change == Some("insert_row") && self.observations == 1 {
+            return Err(Box::new(run::TargetChanged("pid_or_window")));
+        }
         if self.change == Some("memo_frame") {
             return Err(Box::new(run::TargetChanged("frame")));
         }
@@ -484,6 +493,17 @@ impl Backend for Fake {
         surface.sheet |= self.modal == Some("AXSheet");
         surface.sheet |= self.sheet_after_save && self.actions.last().is_some_and(Command::save);
         let mut ax = self.controls.clone().unwrap_or_else(|| vec![button, text]);
+        if self.change == Some("insert_row") && self.observations > 1 {
+            ax[0].id = "#2".into();
+            ax[1].id = "#3".into();
+            ax.insert(
+                0,
+                Element {
+                    label: "Other".into(),
+                    ..element(1)
+                },
+            );
+        }
         if matches!(self.change, Some("drift" | "two_fields")) {
             ax.push(Element {
                 id: "#3".into(),
@@ -584,6 +604,9 @@ impl Backend for Fake {
             }));
         }
         self.actions.push(action.clone());
+        if self.change == Some("changed_after_input") {
+            bail!("target_changed")
+        }
         Ok(())
     }
 }
@@ -718,6 +741,113 @@ fn background_lands_and_counts_both_calls() {
     assert_eq!(rows[0]["ax_reverified"], true);
     assert_eq!(rows[0]["image_counts"], json!({"A":0,"B":2}));
     assert_eq!(rows[0]["decisions"]["B"]["effect_landed"]["noul"], 0.6);
+}
+
+#[test]
+fn l4_moved_press_reobserves_and_uses_a_fresh_pick_in_the_same_step() {
+    let mut b = Fake {
+        change: Some("insert_row"),
+        ax_targets: Some(vec![["AXButton".into(), "Next".into()]]),
+        ..Default::default()
+    };
+    let mut fresh = decision();
+    fresh["answers"]["pick_action"] =
+        json!({"choice":"c2","confidence":0.8,"probabilities":{"c2":0.9}});
+    let (r, rows) = simulate(&mut b, false, vec![decision(), fresh, landed()], 1, 3);
+    assert_eq!(r["status"], "answered", "{r}");
+    assert_eq!(r["decision_calls"], 3);
+    assert_eq!(b.actions, [Command::Press(2)]);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["recoveries"][0]["action"], "press #1");
+    assert_eq!(
+        rows[0]["recoveries"][0]["target_changed"]["field"],
+        "pid_or_window"
+    );
+    assert_eq!(rows[0]["controls"], 3);
+    assert_eq!(rows[0]["action"], "press #2");
+    assert_eq!(rows[0]["decisions"]["A"]["pick_action"]["choice"], "c2");
+}
+
+#[test]
+fn l4_moved_press_actor_rechecks_the_new_target_before_dispatch() {
+    let mut b = Fake {
+        change: Some("insert_row"),
+        ..Default::default()
+    };
+    let replies = vec![
+        decision(),
+        ask_actor_press(),
+        actor("press #2"),
+        review(true),
+    ];
+    let (r, rows) = simulate(&mut b, false, replies, 1, 3);
+    assert_eq!(r["stop_reason"], "confirmation_required");
+    assert_eq!(rows[0]["gate_layer"], "actor_gate");
+    assert_eq!(b.previews, [Command::Press(2)]);
+    assert!(b.actions.is_empty());
+}
+
+#[test]
+fn l4_moved_press_stops_after_two_unsuccessful_recoveries() {
+    let mut b = Fake {
+        moved: true,
+        ..Default::default()
+    };
+    let (r, rows) = simulate(&mut b, false, vec![decision(); 5], 5, 6);
+    assert_eq!(r["stop_reason"], "target_changed");
+    assert_eq!(b.observations, 3);
+    assert_eq!(r["decision_calls"], 3);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["recoveries"].as_array().unwrap().len(), 2);
+    assert!(b.actions.is_empty());
+}
+
+#[test]
+fn l4_moved_press_discards_the_old_plan_and_requires_a_fresh_decision() {
+    let mut b = Fake {
+        chat: true,
+        change: Some("insert_row"),
+        ..Default::default()
+    };
+    let plan = actor(
+        r#"["more",0,0,1,1,1,1,0] press #1
+["last",0,0,1,1,1,1,0] press #2"#,
+    );
+    let stop = actor(r#"["last",0,0,1,1,1,1,0] fail "changed""#);
+    let (r, _) = simulate(&mut b, false, vec![plan, stop], 2, 3);
+    assert_eq!(r["stop_reason"], "actor_stopped");
+    assert_eq!(r["chat_decider_calls"], 2);
+    assert_eq!(b.observations, 2);
+    assert!(b.actions.is_empty() && b.previews.is_empty());
+}
+
+#[test]
+fn l4_moved_press_never_replays_after_input() {
+    let mut b = Fake {
+        change: Some("changed_after_input"),
+        ..Default::default()
+    };
+    let (r, rows) = simulate(&mut b, false, vec![decision(); 3], 2, 4);
+    assert_eq!(r["stop_reason"], "target_changed");
+    assert_eq!(r["decision_calls"], 1);
+    assert_eq!(b.actions, [Command::Press(1)]);
+    assert!(rows[0].get("recoveries").is_none());
+}
+
+#[test]
+fn l4_moved_press_rejects_a_stale_number_even_if_both_rows_are_allowed() {
+    let mut b = Fake {
+        change: Some("insert_row"),
+        ax_targets: Some(vec![
+            ["AXButton".into(), "Next".into()],
+            ["AXButton".into(), "Other".into()],
+        ]),
+        ..Default::default()
+    };
+    let (r, _) = simulate(&mut b, false, vec![decision(), decision(), landed()], 1, 3);
+    assert_eq!(r["decision_calls"], 2);
+    assert_eq!(r["stop_reason"], "target_changed");
+    assert!(b.actions.is_empty() && b.previews.is_empty());
 }
 
 #[test]
