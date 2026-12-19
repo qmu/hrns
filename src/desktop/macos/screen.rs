@@ -147,6 +147,12 @@ impl Mac {
                 .attr("AXDefaultButton")
                 .is_some_and(|b| unsafe { CFEqual(b.0, handle.0) != 0 });
             if let Some(role) = node.modal_role() {
+                // AppKit can publish the sheet's default on its parent window.
+                if role == "AXSheet" {
+                    screen.default_or_destructive |= w
+                        .attr("AXDefaultButton")
+                        .is_some_and(|button| button.same(handle));
+                }
                 screen.modal_role = Some(role);
                 screen.modal_title = node.text("AXTitle").unwrap_or_default();
                 self.modal_text(&node, &mut screen, start);

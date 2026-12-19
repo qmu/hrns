@@ -106,6 +106,27 @@ class DesktopBenchmark(unittest.TestCase):
         with self.assertRaises(bench.l3.Unsupported):
             bench.l4.targets(row, [field, search, dict(field, projectPage=False)])
 
+    def test_l4_search_can_focus_only_the_named_local_page_while_loading(self):
+        row = self.native("L4-2")
+        for n in (19, 17):
+            page = dict(id=n, role="AXWebArea", label="Bench workspace", projectPage=True,
+                        enabled=True, focus=True, set=False, press=False)
+            field = dict(page, id=n+1, role="AXTextField", label="Project", projectID="query", set=True)
+            search = dict(page, id=n+2, role="AXButton", label="Search", projectID="search", press=True)
+            controls = [field, search]
+            original = bench.l4.targets(row, controls)
+            allowed = bench.l4.targets(row, [page, *controls])
+            self.assertEqual(allowed, original + [["AXWebArea", "Bench workspace"]])
+            self.assertEqual(bench.l4.script(row, allowed), bench.l4.script(row, original))
+            for change in (
+                    dict(projectPage=False), dict(role="AXGroup"), dict(label=""), dict(label="*"),
+                    dict(label="Other page"),
+                    dict(focus=False), dict(enabled=False), dict(press=True), dict(set=True)
+            ):
+                self.assertEqual(bench.l4.targets(row, [dict(page, **change), *controls]), original)
+            duplicate = dict(page, id=1, projectPage=False)
+            self.assertEqual(bench.l4.targets(row, [page, duplicate, *controls]), original)
+
     def test_l4_search_needs_the_matching_receipt_after_render(self):
         posts = [dict(path="/api/search", matched=True), dict(path="/api/open", project="Vega-456789")]
         row = self.native("L4-2", loaded=True, rendered=True, overflow=False, loading_at_stop=False,

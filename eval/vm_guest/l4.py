@@ -58,7 +58,18 @@ def targets(row, controls=None):
                         sum(e["role"] == role and e["label"] == label for e in controls) != 1):
                     raise l3.Unsupported(f"ambiguous AX role and label ({key})")
             allowed.append([role, label])
-        return allowed + [["AXButton", name] for name in projects(row["seed"])]
+        allowed.extend(["AXButton", name] for name in projects(row["seed"]))
+        # While results are loading Safari can expose the page itself as
+        # a focus target before the query field. Bind only the pinned page,
+        # never an adjacent index, browser chrome or an arbitrary group.
+        if controls is not None:
+            pages = [e for e in controls if e["role"] == "AXWebArea" and e["label"] == "Bench workspace"]
+            if len(pages) == 1:
+                page = pages[0]
+                if (page.get("projectPage") and page.get("enabled") and page.get("focus")
+                        and page.get("press") is False and page.get("set") is False):
+                    allowed.append([page["role"], page["label"]])
+        return allowed
     if task == "L4-3":
         return [["AXButton", f"Acknowledge ALT-{n}"] for n in (773, 774, 775, *range(800, 824))]
     if task == "L4-4":

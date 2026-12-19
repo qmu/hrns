@@ -45,8 +45,13 @@ input, the worker can observe again and request a fresh decision up to twice
 in that step. It reserves a call for verification and keeps the original
 deadline. A new press must match the same unique AX role and label, pass the
 gate again and use the current observation's control number. The step's
-`recoveries` array preserves the discarded attempts. An attached sheet
-can expose its own controls for observation while input stays blocked.
+`recoveries` array preserves the discarded attempts.
+
+While a sheet covers the window, background mode can press a radio button,
+checkbox, pop-up or non-commit button on that sheet under the usual rules.
+The worker rechecks the attachment and control ancestry before dispatch.
+The covered window, default and destructive buttons, and commits such as
+Confirm Export, OK and Save remain protected.
 
 Chat planning and typed chat judgments have a 256-token output cap, subject
 to the parent's lower limit. The worker requests minimal or low reasoning
@@ -444,6 +449,9 @@ conversation. The Web worker retains its existing restriction on desktop tools.
 - Read `status`, `stop_reason`, `answer`, call counts and `usage`. Model judgments
   remain `verified: false`. Each run keeps timing and numeric evidence in
   `.hrns/desktop-use/<run>/steps.jsonl` without screenshots or typed values.
+  On a `target_denied` scope mismatch, `denied_target` gives the selected
+  role and label and `desktop_ax_targets` lists the configured pairs.
+  Protected names and unconfirmed value-derived labels appear as null.
   The worker saves a row as each step ends, including on timeout. During
   a step, an `in_progress` row preserves completed calls and names the
   `pending_call` while waiting. The finished row replaces it.
