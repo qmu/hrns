@@ -138,7 +138,7 @@ class NativeLaunch(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.object(bench, "ROOT", Path(tmp)), \
                 patch.object(bench.sys, "platform", "other"), patch.object(bench.platform, "platform", return_value="test"), \
                 patch.object(bench.subprocess, "run", side_effect=AssertionError("unexpected launch")), \
-                patch.object(bench.subprocess, "Popen", side_effect=AssertionError("unexpected warmup")), \
+                patch.object(bench.subprocess, "Popen") as launch, \
                 patch("builtins.print"):
             root = Path(tmp)
             binary = root / "hrns"
@@ -147,13 +147,23 @@ class NativeLaunch(unittest.TestCase):
             opts = SimpleNamespace(level="L3", vm_revision="abc", compare=False, seed=42, drive=False,
                                    text=True, ladder=None, canary=root / "Canary.app", offline=True,
                                    caffeinate=True, binary=binary)
+            launch.return_value.poll.return_value = None
             def fake_turn(base, app, opts, row, voice):
                 self.assertIsNone(app[0])
+                self.assertIs(app[2], launch.return_value)
+                launch.return_value.terminate.assert_not_called()
                 self.assertTrue(row["phrase"])
                 row.update(status="pass", success=True)
             with patch.object(bench, "trial", side_effect=fake_turn) as trial:
                 self.assertEqual(bench.run(opts), 0)
             self.assertEqual(trial.call_count, 12)
+            launch.assert_called_once()
+            exe, session, *flags = launch.call_args.args[0]
+            self.assertEqual(exe, root.resolve() / "Canary.app/Contents/MacOS/Canary")
+            self.assertEqual(flags, ["--check-access", "--front"])
+            self.assertTrue(all(call.args[0].parent == session for call in trial.call_args_list))
+            launch.return_value.terminate.assert_called_once()
+            launch.return_value.wait.assert_called_once_with(timeout=10)
             evidence = root / "results"
             for suffix in ["stdout", "stderr", "exit"]:
                 (evidence / ("runner." + suffix)).write_text("0\n")

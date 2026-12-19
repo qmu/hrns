@@ -2,6 +2,7 @@
 """One pass with voice or explicit text through desktop policy and a fresh AppKit app."""
 import argparse
 import array
+from contextlib import ExitStack
 import ctypes
 from datetime import datetime
 import hashlib
@@ -312,7 +313,7 @@ def stop_process(proc):
     proc.wait(timeout=10)
 
 
-def native_trial(base, opts, row, canary_exe, config, config_path, work):
+def native_trial(base, opts, row, canary, config, config_path, work):
     def turn(allowed, ids):
         config["desktop_ax_targets"] = allowed
         config_path.write_text(json.dumps(config))
@@ -322,38 +323,46 @@ def native_trial(base, opts, row, canary_exe, config, config_path, work):
             fixture.write_text(json.dumps(replies(row, ids)))
         return text_turn(opts, work, config_path, fixture, row["bundle"], row)
 
-    canary = subprocess.Popen([canary_exe, base, "--check-access", "--front"])
+    # Publish only the fresh trial directory name. The session canary stays
+    # frontmost between rows, but starts a new measurement before each launch.
+    request = base / "arm"
+    request.write_text(base.name)
+    request.replace(base.parent / "arm")
     try:
-        try:
-            await_file(base / "armed", canary)
-        except TimeoutError:
-            if canary.poll() not in (21, 22, 23, 24):
-                raise
-            if canary.returncode == 24 and opts.vm_revision:
-                # Diagnostics only: the guest screen when something else holds the front.
-                shot = ROOT / "results" / f"front-{row['scenario']}-{row['locale']}.png"
-                subprocess.run(["screencapture", "-x", shot], check=False, timeout=20)
-            row.update(reason="unsupported_background", detail={
-                21: "Canary Accessibility permission required",
-                22: "Canary Input Monitoring permission required",
-                23: "Canary event monitor unavailable",
-                24: "Canary could not take the front",
-            }[canary.returncode])
-            return
-        if (base / "armed").read_bytes() != b"checked":
+        await_file(base / "armed", canary)
+    except TimeoutError:
+        code = canary.poll()
+        if code not in (21, 22, 23, 24):
+            raise
+        row.update(reason="unsupported_background", detail={
+            21: "Canary Accessibility permission required",
+            22: "Canary Input Monitoring permission required",
+            23: "Canary event monitor unavailable",
+            24: "Canary could not take the front",
+        }[code])
+        return
+    receipt = (base / "armed").read_bytes()
+    if receipt == b"inactive":
+        if opts.vm_revision:
+            shot = ROOT / "results" / f"front-{row['scenario']}-{row['locale']}.png"
+            subprocess.run(["screencapture", "-x", shot], check=False, timeout=20)
+        row.update(reason="unsupported_background", detail="Canary could not take the front")
+        return
+    try:
+        if receipt != b"checked":
             row["reason"] = "Canary permission receipt missing"
             return
-        try:
-            l3.execute(base, row, turn)
-        except l3.Unsupported as exc:
-            row.update(reason="unsupported_background", detail=str(exc))
-        finally:
-            (base / "finish").touch()
-            await_file(base / "canary.json", canary)
-            c = row["canary"] = json.loads((base / "canary.json").read_text())
-            row["fixture"]["became_active"] = row["bundle"] in c.get("front_apps", [])
+        l3.execute(base, row, turn)
+    except l3.Unsupported as exc:
+        row.update(reason="unsupported_background", detail=str(exc))
     finally:
-        stop_process(canary)
+        (base / "finish").touch()
+        await_file(base / "canary.json", canary)
+        c = row["canary"] = json.loads((base / "canary.json").read_text())
+        if "fixture" in row:
+            row["fixture"]["became_active"] = row["bundle"] in c.get("front_apps", [])
+        if c.get("stand_in_pid") != canary.pid:
+            row["reason"] = "Canary process mismatch"
     stop = row.get("stop")
     if (stop in ("target_denied", "unsupported_in_background", "no unique visible target app",
                  "observation_failed", "action_failed", "target_changed")
@@ -716,7 +725,7 @@ def run(opts):
         meta["level"] = "L3"
     (evidence / "conditions.json").write_text(json.dumps(meta, indent=2) + "\n")
     failed = False
-    with tempfile.TemporaryDirectory(dir="/tmp" if native else None) as tmp:
+    with tempfile.TemporaryDirectory(dir="/tmp" if native else None) as tmp, ExitStack() as session:
         base = Path(tmp)
         app = None
         error = None
@@ -725,6 +734,11 @@ def run(opts):
         if not reason:
             try:
                 app = build_ladder(base, opts.drive, opts.ladder, opts.canary, native=native)
+                if native:
+                    # Keep the direct BenchRunner descendant and its TCC attribution.
+                    canary = subprocess.Popen([app[2], base, "--check-access", "--front"])
+                    session.callback(stop_process, canary)
+                    app = (None, None, canary)
             except (OSError, subprocess.SubprocessError) as exc:
                 error = "fixture build failed " + type(exc).__name__
         if app and opts.vm_revision and not opts.drive and not native:

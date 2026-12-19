@@ -4,7 +4,7 @@ import AppKit
 // It counts synthetic input events (source pid not 0, i.e. posted by some process) seen
 // session-wide, and pasteboard changes. Hardware input from the person has source pid 0.
 // Events posted only to one process (CGEventPostToPid) are not session-wide and are not seen.
-let directory = URL(fileURLWithPath: CommandLine.arguments[1])
+let root = URL(fileURLWithPath: CommandLine.arguments[1])
 let me = Int64(ProcessInfo.processInfo.processIdentifier)
 var synthetic: [String: Int] = [:]
 var posters: [String: Int] = [:]
@@ -29,10 +29,14 @@ func countEvent(_ e: NSEvent) {
 let monitor = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: countEvent)
 if checkAccess && monitor == nil { exit(23) }
 let standIn = CommandLine.arguments.contains("--front")
+let parent = getppid()
 let application = NSApplication.shared
 var window: NSWindow?
 if standIn {
-    guard checkAccess else { exit(24) }
+    let guest = Bundle.main.bundleURL.deletingLastPathComponent().path
+    guard checkAccess, getuid() == 501,
+          guest.range(of: #"^/Users/admin/bench/hrns-trial-[0-9]+-[0-9]+-[0-9]+$"#,
+                      options: .regularExpression) != nil else { exit(24) }
     application.setActivationPolicy(.regular)
     window = NSWindow(contentRect: NSRect(x: 20, y: 30, width: 220, height: 60),
                       styleMask: [.titled], backing: .buffered, defer: false)
@@ -45,29 +49,85 @@ if standIn {
     application.finishLaunching()
     window?.makeKeyAndOrderFront(nil)
     application.activate(ignoringOtherApps: true)
-    let deadline = Date().addingTimeInterval(5)
-    while !application.isActive || window?.isKeyWindow != true ||
-            NSWorkspace.shared.frontmostApplication?.processIdentifier != pid_t(me) {
-        if Date() > deadline { exit(24) }
-        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
-    }
 }
-let pointer = NSEvent.mouseLocation
+var trial: URL?
+var pending: URL?
+var deadline = Date.distantPast
+var pointer = NSEvent.mouseLocation
 var pointerMoved = false
-let frontStart = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1
-let frontStartName = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "none"
-var fronts: [String] = [frontStartName]
+var frontStart: pid_t = -1
+var fronts: [String] = []
 NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { n in
+    guard trial != nil else { return }
     let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
     fronts.append(app?.bundleIdentifier ?? "pid \(app?.processIdentifier ?? -1)")
 }
-let receipt = checkAccess ? Data("checked".utf8) : Data()
-try! receipt.write(to: directory.appendingPathComponent("armed"), options: .atomic)
+
+func holdsFront() -> Bool {
+    application.isActive && window?.isKeyWindow == true &&
+        NSWorkspace.shared.frontmostApplication?.processIdentifier == pid_t(me)
+}
+
+func arm(_ directory: URL) {
+    if standIn {
+        synthetic.removeAll()
+        posters.removeAll()
+        paste = NSPasteboard.general.changeCount
+        pasteChanged = false
+        pointer = NSEvent.mouseLocation
+        pointerMoved = false
+    }
+    let front = NSWorkspace.shared.frontmostApplication
+    frontStart = front?.processIdentifier ?? -1
+    fronts = [front?.bundleIdentifier ?? "none"]
+    trial = directory
+    let receipt = checkAccess ? Data("checked".utf8) : Data()
+    do {
+        try receipt.write(to: directory.appendingPathComponent("armed"), options: .atomic)
+    } catch {
+        trial = nil
+        if !standIn { exit(25) }
+    }
+}
+
+if !standIn { arm(root) }
 Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
+    if standIn && getppid() != parent { exit(0) }
+    guard let directory = trial else {
+        if let next = pending {
+            if holdsFront() {
+                pending = nil
+                arm(next)
+            } else if Date() >= deadline {
+                pending = nil
+                try? Data("inactive".utf8).write(to: next.appendingPathComponent("armed"), options: .atomic)
+            }
+            return
+        }
+        let request = root.appendingPathComponent("arm")
+        guard let name = try? String(contentsOf: request, encoding: .utf8),
+              name.range(of: #"^hrns_bench_[a-z0-9_]+$"#, options: .regularExpression) != nil,
+              (try? FileManager.default.removeItem(at: request)) != nil
+        else { return }
+        pending = root.appendingPathComponent(name)
+        deadline = Date().addingTimeInterval(5)
+        // Only reacquire the front between measurements. A loss of focus
+        // during a trial must remain visible in that trial's receipt.
+        if !holdsFront() {
+            window?.makeKeyAndOrderFront(nil)
+            application.activate(ignoringOtherApps: true)
+        }
+        return
+    }
+    if standIn && !FileManager.default.fileExists(atPath: directory.path) {
+        // A timed-out trial was discarded by the driver.
+        trial = nil
+        return
+    }
     pasteChanged = pasteChanged || NSPasteboard.general.changeCount != paste
     if standIn {
         pointerMoved = pointerMoved || NSEvent.mouseLocation != pointer
-        if !application.isActive || window?.isKeyWindow != true {
+        if !holdsFront() {
             if fronts.last != "canary inactive" { fronts.append("canary inactive") }
         }
     }
@@ -82,7 +142,8 @@ Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
         }
         let data = try! JSONSerialization.data(withJSONObject: state)
         try! data.write(to: directory.appendingPathComponent("canary.json"), options: .atomic)
-        exit(0)
+        if !standIn { exit(0) }
+        trial = nil
     }
 }
 if !standIn { application.setActivationPolicy(.prohibited) }

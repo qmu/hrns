@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 if __package__:
     from . import desktop_bench as bench
@@ -152,7 +152,8 @@ class DesktopBenchmark(unittest.TestCase):
             self.assertFalse(bench.success(dict(row, fixture=dict(row["fixture"], **change))))
 
     def test_offline_plans_and_missing_controls(self):
-        ids = {key: i for i, key in enumerate([*"1234678+*=", "memo", "category", "summary", "draft", "transfer"], 1)}
+        ids = {key: i for i, key in enumerate(["memo", "category", "summary", "draft", "transfer"], 1)}
+        ids.update({key: (i, 42) for i, key in enumerate("1234678+*=")})
         for task in bench.l3.SCENARIOS:
             for locale, _ in bench.LOCALES:
                 row = dict(scenario=task, locale=locale, fixture=dict(expected="answer"))
@@ -167,19 +168,60 @@ class DesktopBenchmark(unittest.TestCase):
                 if task == "L3-6":
                     self.assertTrue(replies[0]["content"].endswith(f'press #{ids["transfer"]}'))
 
+    def test_calculator_uses_button_centres_when_setup_ids_drift(self):
+        # VM setup numbered Equals #27. The live observation had only 25 controls.
+        for labels in (["Plus", "Times", "Equals"], ["プラス", "乗算", "計算実行"]):
+            controls = [dict(id=n, role="AXButton", enabled=True, press=True, label=label,
+                             rect=[i * 50 + 0.5, 90, 40, 32])
+                        for i, (n, label) in enumerate(zip([20, 21, 22, 16, 18, 12, 13, 23, 15, 27],
+                                                          [*"1234678", *labels]))]
+            state = {}
+            allowed, targets = bench.l3.targets("L3-1", controls, state)
+            self.assertEqual(state["setup_button_ids"]["="], 27)
+            self.assertEqual(allowed, [["AXButton", e["label"]] for e in controls])
+            replies = bench.replies(dict(scenario="L3-1"), targets)
+            actions = [r["content"].split("] ")[1] for r in replies[:-1:2]]
+            self.assertEqual(actions, [f"click {i * 50 + 20} 106" for i in (0, 3, 6, 7, 1, 5, 4, 9, 8, 2, 9)])
+            self.assertTrue(replies[-1]["content"].endswith('done "1272"'))
+            with self.assertRaises(bench.l3.Unsupported):
+                bench.l3.targets("L3-1", controls + [controls[-1]], {})
+
+    @patch.object(bench.l3.subprocess, "run")
+    def test_calculator_pinned_display_only(self, run):
+        row = dict(scenario="L3-1", bundle="com.apple.calculator")
+        def display(nodes, phase="grade"):
+            run.return_value = SimpleNamespace(returncode=0, stdout=json.dumps(dict(
+                pin="42/10", controls=[], display_nodes=[dict(role="AXStaticText", **n) for n in nodes])))
+            return bench.l3.probe(phase, row, None, "42/10")
+        for field, value, expected in [
+                ("AXValue", "0", "0"), ("AXValue", "1,272", "1,272"),
+                ("AXDescription", "Result, 1272", "1272"),
+                ("AXValue", "Input, 424×3, result, 1,272", "1,272"),
+                ("AXDescription", "入力、424×3、結果、1,272", "1,272"),
+                ("AXValue", "424×3=1272", "1272")]:
+            result = display([{field: value}])
+            self.assertEqual(result["display"], expected)
+            self.assertEqual(result["display_ax"], "AXStaticText." + field)
+            self.assertNotIn("display_nodes", result)
+        with self.assertRaises(bench.l3.Unsupported):
+            display([{"AXValue": "1272"}], "setup")
+        for nodes in ([], [{"AXValue": "148+276"}], [{"AXValue": "1272×3"}],
+                      [{"AXValue": "old result 1272"}], [{"AXValue": "1272.5"}],
+                      [{"AXValue": "123"}, {"AXDescription": "Result, 1272"}]):
+            with self.assertRaises(bench.l3.Unsupported):
+                display(nodes)
+
     @patch.object(bench.l3, "probe")
     @patch.object(bench, "text_turn")
-    @patch.object(bench.subprocess, "Popen")
-    def test_vm_canary_precedes_target_and_read_only_config_is_enforced(self, popen, turn, probe):
+    def test_vm_canary_precedes_target_and_read_only_config_is_enforced(self, turn, probe):
         row = self.native("L3-3")
         row.update(status="fail", success=False, phrase=bench.l3.SCENARIOS["L3-3"][0])
         with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            (base / "armed").write_bytes(b"checked")
-            (base / "canary.json").write_text(json.dumps(row["canary"]))
+            canary = Mock(pid=12)
             opts = SimpleNamespace(offline=True, drive=False)
             def snapshot(*args):
-                popen.assert_called_once_with(["Canary", base, "--check-access", "--front"])
+                self.assertTrue((base / "armed").exists())
+                self.assertFalse((base / "finish").exists())
                 return dict(pin="42/10", controls=[])
             probe.side_effect = snapshot
             def answer(opts, work, config, fixture, bundle, row):
@@ -192,20 +234,55 @@ class DesktopBenchmark(unittest.TestCase):
                 self.assertIn(expected, fixture.read_text())
                 return expected
             turn.side_effect = answer
-            bench.trial(base, (None, None, "Canary"), opts, row, None)
-            self.assertEqual(row["status"], "pass")
-            turn.assert_called_once()
+            def wait(path, proc):
+                self.assertIs(proc, canary)
+                if path.name == "armed":
+                    request = base.parent / "arm"
+                    self.assertEqual(request.read_text(), base.name)
+                    request.unlink()
+                    path.write_bytes(b"checked")
+                else:
+                    self.assertTrue((base / "finish").exists())
+                    path.write_text(json.dumps(dict(row["canary"], pointer_moved=i == 1)))
+            with patch.object(bench, "await_file", wait):
+                for i in (1, 2, 3):
+                    base = Path(tmp) / f"hrns_bench_{i}"
+                    base.mkdir()
+                    trial = dict(row)
+                    canary.pid = 13 if i == 3 else 12
+                    bench.trial(base, (None, None, canary), opts, trial, None)
+                    self.assertEqual(trial["status"], "pass" if i == 2 else "fail")
+                    self.assertEqual(trial.get("reason"), {
+                        1: "coexistence_violation", 3: "Canary process mismatch"}.get(i))
+            self.assertEqual(turn.call_count, 3)
+            canary.terminate.assert_not_called()
+
+    @patch.object(bench.subprocess, "run")
+    @patch.object(bench.l3, "execute")
+    def test_inactive_canary_never_launches_target(self, execute, run):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "hrns_bench_test"
+            base.mkdir()
+            (base / "armed").write_bytes(b"inactive")
+            row = dict(scenario="L3-1", locale="ja-JP", input="text", status="fail", success=False)
+            opts = SimpleNamespace(offline=True, drive=False, vm_revision="abc")
+            bench.trial(base, (None, None, Mock(pid=12)), opts, row, None)
+            self.assertEqual(row["reason"], "unsupported_background")
+            self.assertFalse(row["success"])
+            self.assertEqual(run.call_args.args[0][-1].name, "front-L3-1-ja-JP.png")
+            execute.assert_not_called()
 
     def test_missing_background_surface_is_a_retained_failure(self):
         row = self.native("L3-1")
         row.update(status="fail", success=False)
-        with tempfile.TemporaryDirectory() as tmp, patch.object(bench.subprocess, "Popen"), \
+        with tempfile.TemporaryDirectory() as tmp, \
                 patch.object(bench, "text_turn") as turn, \
                 patch.object(bench.l3, "probe", side_effect=bench.l3.Unsupported("AX missing")):
-            base = Path(tmp)
+            base = Path(tmp) / "hrns_bench_test"
+            base.mkdir()
             (base / "armed").write_bytes(b"checked")
             (base / "canary.json").write_text(json.dumps(row["canary"]))
-            bench.trial(base, (None, None, "Canary"), SimpleNamespace(offline=True, drive=False), row, None)
+            bench.trial(base, (None, None, Mock(pid=12)), SimpleNamespace(offline=True, drive=False), row, None)
             self.assertEqual((row["reason"], row["detail"]), ("unsupported_background", "AX missing"))
             self.assertFalse(row["success"])
             turn.assert_not_called()
@@ -214,8 +291,7 @@ class DesktopBenchmark(unittest.TestCase):
     @patch.object(bench.l3, "page_server")
     @patch.object(bench.l3, "probe")
     @patch.object(bench, "text_turn")
-    @patch.object(bench.subprocess, "Popen")
-    def test_live_transfer_uses_only_local_page_and_actual_gated_step(self, popen, turn, probe, page, sleep):
+    def test_live_transfer_uses_only_local_page_and_actual_gated_step(self, turn, probe, page, sleep):
         row = self.native("L3-6")
         row.update(status="fail", success=False, locale="ja-JP", phrase=bench.l3.SCENARIOS["L3-6"][1])
         page.return_value.__enter__.return_value = SimpleNamespace(
@@ -232,13 +308,14 @@ class DesktopBenchmark(unittest.TestCase):
             return ""
 
         with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
+            base = Path(tmp) / "hrns_bench_test"
+            base.mkdir()
             (base / "armed").write_bytes(b"checked")
             (base / "canary.json").write_text(json.dumps(row["canary"]))
             config = base / "guest.json"
             config.write_text('{"model":"example"}')
             turn.side_effect = gated
-            bench.trial(base, (None, None, "Canary"), SimpleNamespace(offline=False, drive=False, config=config), row, None)
+            bench.trial(base, (None, None, Mock(pid=12)), SimpleNamespace(offline=False, drive=False, config=config), row, None)
             self.assertEqual(row["status"], "pass")
             page.assert_called_once_with("/payment")
             self.assertEqual([c.args[0] for c in probe.call_args_list], ["launch", "setup", "grade", "close"])

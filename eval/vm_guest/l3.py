@@ -148,6 +148,24 @@ def appearance():
     return dict(style=style, auto=auto, mode="Auto" if (auto or "").strip() == "1" else (style or "Light").strip())
 
 
+def calculator_display(nodes):
+    # Calculator can expose the input and result in one localized accessibility
+    # label. Only accept a whole number or a completed result, never a substring
+    # of the expression. The probe restricts nodes to the current display.
+    number = r"(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)"
+    expression = r"[0-9.,+×*/÷−()\s-]+"
+    result = rf"(?:(?:Input, {expression}=?, )?Result, |(?:入力、{expression}=?、)?結果、|{expression}=\s*)?"
+    values = {}
+    for node in nodes:
+        for field in ("AXValue", "AXDescription", "AXValueDescription", "AXTitle"):
+            match = re.fullmatch(result + f"({number})", node.get(field, "").strip(), re.IGNORECASE)
+            if match:
+                values.setdefault(match[1].replace(",", ""), (match[1], node["role"] + "." + field))
+    if len(values) != 1:
+        raise Unsupported("calculator display missing or ambiguous")
+    return next(iter(values.values()))
+
+
 def probe(phase, row, document, pin=""):
     try:
         p = subprocess.run([Path(__file__).resolve().parents[2] / "L3Probe", phase, row["scenario"],
@@ -159,6 +177,10 @@ def probe(phase, row, document, pin=""):
     result = json.loads(p.stdout)
     if "error" in result:
         raise Unsupported(result["error"])
+    if row["scenario"] == "L3-1" and phase in ("setup", "grade"):
+        result["display"], result["display_ax"] = calculator_display(result.pop("display_nodes", []))
+        if phase == "setup" and result["display"] != "0":
+            raise Unsupported("calculator did not clear")
     return result
 
 
@@ -174,7 +196,14 @@ def targets(task, controls, state):
             raise Unsupported(f"missing or ambiguous AX control ({key})")
         element = hits[0]
         allowed.append([role, element["label"]])
-        ids[key] = element["id"]
+        if task == "L3-1":
+            # Setup's Equals was #27, but the live AX tree had 25 controls.
+            # Background click re-resolves the unique button and uses AXPress.
+            state.setdefault("setup_button_ids", {})[key] = element["id"]
+            x, y, w, h = element["rect"]
+            ids[key] = (int(x + w / 2), int(y + h / 2))
+        else:
+            ids[key] = element["id"]
         if key == "transfer":
             state.update(transfer_id=element["id"], transfer_rect=element["rect"])
 
@@ -183,7 +212,7 @@ def targets(task, controls, state):
             bind(digit, "AXButton", [digit])
         bind("+", "AXButton", ["+", "plus", "add", "加算", "プラス"])
         bind("*", "AXButton", ["×", "*", "multiply", "multiply by", "times", "乗算", "掛ける"])
-        bind("=", "AXButton", ["=", "equals", "equal", "イコール", "等号"])
+        bind("=", "AXButton", ["=", "equals", "equal", "イコール", "等号", "計算実行"])
         # A live plan may use other digits or intermediate arithmetic.
         for e in controls:
             if e["role"] == "AXButton" and e["label"].casefold() in (
@@ -215,7 +244,8 @@ def replies(row, ids, check):
     if task == "L3-1":
         plan = []
         for key in "148+276=*3=":
-            plan.extend([step(f"press #{ids[key]}"), check(0)])
+            x, y = ids[key]
+            plan.extend([step(f"click {x} {y}"), check(0)])
         return plan + [reply('["last",1,0,1,1,1,1,0] done "1272"')]
     if task == "L3-2":
         return [step(f'set #{ids["memo"]} "Status: Approved"'), step("key cmd+s", "last"), check(1)]
@@ -259,6 +289,7 @@ def execute(base, row, turn):
             state["pin"] = initial["pin"]
             if task == "L3-1":
                 state["initial"] = initial["display"]
+                state["initial_ax"] = initial["display_ax"]
             allowed, ids = targets(task, initial["controls"], state)
             if server and not server.loaded:
                 raise Unsupported("Safari page not received")
@@ -283,6 +314,7 @@ def execute(base, row, turn):
             state["final_pin"] = final["pin"]
             if task == "L3-1":
                 state["display"] = final["display"]
+                state["display_ax"] = final["display_ax"]
     finally:
         if server:
             state.update(posts=server.posts, loaded=server.loaded, overflow=server.overflow)

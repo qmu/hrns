@@ -51,6 +51,12 @@ extension AXUIElement {
         return value
     }
     func text(_ name: String) -> String { attr(name) as? String ?? "" }
+    func displayText(_ name: String) -> String? {
+        guard let raw = attr(name), CFGetTypeID(raw) != CFBooleanGetTypeID() else { return nil }
+        let value = (raw as? String) ?? (raw as? NSAttributedString)?.string ?? (raw as? NSNumber)?.stringValue
+        guard let value, value.utf8.count <= 256, value.contains(where: \.isNumber) else { return nil }
+        return value
+    }
     func link(_ name: String) -> String { (attr(name) as? URL)?.absoluteString ?? text(name) }
     func node(_ name: String) -> AXUIElement? {
         guard let v = attr(name), CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
@@ -164,7 +170,8 @@ func snapshot() -> [String: Any]? {
     // Mirror Mac::observe's breadth-first numbering for scripted replies.
     var controls: [[String: Any]] = []
     var queue = window.children(512)
-    var values = Set<String>()
+    var displayCandidates: [(AXUIElement, String, CGRect)] = []
+    var seven: CGRect?, equals: CGRect?
     var web = false, list = false, pending = false, clear: AXUIElement?
     var i = 0
     while i < queue.count && controls.count < 96 && Date() < deadline {
@@ -182,13 +189,9 @@ func snapshot() -> [String: Any]? {
             continue
         }
         if role == "AXTextArea", task == "L3-2", e.text("AXValue") == "Status: Pending" { pending = true }
-        if task == "L3-1", ["AXStaticText", "AXTextField", "AXTextArea"].contains(role) {
-            let v = e.attr("AXValue")
-            let value = (v as? String) ?? (v as? NSNumber)?.stringValue ?? ""
-            // Never mistake a keypad label or a previous history entry for the display.
-            if value.range(of: #"^[0-9,]+$"#, options: .regularExpression) != nil,
-               e.node("AXParent")?.text("AXRole") != "AXButton",
-               let rect = e.bounds(), bounds.intersects(rect) { values.insert(value) }
+        if task == "L3-1", ["AXStaticText", "AXTextField", "AXTextArea", "AXScrollArea", "AXGroup"].contains(role),
+           let rect = e.bounds(), bounds.intersects(rect), e.node("AXParent")?.text("AXRole") != "AXButton" {
+            displayCandidates.append((e, role, rect))
         }
         if role == "AXStaticText" { continue }
         let actions = e.actions
@@ -202,8 +205,13 @@ func snapshot() -> [String: Any]? {
         var labels = ["AXTitle", "AXDescription", "AXPlaceholderValue"].map { e.text($0) }
         if role == "AXPopUpButton" { labels.append(e.text("AXValue")) }
         let label = labels.first(where: { !$0.isEmpty }) ?? ""
-        if task == "L3-1", role == "AXButton", ["AC","C","Clear","All Clear","消去","すべて消去"].contains(label) {
-            clear = e
+        if task == "L3-1", role == "AXButton", press {
+            switch label.lowercased() {
+            case "7": seven = rect
+            case "=", "equals", "equal", "イコール", "等号", "計算実行": equals = rect
+            case "ac", "c", "clear", "clear all", "all clear", "消去", "すべて消去", "すべてを消去": clear = e
+            default: break
+            }
         }
         controls.append(["id": controls.count + 1, "role":role, "label": String(label.prefix(48)),
                          "press": press, "set": set, "enabled": e.attr("AXEnabled") as? Bool == true,
@@ -217,9 +225,25 @@ func snapshot() -> [String: Any]? {
             guard button.press() else { reject("AX clear failed") }
             return nil
         }
-        problem = "calculator display AXValue unavailable"
-        guard values.count == 1, let display = values.first, phase != "setup" || display == "0" else { return nil }
-        result["display"] = display
+        // Basic mode's display sits above the keypad. Exclude the history
+        // sidebar and button labels even when a nested AXGroup wraps them.
+        problem = "calculator display unavailable"
+        guard let seven, let equals, seven.minX < equals.maxX else { return nil }
+        var nodes: [[String: String]] = []
+        for (element, role, rect) in displayCandidates where
+            rect.midY < seven.minY && rect.midY >= bounds.minY &&
+            rect.midX >= seven.minX && rect.midX <= equals.maxX {
+            var fields: [String: String] = [:]
+            for key in ["AXValue", "AXDescription", "AXValueDescription", "AXTitle"] {
+                fields[key] = element.displayText(key)
+            }
+            if !fields.isEmpty {
+                fields["role"] = role
+                nodes.append(fields)
+            }
+        }
+        guard !nodes.isEmpty else { return nil }
+        result["display_nodes"] = nodes
     case "L3-2":
         problem = "memo not loaded in AXTextArea"
         if phase == "setup" && !pending { return nil }
