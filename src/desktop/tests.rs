@@ -5236,6 +5236,32 @@ fn l5_multiline_requires_a_text_area_and_never_posts_return() {
 }
 
 #[test]
+fn l5_console_planner_failure_records_only_the_kind() {
+    for (reply, kind) in [
+        (
+            json!({"error":{"kind":"http","message":"private source"}}),
+            "http",
+        ),
+        (actor("private source"), "invalid_plan"),
+    ] {
+        let mut b = Fake {
+            apps: Some(vec!["Safari".into(), "ConsoleFixture".into()]),
+            change: Some("console"),
+            chat: true,
+            ..Fake::default()
+        };
+        let (r, rows) = simulate(&mut b, false, vec![mail_plan("app 2"), reply], 2, 4);
+        assert_eq!(r["stop_reason"], "decision_failed", "{rows:?}");
+        assert_eq!(rows[0]["outcome"], "continue");
+        assert_eq!(rows[1]["app_index"], 2);
+        assert!(rows[1]["model_calls"]["A"].is_object());
+        assert!(rows[1]["action"].is_null());
+        assert_eq!(rows[1]["decision_failure"], kind);
+        assert!(!json!(rows).to_string().contains("private source"));
+    }
+}
+
+#[test]
 fn l5_static_text_visible_on_initial_and_switched_app_without_mutation() {
     let mut b = Fake {
         apps: Some(vec!["Safari".into(), "Console".into()]),

@@ -278,6 +278,9 @@ def record_result(row, work, result):
     if result.get("log_path"):
         steps = (work / result["log_path"]).read_text().splitlines()
         row["steps"] = [json.loads(line) for line in steps]
+        if row["stop"] == "decision_failed" and row["steps"] and "decision_failure" in row["steps"][-1]:
+            # An offline responder may already have identified why it returned HTTP 400.
+            row.setdefault("decision_failure", row["steps"][-1]["decision_failure"])
     if result.get("status") == "unavailable" and "permission" in str(row["stop"]):
         row.update(status="skip", reason=row["stop"])
     return result.get("answer") or ""

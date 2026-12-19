@@ -842,6 +842,13 @@ impl Runner<'_> {
         input
     }
 
+    // Keep failed multi-app plans diagnosable without copying provider text or AX data.
+    fn plan_failure(&mut self, kind: &'static str) {
+        if self.job.multi() {
+            self.row["decision_failure"] = json!(kind);
+        }
+    }
+
     fn chat_plan(&mut self, step_ns: u64, view: View, mut state: Value) -> Result<&'static str> {
         self.check()?;
         let first = self.steps;
@@ -859,7 +866,8 @@ impl Runner<'_> {
         let input = self.actor_state(&state);
         #[cfg(test)]
         self.backend.inspect_state("planner", &input);
-        let body = plan::request(self.config, self.ui.prompt, &input)?;
+        let body = plan::request(self.config, self.ui.prompt, &input)
+            .inspect_err(|_| self.plan_failure("invalid_request"))?;
         let config = self.config;
         let grant = self.model.budget_status();
         let spare = decider::available(config, &grant)
@@ -877,9 +885,12 @@ impl Runner<'_> {
                 })
             })
         })?;
-        let text = decider::content(&response)?;
-        buffered?;
+        let text = decider::content(&response).inspect_err(|_| {
+            self.plan_failure(actor_failure(&response, true).unwrap_or("invalid_response"));
+        })?;
+        buffered.inspect_err(|_| self.plan_failure("stream_limit"))?;
         if !stream.agrees(text) {
+            self.plan_failure("stream_mismatch");
             bail!("decision_failed")
         }
         let can_verify = spare && decider::available(config, &self.model.budget_status());
@@ -991,7 +1002,11 @@ impl Runner<'_> {
         });
         self.in_plan = false;
         self.check()?;
-        fed?;
+        fed.inspect_err(|error| {
+            if error.to_string() == "decision_failed" {
+                self.plan_failure("invalid_plan");
+            }
+        })?;
         match outcome {
             "verify" => self.verify(),
             "confirm_previous" => {

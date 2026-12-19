@@ -115,6 +115,10 @@ def markers(values):
     return {k: body_marker(v.encode()) for k, v in values.items()}
 
 
+class TransferMismatch(ValueError):
+    """Only fixed failure kinds, never copied values or AX labels."""
+
+
 def transfer_script(server, message):
     # Offline only. Read the actor's actual memory/AX observations, never
     # the expected fixture values. Every action uses the current local ID.
@@ -145,16 +149,30 @@ def transfer_script(server, message):
                             7: ("Save Draft", None)}[step]
             last = step == 7
         elif len(message["apps"]) == 2 and slot == 2:
-            lines = message["apps"][0]["UNTRUSTED_STATIC_TEXT"]
-            pattern = re.compile(r"Staging: Port (\d+), Timeout (\d+), Retries (\d+)")
-            [values] = [match.groups() for line in lines if (match := pattern.fullmatch(line))]
+            lines = message["apps"][0].get("UNTRUSTED_STATIC_TEXT", [])
+            # AX table traversal can visit a cell via both its row and column.
+            # Require one distinct complete tuple, never join unrelated cells.
+            pattern = re.compile(r"Staging: Port ([0-9]+), Timeout ([0-9]+), Retries ([0-9]+)")
+            rows = {" ".join(line.split()) for line in lines if line.lstrip().startswith("Staging:")}
+            if len(rows) != 1:
+                raise TransferMismatch("staging_conflict" if rows else "staging_missing")
+            match = pattern.fullmatch(rows.pop())
+            if not match:
+                raise TransferMismatch("staging_incomplete")
+            values = match.groups()
             label, value = {2: ("Port", values[0]), 3: ("Timeout", values[1]), 4: ("Retry", None),
                             5: ("Retries", values[2]), 6: ("Apply", None)}[step]
             last = step == 6
         else:
             raise ValueError
         verb = "press" if value is None else "set"
-        [target] = [e for e in message["ax"] if e["label"] == label and e["enabled"] and e[verb]]
+        named = [e for e in message["ax"] if e["label"] == label]
+        targets = [e for e in named if e["enabled"] and e[verb]]
+        if not targets:
+            raise TransferMismatch("control_unavailable" if named else "control_missing")
+        if len(targets) != 1:
+            raise TransferMismatch("control_ambiguous")
+        [target] = targets
         command = verb + " " + target["id"] + ("" if value is None else " " + json.dumps(value))
     flow = "last" if last else "replan"
     return f'["{flow}",0,0,1,1,1,1,0] {command}'
@@ -184,6 +202,12 @@ def calculator_watch(pin):
             if proc.returncode:
                 raise l3.Unsupported("calculator display observer unavailable")
             record = json.loads(data)
+            if "error" in record:
+                error = record["error"]
+                if error in ("pinned window changed", "calculator sample unavailable", "calculator history overflow",
+                             "calculator history interrupted", "canary not in front", "target became active"):
+                    raise l3.Unsupported(error)
+                raise l3.Unsupported("calculator display observer unavailable")
             if record.get("pin") != pin:
                 raise l3.Unsupported("calculator display observer lost pinned window")
             history.extend(display_lines(nodes) for nodes in record["history"])
@@ -314,7 +338,18 @@ def expense_script(server, message):
 def script(row):
     if row["scenario"] == "L5-1":
         return expense_script
-    if row["scenario"] in ("L5-2", "L5-3"):
+    if row["scenario"] == "L5-3":
+        def console_plan(server, message):
+            try:
+                return transfer_script(server, message)
+            except TransferMismatch as exc:
+                row["decision_failure"] = exc.args[0]
+                raise
+            except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+                row["decision_failure"] = "request_shape"
+                raise ValueError from None
+        return console_plan
+    if row["scenario"] == "L5-2":
         return transfer_script
     if row["scenario"] == "L5-5":
         return mail_script
