@@ -110,11 +110,16 @@ fn cold_cursor_waits_for_the_first_draw_but_still_requires_arrival() {
             reader.read_line(&mut line).unwrap();
             std::thread::sleep(Duration::from_millis(275));
             reader.get_mut().write_all(b"P").unwrap();
+            // Arrival can be prompt while the first ripple frame stalls.
+            reader.read_line(&mut line).unwrap();
+            std::thread::sleep(Duration::from_millis(220));
+            reader.get_mut().write_all(b"P").unwrap();
             reader.read_line(&mut line).unwrap();
             reader.get_mut().write_all(b"+").unwrap();
         });
         overlay.move_to([0., 0.], 0., false).unwrap();
         overlay.move_to([1., 1.], 0., true).unwrap();
+        overlay.move_to([1., 1.], 1., true).unwrap();
         assert!(overlay.ready_deadline.is_none());
         assert!(overlay.move_to([2., 2.], 0., true).is_err());
         assert_eq!(overlay.cursor, Some([1., 1.]));
@@ -191,7 +196,8 @@ impl Overlay {
 
     pub fn move_to(&mut self, point: [f64; 2], ripple: f64, arrived: bool) -> Result<()> {
         // The highlight can be ready before the first glide. Share one
-        // cold-start allowance across its frames, never resend a pending draw.
+        // cold-start allowance across the glide and its first ripple. An
+        // instant glide can arrive before AppKit has drawn any animation.
         if self.cursor.is_none() {
             self.ready_deadline = Some(Instant::now() + Duration::from_secs(1));
         }
@@ -205,7 +211,7 @@ impl Overlay {
             timeout,
         )?;
         self.cursor = Some(point);
-        if arrived {
+        if arrived && ripple >= 1. {
             self.ready_deadline = None;
         }
         Ok(())

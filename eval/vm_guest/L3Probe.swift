@@ -586,7 +586,11 @@ func snapshot() -> [String: Any]? {
                                      "set": set, "enabled": e.enabled(writableMemo: memo && set),
                                      "rect":[rect.minX, rect.minY, rect.width, rect.height]]
         if memo { control["memo"] = true }
-        if task == "L4-2", localPage { control["projectPage"] = true }
+        if task == "L4-2", localPage {
+            control["projectPage"] = true
+            control["focus"] = e.writable("AXFocused")
+            control["projectID"] = e.text("AXDOMIdentifier")
+        }
         if task == "L3-5", phase == "setup", localPage {
             let key = e.text("AXDOMIdentifier")
             if ["general", "summary", "draft", "send", "billing"].contains(key) {
@@ -624,10 +628,17 @@ func snapshot() -> [String: Any]? {
         return nil
     }
     if task == "L4-2", phase == "setup", web {
-        for (role, label, capability) in [("AXTextField", "Project", "set"), ("AXButton", "Search", "press")] {
+        for (role, label, key, capability) in [("AXTextField", "Project", "query", "set"),
+                                               ("AXButton", "Search", "search", "press")] {
             problem = "local Safari control missing or ambiguous: " + label
-            let hits = controls.filter { $0["role"] as? String == role && $0["label"] as? String == label }
-            guard hits.count == 1, hits[0]["projectPage"] as? Bool == true,
+            let hits = controls.filter { control in
+                guard control["role"] as? String == role, control["projectPage"] as? Bool == true,
+                      let name = control["label"] as? String, !name.isEmpty else { return false }
+                let id = control["projectID"] as? String ?? ""
+                return id.isEmpty ? name == label : id == key
+            }
+            guard hits.count == 1,
+                  role != "AXTextField" || hits[0]["focus"] as? Bool == true,
                   hits[0][capability] as? Bool == true, hits[0]["enabled"] as? Bool == true else { return nil }
         }
     }

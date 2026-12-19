@@ -71,6 +71,20 @@ fn modal_invalidates() {
             .to_string(),
         "target_changed"
     );
+    let sheet = mac.observe().unwrap();
+    assert!(sheet.surface.sheet);
+    assert!(!sheet.ax.iter().any(|e| e.label == "Next"));
+    let cancel = sheet
+        .ax
+        .iter()
+        .position(|e| e.label == "Cancel" && e.press)
+        .unwrap();
+    assert_eq!(
+        mac.prepare(&Command::Press(cancel + 1), &sheet)
+            .unwrap_err()
+            .to_string(),
+        "confirmation_required"
+    );
 }
 
 #[test]

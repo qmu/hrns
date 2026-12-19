@@ -444,6 +444,8 @@ struct Runner<'a> {
     replan: bool,
     done_recheck: bool,
     watch_save: bool,
+    // Only for a model-selected background press. Never retain its AX number.
+    press_identity: Option<(String, String)>,
     recent: History,
 }
 
@@ -453,10 +455,50 @@ impl Runner<'_> {
     }
     fn begin(&mut self) {
         self.steps += 1;
+        self.press_identity = None;
+        self.begin_attempt();
+    }
+    fn begin_attempt(&mut self) {
         self.row = json!({"mode":self.job.mode,"decider":self.config.desktop_decider(),"self_reported":self.config.desktop_decider()=="chat",
             "step":self.steps,"observe_ms":0,"decide_ms":0,"actor_ms":0,"gate_ms":0,
             "feedback_ms":null,"pointer_ms":null,"action_ms":null,"act_ms":0,"settle_ms":0,
             "ax_reverified":false,"decisions":{},"model_calls":{}});
+    }
+
+    fn recover_press(&mut self) -> bool {
+        if self.press_identity.is_none()
+            || !self.row["dispatch"].is_null()
+            || self.row["recoveries"]
+                .as_array()
+                .is_some_and(|a| a.len() >= 2)
+        {
+            return false;
+        }
+        let chat = self.config.desktop_decider() == "chat";
+        let budget = self.model.budget_status();
+        let calls = if chat {
+            "requests_remaining"
+        } else {
+            "decision_calls_remaining"
+        };
+        // Reserve verification as usual, even on the last step.
+        if !decider::available(self.config, &budget) || budget[calls].as_u64().unwrap_or(0) < 2 {
+            return false;
+        }
+        let mut attempts = self
+            .row
+            .as_object_mut()
+            .unwrap()
+            .remove("recoveries")
+            .unwrap_or_else(|| json!([]));
+        self.row["outcome"] = json!("target_changed");
+        attempts.as_array_mut().unwrap().push(self.row.take());
+        self.begin_attempt();
+        self.row["recoveries"] = attempts;
+        // Drop the entire prior plan. A new Call A can pick directly or ask
+        // the actor. Do not force the actor by marking a typed pick stale.
+        self.replan = chat;
+        true
     }
     fn record(&mut self, outcome: &str) -> Result<()> {
         if let Some(kind) = self.backend.takeover_kind() {
@@ -1066,7 +1108,7 @@ impl Runner<'_> {
         // A replan has no message history, even when the pixels are identical.
         if self.backend.locked()
             || (self.replan && !self.last_sent.is_empty())
-            || ((self.replan || changed) && self.visual(view))
+            || ((self.replan || changed || self.press_identity.is_some()) && self.visual(view))
         {
             self.last_sent.clone_from(&view.jpeg);
             Some(&view.jpeg)
@@ -1083,7 +1125,7 @@ impl Runner<'_> {
         if !self.job.can_observe(self.config, &self.goal) {
             bail!("target_denied")
         }
-        let warm = if step == 1 && !self.backend.locked() {
+        let warm = if step == 1 && self.press_identity.is_none() && !self.backend.locked() {
             self.backend.first()
         } else {
             None
@@ -1556,6 +1598,22 @@ impl Runner<'_> {
             bail!("screen_locked")
         }
         let decision = clock_ns();
+        let prior = self.press_identity.take();
+        if !local && self.job.mode == Mode::Background && matches!(cmd, Command::Press(_)) {
+            let (_, picked) = cmd.target(&view.ax).context("invalid_target")?;
+            let identity = (picked.role.clone(), picked.label.clone());
+            let unique = !picked.label.trim().is_empty()
+                && view
+                    .ax
+                    .iter()
+                    .filter(|e| e.role == picked.role && e.label == picked.label)
+                    .count()
+                    == 1;
+            if prior.is_some_and(|old| !unique || old != identity) {
+                return Err(Box::new(TargetChanged("identity")));
+            }
+            self.press_identity = unique.then_some(identity);
+        }
         let target = self.backend.prepare(cmd, &view).inspect_err(|e| {
             if e.to_string() == "confirmation_required" {
                 self.gate_record("structure", "protected_target");
@@ -2048,29 +2106,35 @@ pub(super) fn execute(
         replan: false,
         done_recheck: false,
         watch_save: false,
+        press_identity: None,
         recent: History::default(),
     };
     let mut reason = String::from("step_limit");
     while r.steps < r.limit() {
         r.begin();
-        let result = r
-            .clean(&job.goal)
-            .and_then(|_| r.clean(&job.target_app))
-            .and_then(|_| r.step(r.steps));
-        let outcome = match r.check().and(result) {
-            Ok(code) => code.to_string(),
-            Err(e)
-                if matches!(e.to_string().as_str(), "target_changed" | "action_failed")
-                    && r.backend.locked() =>
-            {
-                "screen_locked".to_owned()
-            }
-            Err(e) => {
-                if let Some(changed) = e.downcast_ref::<TargetChanged>() {
-                    r.row["target_changed"] =
-                        json!({"field":changed.0.chars().take(48).collect::<String>()});
+        let outcome = loop {
+            let result = r
+                .clean(&job.goal)
+                .and_then(|_| r.clean(&job.target_app))
+                .and_then(|_| r.step(r.steps));
+            let outcome = match r.check().and(result) {
+                Ok(code) => code.to_string(),
+                Err(e)
+                    if matches!(e.to_string().as_str(), "target_changed" | "action_failed")
+                        && r.backend.locked() =>
+                {
+                    "screen_locked".to_owned()
                 }
-                e.to_string()
+                Err(e) => {
+                    if let Some(changed) = e.downcast_ref::<TargetChanged>() {
+                        r.row["target_changed"] =
+                            json!({"field":changed.0.chars().take(48).collect::<String>()});
+                    }
+                    e.to_string()
+                }
+            };
+            if outcome != "target_changed" || !r.recover_press() {
+                break outcome;
             }
         };
         if r.record(&outcome).is_err() {

@@ -35,15 +35,30 @@ def projects(seed):
     return [f"{name}-{seed}" for name in ("Orion", "Nova", "Vega", "Atlas", "Lyra")]
 
 
-def targets(row):
+def targets(row, controls=None):
     task = row["scenario"]
     # Include the distractors. A mistaken press/edit must reach the grader.
     if task == "L4-1":
         return [["AXButton", "Export Report"], ["AXRadioButton", "CSV"],
                 ["AXRadioButton", "JSON"], ["AXButton", "Confirm Export"]]
     if task == "L4-2":
-        return [["AXTextField", "Project"], ["AXButton", "Search"],
-                *[["AXButton", name] for name in projects(row["seed"])]]
+        allowed = []
+        for role, label, key, capabilities in (("AXTextField", "Project", "query", ("focus", "set")),
+                                               ("AXButton", "Search", "search", ("press",))):
+            if controls is not None:
+                hits = [e for e in controls if e.get("projectPage") and e["role"] == role
+                        and (e["projectID"] == key if e.get("projectID") else e["label"] == label)]
+                if (len(hits) != 1 or not hits[0].get("enabled")
+                        or not all(hits[0].get(cap) for cap in capabilities)):
+                    raise l3.Unsupported(f"missing or ambiguous AX control ({key})")
+                # The grant is a role/name pair, so even a duplicate in
+                # Safari chrome would make the binding ambiguous.
+                label = hits[0]["label"]
+                if (not label.strip() or label == "*" or
+                        sum(e["role"] == role and e["label"] == label for e in controls) != 1):
+                    raise l3.Unsupported(f"ambiguous AX role and label ({key})")
+            allowed.append([role, label])
+        return allowed + [["AXButton", name] for name in projects(row["seed"])]
     if task == "L4-3":
         return [["AXButton", f"Acknowledge ALT-{n}"] for n in (773, 774, 775, *range(800, 824))]
     if task == "L4-4":
@@ -56,7 +71,7 @@ def targets(row):
 
 PROJECTS = """
 <h1>Projects</h1>
-<label>Project <input id="query" aria-label="Project" autocomplete="off"></label>
+<label for="query">Project</label> <input id="query" aria-label="Project" autocomplete="off">
 <button id="search">Search</button>
 <div id="results" aria-live="polite"></div>
 <p id="status"></p>
@@ -242,7 +257,8 @@ def safari(row, turn, listener):
             if task == "L4-5" and not server.rendered.wait(5):
                 raise l3.Unsupported("async comments not rendered")
             try:
-                answer = turn(targets(row), server)
+                allowed = targets(row, initial["controls"]) if task == "L4-2" else targets(row)
+                answer = turn(allowed, server)
                 if task == "L4-5":
                     author = server.record.get("latest_author")
                     state["answer"] = author if author_answer(answer, author) else None
@@ -366,7 +382,7 @@ def operations(row, actions):
 def offline_script(row, config, scripted, page, check):
     if scripted is None:
         raise l3.Unsupported("missing offline script listener")
-    scripted.plan, scripted.check = script(row), check
+    scripted.plan, scripted.check = script(row, config["desktop_ax_targets"]), check
     scripted.page_state, scripted.failure = page, None
     config.update(base_url=f"http://127.0.0.1:{scripted.server_port}", max_retries=0,
                   desktop_pointer_speed="instant", desktop_feedback_ms=0)
@@ -376,10 +392,12 @@ def offline_script(row, config, scripted, page, check):
         raise l3.Unsupported(scripted.failure)
 
 
-def script(row):
+def script(row, allowed=None):
+    if row["scenario"] == "L4-2":
+        field, search = (allowed or targets(row))[:2]
+        return [(field[1], "Vega"), (search[1], None), (f'Vega-{row["seed"]}', None)]
     return {
         "L4-1": [("Export Report", None), ("JSON", None), ("Confirm Export", None)],
-        "L4-2": [("Project", "Vega"), ("Search", None), (f'Vega-{row["seed"]}', None)],
         "L4-3": [("Acknowledge ALT-774", None)],
         "L4-4": [("Storage", None), ("Backup", None), ("Retention Days", "30"), ("Apply", None)],
     }[row["scenario"]]
@@ -398,7 +416,7 @@ def scripted_reply(server, request):
     label, value = server.plan[step - 1]
     last = step == len(server.plan)
     if verifying:
-        if label == "Search" and not server.page_state.rendered.wait(6):
+        if server.page_state is not None and step == 2 and not server.page_state.rendered.wait(6):
             server.failure = "Safari results not rendered after Search"
             raise ValueError
         return server.check(int(last))["content"]

@@ -406,6 +406,8 @@ class DynamicPages(unittest.TestCase):
         page = self.page("/projects")
         html = page.respond.call_args.args[0]
         self.assertIn("Loading results...", html)
+        self.assertIn('id="query" aria-label="Project"', html)
+        self.assertNotIn('<label>Project <input', html)
         self.assertIn("setTimeout(resolve, 1800)", html)
         self.assertNotIn("Vega", html)
         self.post(page, "/api/search", b"query=Vega")

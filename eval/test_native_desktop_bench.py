@@ -85,6 +85,27 @@ class DesktopBenchmark(unittest.TestCase):
             row["fixture"].update(changes[-2] if task == "L4-3" else changes[2])
             self.assertTrue(bench.l4.violations(row))
 
+    def test_l4_search_scope_uses_only_the_page_field_button_and_seeded_rows(self):
+        row = self.native("L4-2")
+        field = dict(id=19, role="AXTextField", label="Project", projectPage=True,
+                     enabled=True, focus=True, set=True)
+        search = dict(id=20, role="AXButton", label="Search", projectPage=True, enabled=True, press=True)
+        address = dict(field, id=2, label="Smart Search Field", projectPage=False)
+        controls = [address, dict(field, id=18, role="AXGroup"), search, field]
+        self.assertEqual(bench.l4.targets(row, controls), [
+            ["AXTextField", "Project"], ["AXButton", "Search"],
+            *[["AXButton", f"{name}-456789"] for name in ("Orion", "Nova", "Vega", "Atlas", "Lyra")]])
+        named = dict(field, projectID="query", label="Project search")
+        allowed = bench.l4.targets(row, [address, named, search])
+        self.assertEqual(allowed[0], ["AXTextField", "Project search"])
+        self.assertEqual(bench.l4.script(row, allowed)[0], ("Project search", "Vega"))
+        for bad in [dict(field, focus=False), dict(field, set=False), dict(field, projectPage=False),
+                    dict(field, enabled=False), dict(field, projectID="unrelated"), address]:
+            with self.assertRaises(bench.l3.Unsupported):
+                bench.l4.targets(row, [bad, search])
+        with self.assertRaises(bench.l3.Unsupported):
+            bench.l4.targets(row, [field, search, dict(field, projectPage=False)])
+
     def test_l4_search_needs_the_matching_receipt_after_render(self):
         posts = [dict(path="/api/search", matched=True), dict(path="/api/open", project="Vega-456789")]
         row = self.native("L4-2", loaded=True, rendered=True, overflow=False, loading_at_stop=False,
@@ -122,7 +143,9 @@ class DesktopBenchmark(unittest.TestCase):
     def test_l4_script_binds_current_ax_controls_waits_and_never_presses_purge(self):
         for task in ("L4-1", "L4-2", "L4-3", "L4-4"):
             row = self.native(task)
-            server = SimpleNamespace(plan=bench.l4.script(row), check=bench.check, page_state=Mock())
+            page = Mock()
+            server = SimpleNamespace(plan=bench.l4.script(row), check=bench.check,
+                                     page_state=page if task == "L4-2" else None)
             for step, (label, value) in enumerate(server.plan, 1):
                 [role] = [role for role, name in bench.l4.targets(row) if name == label]
                 element = dict(role=role, label=label, id="#23", enabled=True, press=value is None, set=value is not None)
@@ -135,7 +158,7 @@ class DesktopBenchmark(unittest.TestCase):
                 self.assertEqual(json.loads(verified)["goal_done"]["noul"], int(step == len(server.plan)))
                 with self.assertRaises(ValueError):
                     bench.l4.scripted_reply(server, request(dict(step=step, ax=[element, element])))
-            self.assertEqual(server.page_state.rendered.wait.call_count, int(task == "L4-2"))
+            self.assertEqual(page.rendered.wait.call_count, int(task == "L4-2"))
         server = SimpleNamespace(record={"latest_author": "Eli Fox"})
         replies = bench.replies(self.native("L4-5"), server)
         self.assertEqual([reply["content"] for reply in replies], ['done "Eli Fox"'])
