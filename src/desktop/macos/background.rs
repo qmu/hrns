@@ -854,6 +854,11 @@ impl Mac {
             }
             // Some native editors expose only range replacement. This route
             // never posts keys and is unavailable to the foreground driver.
+            Command::Set(..) if self.apps.len() > 1 && crate::desktop::gate::submit(cmd) => {
+                // AXValue writability can disappear after the gate. Never
+                // replace a selection or type a copied line break.
+                bail!("confirmation_required")
+            }
             Command::Set(_, text) if self.drive.is_none() => {
                 let value = Owned::string(text);
                 let old = e.field_value().context(UNSUPPORTED)?;

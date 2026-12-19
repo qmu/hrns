@@ -8,10 +8,27 @@ use sha2::{Digest, Sha256};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Request {
+    goal: String,
+    #[serde(default, deserialize_with = "present")]
+    target_app: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    target_apps: Option<Vec<String>>,
+    #[serde(default)]
+    mode: Mode,
+    max_steps: Option<u64>,
+}
+
+// An explicit null is not an omitted target.
+fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
 pub(super) struct Job {
     pub goal: String,
-    pub target_app: String,
-    #[serde(default)]
+    pub apps: Vec<String>,
     pub mode: Mode,
     pub max_steps: Option<u64>,
 }
@@ -36,33 +53,75 @@ pub(super) fn settings_name(name: &str) -> bool {
 }
 
 impl Job {
-    pub fn answer_only(config: &Config, goal: &str) -> bool {
-        config
-            .desktop_ax_targets
-            .as_ref()
-            .is_some_and(Vec::is_empty)
+    pub fn multi(&self) -> bool {
+        self.apps.len() > 1
+    }
+
+    pub fn answer_only(&self, config: &Config, goal: &str) -> bool {
+        (!self.multi() && config.ax_pairs(&self.apps[0]).is_some_and(<[_]>::is_empty))
+            || matches!(&config.desktop_ax_targets, Some(crate::config::AxTargets::Flat(p)) if p.is_empty())
             || super::spoken::question(goal)
     }
 
+    pub fn can_observe_app(&self, config: &Config, goal: &str, app: &str) -> bool {
+        !denied(app)
+            || (settings_name(app)
+                && if self.multi()
+                    || matches!(
+                        &config.desktop_ax_targets,
+                        Some(crate::config::AxTargets::PerApp(_))
+                    )
+                {
+                    config.ax_pairs(app).is_some_and(<[_]>::is_empty)
+                } else {
+                    self.answer_only(config, goal)
+                })
+    }
+
     pub fn can_observe(&self, config: &Config, goal: &str) -> bool {
-        !denied(&self.target_app)
-            || (settings_name(&self.target_app) && Self::answer_only(config, goal))
+        self.apps
+            .iter()
+            .all(|app| self.can_observe_app(config, goal, app))
     }
 
     pub fn parse(input: &str, config: &Config) -> Result<Self> {
         if input.len() > 16384 {
             bail!("input too large")
         }
-        let job: Self = serde_json::from_str(input)?;
+        let Request {
+            goal,
+            target_app,
+            target_apps,
+            mode,
+            max_steps,
+        } = serde_json::from_str(input)?;
+        let apps = match (target_app, target_apps) {
+            (Some(app), None) => vec![app],
+            (None, Some(apps)) => apps,
+            _ => bail!("invalid_request"),
+        };
+        let apps = config.narrow_desktop_apps(&apps)?;
+        if apps.len() > 1 {
+            if matches!(mode, Mode::Drive | Mode::Guide) {
+                bail!("unsupported_mode_for_multi_app")
+            }
+            if matches!(&config.desktop_ax_targets, Some(crate::config::AxTargets::Flat(p)) if !p.is_empty())
+            {
+                bail!("invalid_request")
+            }
+        }
+        let job = Self {
+            goal,
+            apps,
+            mode,
+            max_steps,
+        };
         if job.mode == Mode::Drive && !config.desktop_allow_drive {
             bail!("drive_disabled")
         }
         if job.goal.trim().is_empty()
             || job.goal.len() > 4096
             || job.goal.contains("{{")
-            || job.target_app.trim().is_empty()
-            || job.target_app.len() > 256
-            || job.target_app.chars().any(char::is_control)
             || job
                 .max_steps
                 .is_some_and(|n| !(1..=config.computer_max_steps).contains(&n))
@@ -150,6 +209,9 @@ pub(super) struct Element {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Command {
+    App(usize),
+    Read(usize),
+    SetFrom(usize, u8),
     Press(usize),
     Focus(usize),
     Set(usize, String),
@@ -328,11 +390,22 @@ impl Command {
                 }
                 Self::Key(key)
             }
+            "app" => Self::App(
+                rest.parse()
+                    .ok()
+                    .filter(|n: &usize| rest == n.to_string())
+                    .unwrap_or(0),
+            ),
+            "read" => Self::Read(id(rest)?),
             "press" => Self::Press(id(rest)?),
             "focus" => Self::Focus(id(rest)?),
             "set" => {
                 let (n, text) = rest.split_once(' ').context("missing text")?;
-                Self::Set(id(n)?, quoted(text)?)
+                if let [b'$', b'm', slot @ b'1'..=b'8'] = text.as_bytes() {
+                    Self::SetFrom(id(n)?, slot - b'0')
+                } else {
+                    Self::Set(id(n)?, quoted(text)?)
+                }
             }
             "done" | "fail" => {
                 let text = quoted(rest)?;
@@ -351,6 +424,9 @@ impl Command {
 
     pub fn action(&self) -> String {
         match self {
+            Self::App(k) => format!("app {k}"),
+            Self::Read(n) => format!("read #{n}"),
+            Self::SetFrom(n, k) => format!("set #{n} $m{k}"),
             Self::Press(n) => format!("press #{n}"),
             Self::Focus(n) => format!("focus #{n}"),
             Self::Set(n, _) => format!("set #{n}"),
@@ -389,6 +465,9 @@ impl Command {
 
     pub fn permitted(&self, mode: Mode, window: [f64; 4]) -> bool {
         match self {
+            Self::App(_) | Self::Read(_) | Self::SetFrom(..) => {
+                matches!(mode, Mode::Background | Mode::DryRun)
+            }
             Self::Press(_) | Self::Focus(_) | Self::Set(..) => {
                 matches!(mode, Mode::DryRun | Mode::Background | Mode::Drive)
             }
@@ -479,6 +558,7 @@ pub(super) fn consequential(label: &str) -> bool {
         "confirm",
         "unlock",
         "送信",
+        "提出",
         "送る",
         "登録",
         "アップロード",

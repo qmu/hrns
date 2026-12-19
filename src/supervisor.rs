@@ -251,6 +251,8 @@ impl Supervisor {
             bail!("delegated task exceeds 32768 bytes");
         }
         let mut child_config = self.config.clone();
+        #[cfg(feature = "full")]
+        child_config.clear_desktop_authority();
         child_config.max_requests = child_config.max_requests.min(remaining_requests);
         child_config.max_total_tokens = child_config.max_total_tokens.min(remaining_tokens);
         child_config.max_turns = child_config.max_turns.min(child_config.subagent_turns);

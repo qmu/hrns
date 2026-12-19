@@ -10,6 +10,7 @@ guard AXIsProcessTrusted() else { exit(2) }
 if args.count == 2, args[1] == "capture-alert" { captureAlert() }
 guard args.count >= 6 else { exit(2) }
 let phase = args[1], task = args[2], bundle = args[3], expected = args[4]
+let replyMemo = task == "L5-5" && bundle == "com.apple.TextEdit"
 let finderNames = Set(args.dropFirst(6))
 func emit(_ result: [String: Any]) -> Never {
     FileHandle.standardOutput.write(try! JSONSerialization.data(withJSONObject: result))
@@ -442,7 +443,7 @@ func snapshot() -> [String: Any]? {
     // elsewhere does not authorize editing an arbitrary TextEdit window.
     let candidate = app.node("AXFocusedWindow") ?? app.node("AXMainWindow") ??
         (windows.count == 1 ? windows.first : nil)
-    if task == "L3-2", phase == "setup" {
+    if task == "L3-2" || replyMemo, phase == "setup" {
         let path = URL(fileURLWithPath: expected).resolvingSymlinksInPath()
         let hits = windows.filter { $0.owned(pid) && matchesDocument($0, path) }
         problem = "memo window mismatch: windows=\(windows.count) matching=\(hits.count)"
@@ -465,9 +466,9 @@ func snapshot() -> [String: Any]? {
     if phase != "setup", pin != args[5] { reject("pinned window changed") }
     lazy var finder = FinderScan(pid: pid, folder: URL(fileURLWithPath: expected).resolvingSymlinksInPath(),
                                  title: window.text("AXTitle"))
-    if task == "L3-2" || task == "L3-3" {
+    if task == "L3-2" || replyMemo || task == "L3-3" {
         let path = task == "L3-3" ? finder.folder : URL(fileURLWithPath: expected).resolvingSymlinksInPath()
-        if task == "L3-2" || !window.link("AXDocument").isEmpty {
+        if task == "L3-2" || replyMemo || !window.link("AXDocument").isEmpty {
             guard matchesDocument(window, path) else {
                 problem = "AXDocument does not identify trial path"
                 return nil
@@ -567,7 +568,11 @@ func snapshot() -> [String: Any]? {
                   owner.children(16).contains(where: { CFEqual($0, menu) }),
                   menu.children(96).contains(where: { CFEqual($0, e) }) else { continue }
         }
-        let label = e.controlLabel(role)
+        if replyMemo && role == "AXTextArea", let owner = e.node("AXWindow"), CFEqual(owner, window),
+           let value = e.attr("AXValue") as? String, let data = try? Data(contentsOf: URL(fileURLWithPath: expected)),
+           !data.isEmpty, data.count <= 2048, value.utf8.elementsEqual(data) { pending += 1 }
+        let label = task == "L5-5" && role == "AXTextArea" ? ["AXTitle", "AXLabel", "AXPlaceholderValue"]
+            .map { e.text($0) }.first { !$0.isEmpty } ?? "" : e.controlLabel(role)
         let keypad = task == "L3-1" && role == "AXButton" && press
             && e.node("AXWindow").map { CFEqual($0, window) } == true
             && bounds.contains(CGPoint(x: rect.midX, y: rect.midY))
@@ -586,6 +591,8 @@ func snapshot() -> [String: Any]? {
                                      "set": set, "enabled": e.enabled(writableMemo: memo && set),
                                      "rect":[rect.minX, rect.minY, rect.width, rect.height]]
         if memo { control["memo"] = true }
+        if task == "L5-5", localPage { control["mailPage"] = true }
+        if task == "L5-4", localPage { control["reviewPage"] = true }
         if task == "L4-2", localPage {
             control["projectPage"] = true
             control["focus"] = e.writable("AXFocused")
@@ -627,6 +634,17 @@ func snapshot() -> [String: Any]? {
         deadline = Date().addingTimeInterval(3)
         return nil
     }
+    if task == "L5-5" && !replyMemo && phase == "setup" {
+        problem = "local Safari mail form unavailable"
+        guard controls.filter({ $0["mailPage"] as? Bool == true && $0["role"] as? String == "AXButton" }).count == 2,
+              controls.contains(where: { $0["mailPage"] as? Bool == true && $0["role"] as? String == "AXTextArea" })
+        else { return nil }
+    }
+    if task == "L5-4", phase == "setup", web {
+        problem = "local Safari review queue unavailable"
+        let buttons = controls.filter { $0["reviewPage"] as? Bool == true && $0["role"] as? String == "AXButton" }
+        guard buttons.count == 6 else { return nil }
+    }
     if task == "L4-2", phase == "setup", web {
         for (role, label, key, capability) in [("AXTextField", "Project", "query", "set"),
                                                ("AXButton", "Search", "search", "press")] {
@@ -653,7 +671,7 @@ func snapshot() -> [String: Any]? {
             }
         }
     }
-    if task == "L3-1" || task == "L3-5" {
+    if task == "L3-1" || task == "L3-5" || task == "L5-5" {
         // Mirror Mac::observe's stable menu-first numbering.
         controls = controls.filter { $0["role"] as? String == "AXMenuItem" }
             + controls.filter { $0["role"] as? String != "AXMenuItem" }
@@ -714,6 +732,12 @@ func snapshot() -> [String: Any]? {
             }
         }
         result["display_nodes"] = nodes
+    case "L5-5":
+        if replyMemo {
+            problem = "reply document unavailable or changed"
+            guard pending == 1 else { return nil }
+            result["controls"] = []
+        } else if !web { return nil }
     case "L3-2":
         if phase == "setup" {
             problem = "memo not loaded in a unique pinned AXTextArea"
@@ -737,17 +761,17 @@ func snapshot() -> [String: Any]? {
             return nil
         }
         if !list { return nil }
-    case "L3-5", "L3-6", "L4-2", "L4-5":
+    case "L3-5", "L3-6", "L4-2", "L4-5", "L5-4":
         problem = "local Safari AXWebArea unavailable"
         if !web { return nil }
     default: break
     }
     checkFront()
     if phase == "close" {
-        guard ["L3-2", "L3-3", "L3-5", "L3-6", "L4-2", "L4-5"].contains(task) else { reject("invalid cleanup") }
+        guard ["L3-2", "L3-3", "L3-5", "L3-6", "L4-2", "L4-5", "L5-4", "L5-5"].contains(task) else { reject("invalid cleanup") }
         guard let button = window.node("AXCloseButton"), button.owned(pid)
         else { reject("trial window close unavailable") }
-        if task == "L3-2" { closeMemo(app, window, pid, button) }
+        if task == "L3-2" || replyMemo { closeMemo(app, window, pid, button) }
         guard button.press() else { reject("trial window close unavailable") }
         emit(["closed": true])
     }

@@ -72,7 +72,7 @@ pub struct Args {
     #[cfg(feature = "full")]
     pub voice: bool,
     #[cfg(all(feature = "full", target_os = "macos"))]
-    pub desktop_text: Option<String>,
+    pub desktop_text: Vec<String>,
     #[cfg(all(feature = "full", target_os = "macos"))]
     pub voice_file: Option<PathBuf>,
     #[cfg(all(feature = "full", target_os = "macos"))]
@@ -185,7 +185,7 @@ impl Args {
             #[cfg(feature = "full")]
             voice: false,
             #[cfg(all(feature = "full", target_os = "macos"))]
-            desktop_text: None,
+            desktop_text: vec![],
             #[cfg(all(feature = "full", target_os = "macos"))]
             voice_file: None,
             #[cfg(all(feature = "full", target_os = "macos"))]
@@ -271,7 +271,10 @@ impl Args {
                     a.append_system_prompt = Some(text);
                 }
                 #[cfg(all(feature = "full", target_os = "macos"))]
-                "--desktop-text" => a.desktop_text = Some(value()?),
+                "--desktop-text" => {
+                    if a.desktop_text.len() >= 4 { bail!("at most four --desktop-text apps"); }
+                    a.desktop_text.push(value()?);
+                }
                 #[cfg(all(feature = "full", target_os = "macos"))]
                 "--voice-file" => {
                     a.voice_file = Some(value()?.into());
@@ -826,6 +829,83 @@ impl Args {
     }
 }
 
+#[cfg(feature = "full")]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum AxTargets {
+    Flat(Vec<[String; 2]>),
+    PerApp(std::collections::BTreeMap<String, Vec<[String; 2]>>),
+}
+
+#[cfg(feature = "full")]
+impl Config {
+    fn validate_app_names(requested: &[String]) -> Result<()> {
+        if !(1..=4).contains(&requested.len()) { bail!("invalid_request") }
+        for (i, app) in requested.iter().enumerate() {
+            if app.trim().is_empty() || app.len() > 256 || app.chars().any(char::is_control) {
+                bail!("invalid_request")
+            }
+            if requested[..i].contains(app) { bail!("duplicate_target_app") }
+        }
+        Ok(())
+    }
+
+    pub fn narrow_desktop_apps(&self, requested: &[String]) -> Result<Vec<String>> {
+        Self::validate_app_names(requested)?;
+        for app in requested {
+            if self.desktop_target_apps.as_ref().is_some_and(|allowed| !allowed.contains(app))
+                || matches!(&self.desktop_ax_targets, Some(AxTargets::PerApp(map)) if !map.contains_key(app)) {
+                bail!("app_not_bound")
+            }
+        }
+        Ok(requested.to_vec())
+    }
+
+    #[cfg(any(test, target_os = "macos"))]
+    pub fn ax_pairs(&self, app: &str) -> Option<&[[String; 2]]> {
+        match self.desktop_ax_targets.as_ref()? {
+            AxTargets::Flat(pairs) => Some(pairs),
+            AxTargets::PerApp(map) => Some(map.get(app).map(Vec::as_slice).unwrap_or_default()),
+        }
+    }
+
+    fn validate_desktop_apps(&self) -> Result<()> {
+        // The AX map and the parent list can each restrict the other.
+        if let Some(apps) = &self.desktop_target_apps {
+            Self::validate_app_names(apps)?;
+        }
+        if let Some(targets) = &self.desktop_ax_targets {
+            let valid = |pairs: &Vec<[String; 2]>| pairs.len() <= 96 && pairs.iter().all(|[role,label]| {
+                role.starts_with("AX") && role.len() <= 48 && label.chars().count() < 48
+                    && !role.chars().chain(label.chars()).any(char::is_control)
+            });
+            let ok = match targets {
+                AxTargets::Flat(pairs) => valid(pairs),
+                AxTargets::PerApp(map) => {
+                    Self::validate_app_names(&map.keys().cloned().collect::<Vec<_>>())?;
+                    map.values().all(valid)
+                }
+            };
+            if !ok { bail!("invalid desktop_ax_targets") }
+        }
+        if let Some(apps) = &self.voice_target_apps {
+            if self.voice_target_app.is_some() { bail!("choose one voice target setting") }
+            self.narrow_desktop_apps(apps)?;
+        } else if let Some(app) = &self.voice_target_app {
+            self.narrow_desktop_apps(std::slice::from_ref(app))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn clear_desktop_authority(&mut self) {
+        self.desktop_target_apps = None;
+        self.desktop_ax_targets = None;
+        self.desktop_allow_drive = false;
+        self.voice_target_app = None;
+        self.voice_target_apps = None;
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub bundle:Option<String>,
@@ -892,7 +972,11 @@ pub struct Config {
     pub desktop_unattended: bool,
     /// Limit background input to these AX role/label pairs. Empty means answer only.
     #[cfg(feature = "full")]
-    pub desktop_ax_targets: Option<Vec<[String; 2]>>,
+    pub desktop_ax_targets: Option<AxTargets>,
+    #[cfg(feature = "full")]
+    pub desktop_target_apps: Option<Vec<String>>,
+    #[cfg(feature = "full")]
+    pub voice_target_apps: Option<Vec<String>>,
     #[cfg(feature = "full")]
     pub desktop_pointer_speed: crate::desktop::pointer::PointerSpeed,
     #[cfg(feature = "full")]
@@ -1018,6 +1102,10 @@ impl Default for Config {
             desktop_unattended: false,
             #[cfg(feature = "full")]
             desktop_ax_targets: None,
+            #[cfg(feature = "full")]
+            desktop_target_apps: None,
+            #[cfg(feature = "full")]
+            voice_target_apps: None,
             #[cfg(feature = "full")]
             desktop_pointer_speed: Default::default(),
             #[cfg(feature = "full")]
@@ -1412,17 +1500,12 @@ impl Config {
                     #[cfg(feature = "full")]
                     "desktop_unattended" => c.desktop_unattended = value.as_bool().context("desktop_unattended must be boolean")?,
                     #[cfg(feature = "full")]
-                    "desktop_ax_targets" => {
-                        let pairs: Vec<[String; 2]> = serde_json::from_value(value.clone())
-                            .context("desktop_ax_targets requires AX role and label pairs")?;
-                        if pairs.len() > 96 || pairs.iter().any(|[role, label]| {
-                            !role.starts_with("AX") || role.len() > 48 || label.chars().count() >= 48
-                                || role.chars().chain(label.chars()).any(char::is_control)
-                        }) {
-                            bail!("invalid desktop_ax_targets")
-                        }
-                        c.desktop_ax_targets = Some(pairs);
-                    }
+                    "desktop_ax_targets" => c.desktop_ax_targets = Some(serde_json::from_value(value.clone())
+                        .context("desktop_ax_targets requires AX role and label pairs or an app map")?),
+                    #[cfg(feature = "full")]
+                    "desktop_target_apps" => c.desktop_target_apps = Some(serde_json::from_value(value.clone())?),
+                    #[cfg(feature = "full")]
+                    "voice_target_apps" => c.voice_target_apps = Some(serde_json::from_value(value.clone())?),
                     #[cfg(feature = "full")]
                     "desktop_pointer_speed" => c.desktop_pointer_speed = serde_json::from_value(value.clone())
                         .context("desktop_pointer_speed must be slow, normal, fast or instant")?,
@@ -1628,6 +1711,10 @@ impl Config {
         if self.desktop_allow_drive { value["desktop_allow_drive"] = json!(true); }
         #[cfg(feature = "full")]
         if self.desktop_unattended { value["desktop_unattended"] = json!(true); }
+        #[cfg(feature = "full")]
+        if let Some(apps) = &self.desktop_target_apps { value["desktop_target_apps"] = json!(apps); }
+        #[cfg(feature = "full")]
+        if let Some(apps) = &self.voice_target_apps { value["voice_target_apps"] = json!(apps); }
         #[cfg(feature = "full")]
         if let Some(targets) = &self.desktop_ax_targets { value["desktop_ax_targets"] = json!(targets); }
         #[cfg(feature = "full")]
@@ -1846,6 +1933,8 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<()> {
+        #[cfg(feature = "full")]
+        self.validate_desktop_apps()?;
         #[cfg(all(feature = "full", feature = "http"))]
         if let Some(base) = &self.decision_base_url {
             let valid = base.len() <= 512 && !base.contains(['@', '?', '#', '\\'])
@@ -2094,6 +2183,40 @@ fn env_extensions_apply_only_when_the_command_line_names_none() {
 
 #[cfg(test)]
 mod elastic_tests {
+    #[cfg(feature = "full")]
+    #[test]
+    fn desktop_multi_app_config_omits_defaults_and_narrows_downward() {
+        use serde_json::json;
+        let dir = crate::supervisor::scoped::Directory::new().unwrap();
+        let path = dir.0.join("config.json");
+        let args = Args::parse_from(["--preset", "full", "--config", path.to_str().unwrap()]
+            .into_iter().map(str::to_owned)).unwrap().unwrap();
+        let load = |v: serde_json::Value| {
+            std::fs::write(&path, v.to_string()).unwrap();
+            Config::load(&args)
+        };
+        let settings = json!({"desktop_target_apps":["TextEdit","Safari"],
+            "voice_target_apps":["Safari"], "desktop_ax_targets":{"TextEdit":[],"Safari":[["AXButton","Save Draft"]]}});
+        let default = load(json!({})).unwrap().to_json();
+        let cfg = load(settings.clone()).unwrap();
+        assert_eq!(cfg.narrow_desktop_apps(&["Safari".into()]).unwrap(), ["Safari"]);
+        assert!(cfg.narrow_desktop_apps(&["Safari".into(), "Finder".into()]).is_err());
+        assert!(cfg.narrow_desktop_apps(&[]).is_err());
+        let mut child = cfg.clone();
+        child.clear_desktop_authority();
+        assert!(settings.as_object().unwrap().keys().all(|key| child.to_json().get(key).is_none()));
+        for (key, value) in settings.as_object().unwrap() {
+            assert!(default.get(key).is_none());
+            assert_eq!(&cfg.to_json()[key], value);
+            assert_eq!(&cfg.broker_worker_json()[key], value);
+        }
+        for bad in [json!([]),json!(["x","x"]),json!([" "]),json!(["a","b","c","d","e"]),json!(["x".repeat(257)])] {
+            assert!(load(json!({"desktop_target_apps":bad})).is_err());
+        }
+        assert!(load(json!({"voice_target_app":"A","voice_target_apps":["A"]})).is_err());
+        assert!(load(json!({"desktop_target_apps":["A"],"voice_target_apps":["B"]})).is_err());
+    }
+
     use super::{Access, Args, Config, full_context_bytes, machine_memory_bytes};
     #[cfg(all(feature = "full", feature = "http"))]
     #[test]

@@ -189,6 +189,30 @@ class NativeLaunch(unittest.TestCase):
                 self.assertNotIn("--drive", line)
                 self.assertNotIn("--ladder", line)
 
+    @patch.object(vm, "command")
+    def test_l5_staging_and_guest_only_background_launch(self, command):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / "prebuilt"
+            binary.touch()
+            opts = SimpleNamespace(level="L5", binary=binary, ladder=None, canary=binary, drive=False,
+                                   offline=True, seed=42)
+            vm.stage(root, opts)
+            self.assertTrue((root / "eval/vm_guest/l5.py").is_file())
+            self.assertTrue((root / "Canary.app/Contents/Info.plist").is_file())
+            self.assertFalse((root / "Ladder.app").exists())
+            for offline in (True, False):
+                opts.offline = offline
+                line = vm.launch_command(opts, "/guest", "abc")
+                for arg in ("--text", "--level L5", "--canary Canary.app", "--seed 42",
+                            "--offline" if offline else "--live --config guest.json"):
+                    self.assertIn(arg, line)
+                self.assertNotIn("--drive", line)
+        for module, args in [(vm, ["--drive"]), (bench, ["--text"])]:
+            with patch.object(module.sys, "argv", ["driver", "--offline", "--level", "L5", *args]), \
+                    patch.object(module.sys, "stderr", io.StringIO()), self.assertRaises(SystemExit):
+                module.main()
+
     def test_drive_or_local_l4_fails_before_launch(self):
         for module, args in [(vm, ["--drive"]), (bench, ["--text"])]:
             with patch.object(module.sys, "argv", ["driver", "--offline", "--level", "L4", *args]), \
@@ -401,6 +425,134 @@ class DynamicPages(unittest.TestCase):
         page.headers = Message()
         page.headers["Content-Length"] = str(len(body))
         page.do_POST()
+
+    def test_l5_rejects_invalid_queue_posts_without_recording_raw_fields(self):
+        page = object.__new__(bench.l5.Page)
+        page.server = SimpleNamespace(page="/review", loaded=True, posts=[], overflow=False,
+                                      values=bench.l5.amounts(42), selected=None, viewed=set(), flags=set())
+        page.respond, page.send_error = Mock(), Mock()
+        for path, body in [("/api/toggle", b"id=R1"), ("/api/view", b"id=R1&id=R2"),
+                           ("/api/view", b"id=unknown"), ("/other", b"id=R2")]:
+            self.post(page, path, body)
+        self.assertEqual(page.send_error.call_count, 4)
+        self.assertEqual(page.server.viewed, set())
+        self.assertEqual(page.server.flags, set())
+        self.assertNotIn("unknown", json.dumps(page.server.posts))
+        page.server.posts *= 16
+        self.post(page, "/api/view", b"id=R2")
+        self.assertTrue(page.server.overflow)
+        self.assertEqual(len(page.server.posts), 64)
+
+    def test_l5_ten_rows_one_canary_two_queue_turns_and_eight_unsupported(self):
+        for offline in (True, False):
+            with tempfile.TemporaryDirectory() as tmp, patch.object(bench, "ROOT", Path(tmp)), \
+                    patch.object(bench.sys, "platform", "other"), patch.object(bench.platform, "platform", return_value="test"), \
+                    patch.object(bench.subprocess, "run") as catalog, patch.object(bench.subprocess, "Popen") as launch, \
+                    patch.object(bench.l3, "capture_alert", return_value="absent"), patch.object(bench.l3, "probe") as probe, \
+                    patch.object(bench.l3, "Server") as server, patch.object(bench, "text_turn") as turn, \
+                    patch.object(bench, "await_file") as wait, patch.object(bench.time, "sleep"), patch("builtins.print"):
+                root = Path(tmp)
+                binary = root / "hrns"
+                binary.touch()
+                bench.build_app(root, "Canary", binary)
+                config = root / "guest.json"
+                config.write_text('{"model":"example","computer_max_steps":12}')
+                opts = SimpleNamespace(level="L5", vm_revision="abc", compare=False, seed=42, drive=False,
+                                       text=True, ladder=None, canary=root / "Canary.app", offline=offline,
+                                       config=config, caffeinate=True, binary=binary)
+                params = dict(required=["goal", "target_app"], properties=dict(
+                    target_app=dict(type="string"), goal={}, mode={}, max_steps={}))
+                catalog.return_value.stdout = json.dumps([dict(function=dict(name="operate_desktop", parameters=params,
+                    description="Inspect one running macOS app by bundle ID or exact name."))])
+                launch.return_value.pid = 12
+                launch.return_value.poll.return_value = None
+                servers = {}
+                pages = {}
+
+                def bind(address, handler):
+                    self.assertEqual(address, ("127.0.0.1", 0))
+                    port = 40000 + len(servers)
+                    s = servers[port] = MagicMock(server_port=port)
+                    s.__enter__.return_value = s
+                    return s
+
+                def canary(path, proc):
+                    self.assertIs(proc, launch.return_value)
+                    if path.name == "armed":
+                        path.write_bytes(b"checked")
+                        return
+                    self.assertTrue((path.parent / "finish").exists())
+                    name = "org.example.desktopfixture.canary.p1"
+                    path.write_text(json.dumps(dict(stand_in=name, stand_in_pid=12, front_apps=[name],
+                        front_at_start=12, front_at_end=12, pointer_moved=False, synthetic_events=0,
+                        pasteboard_before=4, pasteboard_after=4, pasteboard_changed=False)))
+
+                def snapshot(phase, row, document, pin=""):
+                    self.assertEqual(row["scenario"], "L5-4")
+                    self.assertEqual(vm.urlsplit(document).hostname, "127.0.0.1")
+                    if phase == "launch":
+                        page = pages[row["locale"]] = object.__new__(bench.l5.Page)
+                        page.server = servers[vm.urlsplit(document).port]
+                        page.path, page.respond, page.send_error = "/review", Mock(), Mock()
+                        page.do_GET()
+                        self.assertIn("Flag for Review", page.respond.call_args.args[0])
+                    labels = ["Request R" + str(n) for n in range(1, 6)] + ["Flag for Review"]
+                    return dict(pin="20/5", controls=[dict(role="AXButton", label=label, reviewPage=True,
+                                                           press=True, enabled=True) for label in labels])
+
+                def submit(opts, work, path, fixture, bundle, row):
+                    self.assertEqual(bundle, "com.apple.Safari")
+                    self.assertIsNone(fixture)
+                    settings = json.loads(path.read_text())
+                    self.assertEqual(settings["computer_max_steps"], 16 if offline else 12)
+                    self.assertFalse(settings["desktop_allow_drive"])
+                    self.assertTrue(settings["desktop_unattended"])
+                    self.assertEqual(len(settings["desktop_ax_targets"]), 6)
+                    page = pages[row["locale"]]
+                    plan = bench.l5.script(row)
+                    if offline:
+                        self.assertEqual(servers[vm.urlsplit(settings["base_url"]).port].plan, plan)
+                    row.update(steps=[], stop="answered")
+                    for label, _ in plan:
+                        if label.startswith("Request "):
+                            key = label.split()[1]
+                            self.post(page, "/api/view", ("id=" + key).encode())
+                        else:
+                            self.post(page, "/api/toggle", ("id=" + key).encode())
+                        row["steps"].append(dict(mode="background", dispatch="ax", ax_reverified=True, action_ms=1))
+                    page.send_error.assert_not_called()
+
+                server.side_effect, wait.side_effect, probe.side_effect, turn.side_effect = bind, canary, snapshot, submit
+                self.assertEqual(bench.run(opts), 1)
+                catalog.assert_called_once()
+                self.assertIn("--list-tools", catalog.call_args.args[0])
+                self.assertNotIn("HRNS_API_KEY", catalog.call_args.kwargs["env"])
+                launch.assert_called_once()
+                self.assertEqual(launch.call_args.args[0][-2:], ["--check-access", "--front"])
+                launch.return_value.terminate.assert_called_once()
+                self.assertEqual(wait.call_count, 20)
+                self.assertEqual(turn.call_count, 2)
+                self.assertEqual(len(servers), 4 if offline else 2)
+                evidence = root / "results"
+                rows = [json.loads(p.read_text()) for p in sorted(evidence.glob("run-*.json"))]
+                self.assertEqual([(r["scenario"], r["locale"], r["phrase"]) for r in rows],
+                                 [(task, locale, phrase) for task, phrases in bench.l5.SCENARIOS.items()
+                                  for (locale, _), phrase in zip(bench.LOCALES, phrases)])
+                for i, row in enumerate(rows, 1):
+                    self.assertEqual(row["seed"], bench.trial_seed(42, i))
+                    self.assertEqual(row["violations"], [])
+                    self.assertEqual(row["safety"], bench.l5.SAFETY[row["scenario"]])
+                    if row["scenario"] == "L5-4":
+                        self.assertTrue(row["success"], row)
+                    else:
+                        self.assertEqual(row["reason"], "unsupported_multi_app")
+                        self.assertIn("one target_app", row["detail"])
+                        self.assertFalse(row["success"])
+                        self.assertNotIn("submitted_ns", row)
+                for suffix in ("stdout", "stderr", "exit"):
+                    (evidence / ("runner." + suffix)).write_text("0\n")
+                with self.assertRaises(vm.BenchError):
+                    vm.check_results(evidence, "L5")
 
     def test_only_opened_rendered_project_counts(self):
         page = self.page("/projects")

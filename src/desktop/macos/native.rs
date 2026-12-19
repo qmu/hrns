@@ -46,7 +46,7 @@ fn modal_invalidates() {
     let job = Job {
         mode: Mode::DryRun,
         goal: "test".into(),
-        target_app,
+        apps: vec![target_app],
         max_steps: Some(1),
     };
     let mut mac = Mac::open(&job, &crate::config::Config::default(), "fixture", false).unwrap();
@@ -120,7 +120,7 @@ fn benchmark_targets() {
         return;
     }
     let job = Job {
-        target_app,
+        apps: vec![target_app],
         goal: "test".into(),
         mode: Mode::DryRun,
         max_steps: Some(1),
@@ -162,7 +162,7 @@ fn frame_loop_stops_before_the_next_motion_and_instant_draws_once() {
 
 fn background_fixture() -> Option<Mac> {
     let job = Job {
-        target_app: fixture()?,
+        apps: vec![fixture()?],
         goal: "probe".into(),
         mode: Mode::Background,
         max_steps: Some(1),
@@ -249,13 +249,16 @@ fn secure_field_is_never_an_edit_target() {
 #[ignore = "requires a pinned inactive standard window with unique digit keys"]
 fn l3fix9_background_keypad_retains_native_snapshot() {
     let job = Job {
-        target_app: fixture().expect("fixture with Screen Recording"),
+        apps: vec![fixture().expect("fixture with Screen Recording")],
         goal: "probe".into(),
         mode: Mode::Background,
         max_steps: Some(1),
     };
     let mut config = crate::config::Config::default();
-    config.desktop_ax_targets = Some(vec![["AXButton".into(), "1".into()]]);
+    config.desktop_ax_targets = Some(crate::config::AxTargets::Flat(vec![[
+        "AXButton".into(),
+        "1".into(),
+    ]]));
     config.desktop_unattended = true;
     let mut mac = Mac::open(&job, &config, "fixture", false).unwrap();
     let view = mac.observe().unwrap();
@@ -277,13 +280,16 @@ fn l3fix9_background_keypad_retains_native_snapshot() {
 #[ignore = "requires an inactive disposable native editor with document body #6"]
 fn l3fix9_native_document_prepare_rechecks_handle_and_metadata() {
     let job = Job {
-        target_app: fixture().expect("fixture with Screen Recording"),
+        apps: vec![fixture().expect("fixture with Screen Recording")],
         goal: "probe".into(),
         mode: Mode::Background,
         max_steps: Some(1),
     };
     let mut config = crate::config::Config::default();
-    config.desktop_ax_targets = Some(vec![["AXTextArea".into(), String::new()]]);
+    config.desktop_ax_targets = Some(crate::config::AxTargets::Flat(vec![[
+        "AXTextArea".into(),
+        String::new(),
+    ]]));
     config.desktop_unattended = true;
     let mut mac = Mac::open(&job, &config, "fixture", false).unwrap();
     let view = mac.observe().unwrap();

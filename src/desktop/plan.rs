@@ -20,11 +20,16 @@ pub(super) fn request(config: &Config, grammar: &str, state: &Value) -> Result<V
     } else {
         ""
     };
+    let cross = if state.get("active_app").is_some() {
+        gate::CROSS_APP
+    } else {
+        ""
+    };
     let prompt = format!(
         r#"{prefix}Use this binary line format in place of any earlier header and examples.
 Plan only the user's goal. Return up to four newline-separated commands. Each line must start with a JSON array, one space, then the command. No prose.
 ["more" or "last" or "replan", goal_already_done, plan_stale, action_probability, action_confidence, risk_confidence, non_consequential, consequential] command
-Numbers are probabilities from 0 to 1. The final two sum to 1. Assess each command independently. {} {} {}
+Numbers are probabilities from 0 to 1. The final two sum to 1. Assess each command independently. {} {}{cross} {}
 Report stale on unexpected modals, errors or lost focus. Use "more" only for a predictable next step with unchanged controls, "last" if this effect would finish the goal, "replan" to inspect new content. Prefer AX IDs. Never repeat a landed action.
 ["more",0,0,1,1,1,1,0] set #1 "sample"
 ["last",0,0,1,1,1,1,0] press #2

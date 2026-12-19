@@ -124,7 +124,7 @@ static void reply(char c) {
 @property(strong) Ink *ink;
 @property(strong) NSButton *allow;
 @property NSTimeInterval earliest;
-@property(copy) NSString *app;
+@property(copy) NSString *app, *routePrefix, *routeSuffix;
 @property NSInteger targetNumber;
 @property pid_t targetPid;
 @end
@@ -189,7 +189,14 @@ static void reply(char c) {
     }];
 }
 - (void)update:(NSDictionary *)msg {
-    if (msg[@"mode"] || (msg[@"rect"] && !msg[@"confirm"])) {
+    if (!msg[@"mode"] && msg[@"number"] && msg[@"pid"] && msg[@"app"]) {
+        _targetNumber = [msg[@"number"] integerValue];
+        _targetPid = [msg[@"pid"] intValue];
+        _app = msg[@"app"];
+        _ink.route = [NSString stringWithFormat:@"%@%@%@", _routePrefix, _app, _routeSuffix];
+        _ink.cursor = nil;
+    }
+    if (msg[@"mode"] || msg[@"number"] || (msg[@"rect"] && !msg[@"confirm"])) {
         NSArray *r = msg[@"window"] ?: msg[@"rect"];
         CGFloat top = NSMaxY(NSScreen.screens.firstObject.frame);
         NSPoint center = NSMakePoint([r[0] doubleValue]+[r[2] doubleValue]/2,
@@ -203,8 +210,10 @@ static void reply(char c) {
             _glass = panel(f,YES);
             _ink = [[Ink alloc] initWithFrame:_glass.contentView.bounds];
             _app = msg[@"app"];
-            _ink.route = [NSString stringWithFormat:@"hrns   %@   •   %@   |   Screen → %@   |   Actor → %@",
-                msg[@"mode"],_app,msg[@"decision"],msg[@"actor"]];
+            _routePrefix = [NSString stringWithFormat:@"hrns   %@   •   ", msg[@"mode"]];
+            _routeSuffix = [NSString stringWithFormat:@"   |   Screen → %@   |   Actor → %@",
+                msg[@"decision"],msg[@"actor"]];
+            _ink.route = [NSString stringWithFormat:@"%@%@%@", _routePrefix, _app, _routeSuffix];
             _glass.contentView = _ink;
             if (![msg[@"mode"] isEqual:@"drive"]) {
                 _targetNumber = [msg[@"number"] integerValue];

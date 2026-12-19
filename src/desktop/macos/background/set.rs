@@ -139,6 +139,9 @@ fn replace(b: &mut impl SetBackend, text: &str) -> Result<()> {
         return Ok(());
     }
 
+    if crate::desktop::gate::line_break(text) {
+        bail!("unsupported_in_background")
+    }
     // Preflight *all* graphemes before moving focus. A canary identical to
     // the previous value cannot prove that any event reached this field.
     let chunks = chunks(text)?;

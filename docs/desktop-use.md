@@ -2,7 +2,7 @@
 
 **Phase U2 · 2026-12-17**
 
-Full can inspect one visible window of a running app on macOS 14.2 or later. Give the
+Full can inspect one visible window per running app on macOS 14.2 or later. Give the
 launching program Accessibility and Screen Recording access. For background and drive actions
 it also needs Input Monitoring and a working Esc listener. The tool never requests
 permissions or launches the target. Other operating systems return `unavailable`.
@@ -99,6 +99,47 @@ For example, open a test document in TextEdit and request a preview.
 ```json
 {"target_app":"com.apple.TextEdit","goal":"Focus the document text area","mode":"dry-run","max_steps":1}
 ```
+
+## Work across apps
+
+Open the source and destination first and leave both windows in the background.
+Repeat `--desktop-text APP` in the order you want the actor to see them. For
+example, with a reply open in TextEdit and a local draft form in Safari, use
+
+```sh
+hrns --preset full --access full --extensions +desktop_use --config /operator/hrns.json \
+  --desktop-text com.apple.TextEdit --desktop-text com.apple.Safari \
+  -p 'Copy the reply into Body in Safari and save the draft.'
+```
+
+In the parent config, restrict the app set and match the form's exact AX labels.
+
+```json
+{
+  "desktop_target_apps": ["com.apple.TextEdit", "com.apple.Safari"],
+  "desktop_ax_targets": {
+    "com.apple.TextEdit": [],
+    "com.apple.Safari": [["AXTextArea", "Body"], ["AXButton", "Save Draft"]]
+  }
+}
+```
+
+An empty list for one app permits observation and reading only. A missing map
+entry denies access. Nonempty flat lists are for one app. The tool takes either
+`target_app` or `target_apps` (one to four unique names or bundle IDs). For voice
+use `voice_target_apps` in place of `voice_target_app`. With multiple apps, direct
+commands use `background`. The tool also supports `dry-run`. The parent pins all
+windows at the start. A redirect cannot add apps, and delegated children have
+no desktop access.
+
+The actor switches views with `app 2` and gets fresh control numbers. It can
+read a nonsecure field with `read #2` and copy it with `set #1 $m1`. Values stay
+in run memory (eight slots, 2,048 bytes each, 4,096 bytes total). No pasteboard
+is used. The step log and independent review omit the copied text. Screen data
+and window images may still go to the selected models. Browser address bars and
+implicit form submission are blocked. A draft save can proceed, while a proposed
+Send stops with `confirmation_required` if the control is in scope. An out-of-scope
+control stops with `target_denied`.
 
 ## Speak in the Full TUI
 
@@ -449,7 +490,7 @@ conversation. The Web worker retains its existing restriction on desktop tools.
 - Read `status`, `stop_reason`, `answer`, call counts and `usage`. Model judgments
   remain `verified: false`. Each run keeps timing and numeric evidence in
   `.hrns/desktop-use/<run>/steps.jsonl` without screenshots or typed values.
-  On a `target_denied` scope mismatch, `denied_target` gives the selected
+  For a single app, on a `target_denied` scope mismatch, `denied_target` gives the selected
   role and label and `desktop_ax_targets` lists the configured pairs.
   Protected names and unconfirmed value-derived labels appear as null.
   The worker saves a row as each step ends, including on timeout. During
