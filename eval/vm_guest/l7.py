@@ -215,6 +215,12 @@ def calculated(seed, lines, history):
     discount = amount * rates[tier] // 100
     expression, result = f"{amount}-{discount}", str(amount-discount)
     def scan(sample):
+        for line in sample:
+            if re.match(r"^(?:Input,|入力、)", line.strip(), re.I):
+                [value] = l5.display_tokens([line])
+                value = value.replace("−", "-")
+                if value != "0" and not expression.startswith(value) and not value.startswith(expression+"="):
+                    raise ValueError
         tokens = [v.replace("−", "-") for v in l5.display_tokens(sample)]
         if "-" in tokens:
             if any(a[-1:].isdigit() and b[:1].isdigit() for a, b in zip(tokens, tokens[1:])):
@@ -240,9 +246,22 @@ def calculated(seed, lines, history):
         for tokens in samples:
             if not seen or tokens != seen[-1]:
                 seen.append(tokens)
-        if seen and seen[0] == {"0"}:
-            seen.pop(0)
-        return seen == [{prefix} for prefix in prefixes] + [final]
+        # As in L5, SwiftUI can expose two adjacent states in one scan.
+        # A mixed sample can never supply either missing neighbor. At Equals
+        # the display may briefly include the full equation before the total.
+        stable = []
+        for i, current in enumerate(seen):
+            if 0 < i < len(seen)-1:
+                before, after = seen[i-1], seen[i+1]
+                if len(before) == len(after) == 1 and before != after and current == before | after:
+                    continue
+                if (i == len(seen)-2 and before == {expression} and after == final
+                        and current <= {expression, expression+"=", expression+"="+result, "="+result, result}):
+                    continue
+            stable.append(current)
+        if stable and stable[0] == {"0"}:
+            stable.pop(0)
+        return stable == [{prefix} for prefix in prefixes] + [final]
     except ValueError:
         return False
 
@@ -317,7 +336,8 @@ def execute(base, row, turn, listener, await_file, stop_process):
                 allowed = {BROWSER: [], EDITOR: [], CALC: buttons,
                            PANEL: [["AXTextField", "Final amount"], ["AXTextField", "Note"], ["AXButton", SAVE]]}
             elif task == "L7-2":
-                allowed = [["AXButton", label] for label in ("Invoices", "Overdue Only", "Invoice A")]
+                # WebKit exposes the aria-pressed toggle as a checkbox.
+                allowed = [["AXButton", "Invoices"], ["AXCheckBox", "Overdue Only"], ["AXButton", "Invoice A"]]
             elif task == "L7-3":
                 allowed = [["AXCheckBox", "Rate limiting"]]
             with ExitStack() as observers:

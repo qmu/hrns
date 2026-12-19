@@ -94,16 +94,26 @@ class Desktop(unittest.TestCase):
                 app.terminate()
             app.wait(timeout=10)
 
-    def check_preview(self, bundle, pressed):
+    def test_preview_stopped_before_decision(self):
+        result, _ = self.preview("Terminal")
+        self.assertEqual(result["decision_calls"], 0)
+        self.assertFalse(result["verified"])
+        self.assertEqual(result["stop_reason"], "target_denied" if sys.platform == "darwin" else "macOS required")
+
+    def preview(self, bundle):
         config = self.base / "config.json"
         config.write_text(json.dumps({"model": "fixture", "elastic": {
             "decision": {"models": {"clef-2": "cloudflare"}, "max_calls": 1}}}))
         fixture = self.base / "fixture.json"
         args = json.dumps(dict(goal="Press Next", target_app=bundle))
         call = dict(id="test", type="function", function=dict(name="operate_desktop", arguments=args))
+        # Chat and decisions consume the same FIFO. A stop before the first
+        # decision leaves this entry for the outer model's final chat call.
+        stopped = dict(role="assistant", content="Preview stopped")
         fixture.write_text(json.dumps([
             dict(role="assistant", tool_calls=[call]),
-            dict(answers=dict(goal_done=dict(noul=0), plan_stale=dict(noul=0),
+            dict(choices=[dict(message=stopped, finish_reason="stop")],
+                 answers=dict(goal_done=dict(noul=0), plan_stale=dict(noul=0),
                               pick_action=dict(choice="c1", confidence=.95, probabilities=dict(c1=.95)),
                               consequential=dict(score=.05, confidence=.98, probabilities=[.95, .05]))),
             dict(role="assistant", content="Preview finished")]))
@@ -113,18 +123,20 @@ class Desktop(unittest.TestCase):
         row = next(item for item in map(json.loads, history.splitlines())
                    if item.get("type") == "tool_end" and item.get("name") == "operate_desktop")
         result = json.loads(row["result"])
+        self.assertEqual(proc.returncode, 0, (proc.stderr, result))
+        return result, history
+
+    def check_preview(self, bundle, pressed):
+        result, history = self.preview(bundle)
+        self.assertFalse(pressed.exists())
+        self.assertFalse(result["verified"])
         if result["status"] == "unavailable" and result["reason"] in (
                 "Accessibility permission required", "Screen Recording permission required"):
             self.skipTest(result["reason"])
-        self.assertEqual(proc.returncode, 0, proc.stderr)
         if result["stop_reason"] == "screen_locked":
-            self.assertFalse(pressed.exists())
-            self.assertFalse(result["verified"])
             self.skipTest("AX unavailable under screen lock")
         self.assertEqual(result["status"], "dry-run", result)
         self.assertIn("Next", result["answer"])
-        self.assertFalse(pressed.exists())
-        self.assertFalse(result["verified"])
         self.assertEqual(result["decision_calls"], 1)
         log = self.work / result["log_path"]
         self.assertEqual([log], list(log.parent.iterdir()))

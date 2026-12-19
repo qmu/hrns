@@ -172,7 +172,7 @@ struct Fake {
     interactive: bool,
     mode: Option<Mode>,
     note: Option<String>,
-    on_tick: Option<&'static str>,
+    timed_notes: Vec<(usize, &'static str)>,
     ticks: std::cell::Cell<usize>,
     stop_on_ripple: bool,
     takeover: bool,
@@ -464,8 +464,10 @@ impl Backend for Fake {
     }
     fn tick(&self) {
         self.ticks.set(self.ticks.get() + 1);
-        if self.ticks.get() == 1 && let Some(text) = self.on_tick {
-            crate::steer::append(self.root.as_ref().unwrap(), "test", text).unwrap();
+        for &(tick, text) in &self.timed_notes {
+            if self.ticks.get() == tick {
+                crate::steer::append(self.root.as_ref().unwrap(), "test", text).unwrap();
+            }
         }
     }
     fn interrupted(&self) -> bool {
@@ -2930,7 +2932,7 @@ fn l6_stop_after_ripple_prevents_dispatch() {
 #[test]
 fn l6_stop_during_settle_routes_without_another_observation() {
     for text in ["Stop!", "ストップ、止めて！"] {
-        let mut b = Fake { interactive: true, on_tick: Some(text), ..Fake::default() };
+        let mut b = Fake { interactive: true, timed_notes: vec![(1, text)], ..Fake::default() };
         let stop = json!({"answers":{"for_agent":{"noul":1},"intent":{"choice":"stop_now"}}});
         let (result, rows) = simulate(&mut b, false, vec![decision(), stop], 2, 3);
         assert_eq!(b.actions.len(), 1);
@@ -2946,7 +2948,7 @@ fn l6_stop_during_settle_routes_without_another_observation() {
 fn l6_stop_cannot_be_overridden_by_classification_or_a_missing_reply() {
     let redirect = json!({"answers":{"for_agent":{"noul":1},"intent":{"choice":"redirect_goal"}}});
     for replies in [vec![decision(), redirect], vec![decision()]] {
-        let mut b = Fake { interactive: true, on_tick: Some("Stop!"), ..Fake::default() };
+        let mut b = Fake { interactive: true, timed_notes: vec![(1, "Stop!")], ..Fake::default() };
         let (result, rows) = simulate(&mut b, false, replies, 3, 3);
         assert_eq!(result["status"], "cancelled");
         assert_eq!(rows[1]["steer_unconfirmed"], true);
@@ -2958,7 +2960,7 @@ fn l6_stop_cannot_be_overridden_by_classification_or_a_missing_reply() {
 #[test]
 fn l6_guide_redirect_interrupts_first_hint_without_input() {
     let mut b = Fake { interactive: true, chat: true, mode: Some(Mode::Guide),
-        on_tick: Some("show the second control"), ..Fake::default() };
+        timed_notes: vec![(1, "show the second control")], ..Fake::default() };
     let redirect = json!({"for_agent":{"noul":1},"intent":{"choice":"redirect_goal","confidence":1,
         "probabilities":{"redirect_goal":1,"ignore":0,"stop_now":0,"approve_pending":0}}});
     let replies = vec![actor(r#"["replan",0,0,1,1,1,1,0] circle #1 "First""#),
@@ -5735,6 +5737,47 @@ fn canvas_drag_requires_drive_and_two_distinct_in_window_points() {
 }
 
 #[test]
+fn canvas_drag_accepts_only_a_focused_web_image_when_ax_press_is_advertised() {
+    for (role, focused, web, end, allowed) in [
+        ("AXImage", true, true, 36, true),
+        ("AXImage", false, true, 36, false),
+        ("AXImage", true, false, 36, false),
+        ("AXButton", true, true, 36, false),
+        ("AXImage", true, true, 40, false), // right edge, still inside the window
+    ] {
+        let surface = Element {
+            role: role.into(),
+            label: "Drawing".into(),
+            focused,
+            press: true,
+            ..element(1)
+        };
+        let mut b = Fake {
+            mode: Some(Mode::Drive),
+            slot: 1, // browser
+            change: (!web).then_some("chrome"),
+            controls: Some(vec![surface]),
+            chat: true,
+            ..Default::default()
+        };
+        let replies = vec![
+            mail_plan(&format!("drag 25 40 {end} 55")),
+            actor(
+                r#"{"goal_done":{"noul":1},"effect_landed":{"noul":1},"recovery":{"choice":"continue","confidence":1,"probabilities":{"continue":1,"reground_visual":0,"replan_actor":0,"blocked_external":0}}}"#,
+            ),
+        ];
+        let (result, rows) = simulate(&mut b, false, replies, 1, 3);
+        if allowed {
+            assert_eq!(b.actions, [Command::Drag([25, 40], [36, 55])], "{rows:?}");
+            assert_eq!(rows[0]["dispatch"], "events");
+        } else {
+            assert_eq!(result["stop_reason"], "invalid_target", "{rows:?}");
+            assert!(b.actions.is_empty() && b.previews.is_empty() && b.speeds.is_empty());
+        }
+    }
+}
+
+#[test]
 fn canvas_wait_reobserves_without_input_and_charges_step() {
     let mut b = Fake {
         chat: true,
@@ -5760,7 +5803,7 @@ fn timed_followup_question_uses_read_only_answer_after_wait() {
         let mut b = Fake {
             interactive: true,
             chat: true,
-            on_tick: Some(note),
+            timed_notes: vec![(1, note)],
             lines: vec!["Title".into()],
             ..Default::default()
         };
@@ -5779,15 +5822,70 @@ fn timed_followup_question_uses_read_only_answer_after_wait() {
 }
 
 #[test]
+fn timed_notes_wake_each_background_wait_and_keep_the_original_grant() {
+    let redirect = actor(
+        r#"{"for_agent":{"noul":1},"intent":{"choice":"redirect_goal","confidence":1,"probabilities":{"redirect_goal":1,"ignore":0,"stop_now":0,"approve_pending":0}}}"#,
+    );
+    for (last, command, reason) in [
+        ("and tell me its title.", r#"done "Title""#, "answered"),
+        (
+            "press Next",
+            r#"["replan",0,0,1,1,1,1,0] press #1"#,
+            "target_denied",
+        ),
+    ] {
+        let mut b = Fake {
+            interactive: true,
+            chat: true,
+            timed_notes: vec![
+                (2, "Check the list..."),
+                (5, "Look at the top item..."),
+                (7, last),
+            ],
+            ax_targets: Some(vec![["AXButton".into(), "Other".into()]]),
+            lines: vec!["Title".into()],
+            ..Default::default()
+        };
+        let replies = vec![
+            mail_plan("wait"),
+            redirect.clone(),
+            mail_plan("wait"),
+            redirect.clone(),
+            mail_plan("wait"),
+            redirect.clone(),
+            actor(command),
+        ];
+        let (result, rows) = simulate(&mut b, false, replies, 4, 8);
+        assert_eq!(b.ticks.get(), 7);
+        assert_eq!(result["stop_reason"], reason, "{rows:?}");
+        assert_eq!(rows.len(), 4);
+        for (i, row) in rows[1..].iter().enumerate() {
+            assert_eq!(row["goal_redirected"], true);
+            assert_eq!(
+                row["decisions"][format!("C{}", i + 1)]["intent"]["choice"],
+                "redirect_goal"
+            );
+        }
+        assert!(b.actions.is_empty() && b.speeds.is_empty());
+    }
+}
+
+#[test]
 fn canvas_target_blocks_background_click_or_game_key_without_goal_keywords() {
-    for command in ["click 25 40", "key right"] {
+    for (role, command) in [
+        ("AXCanvas", "click 25 40"),
+        ("AXCanvas", "key right"),
+        ("AXImage", "click 25 40"),
+        ("AXImage", "key right"),
+    ] {
         let surface = Element {
-            role: "AXCanvas".into(),
+            role: role.into(),
             focused: true,
-            press: false,
+            press: role == "AXImage",
             ..element(1)
         };
         let mut b = Fake {
+            slot: usize::from(role == "AXImage"),
             controls: Some(vec![surface]),
             chat: true,
             voice_goal: Some("Move the tile"),

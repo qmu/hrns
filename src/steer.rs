@@ -125,15 +125,25 @@ pub(crate) fn snapshot(root: &Path, session: &str) -> Result<Vec<String>> {
     Locked::open(root, session)?.notes(session,false)
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn desktop_spool(root: &Path, session: &str) -> Result<Locked> {
+    // The probe already created this spool. Do not sync the workspace
+    // directory again while polling for an interrupt.
+    let state = crate::confined::Confined::private_state_existing(root)?;
+    let file = state.private_file(&spool_name(session), libc::O_RDWR)?;
+    Locked::lock(file)
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn desktop_pending(root: &Path, session: &str, seen: usize) -> Result<bool> {
+    Ok(desktop_spool(root, session)?.notes(session, false)?.len() > seen)
+}
+
 /// Only explicitly typed, standalone stop commands preempt a desktop
 /// request. Encrypted microphone notes still require speech classification.
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn typed_stop(root: &Path, session: &str) -> Result<Option<(usize, String)>> {
-    // The probe already created this spool. Do not sync the workspace
-    // directory again while responding to an interrupt.
-    let state = crate::confined::Confined::private_state_existing(root)?;
-    let file = state.private_file(&spool_name(session), libc::O_RDWR)?;
-    let entries = Locked::lock(file)?.entries()?;
+    let entries = desktop_spool(root, session)?.entries()?;
     for (index, entry) in entries.iter().enumerate() {
         let Some(text) = entry["text"].as_str() else { continue };
         let mut words = text.split(|c: char| c.is_whitespace() || "!,、。！.，".contains(c))

@@ -146,7 +146,9 @@ A yellow ring and label mark the target before a cyan pointer glides there and p
 
 Grant Input Monitoring for `background` Accessibility actions and for `drive`. Drive also requires `"desktop_allow_drive": true` in the parent configuration and sends pointer and keyboard input to the frontmost target. Press Esc twice within one second to stop. A key, click or mouse movement over 12 pixels interrupts active drive.
 
-A canvas drag in background mode stops with `mode_escalation_required`. The agent cannot switch modes on its own. In `drive`, both ends of a drag must lie on the same canvas or the same focusable image without a press action. When watching for a change in the background, each one-second wait for a fresh observation uses one step.
+A canvas drag in background mode stops with `mode_escalation_required`. The agent cannot switch modes on its own. In `drive`, both ends of a drag must lie on the same canvas or the same focusable image without a press action. If a browser exposes a canvas as a pressable image, the image must have keyboard focus, have no children and sit directly under the web area.
+
+Each one-second wait for a screen change in the background uses one step. Type a follow-up and press Enter to end the wait early. The same app and control permissions apply. A follow-up cannot reopen a finished turn.
 
 You can keep typing and moving the mouse in another app during `background` actions. Feedback sits just above the target window. Two separate unmodified Esc presses within one second cancel even unattended runs.
 
