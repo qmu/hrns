@@ -160,7 +160,9 @@ fall back to typing Return or replacing a selection.
 For example, a parent can bind TextEdit, Calculator and Safari for an expense
 draft. Allow reading in TextEdit, the required keypad buttons in Calculator,
 and the total field and draft button in Safari. The actor can use Calculator's
-display when entering the total. The completion check receives per-app read
+display when entering the total. In a multi-app run, if hrns cannot observe
+the Calculator display change after a keypad press, it stops with
+`effect_not_observed` before transferring the total. The completion check receives per-app read
 and verified action counts, the last effect, and digests of up to four static
 text lines. A local match on the last field alone cannot finish the task.
 An unconfirmed final action stops with `completion_unconfirmed`. Before

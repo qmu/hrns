@@ -11,7 +11,8 @@ if args.count == 2, args[1] == "capture-alert" { captureAlert() }
 guard args.count >= 6 else { exit(2) }
 let phase = args[1], bundle = args[3], expected = args[4]
 // Use the same bounded Basic Calculator reset and current-display scan.
-let task = args[2] == "L5-1" && bundle == "com.apple.calculator" ? "L3-1" : args[2]
+let expenseCalculator = args[2] == "L5-1" && bundle == "com.apple.calculator"
+let task = expenseCalculator ? "L3-1" : args[2]
 let sourceMemo = ["L5-1", "L5-2", "L5-5"].contains(task) && bundle == "com.apple.TextEdit"
 let logFolder = task == "L5-2" && bundle == "com.apple.finder"
 let finderNames: Set<String> = {
@@ -82,7 +83,9 @@ extension AXUIElement {
     func displayText(_ name: String) -> String? {
         guard let raw = attr(name), CFGetTypeID(raw) != CFBooleanGetTypeID() else { return nil }
         let value = (raw as? String) ?? (raw as? NSAttributedString)?.string ?? (raw as? NSNumber)?.stringValue
-        guard let value, value.utf8.count <= 256, value.contains(where: \.isNumber) else { return nil }
+        guard let value, value.utf8.count <= 256,
+              value.contains(where: \.isNumber) || (expenseCalculator && ["+", "="].contains(value))
+        else { return nil }
         return value
     }
     func link(_ name: String) -> String { (attr(name) as? URL)?.absoluteString ?? text(name) }
@@ -827,6 +830,27 @@ func snapshot() -> [String: Any]? {
         emit(["closed": true])
     }
     return result
+}
+
+// SwiftUI can replace the expression with just the result on Equals.
+// Observe only the pinned display, never the plans, keystrokes or memo.
+// The parent closes stdin after the turn. Keep a bounded in-memory history.
+if expenseCalculator && phase == "history" {
+    deadline = Date().addingTimeInterval(95)
+    var input = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+    var history = [[[String: String]]]()
+    while Date() < deadline {
+        guard let result = snapshot(), let nodes = result["display_nodes"] as? [[String: String]],
+              !nodes.isEmpty, nodes.count <= 16 else { reject("calculator sample unavailable") }
+        if history.last != nodes {
+            guard history.count < 32 else { reject("calculator history overflow") }
+            history.append(nodes)
+        }
+        let status = poll(&input, 1, 120)
+        if status > 0 { emit(["pin": args[5], "history": history]) }
+        if status < 0 { break }
+    }
+    reject("calculator history interrupted")
 }
 
 repeat {

@@ -230,6 +230,11 @@ impl Backend for Fake {
             .as_ref()
             .map_or(self.slot == 1, |a| a[self.slot] == "Safari")
     }
+    fn calculator(&self) -> bool {
+        self.apps
+            .as_ref()
+            .is_some_and(|a| a[self.slot] == "Calculator")
+    }
     fn read_value(&self, n: usize, _: &View) -> Result<String> {
         assert_eq!(
             (self.slot, n),
@@ -590,6 +595,16 @@ impl Backend for Fake {
         surface.sheet |= self.modal == Some("AXSheet");
         surface.sheet |= self.sheet_after_save && self.actions.last().is_some_and(Command::save);
         let mut ax = self.controls.clone().unwrap_or_else(|| vec![button, text]);
+        if self.calculator() {
+            // AXPress succeeded and both the button and the image changed,
+            // but Calculator never updated the entry.
+            ax[0].label = "1".into();
+            let changed = self.change != Some("calculator_stale") && !self.actions.is_empty();
+            self.lines = vec![if changed { "Input, 1" } else { "Input, 0" }.into()];
+            if !self.actions.is_empty() {
+                self.lines.push("History 1".into());
+            }
+        }
         if self.source.is_some() && self.browser() {
             ax = vec![
                 Element {
@@ -5460,6 +5475,34 @@ fn expense_fake() -> Fake {
         source: Some("12\n25\n39"),
         ..mail_fake()
     }
+}
+
+#[test]
+fn l5_calculator_stale_display_stops_before_draft_even_if_button_changed() {
+    let mut b = Fake {
+        change: Some("calculator_stale"),
+        ..expense_fake()
+    };
+    let (result, rows) = simulate(
+        &mut b,
+        false,
+        vec![
+            mail_plan("read #2"),
+            mail_plan("app 2"),
+            mail_plan("press #1"),
+            mail_plan("app 3"),
+            mail_plan(r#"set #1 "76""#),
+            actor(r#"["last",0,0,1,1,1,1,0] press #2"#),
+            review(false),
+            multi_check_reply(1),
+        ],
+        6,
+        16,
+    );
+    assert_eq!(result["stop_reason"], "effect_not_observed", "{rows:?}");
+    assert_eq!(b.actions, [Command::Press(1)]);
+    assert_eq!(rows[2]["dispatch"], "ax");
+    assert!(b.checks.borrow().is_empty());
 }
 
 fn multi_check_reply(done: u8) -> Value {

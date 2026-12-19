@@ -1313,6 +1313,10 @@ impl Backend for Mac {
         let bundle = unsafe { CStr::from_ptr(self.target.bundle.as_ptr()) };
         bundle.to_str().is_ok_and(spoken::browser)
     }
+    fn calculator(&self) -> bool {
+        let bundle = unsafe { CStr::from_ptr(self.target.bundle.as_ptr()) };
+        bundle == c"com.apple.calculator"
+    }
     fn other_standard_window(&self) -> bool {
         // Only inspect role metadata when a second window appeared. Dialogs,
         // system dialogs and unknown subroles all need verification.
