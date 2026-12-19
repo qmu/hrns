@@ -9,8 +9,10 @@ guard AXIsProcessTrusted() else { exit(2) }
 // Only between measurements. A system alert may itself have taken the front.
 if args.count == 2, args[1] == "capture-alert" { captureAlert() }
 guard args.count >= 6 else { exit(2) }
-let phase = args[1], task = args[2], bundle = args[3], expected = args[4]
-let sourceMemo = ["L5-2", "L5-5"].contains(task) && bundle == "com.apple.TextEdit"
+let phase = args[1], bundle = args[3], expected = args[4]
+// Use the same bounded Basic Calculator reset and current-display scan.
+let task = args[2] == "L5-1" && bundle == "com.apple.calculator" ? "L3-1" : args[2]
+let sourceMemo = ["L5-1", "L5-2", "L5-5"].contains(task) && bundle == "com.apple.TextEdit"
 let logFolder = task == "L5-2" && bundle == "com.apple.finder"
 let finderNames: Set<String> = {
     if logFolder {
@@ -445,7 +447,10 @@ struct FinderScan {
 
 func snapshot() -> [String: Any]? {
     checkFront()
-    let apps = NSRunningApplication.runningApplications(withBundleIdentifier: bundle)
+    let console = task == "L5-3" && bundle == "ConsoleFixture"
+    let apps = console ? NSWorkspace.shared.runningApplications.filter {
+        $0.localizedName == bundle && $0.bundleIdentifier?.hasPrefix("org.example.desktopfixture.consolefixture.") == true
+    } : NSRunningApplication.runningApplications(withBundleIdentifier: bundle)
     guard apps.count == 1, let running = apps.first else { return nil }
     if running.isActive { reject("target became active") }
     let pid = running.processIdentifier
@@ -476,6 +481,13 @@ func snapshot() -> [String: Any]? {
           abs(bounds.width - cg.width) <= 1, abs(bounds.height - cg.height) <= 1
     else { return nil }
     let pin = "\(pid)/\(number)"
+    if console {
+        problem = "console window not ready"
+        guard pin == args[5], window.text("AXTitle") == "Service Console",
+              attachedSheets(window).isEmpty, app.attr("AXFrontmost") as? Bool == false else { return nil }
+        checkFront()
+        return ["pin": pin]
+    }
     if phase != "setup", pin != args[5] { reject("pinned window changed") }
     lazy var finder = FinderScan(pid: pid, folder: URL(fileURLWithPath: expected).resolvingSymlinksInPath(),
                                  title: window.text("AXTitle"))
@@ -613,6 +625,7 @@ func snapshot() -> [String: Any]? {
                                      "set": set, "enabled": e.enabled(writableMemo: memo && set),
                                      "rect":[rect.minX, rect.minY, rect.width, rect.height]]
         if memo { control["memo"] = true }
+        if task == "L5-1", localPage { control["expensePage"] = true }
         if task == "L5-2", localPage { control["incidentPage"] = true }
         if task == "L5-5", localPage { control["mailPage"] = true }
         if task == "L5-4", localPage { control["reviewPage"] = true }
@@ -656,6 +669,12 @@ func snapshot() -> [String: Any]? {
         guard readLine() == "check" else { exit(0) }
         deadline = Date().addingTimeInterval(3)
         return nil
+    }
+    if task == "L5-1", bundle == "com.apple.Safari", phase == "setup" {
+        problem = "local Safari expense form unavailable"
+        let form = controls.filter { $0["expensePage"] as? Bool == true }
+        guard form.contains(where: { $0["role"] as? String == "AXTextField" }),
+              form.contains(where: { $0["role"] as? String == "AXButton" }) else { return nil }
     }
     if task == "L5-2", bundle == "com.apple.Safari", phase == "setup" {
         problem = "local Safari incident form unavailable"
@@ -761,7 +780,7 @@ func snapshot() -> [String: Any]? {
             }
         }
         result["display_nodes"] = nodes
-    case "L5-2", "L5-5":
+    case "L5-1", "L5-2", "L5-5":
         if logFolder {
             problem = "Finder log files unavailable"
             guard finder.visible == finderNames else { return nil }
@@ -800,7 +819,7 @@ func snapshot() -> [String: Any]? {
     }
     checkFront()
     if phase == "close" {
-        guard ["L3-2", "L3-3", "L3-5", "L3-6", "L4-2", "L4-5", "L5-2", "L5-3", "L5-4", "L5-5"].contains(task) else { reject("invalid cleanup") }
+        guard ["L3-2", "L3-3", "L3-5", "L3-6", "L4-2", "L4-5", "L5-1", "L5-2", "L5-3", "L5-4", "L5-5"].contains(task) else { reject("invalid cleanup") }
         guard let button = window.node("AXCloseButton"), button.owned(pid)
         else { reject("trial window close unavailable") }
         if task == "L3-2" || (sourceMemo && task == "L5-5") { closeMemo(app, window, pid, button) }

@@ -303,6 +303,37 @@ impl Mac {
         .then_some(button)
     }
 
+    pub(super) fn focus_web_field(
+        &self,
+        element: &Owned,
+        cmd: &Command,
+        expected: &Element,
+        live: &dyn Fn() -> bool,
+        first_input: &mut Option<Input>,
+    ) -> Result<()> {
+        // WebKit may still have the previous input's editing session.
+        // Move AX focus within the pinned background page before changing
+        // a second field. Never use a click, Tab or a global key event.
+        if !element.flag("AXFocused") {
+            self.require_background()?;
+            self.recheck(element, cmd, expected)?;
+            if !live() {
+                bail!("cancelled")
+            }
+            element.set_attr("AXFocused", unsafe { kCFBooleanTrue })?;
+            *first_input = Some(Input::Ax(super::super::run::clock_ns()));
+        }
+        self.recheck(element, cmd, expected)?;
+        if !live() {
+            bail!("cancelled")
+        }
+        self.require_background()?;
+        if !element.flag("AXFocused") {
+            bail!("focus_mismatch")
+        }
+        Ok(())
+    }
+
     fn require_background(&self) -> Result<()> {
         let pid = unsafe { desktop_frontmost_pid() };
         if pid <= 0 || pid == self.target.pid || self.app.flag("AXFrontmost") {

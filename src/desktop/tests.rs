@@ -155,6 +155,8 @@ struct Fake {
     scopes: Option<crate::config::AxTargets>,
     plans: std::cell::RefCell<Vec<Value>>,
     pins: std::cell::Cell<usize>,
+    checks: std::cell::RefCell<Vec<Value>>,
+    final_pin_error: Option<&'static str>,
     source: Option<&'static str>,
     slot: usize,
     reviews: std::cell::Cell<usize>,
@@ -216,6 +218,11 @@ impl Backend for Fake {
     }
     fn verify_all_pins(&self) -> Result<()> {
         self.pins.set(self.pins.get() + 1);
+        if !self.checks.borrow().is_empty()
+            && let Some(error) = self.final_pin_error
+        {
+            bail!("{error}")
+        }
         Ok(())
     }
     fn browser(&self) -> bool {
@@ -227,8 +234,12 @@ impl Backend for Fake {
         assert_eq!(
             (self.slot, n),
             (
-                usize::from(self.change == Some("incident")),
-                if self.mail_refresh() { 6 } else { 2 }
+                usize::from(self.change == Some("incident") || self.incident_form()),
+                if self.mail_refresh() || self.incident_form() {
+                    6
+                } else {
+                    2
+                }
             )
         );
         Ok(self.source.unwrap().into())
@@ -237,6 +248,9 @@ impl Backend for Fake {
         &self.choices
     }
     fn inspect_state(&self, phase: &str, state: &Value) {
+        if phase == "B" && self.apps.is_some() {
+            self.checks.borrow_mut().push(state.clone());
+        }
         if phase == "planner" && self.apps.is_some() {
             self.plans.borrow_mut().push(state.clone());
         }
@@ -448,6 +462,9 @@ impl Backend for Fake {
         self.change == Some("window")
     }
     fn retained_set_number(&self, original: usize) -> Option<usize> {
+        if self.change == Some("incident_renumber") && original == 22 {
+            return Some(21);
+        }
         (self.mail_refresh() && self.change != Some("web_replaced") && original == 18).then_some(17)
     }
     fn value_matches(&self, cmd: &Command, target: &Element) -> bool {
@@ -459,6 +476,26 @@ impl Backend for Fake {
                 && *n == 17
                 && target.id == "#17"
                 && cmd.text() == self.source;
+        }
+        if self.change == Some("incident_renumber") {
+            let index = ["Error Code", "Timestamp", "Severity"]
+                .iter()
+                .position(|label| *label == target.label)
+                .unwrap();
+            return *n + self.actions.len() == 22 + index
+                && target.id == format!("#{n}")
+                && self.actions.get(index).and_then(Command::text) == cmd.text();
+        }
+        // The last set reads back correctly while the previous field
+        // silently acquires its successor's value (L5-2 server receipt).
+        if self.change == Some("incident_overwrite") && *n >= 22 && self.actions.len() > n - 21 {
+            return false;
+        }
+        if self.change == Some("incident_late")
+            && *n == 23
+            && self.previews.last() == Some(&Command::Press(20))
+        {
+            return false;
         }
         self.effects
             && !(self.change == Some("drift") && *n == 2 && self.actions.len() >= 2)
@@ -585,6 +622,36 @@ impl Backend for Fake {
                 ax[0].role = "AXTextField".into();
                 ax[0].label = "Error Code".into();
                 ax[2].label = "Submit Incident".into();
+            }
+        }
+        if self.incident_form() && self.slot == 1 {
+            ax[1].role = "AXTextArea".into();
+            ax[1].id = "#6".into();
+            ax.splice(0..0, (1..=4).map(element));
+            ax[4].id = "#5".into();
+        }
+        if self.incident_form() && self.browser() {
+            ax = (1..=24).map(element).collect();
+            ax[19].label = "Save Draft".into();
+            for (field, label) in ax[21..]
+                .iter_mut()
+                .zip(["Error Code", "Timestamp", "Severity"])
+            {
+                field.role = "AXTextField".into();
+                field.set = true;
+                field.press = false;
+                field.label = label.into();
+            }
+            if self.change == Some("incident_renumber") {
+                // A sibling above the form disappears after each edit.
+                let removed = self.actions.len().min(3);
+                ax.drain(..removed);
+                for (i, field) in ax.iter_mut().enumerate() {
+                    field.id = format!("#{}", i + 1);
+                }
+                surface.generation = removed as u64;
+                surface.frontmost = false;
+                ax[19 - removed].enabled = self.actions.len() < 4;
             }
         }
         if self.change == Some("console") {
@@ -4883,6 +4950,13 @@ fn mail_fake() -> Fake {
 }
 
 impl Fake {
+    fn incident_form(&self) -> bool {
+        matches!(
+            self.change,
+            Some("incident_overwrite" | "incident_late" | "incident_renumber")
+        )
+    }
+
     fn mail_refresh(&self) -> bool {
         matches!(
             self.change,
@@ -5312,4 +5386,156 @@ fn l5_static_text_transfer_also_blocks_implicit_submit() {
     assert_eq!(r["stop_reason"], "confirmation_required");
     assert_eq!(rows[2]["gate_reason"], "cross_app_implicit_submit");
     assert_eq!(b.actions.len(), 1);
+}
+
+#[test]
+fn l5_incident_recheck_all_fields_across_replans_before_draft() {
+    for (change, count) in [
+        ("incident_overwrite", 2),
+        ("incident_late", 3),
+        ("incident_renumber", 4),
+    ] {
+        let renumber = change == "incident_renumber";
+        let mut b = Fake {
+            apps: Some(vec!["Finder".into(), "TextEdit".into(), "Safari".into()]),
+            scopes: Some(
+                serde_json::from_value(json!({"Finder":[], "TextEdit":[], "Safari":[
+                    ["AXTextField","Error Code"],["AXTextField","Timestamp"],["AXTextField","Severity"],
+                    ["AXButton","Save Draft"]
+                ]}))
+                .unwrap(),
+            ),
+            change: Some(change),
+            source: Some("ERROR E-12893 at 2026-12-01T12:10:00Z"),
+            ..mail_fake()
+        };
+        let (r, rows) = simulate(
+            &mut b,
+            false,
+            vec![
+                mail_plan("app 2"),
+                mail_plan("read #6"),
+                mail_plan("app 3"),
+                mail_plan(r#"set #22 "E-12893""#),
+                mail_plan(if renumber {
+                    r#"set #22 "2026-12-01T12:10:00Z""#
+                } else {
+                    r#"set #23 "2026-12-01T12:10:00Z""#
+                }),
+                mail_plan(if renumber {
+                    r#"set #22 "High""#
+                } else {
+                    r#"set #24 "High""#
+                }),
+                actor(if renumber {
+                    r#"["last",0,0,1,1,1,1,0] press #17"#
+                } else {
+                    r#"["last",0,0,1,1,1,1,0] press #20"#
+                }),
+                review(false),
+                multi_check_reply(1),
+            ],
+            7,
+            16,
+        );
+        let reason = if renumber {
+            "answered"
+        } else {
+            "effect_not_observed"
+        };
+        assert_eq!(r["stop_reason"], reason, "{rows:?}");
+        assert_eq!(b.actions.len(), count);
+        assert!(!b.actions.contains(&Command::Press(20)));
+        assert!(!json!(rows).to_string().contains("E-12893"));
+    }
+}
+
+fn expense_fake() -> Fake {
+    Fake {
+        apps: Some(vec![
+            "TextEdit".into(),
+            "Calculator".into(),
+            "Safari".into(),
+        ]),
+        source: Some("12\n25\n39"),
+        ..mail_fake()
+    }
+}
+
+fn multi_check_reply(done: u8) -> Value {
+    actor(
+        &json!({"goal_done":{"noul":done},"effect_landed":{"noul":1},"recovery":{
+        "choice":"continue","confidence":1,"probabilities":{"continue":1,"reground_visual":0,
+        "replan_actor":0,"blocked_external":0}}})
+        .to_string(),
+    )
+}
+
+#[test]
+fn l5_flow_last_cannot_skip_call_b_in_multi_app_run() {
+    let mut b = expense_fake();
+    let (result, rows) = simulate(
+        &mut b,
+        false,
+        vec![
+            mail_plan("read #2"),
+            mail_plan("app 3"),
+            actor(r#"["last",0,0,1,1,1,1,0] set #1 "76""#),
+            multi_check_reply(0),
+        ],
+        3,
+        9,
+    );
+    assert_eq!(result["stop_reason"], "completion_unconfirmed", "{rows:?}");
+    let checks = b.checks.borrow();
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0]["app_evidence"][1]["verified_actions"], 0);
+    assert!(!checks[0].to_string().contains("12\\n25"));
+    assert!(!checks[0].to_string().contains(r#""76""#));
+}
+
+#[test]
+fn l5_three_app_read_compute_write_verifies_all_pins_on_completion() {
+    for error in [
+        None,
+        Some("target_changed"),
+        Some("unsupported_in_background"),
+    ] {
+        let mut b = Fake {
+            final_pin_error: error,
+            ..expense_fake()
+        };
+        let (result, rows) = simulate(
+            &mut b,
+            false,
+            vec![
+                mail_plan("read #2"),
+                mail_plan("app 2"),
+                mail_plan("press #1"),
+                mail_plan("app 3"),
+                mail_plan(r#"set #1 "76""#),
+                actor(r#"["last",0,0,1,1,1,1,0] press #2"#),
+                review(false),
+                multi_check_reply(1),
+            ],
+            6,
+            16,
+        );
+        assert_eq!(
+            result["stop_reason"],
+            error.unwrap_or("answered"),
+            "{rows:?}"
+        );
+        let checks = b.checks.borrow();
+        assert_eq!(checks.len(), 1);
+        let evidence = &checks[0]["app_evidence"];
+        assert_eq!(evidence[0]["values_read"], 1);
+        assert_eq!(evidence[1]["verified_actions"], 1);
+        assert_eq!(evidence[2]["verified_actions"], 2);
+        for i in 0..3 {
+            assert_eq!(evidence[i]["pin_intact"], true);
+            assert_eq!(evidence[i]["app_index"], i + 1);
+        }
+        assert!(!json!(rows).to_string().contains("app_evidence"));
+    }
 }

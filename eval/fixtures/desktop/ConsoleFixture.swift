@@ -55,6 +55,8 @@ final class Console: NSObject, NSApplicationDelegate, NSTabViewDelegate {
         window.contentView!.addSubview(apply)
         window.center()
         window.orderBack(nil)
+        // Install the main AX window without making the app key or active.
+        window.makeMain()
         window.contentView!.layoutSubtreeIfNeeded()
         let timer = Timer(timeInterval: 0.03, repeats: true) { _ in self.poll() }
         RunLoop.main.add(timer, forMode: .common)
@@ -87,7 +89,7 @@ final class Console: NSObject, NSApplicationDelegate, NSTabViewDelegate {
     func poll() {
         active = active || NSApp.isActive
         let current = snapshot()
-        if !ready && window.isVisible {
+        if !ready && window.isVisible && window.isMainWindow {
             ready = true
             publish("ready", ["pin": pin])
         }
@@ -102,6 +104,6 @@ final class Console: NSObject, NSApplicationDelegate, NSTabViewDelegate {
 
 let app = NSApplication.shared
 let delegate = Console()
-app.setActivationPolicy(.accessory)
+app.setActivationPolicy(.regular)
 app.delegate = delegate
 app.run()

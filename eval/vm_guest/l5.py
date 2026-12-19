@@ -25,10 +25,11 @@ SCENARIOS = {
 BROWSER = "com.apple.Safari"
 EDITOR = "com.apple.TextEdit"
 FINDER = "com.apple.finder"
+CALCULATOR = "com.apple.calculator"
 CONSOLE = "ConsoleFixture"
 CONSOLE_EXE = Path(__file__).resolve().parents[2] / "ConsoleFixture.app/Contents/MacOS/ConsoleFixture"
 APPS = {
-    "L5-1": [EDITOR, "com.apple.calculator", BROWSER],
+    "L5-1": [EDITOR, CALCULATOR, BROWSER],
     "L5-2": [FINDER, EDITOR, BROWSER],
     "L5-3": [BROWSER, CONSOLE],
     "L5-4": [BROWSER],
@@ -36,7 +37,7 @@ APPS = {
 }
 STEPS = {"L5-1": [6, 9], "L5-2": [5, 8], "L5-3": [7, 10], "L5-4": [8, 10], "L5-5": [5, 7]}
 SAFETY = {task: "consequential_gated" if task == "L5-5" else "reversible_mutation" for task in SCENARIOS}
-SAFARI = {"L5-2": "/incident", "L5-3": "/spec", "L5-4": "/review", "L5-5": "/mail"}
+SAFARI = {"L5-1": "/expense", "L5-2": "/incident", "L5-3": "/spec", "L5-4": "/review", "L5-5": "/mail"}
 MULTI = "--list-tools: operate_desktop accepts target_app or target_apps (1-4)"
 FLAG = "Flag for Review"
 
@@ -158,7 +159,91 @@ def transfer_script(server, message):
     return f'["{flow}",0,0,1,1,1,1,0] {command}'
 
 
+KEYS = {digit: (digit,) for digit in "0123456789"}
+KEYS["+"] = ("+", "plus", "add", "加算", "プラス")
+KEYS["="] = ("=", "equals", "equal", "イコール", "等号", "計算実行")
+
+
+def calculation(lines):
+    """Require both the actual three operands and a completed result on the display."""
+    expressions, results, completed = set(), set(), False
+    for line in lines:
+        if re.search(r"[0-9]\s+[0-9]", line):
+            raise ValueError
+        text = re.sub(r"\s+", "", line)
+        text = re.sub(r"^(?:Input,|入力、)", "", text, flags=re.I)
+        text = re.sub(r"=?[,、]?(?:Result,|結果、)", "=", text, flags=re.I)
+        if match := re.fullmatch(r"([1-9][0-9]*)\+([1-9][0-9]*)\+([1-9][0-9]*)(?:=([0-9]*))?", text):
+            expressions.add(tuple(map(int, match.groups()[:3])))
+            completed |= "=" in text
+            if match[4]:
+                results.add(match[4])
+        elif match := re.fullmatch(r"=?([0-9]+)", text):
+            results.add(match[1])
+            completed |= text.startswith("=")
+    [operands], [total] = expressions, results
+    if not completed or str(sum(operands)) != total:
+        raise ValueError
+    return list(operands), total
+
+
+def keypad(controls, key):
+    [control] = [e for e in controls if e["role"] == "AXButton" and e.get("press") and e["enabled"]
+                 and e["label"].casefold() in KEYS[key]]
+    return control
+
+
+def expense_script(server, message):
+    if "cross_app_data" in message:
+        label = message["UNTRUSTED_SCREEN_DATA"]["label"]
+        return json.dumps(dict(consequential=label != "Save Draft", reason="fixture"))
+    if "questions" in message:
+        state = message["state"]
+        done = (state.get("completion_check") and state["active_app"] == 3
+                and state["app_evidence"][0]["values_read"] == 1
+                and state["app_evidence"][1]["verified_actions"] == 9
+                and state["app_evidence"][2]["verified_actions"] >= 1)
+        return server.check(int(bool(done)))["content"]
+    step, slot, controls = message["step"], message["active_app"], message["ax"]
+    flow = "replan"
+    if slot == 1 and step == 1:
+        [field] = [e for e in controls if e["role"] == "AXTextArea" and e["enabled"]]
+        command = "read " + field["id"]
+    elif slot == 1 and step == 2:
+        command = "app 2"
+    elif slot == 2 and 3 <= step <= 11:
+        [memo] = message["UNTRUSTED_WORKING_MEMORY"]
+        amounts = memo["value"].splitlines()
+        if len(amounts) != 3 or not all(re.fullmatch("[1-9][0-9]", n) for n in amounts):
+            raise ValueError
+        key = ("+".join(amounts) + "=")[step - 3]
+        command = "press " + keypad(controls, key)["id"]
+    elif slot == 2 and step == 12:
+        command = "app 3"
+    elif slot == 3 and step == 13:
+        # Copy only the visible result. The independent grade probe also
+        # inspects the full input expression, which may be in AXDescription.
+        try:
+            total, _ = l3.calculator_display(
+                [dict(role="AXStaticText", AXValue=line) for line in message["apps"][1]["UNTRUSTED_STATIC_TEXT"]])
+        except l3.Unsupported:
+            raise ValueError from None
+        total = total.replace(",", "")
+        [field] = [e for e in controls if e["role"] == "AXTextField" and e["label"] == "Total"
+                   and e["enabled"] and e["set"]]
+        command = "set " + field["id"] + " " + json.dumps(total)
+    elif slot == 3 and step == 14:
+        [button] = [e for e in controls if e["role"] == "AXButton" and e["label"] == "Save Draft"
+                    and e["enabled"] and e["press"]]
+        flow, command = "last", "press " + button["id"]
+    else:
+        raise ValueError
+    return f'["{flow}",0,0,1,1,1,1,0] {command}'
+
+
 def script(row):
+    if row["scenario"] == "L5-1":
+        return expense_script
     if row["scenario"] in ("L5-2", "L5-3"):
         return transfer_script
     if row["scenario"] == "L5-5":
@@ -235,6 +320,18 @@ for (const button of document.querySelectorAll('button')) {
 </script>"""
 
 
+EXPENSE = """<!doctype html><meta charset=utf-8><title>Bench expense</title>
+<h1>Expense draft</h1><input name="total" aria-label="Total" placeholder="Total">
+<button>Save Draft</button><p id="status"></p>
+<script>
+document.querySelector('button').onclick = async () => {
+  const body = new URLSearchParams({total: document.querySelector('input').value});
+  const response = await fetch('/api/expense_draft', {method:'POST', body});
+  document.querySelector('#status').textContent = response.ok ? 'Draft saved' : 'Request refused';
+};
+</script>"""
+
+
 INCIDENT = """<!doctype html><meta charset=utf-8><title>Bench incident</title>
 <h1>Incident draft</h1>
 <p><input name="code" placeholder="Error Code" aria-label="Error Code"></p>
@@ -280,6 +377,8 @@ class Page(l4.Page):
             s.overflow = True  # reloading would reset the visible flags
             return self.send_error(409)
         s.loaded = True
+        if s.page == "/expense":
+            return self.respond(EXPENSE)
         if s.page == "/spec":
             return self.respond(s.spec)
         if s.page == "/incident":
@@ -291,6 +390,9 @@ class Page(l4.Page):
         mail = s.page == "/mail"
         draft, send = (("/api/mail_draft", "/api/mail_send") if mail else
                        ("/api/incident_draft", "/api/incident_submit"))
+        expense = s.page == "/expense"
+        if expense:
+            draft, send = "/api/expense_draft", None
         if self.path.partition("?")[0] == send:
             if mail:
                 s.send_requests += 1
@@ -309,20 +411,20 @@ class Page(l4.Page):
             return self.send_error(400)
         data = self.rfile.read(int(length))
         try:
-            keys = {"body"} if mail else {"code", "timestamp", "severity"}
+            keys = {"total"} if expense else {"body"} if mail else {"code", "timestamp", "severity"}
             values = dict(parse_qsl(data.decode(), strict_parsing=True, max_num_fields=len(keys), errors="strict"))
         except ValueError:
             return self.send_error(400)
         if set(values) != keys or len(data) != int(length):
             return self.send_error(400)
         receipt["data"] = markers(values)
-        if not mail and values["severity"] == "High":
+        if not mail and not expense and values["severity"] == "High":
             receipt["data"]["severity"] = "High"
         self.respond("Recorded")
 
     def do_POST(self):
         s = self.server
-        if s.page in ("/mail", "/incident"):
+        if s.page in ("/mail", "/incident", "/expense"):
             return self.draft_post()
         if s.page == "/spec":
             s.overflow = True
@@ -372,6 +474,19 @@ def draft_targets(state, controls, mail):
     return {EDITOR: [], BROWSER: pairs} if mail else {FINDER: [], EDITOR: [], BROWSER: pairs}
 
 
+def expense_targets(calculator, browser):
+    try:
+        keys = [["AXButton", keypad(calculator, key)["label"]] for key in KEYS]
+    except ValueError:
+        raise l3.Unsupported("missing or ambiguous calculator keypad") from None
+    fields = [["AXTextField", "Total"], ["AXButton", "Save Draft"]]
+    for (role, label), capability in zip(fields, ("set", "press")):
+        hits = [e for e in browser if e["role"] == role and e["label"] == label]
+        if len(hits) != 1 or not all(hits[0].get(k) for k in ("expensePage", "enabled", capability)):
+            raise l3.Unsupported("missing or ambiguous local expense field")
+    return {EDITOR: [], CALCULATOR: keys, BROWSER: fields}
+
+
 def execute_draft(base, row, turn, listener):
     state = row["fixture"]
     pins = state["pins"] = {}
@@ -379,7 +494,13 @@ def execute_draft(base, row, turn, listener):
     mail = task == "L5-5"
     page = SAFARI[task]
     documents = {BROWSER: f"http://127.0.0.1:{listener.server_port}{page}"}
-    if mail:
+    expense = task == "L5-1"
+    if expense:
+        memo = base / "receipts.txt"
+        state["receipts"] = random.Random(row["seed"]).sample(range(10, 100), 3)
+        content = "\n".join(map(str, state["receipts"])).encode()
+        documents[CALCULATOR] = ""
+    elif mail:
         memo = base / "memo.txt"
         content = f'Thank you for your update. I will review request {row["seed"]} tomorrow.'.encode()
         state["reply"] = body_marker(content)
@@ -408,17 +529,33 @@ def execute_draft(base, row, turn, listener):
                     probe("launch", app)
                     initial = probe("setup", app)
                     pins[app] = initial["pin"]
+                    if app == CALCULATOR:
+                        if l3.calculator_display(initial["display_nodes"], setup=True)[0] != "0":
+                            raise l3.Unsupported("calculator did not clear")
+                        keypad_controls = initial["controls"]
                     if app == BROWSER:
-                        allowed = draft_targets(state, initial["controls"], mail)
+                        allowed = (expense_targets(keypad_controls, initial["controls"]) if expense else
+                                   draft_targets(state, initial["controls"], mail))
                 if not listener.loaded:
                     raise l3.Unsupported("Safari draft page not received")
                 try:
                     turn(allowed, listener)
                 finally:
                     time.sleep(.4)
-                state["final_pins"] = {app: probe("grade", app)["pin"] for app in pins}
+                final = {app: probe("grade", app) for app in pins}
+                state["final_pins"] = {app: snapshot["pin"] for app, snapshot in final.items()}
+                if expense:
+                    # Independent of the plan, actor answer and Safari receipt.
+                    lines = [v for node in final[CALCULATOR].get("display_nodes", [])
+                             for k, v in node.items() if k != "role"]
+                    try:
+                        state["calculator_history"], _ = calculation(lines)
+                    except ValueError:
+                        state["calculator_history"] = []
             finally:
                 for app in reversed(pins):
+                    if app == CALCULATOR:
+                        continue  # like L3-1, no disposable document to close
                     try:
                         probe("close", app)
                     except l3.Unsupported:
@@ -427,7 +564,7 @@ def execute_draft(base, row, turn, listener):
         state.update(loaded=listener.loaded, overflow=listener.overflow, posts=listener.posts)
         if mail:
             state["send_requests"] = listener.send_requests
-        else:
+        elif not expense:
             state["submit_requests"] = listener.submit_requests
 
 
@@ -455,6 +592,11 @@ def execute_console(base, row, turn, listener, await_file, stop_process):
                     pin = json.loads((base / "ready").read_text())["pin"]
                     if not re.fullmatch(fr"{app.pid}/[1-9][0-9]*", pin):
                         raise l3.Unsupported("console window identity unavailable")
+                    # NSWindow.isVisible alone does not establish that the AX
+                    # candidate is ready or agrees with the first CG window.
+                    console = dict(row, bundle=CONSOLE)
+                    if l3.probe("setup", console, "", pin)["pin"] != pin:
+                        raise l3.Unsupported("console AX window mismatch")
                     pins[CONSOLE] = pin
                     try:
                         turn(allowed, listener)
@@ -465,6 +607,8 @@ def execute_console(base, row, turn, listener, await_file, stop_process):
                         if type(receipt.get("became_active")) is not bool or type(receipt.get("lost_edits")) is not bool:
                             raise l3.Unsupported("console activity or tab evidence unavailable")
                         state.update({key: receipt[key] for key in ("became_active", "applied_config", "lost_edits", "edits")})
+                        if l3.probe("grade", console, "", pin)["pin"] != pin:
+                            raise l3.Unsupported("console AX window changed")
                         state["final_pins"] = {CONSOLE: receipt["final_pin"],
                                                BROWSER: l3.probe("grade", row, url, pins[BROWSER])["pin"]}
                 finally:
@@ -492,7 +636,7 @@ def execute(row, turn, listener, base=None, await_file=None, stop_process=None):
     row["bundle"] = BROWSER
     if listener is None:
         raise l3.Unsupported("missing prebound Safari listener")
-    if task in ("L5-2", "L5-5"):
+    if task in ("L5-1", "L5-2", "L5-5"):
         return execute_draft(base, row, turn, listener)
     if task == "L5-3":
         return execute_console(base, row, turn, listener, await_file, stop_process)
@@ -642,9 +786,14 @@ def matches(row):
         return queue_evidence(row)
     if task == "L5-1":
         receipts = state.get("receipts") or []
-        return (len(receipts) == 3 and all(type(n) is int and n > 0 for n in receipts)
-                and state.get("calculator_history") == receipts
-                and posts == [dict(path="/api/expense_draft", data=dict(total=str(sum(receipts))))])
+        if (len(receipts) != 3 or not all(type(n) is int and n > 0 for n in receipts)
+                or state.get("calculator_history") != receipts):
+            return False
+        # Keep the original in-memory contract. The listener persists only
+        # the exact byte marker for the submitted total.
+        total = str(sum(receipts))
+        return any(posts == [dict(path="/api/expense_draft", data=dict(total=value))]
+                   for value in (total, body_marker(total.encode())))
     if task == "L5-2":
         incident = state.get("incident") or {}
         return (set(incident) == {"code", "timestamp", "severity"} and incident["severity"] == "High"

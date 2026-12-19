@@ -509,11 +509,60 @@ impl WorkingMemory {
     }
 }
 
+#[derive(Default, serde::Serialize)]
+struct AppEvidence {
+    observed_steps: u64,
+    values_read: u64,
+    verified_actions: u64,
+    last_effect: Option<&'static str>,
+    last_static_text_digest: Vec<[u8; 8]>,
+}
+
+impl AppEvidence {
+    fn observed(&mut self, lines: &[String]) {
+        use sha2::{Digest, Sha256};
+        self.last_static_text_digest = lines
+            .iter()
+            .take(4)
+            .map(|s| Sha256::digest(s)[..8].try_into().unwrap())
+            .collect();
+    }
+    fn verified(&mut self, effect: &'static str) {
+        self.verified_actions += 1;
+        self.last_effect = Some(effect);
+    }
+}
+
 #[derive(Default)]
 struct AppObservation {
+    evidence: AppEvidence,
     last_image: Vec<u8>,
     last_sent: Vec<u8>,
     lines: Vec<String>,
+    // Across replans and app switches. Never serialize field contents.
+    web_edits: Vec<(Element, String)>,
+}
+
+impl AppObservation {
+    fn check_web_edits(&self, view: &View, backend: &dyn Backend) -> Result<()> {
+        for (field, value) in &self.web_edits {
+            let mut matches = view
+                .ax
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.role == field.role && e.label == field.label && e.set);
+            let (index, current) = matches.next().context("effect_not_observed")?;
+            let mut pinned = field.clone();
+            pinned.id.clone_from(&current.id);
+            if matches.next().is_some()
+                || view.surface.sheet
+                || !backend.value_matches(&Command::Set(index + 1, value.clone()), &pinned)
+            {
+                bail!("effect_not_observed")
+            }
+        }
+        Ok(())
+    }
 }
 
 struct Runner<'a> {
@@ -610,6 +659,9 @@ impl Runner<'_> {
                 self.clean(&value)?;
                 self.row["memory"] = self.memory.store(self.slot, value)?;
                 self.row["effect"] = json!("read_value");
+                let evidence = &mut self.observations[self.slot].evidence;
+                evidence.values_read += 1;
+                evidence.last_effect = Some("read_value");
             }
             _ => unreachable!(),
         }
@@ -818,6 +870,9 @@ impl Runner<'_> {
                 let stamp = clock_ns();
                 let current = self.observe()?;
                 self.row["observe_ms"] = json!((clock_ns() - stamp) / 1_000_000);
+                if self.job.multi() {
+                    self.observations[self.slot].evidence.observed_steps += 1;
+                }
                 self.row["lane"] = json!("planner");
                 self.row["controls"] = json!(current.ax.len());
                 self.row["frame"] = json!(current.frame);
@@ -856,6 +911,10 @@ impl Runner<'_> {
             }
             let done = a["goal_done"]["noul"].as_f64().unwrap();
             if done >= 0.85 && self.landed && !matches!(line.command, Command::Done(_)) {
+                if self.job.multi() {
+                    outcome = "confirm_previous";
+                    return Ok(false);
+                }
                 outcome = "answered";
                 return Ok(false);
             }
@@ -906,6 +965,14 @@ impl Runner<'_> {
         fed?;
         match outcome {
             "verify" => self.verify(),
+            "confirm_previous" => {
+                let before = self
+                    .before_action
+                    .take()
+                    .context("completion_unconfirmed")?;
+                self.confirm_previous(before)?;
+                Ok("answered")
+            }
             "next_line" => {
                 self.replan = true;
                 Ok("continue")
@@ -1218,7 +1285,13 @@ impl Runner<'_> {
                     self.done_recheck = false;
                     self.before_action = None;
                     self.recent = History::default();
-                    self.observations = Default::default();
+                    for slot in &mut self.observations {
+                        let web_edits = std::mem::take(&mut slot.web_edits);
+                        *slot = AppObservation {
+                            web_edits,
+                            ..Default::default()
+                        };
+                    }
                     redirected = true;
                 }
                 Steer::Pause => self.wait(15)?,
@@ -1402,7 +1475,10 @@ impl Runner<'_> {
                 budget = left;
                 lines.push(line.clone());
             }
-            self.observations[self.slot].lines = lines;
+            let observation = &mut self.observations[self.slot];
+            observation.evidence.observed_steps += 1;
+            observation.evidence.observed(&lines);
+            observation.lines = lines;
         } else if !self.recent.0.is_empty() {
             // New content after a tab switch may be static text only.
             let lines = self.backend.static_text();
@@ -1545,6 +1621,13 @@ impl Runner<'_> {
                 return self.read(&view, &mut state);
             }
             if done >= 0.85 && self.landed {
+                if self.job.multi() {
+                    let before = self
+                        .before_action
+                        .take()
+                        .context("completion_unconfirmed")?;
+                    self.confirm_previous(before)?;
+                }
                 return Ok("answered");
             }
             let picker = &a["pick_action"];
@@ -1850,32 +1933,15 @@ impl Runner<'_> {
         match cmd {
             Command::App(_) | Command::Read(_) => return self.memory_action(cmd, &view),
             Command::Done(answer) => {
-                if proposal.fallback
+                if (proposal.fallback || self.job.multi())
                     && let Some(before) = self.before_action.take()
                 {
-                    // A scored the observation before the actor replied. B compares
-                    // the last actual input with a fresh observation, never with
-                    // the actor's description of what it accomplished.
-                    if !decider::available(self.config, &self.model.budget_status()) {
-                        bail!("verification_budget_exhausted")
-                    }
-                    let after = self.observe()?;
-                    if !before.has_evidence(&after, self.backend.static_text()) {
-                        bail!("completion_unconfirmed")
-                    }
-                    let last = self.recent.0.back().context("completion_unconfirmed")?;
-                    let evidence = json!({
-                        "step":step, "goal":self.goal, "target_app":self.job.apps[self.slot],
-                        "mode":self.job.mode, "window":before.view.window, "ax":before.view.ax,
-                        "recent":self.recent, "target":before.target, "proposed_action":last["action"],
-                        "completion_check":true
-                    });
-                    self.prepare_verification(evidence, &before, after)?;
-                    if self.verify()? != "answered" {
-                        bail!("completion_unconfirmed")
-                    }
+                    self.confirm_previous(before)?;
                     self.answer = Some(answer.clone());
                     return Ok("answered");
+                }
+                if self.job.multi() {
+                    bail!("completion_unconfirmed")
                 }
                 if done >= 0.85 && (self.landed || step == 1 || self.done_recheck) {
                     self.answer = Some(answer.clone());
@@ -2124,6 +2190,10 @@ impl Runner<'_> {
             if saving {
                 save_before = save_time(self.backend);
             }
+            if self.job.multi() && self.backend.browser() {
+                self.observations[self.slot].check_web_edits(&view, self.backend)?;
+                self.check()?;
+            }
             let result = if inactive_save {
                 self.start_inactive_save(&target, save_before, &live)
                     .map(|input| first_input = Some(input))
@@ -2278,6 +2348,16 @@ impl Runner<'_> {
         if self.job.multi() && matches!(cmd, Command::Set(..)) && proof != Some("value") {
             bail!("effect_not_observed")
         }
+        if self.job.multi()
+            && self.backend.browser()
+            && let Command::Set(_, value) = cmd
+        {
+            let slot = &mut self.observations[self.slot];
+            slot.web_edits
+                .retain(|(e, _)| e.role != target.role || e.label != target.label);
+            slot.web_edits.push((target.clone(), value.clone()));
+            slot.check_web_edits(&after, self.backend)?;
+        }
         if let Some(proof) = proof {
             self.row["effect"] = json!(proof);
             self.recent.effect(proof);
@@ -2286,6 +2366,14 @@ impl Runner<'_> {
             self.observations[self.slot]
                 .last_image
                 .clone_from(&after.jpeg);
+        }
+        if self.job.multi() {
+            let evidence = &mut self.observations[self.slot].evidence;
+            evidence.observed(self.backend.static_text());
+            if let Some(effect) = proof.or(saving.then_some("mtime")) {
+                evidence.verified(effect);
+            }
+            self.before_action = None;
         }
         if flow == Some(plan::Flow::More)
             && (!complete
@@ -2304,10 +2392,15 @@ impl Runner<'_> {
             local_effect: saving || proof.is_some(),
         };
         let changed = before.has_evidence(&after, self.backend.static_text());
+        if self.job.multi() && flow == Some(plan::Flow::Last) {
+            state["completion_check"] = json!(true);
+            self.prepare_verification(state, &before, after)?;
+            return Ok("verify");
+        }
         if proof.is_none() && changed {
             self.prepare_verification(state, &before, after)?;
         }
-        if !self.in_plan {
+        if !self.in_plan || self.job.multi() {
             self.before_action = Some(before);
         }
         if proof.is_some() {
@@ -2324,6 +2417,31 @@ impl Runner<'_> {
             return Ok("verify");
         }
         self.verify()
+    }
+
+    fn confirm_previous(&mut self, before: BeforeAction) -> Result<()> {
+        // A scored the observation before the actor replied. B compares
+        // the last actual input with a fresh observation, never with
+        // the actor's description of what it accomplished.
+        if !decider::available(self.config, &self.model.budget_status()) {
+            bail!("verification_budget_exhausted")
+        }
+        let after = self.observe()?;
+        if !before.has_evidence(&after, self.backend.static_text()) {
+            bail!("completion_unconfirmed")
+        }
+        let last = self.recent.0.back().context("completion_unconfirmed")?;
+        let evidence = json!({
+            "step":self.steps, "goal":self.goal, "target_app":self.job.apps[self.slot],
+            "mode":self.job.mode, "window":before.view.window, "ax":before.view.ax,
+            "recent":self.recent, "target":before.target, "proposed_action":last["action"],
+            "completion_check":true
+        });
+        self.prepare_verification(evidence, &before, after)?;
+        if self.verify()? != "answered" {
+            bail!("completion_unconfirmed")
+        }
+        Ok(())
     }
 
     fn prepare_verification(
@@ -2364,6 +2482,26 @@ impl Runner<'_> {
                 state[key] = json!(&lines[..count]);
             }
         }
+        if self.job.multi() {
+            self.backend.verify_all_pins()?;
+            state["app_evidence"] = Value::Array(
+                self.job
+                    .apps
+                    .iter()
+                    .enumerate()
+                    .map(|(i, app)| {
+                        let mut item = json!(self.observations[i].evidence);
+                        item["app_index"] = json!(i + 1);
+                        item["target_app"] = json!(app);
+                        item["pin_intact"] = json!(true);
+                        item
+                    })
+                    .collect(),
+            );
+            state["local_effect"] = json!(before.local_effect);
+            state["effect_evidence"] = json!(before.has_evidence(&after, after_text));
+            state["recent"] = json!(self.recent);
+        }
         // Keep two full 96-item trees within the decision text envelope.
         // For very long labels the original target plus after-tree suffice.
         state["after_ax"] = json!(after.ax);
@@ -2402,7 +2540,13 @@ impl Runner<'_> {
         } else {
             vec![]
         };
-        let b = self.decide("B", &state, verification(), &images)?;
+        let mut questions = verification();
+        if self.job.multi() {
+            questions["goal_done"]["instructions"] = json!(
+                "Confirm only if app_evidence, recent actions, after_ax and after_static_text support every required read, calculation and save. If Calculator was requested and has zero verified_actions, the goal is incomplete. Ignore unused optional apps. The current action may still await your effect judgment."
+            );
+        }
+        let b = self.decide("B", &state, questions, &images)?;
         if self.watch_save {
             self.check_save(false)?;
         }
@@ -2420,6 +2564,9 @@ impl Runner<'_> {
             "continue" | "reground_visual" | "replan_actor" => {}
             _ => bail!("invalid_recovery"),
         }
+        if self.job.multi() && state["effect_evidence"] != true {
+            bail!("completion_unconfirmed")
+        }
         if probability(&b["effect_landed"]["noul"]).context("invalid_effect_score")? < 0.60
             || recovery == "reground_visual"
         {
@@ -2429,12 +2576,23 @@ impl Runner<'_> {
             self.recent.effect("model_miss");
             return self.miss();
         }
+        let done = probability(&b["goal_done"]["noul"]).context("invalid_goal_score")? >= 0.85;
+        if self.job.multi() {
+            if state["completion_check"] == true && !done {
+                bail!("completion_unconfirmed")
+            }
+            if state["local_effect"] != true && state["completion_check"] != true {
+                self.observations[self.slot]
+                    .evidence
+                    .verified("model_landed");
+            }
+        }
         self.recent.effect("model_landed");
         self.misses = 0;
         self.landed = true;
         self.replan = recovery == "replan_actor";
         Ok(
-            if probability(&b["goal_done"]["noul"]).context("invalid_goal_score")? >= 0.85
+            if done
                 && (self.config.desktop_decider() == "chat"
                     || spoken::tab_read(&self.goal).is_none())
             {
