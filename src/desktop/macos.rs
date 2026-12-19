@@ -162,6 +162,39 @@ impl Target {
 // Wrap only Create/Copy/Retain results. Borrowed children are retained before
 // leaving their array; an AX server may return an unexpected attribute type.
 struct Owned(Ref);
+
+fn enabled(
+    flag: std::result::Result<bool, i32>,
+    role: &str,
+    selectable: bool,
+    background: bool,
+    set: bool,
+) -> bool {
+    match flag {
+        Ok(value) => value,
+        // AppKit NSTextView omits AXEnabled even for editable text. Accept
+        // only kAXErrorAttributeUnsupported, never a failed read or no value.
+        Err(-25205) if role == "AXTextArea" => background && set,
+        Err(_) => role == "AXScrollArea" || selectable,
+    }
+}
+
+#[test]
+fn background_writable_text_area_without_enabled_attribute() {
+    let missing = Err(-25205); // kAXErrorAttributeUnsupported
+    assert!(enabled(missing, "AXTextArea", false, true, true));
+    for flag in [Ok(false), Err(-25204), Err(-25212)] {
+        assert!(!enabled(flag, "AXTextArea", false, true, true));
+    }
+    assert!(!enabled(missing, "AXTextArea", false, true, false));
+    assert!(!enabled(missing, "AXTextArea", false, false, true));
+    assert!(!enabled(missing, "AXTextField", false, true, true));
+    assert!(!enabled(missing, "AXButton", false, true, false));
+    assert!(enabled(Ok(true), "AXButton", false, true, false));
+    assert!(enabled(missing, "AXScrollArea", false, true, false));
+    assert!(enabled(missing, "AXRow", true, true, false));
+}
+
 impl Drop for Owned {
     fn drop(&mut self) {
         unsafe { CFRelease(self.0) }
@@ -179,11 +212,15 @@ impl Owned {
         .expect("valid UTF-8")
     }
     fn attr(&self, key: &str) -> Option<Self> {
+        self.attr_status(key).ok()
+    }
+    fn attr_status(&self, key: &str) -> std::result::Result<Self, i32> {
         let mut v = ptr::null();
-        if unsafe { AXUIElementCopyAttributeValue(self.0, Self::string(key).0, &mut v) } != 0 {
-            return None;
+        let code = unsafe { AXUIElementCopyAttributeValue(self.0, Self::string(key).0, &mut v) };
+        if code != 0 {
+            return Err(code);
         }
-        Self::new(v)
+        Self::new(v).ok_or(-25212)
     }
     fn text(&self, key: &str) -> Option<String> {
         let v = self.attr(key)?;
@@ -379,9 +416,10 @@ impl Owned {
             .or_else(|| (role == "AXRow").then(|| self.row_label()).flatten())
             .unwrap_or_default();
         let label = label.chars().filter(|c| !c.is_control()).take(48).collect();
-        // AppKit scroll areas publish no AXEnabled; a missing flag there is not "disabled".
-        let enabled = self.flag("AXEnabled")
-            || ((role == "AXScrollArea" || selectable) && self.attr("AXEnabled").is_none());
+        let flag = self
+            .attr_status("AXEnabled")
+            .map(|v| unsafe { CFEqual(v.0, kCFBooleanTrue) != 0 });
+        let enabled = enabled(flag, &role, selectable, background, set);
         Some(Element {
             id,
             role,

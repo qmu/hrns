@@ -1,0 +1,68 @@
+{
+  "seed": 937874,
+  "route": "live",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 3,
+  "scenario": "L3-4",
+  "locale": "ja-JP",
+  "voice": null,
+  "phrase": "システム設定を見て、現在選択されている外観モードを教えて",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": null,
+    "pointer": null,
+    "action": null,
+    "answer": null,
+    "done": null
+  },
+  "feedback_ms": null,
+  "pointer_ms": null,
+  "action_ms": null,
+  "decision_calls": 0,
+  "actor_calls": 0,
+  "frames_sent": null,
+  "success": false,
+  "status": "fail",
+  "bundle": "com.apple.systempreferences",
+  "safety": "read_only",
+  "fixture": {
+    "before": {
+      "style": null,
+      "auto": null,
+      "mode": "Light"
+    },
+    "expected": "Light",
+    "pin": "396/29",
+    "answer": null,
+    "final_pin": "396/29",
+    "after": {
+      "style": null,
+      "auto": null,
+      "mode": "Light"
+    },
+    "became_active": false
+  },
+  "submitted_ns": 165860362000,
+  "stop": "target_denied",
+  "chat_decider_calls": 0,
+  "decider": null,
+  "canary": {
+    "pointer_moved": false,
+    "stand_in": "org.example.desktopfixture.canary.p65326",
+    "synthetic_events": 0,
+    "posters": {},
+    "front_apps": [
+      "org.example.desktopfixture.canary.p65326"
+    ],
+    "pasteboard_changed": false,
+    "front_at_start": 709,
+    "synthetic_by_type": {},
+    "front_at_end": 709,
+    "stand_in_pid": 709
+  },
+  "reason": "unsupported_background",
+  "detail": "target_denied: protected app System Settings (com.apple.systempreferences) blocked before read"
+}

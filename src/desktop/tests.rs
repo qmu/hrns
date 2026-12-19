@@ -182,6 +182,7 @@ struct Fake {
     awaiting: Option<Value>,
     dwell: u64,
     unattended: bool,
+    ax_targets: Option<Vec<[String; 2]>>,
     controls: Option<Vec<Element>>,
     modal: Option<&'static str>,
     actor_model: Option<&'static str>,
@@ -484,6 +485,7 @@ fn simulate(
     let fixture = root.join("replies.json");
     fs::write(&fixture, serde_json::to_vec(&replies).unwrap()).unwrap();
     let mut config = Config::default();
+    config.desktop_ax_targets.clone_from(&backend.ax_targets);
     config.desktop_feedback_ms = backend.dwell;
     config.desktop_unattended = backend.unattended;
     config.model = backend.actor_model.unwrap_or("fixture-actor").to_owned();
@@ -1129,6 +1131,36 @@ fn changed_voice_prefetch_discards_the_pick_before_dispatch() {
 }
 
 #[test]
+fn desktop_ax_targets_restrict_background_before_dispatch() {
+    let press = r#"["last",0,0,1,1,1,1,0] press #1"#;
+    for (targets, reply, stop) in [
+        (vec![], "press #1", "invalid_answer"),
+        (vec![], r#"done "answer""#, "answered"),
+        (vec![["AXButton", "Other"]], press, "target_denied"),
+        (vec![["AXTab", "Next"]], press, "target_denied"),
+        (vec![["AXButton", "Next"]], r#"["last",0,0,1,1,1,0,1] press #1"#, "confirmation_required"),
+        (vec![["AXButton", "Next"]], press, "answered"),
+    ] {
+        let read = targets.is_empty();
+        let mut b = Fake {
+            ax_targets: Some(targets.into_iter().map(|pair| pair.map(String::from)).collect()),
+            chat: true,
+            unattended: true,
+            effects: true,
+            voice_goal: Some("Inspect this folder"),
+            lines: vec!["answer".into()],
+            ..Default::default()
+        };
+        let (result, rows) = simulate(&mut b, false, vec![actor(reply)], 1, 3);
+        assert_eq!(result["stop_reason"], stop, "{rows:?}");
+        assert_eq!(b.actions.len(), usize::from(!read && stop == "answered"));
+        if read {
+            assert_eq!(rows[0]["lane"], "answer");
+        }
+    }
+}
+
+#[test]
 fn desktop_selection_and_nondefault_config() {
     let tmp = crate::supervisor::scoped::Directory::new().unwrap();
     let path = tmp.0.join("config.json");
@@ -1145,6 +1177,14 @@ fn desktop_selection_and_nondefault_config() {
     };
     let default = load(json!({"desktop_decider":"chat","voice_mode":"push-to-talk"})).unwrap();
     assert_eq!(default.desktop_decider(), "chat");
+    assert!(default.to_json().get("desktop_ax_targets").is_none());
+    for targets in [json!([]), json!([["AXButton", "Next"]])] {
+        let c = load(json!({"desktop_ax_targets": targets})).unwrap();
+        assert_eq!(c.to_json()["desktop_ax_targets"], targets);
+    }
+    for bad in [json!(null), json!(["Next"]), json!([["AXButton", "a".repeat(48)]])] {
+        assert!(load(json!({"desktop_ax_targets": bad})).is_err());
+    }
     for key in [
         "desktop_decider",
         "desktop_decider_model",

@@ -73,6 +73,30 @@ fn bar_usable(role: Option<&str>, disabled: bool, writable: bool) -> bool {
     role == Some("AXScrollBar") && (!disabled || writable)
 }
 
+// An AX write can return before the new value is visible. Only the exact old
+// value warrants another read. Never repeat the write or look up a new field.
+fn replacement_visible(
+    old: &Owned,
+    value: &Owned,
+    mut read: impl FnMut() -> Result<Owned>,
+    recheck: impl Fn() -> Result<()>,
+) -> Result<bool> {
+    for attempt in 0..=3 {
+        if attempt != 0 {
+            std::thread::sleep(Duration::from_millis(20));
+            recheck()?;
+        }
+        let after = read()?;
+        if after.same(value) {
+            return Ok(true);
+        }
+        if !old.same(&after) {
+            bail!("effect_not_observed")
+        }
+    }
+    Ok(false)
+}
+
 fn scroll_value(current: f64, amount: i32, viewport: f64, content: Option<f64>) -> f64 {
     let step = content.map_or(0.4, |size| {
         (amount.abs() as f64 / (size - viewport).max(viewport)).clamp(0.15, 0.85)
@@ -573,11 +597,18 @@ impl Mac {
             Command::Set(_, text) => {
                 let value = Owned::string(text);
                 let old = e.field_value().context(UNSUPPORTED)?;
-                let verify = || -> Result<()> {
-                    if !e.field_value().is_some_and(|v| v.same(&value)) {
-                        bail!("effect_not_observed")
-                    }
-                    Ok(())
+                let visible = || {
+                    replacement_visible(
+                        &old,
+                        &value,
+                        || e.field_value().context("effect_not_observed"),
+                        || {
+                            if !live() {
+                                bail!("cancelled")
+                            }
+                            self.recheck(e, cmd, target)
+                        },
+                    )
                 };
                 // Prefer a direct replacement, which does not require moving focus.
                 if e.writable("AXValue") {
@@ -586,12 +617,8 @@ impl Mac {
                     }
                     e.set_attr("AXValue", value.0)?;
                     first.get_or_insert_with(|| Input::Ax(super::super::run::clock_ns()));
-                    let after = e.field_value().context("effect_not_observed")?;
-                    if after.same(&value) {
+                    if visible()? {
                         return Ok(());
-                    }
-                    if !old.same(&after) {
-                        bail!("effect_not_observed")
                     }
                 }
                 if !e.writable("AXSelectedTextRange") || !e.writable("AXSelectedText") {
@@ -623,11 +650,65 @@ impl Mac {
                     bail!("cancelled")
                 }
                 e.set_attr("AXSelectedText", value.0)?;
-                verify()
+                if !visible()? {
+                    bail!("effect_not_observed")
+                }
+                Ok(())
             }
             _ => bail!("unsupported_in_background"),
         }
     }
+}
+
+#[test]
+fn delayed_ax_value_does_not_start_a_second_replacement() {
+    let old = Owned::string("");
+    let value = Owned::string("Refund check");
+    let mut replies = ["", "Refund check"].into_iter();
+    let landed = replacement_visible(
+        &old,
+        &value,
+        || Ok(Owned::string(replies.next().unwrap())),
+        || Ok(()),
+    )
+    .unwrap();
+    assert!(landed, "selection fallback would now find changed text");
+}
+
+#[test]
+fn ax_readback_stops_on_changed_target_or_unexpected_value() {
+    let old = Owned::string("");
+    let value = Owned::string("new");
+    let mut replies = ["", "new"].into_iter();
+    let result = replacement_visible(
+        &old,
+        &value,
+        || Ok(Owned::string(replies.next().unwrap())),
+        || bail!("target_changed"),
+    );
+    assert_eq!(result.unwrap_err().to_string(), "target_changed");
+    assert_eq!(replies.next(), Some("new"));
+    let result = replacement_visible(
+        &old,
+        &value,
+        || Ok(Owned::string("other")),
+        || unreachable!(),
+    );
+    assert_eq!(result.unwrap_err().to_string(), "effect_not_observed");
+    let mut reads = 0;
+    assert!(
+        !replacement_visible(
+            &old,
+            &value,
+            || {
+                reads += 1;
+                Ok(Owned::string(""))
+            },
+            || Ok(())
+        )
+        .unwrap()
+    );
+    assert_eq!(reads, 4);
 }
 
 #[test]

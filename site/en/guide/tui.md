@@ -110,6 +110,10 @@ Set `"voice_target_app": "com.apple.TextEdit"` or another exact name or bundle I
 
 On macOS Full, use `--desktop-text APP -p TEXT` to issue the same direct commands without speech. For example, open a document in TextEdit and run `hrns --preset full --access full --extensions +desktop_use --desktop-text com.apple.TextEdit -p 'Scroll down.'` to scroll it. This enables real actions. Actions requiring approval stop with `confirmation_required`.
 
+Set `"desktop_ax_targets": []` in the parent config to allow answers only. The model may still receive text or an image of the window. Use `"desktop_ax_targets": [["AXButton", "Next"]]` to restrict background input to controls with that exact role and label. Protected apps and confirmation rules still apply.
+
+If a background edit still shows the old value, hrns checks the same field up to three more times. It stops if the target changes or the field shows a value other than the old or requested text.
+
 With Clef or Jev, try “Switch to the Billing tab and tell me the current balance.” After the action, hrns checks that the named tab is selected and returns a line of text from the current view. For failed answers, check `actor_failure` in the step log. If the first glide times out, `overlay_ready_timeout` stops the action before input.
 
 “Scroll down”, “find” and “undo” use background scroll areas and menu items by default. With `"desktop_allow_drive": true` they send keys to a focused target in front. Back, forward, reload and new tab are restricted to supported browsers. Open listening filters these commands first.
@@ -124,7 +128,7 @@ Grant Input Monitoring for `background` Accessibility actions and for `drive`. D
 
 You can keep typing and moving the mouse in another app during `background` actions. Feedback sits just above the target window. Two separate unmodified Esc presses within one second cancel even unattended runs.
 
-In supported apps, background can choose pop-up items, select table and outline rows, and switch tabs. Field replacement checks the entire resulting value. The model can see the last five actions and their effects, plus static text after an action.
+In supported apps, background can choose pop-up items, select table and outline rows, and switch tabs. If a multiline text area does not support `AXEnabled`, background can replace its contents when Accessibility confirms it is writable. Explicitly disabled fields stay blocked. Field replacement checks the entire resulting value. The model can see the last five actions and their effects, plus static text after an action.
 
 While locked, `background` and `dry-run` still capture the target window. Screen questions use that image. Background can invoke AX menu shortcuts and scroll using Page Up, Page Down or arrow keys sent only to the target process. While unlocked, background uses AX alone. Window controls under lock, a missing locked capture, drive and guide stop with `screen_locked`. A required image missing while unlocked gives `frames_unavailable`.
 
