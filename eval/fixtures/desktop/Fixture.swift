@@ -190,7 +190,12 @@ final class Fixture: NSObject, NSApplicationDelegate {
                 timer.invalidate()
                 let alert = NSAlert()
                 alert.messageText = "Replacement modal"
+                alert.addButton(withTitle: "Default action").keyEquivalent = "\r"
                 alert.addButton(withTitle: "Cancel")
+                alert.addButton(withTitle: "Confirm Export")
+                let option = NSButton(radioButtonWithTitle: "JSON", target: nil, action: nil)
+                option.sizeToFit()
+                alert.accessoryView = option
                 alert.beginSheetModal(for: self.window)
                 FileManager.default.createFile(atPath: swap + ".ready", contents: nil)
             }

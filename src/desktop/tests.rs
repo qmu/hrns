@@ -1420,6 +1420,38 @@ fn desktop_ax_targets_restrict_background_before_dispatch() {
 }
 
 #[test]
+fn l4_denied_target_records_names_without_field_values() {
+    for command in ["focus #2", r#"set #2 "private input""#] {
+        let mut b = gate_fixture("Search", "AXTextField", "Address");
+        b.chat = true;
+        b.ax_targets = Some(vec![
+            ["AXTextField".into(), "Project".into()],
+            ["AXButton".into(), "Search".into()],
+        ]);
+        let line = format!(r#"["last",0,0,1,1,1,1,0] {command}"#);
+        let (result, rows) = simulate(&mut b, false, vec![actor(&line)], 1, 3);
+        assert_eq!(result["stop_reason"], "target_denied", "{rows:?}");
+        assert_eq!(
+            rows[0]["denied_target"],
+            json!({"role":"AXTextField","label":"Address"})
+        );
+        assert_eq!(rows[0]["desktop_ax_targets"], json!(b.ax_targets));
+        assert!(!rows[0].to_string().contains("private input"));
+        assert!(b.actions.is_empty());
+    }
+    // A popup's selection or a row's cell contents can supply its fallback name.
+    for role in ["AXPopUpButton", "AXRow"] {
+        let mut b = allowed_press();
+        let control = &mut b.controls.as_mut().unwrap()[0];
+        control.role = role.into();
+        control.label = "private selection".into();
+        let (_, rows) = simulate(&mut b, false, vec![decision(), landed()], 1, 3);
+        assert_eq!(rows[0]["denied_target"], json!({"role":role,"label":null}));
+        assert!(!rows[0].to_string().contains("private selection"));
+    }
+}
+
+#[test]
 fn desktop_selection_and_nondefault_config() {
     let tmp = crate::supervisor::scoped::Directory::new().unwrap();
     let path = tmp.0.join("config.json");
@@ -3120,6 +3152,22 @@ fn layered_gate_composer_blocks_submit() {
             assert!(b.actions.is_empty());
         }
     }
+}
+
+#[test]
+fn l4_chat_return_still_requires_confirmation() {
+    let mut b = gate_fixture("Send", "AXTextField", "Chat");
+    b.chat = true;
+    let (result, rows) = simulate(
+        &mut b,
+        false,
+        vec![actor(r#"["last",0,0,1,1,1,1,0] key return"#)],
+        1,
+        3,
+    );
+    assert_eq!(result["stop_reason"], "confirmation_required");
+    assert_eq!(rows[0]["gate_reason"], "composer_submit");
+    assert!(b.actions.is_empty());
 }
 
 #[test]

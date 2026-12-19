@@ -114,11 +114,13 @@ On macOS Full, use `--desktop-text APP -p TEXT` to issue the same direct command
 
 Set `"desktop_ax_targets": []` in the parent config to allow answers only. The model may receive window text, an image and the selection state of radio buttons and checkboxes. Use `"desktop_ax_targets": [["AXButton", "Next"]]` to restrict background input to controls with that exact role and label. Open the desired System Settings pane first. You can ask a screen question about it or use the answer-only setting. If Accessibility leaves the selection unclear, the model also receives the target window image when available. All input to System Settings stays blocked. Other protected apps remain unavailable.
 
+In background mode, radio buttons, checkboxes and pop-ups on an attached sheet go through the usual safety checks. The covered window, default button and actions that confirm export or save stay protected. If a scope mismatch stops a step with `target_denied`, compare the role and label in `denied_target` with the pairs in `desktop_ax_targets` in the step log. Typed values stay out of the log.
+
 With `"desktop_unattended": true`, background mode can attempt to save an existing local file. The worker checks the document and requires a single File → Save item with the plain Cmd+S shortcut and support for the Accessibility press action. It presses an enabled item.
 
 If Save is disabled, the worker checks that the screen is unlocked and the app is inactive. It asks the app to make the document its main window and presses Save if it becomes enabled. If Save stays disabled or the press leaves the file’s modification time unchanged, the worker rechecks the document and permissions and sends Cmd+S once to the target process only.
 
-A sheet, dialog or alert stops the run with `confirmation_required`. The worker leaves the panel untouched. Saving requires a change in the same file’s modification time. Missing timestamps stop the run with `effect_not_observed`. If the timestamp remains unchanged after the process receives the shortcut, the worker stops with `unsupported_in_background`.
+During Save, a sheet, dialog or alert stops the run with `confirmation_required`. The worker leaves the panel untouched. Saving requires a change in the same file’s modification time. Missing timestamps stop the run with `effect_not_observed`. If the timestamp remains unchanged after the process receives the shortcut, the worker stops with `unsupported_in_background`.
 
 With Clef or Jev, when the actor reports completion after an action, hrns observes the window again. The decider compares the views before and after the last action, including web page text. If it cannot confirm both the effect and the goal, the run stops with `completion_unconfirmed`.
 

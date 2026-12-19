@@ -1641,6 +1641,23 @@ impl Runner<'_> {
                     ))
             {
                 self.gate_record("structure", "target_denied");
+                // Journal only the identities used for this comparison. Never
+                // serialize the command payload, AX values or the full config.
+                let name = |s: &str| self.clean(s).ok().map(|_| s.to_owned());
+                let pairs: Vec<_> = allowed
+                    .iter()
+                    .map(|[role, label]| [name(role), name(label)])
+                    .collect();
+                // Rows and popups can derive a fallback label from AXValue.
+                // Require independent name metadata before logging those.
+                let named = !matches!(target.role.as_str(), "AXPopUpButton" | "AXRow")
+                    || self.backend.gate_screen(&target).is_ok_and(|s| {
+                        [s.title, s.description, s.placeholder].contains(&target.label)
+                    });
+                let label = named.then(|| name(&target.label)).flatten();
+                let denied = json!({"role":name(&target.role),"label":label});
+                self.row["denied_target"] = denied;
+                self.row["desktop_ax_targets"] = json!(pairs);
                 bail!("target_denied")
             }
         }

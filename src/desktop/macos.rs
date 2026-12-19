@@ -623,12 +623,134 @@ impl Owned {
     }
 }
 
+fn sheet_press_allowed(
+    mode: Mode,
+    cmd: &Command,
+    target: &Element,
+    screen: &super::gate::Screen,
+) -> bool {
+    if mode != Mode::Background
+        || !matches!(cmd, Command::Press(_))
+        || screen.modal_role.as_deref() != Some("AXSheet")
+        || screen.default_or_destructive
+        || !target.enabled
+        || !target.press
+    {
+        return false;
+    }
+    match target.role.as_str() {
+        "AXRadioButton" | "AXCheckBox" | "AXPopUpButton" => true,
+        "AXButton" if !screen.incomplete && !target.label.trim().is_empty() => ![
+            &target.label,
+            &screen.title,
+            &screen.label,
+            &screen.description,
+            &screen.identifier,
+        ]
+        .iter()
+        .any(|name| {
+            let name = spoken::normalized(name);
+            consequential(&name)
+                || name.split(|c: char| !c.is_alphanumeric()).any(|word| {
+                    matches!(
+                        word,
+                        "ok" | "confirm"
+                            | "export"
+                            | "save"
+                            | "yes"
+                            | "apply"
+                            | "continue"
+                            | "proceed"
+                            | "done"
+                    )
+                })
+                || [
+                    "確認",
+                    "確定",
+                    "書き出",
+                    "エクスポート",
+                    "保存",
+                    "はい",
+                    "適用",
+                    "続ける",
+                    "完了",
+                ]
+                .iter()
+                .any(|word| name.contains(word))
+        }),
+        _ => false,
+    }
+}
+
+#[test]
+fn l4_sheet_choices_are_not_commits() {
+    let mut screen = super::gate::Screen {
+        modal_role: Some("AXSheet".into()),
+        ..Default::default()
+    };
+    let mut target = Element {
+        id: "#2".into(),
+        role: "AXRadioButton".into(),
+        label: "JSON".into(),
+        enabled: true,
+        press: true,
+        focused: false,
+        selected: Some(false),
+        rect: [0., 0., 20., 20.],
+        focus: false,
+        set: false,
+    };
+    let press = Command::Press(2);
+    for role in ["AXRadioButton", "AXCheckBox", "AXPopUpButton"] {
+        target.role = role.into();
+        assert!(sheet_press_allowed(
+            Mode::Background,
+            &press,
+            &target,
+            &screen
+        ));
+        assert_eq!(screen.guard("Fixture", &target, &press), None);
+        assert!(!sheet_press_allowed(Mode::Drive, &press, &target, &screen));
+    }
+    assert!(!sheet_press_allowed(
+        Mode::Background,
+        &Command::Key("return".into()),
+        &target,
+        &screen
+    ));
+    target.role = "AXButton".into();
+    for name in [
+        "Confirm Export",
+        "Confirm",
+        "Export",
+        "OK",
+        "Save",
+        "保存",
+        "書き出す",
+    ] {
+        target.label = name.into();
+        assert!(
+            !sheet_press_allowed(Mode::Background, &press, &target, &screen),
+            "{name}"
+        );
+    }
+    target.label = "Next".into();
+    screen.default_or_destructive = true;
+    assert!(!sheet_press_allowed(
+        Mode::Background,
+        &press,
+        &target,
+        &screen
+    ));
+}
+
 pub(super) struct Mac {
     name: CString,
     target: Target,
     birth: (u64, u64),
     app: Owned,
     window: Option<Owned>,
+    observed_sheet: Option<Owned>,
     elements: Vec<Owned>,
     // Keep field metadata local, indexed alongside the observed AX handles.
     field_ids: Vec<std::result::Result<FieldId, &'static str>>,
@@ -740,6 +862,7 @@ impl Mac {
             birth: (p.pbi_start_tvsec, p.pbi_start_tvusec),
             app,
             window: None,
+            observed_sheet: None,
             elements: vec![],
             field_ids: vec![],
             tap,
@@ -893,6 +1016,25 @@ impl Mac {
     }
 
     fn recheck(&self, element: &Owned, cmd: &Command, expected: &Element) -> Result<()> {
+        if let Some(sheet) = &self.observed_sheet {
+            let (parent, current) = self.observation_window()?;
+            if self.mode != Mode::Background
+                || !matches!(cmd, Command::Press(_))
+                || !current.is_some_and(|s| s.same(sheet))
+                || self.sheet(sheet)
+                || !element.native_path(sheet, self.target.pid).unwrap_or(false)
+            {
+                return Err(Box::new(TargetChanged("sheet")));
+            }
+            // AppKit may report the parent or the sheet as AXWindow.
+            // Neither alone proves the control belongs to this sheet.
+            let window = if self.in_window(element, sheet) {
+                sheet
+            } else {
+                &parent
+            };
+            return self.check_background(window, element, cmd, expected);
+        }
         let w = self.window()?;
         // A sheet may obscure a retained button without changing its handle
         // or the single-window capture (child windows are excluded).
@@ -964,7 +1106,7 @@ impl Mac {
 
     // AppKit can make a sheet the first CG window and AXFocusedWindow.
     // Follow only a direct attachment of the retained parent, never a
-    // replacement window. All preparation and dispatch still use window().
+    // replacement window. Sheet presses must revalidate this attachment.
     fn observation_window(&self) -> Result<(Owned, Option<Owned>)> {
         let Some(parent) = &self.window else {
             let w = self.window()?;
@@ -1268,6 +1410,9 @@ impl Backend for Mac {
         let previous_ids = std::mem::replace(&mut self.field_ids, field_ids);
         let (frame, jpeg) = self.frame();
         let (_, current_sheet) = self.observation_window()?;
+        let has_sheet = sheet.is_some() || current_sheet.is_some();
+        self.observed_sheet =
+            sheet.filter(|s| current_sheet.as_ref().is_some_and(|now| s.same(now)));
         let window = self
             .window
             .as_ref()
@@ -1286,7 +1431,7 @@ impl Backend for Mac {
         use sha2::{Digest, Sha256};
         let surface = Surface {
             generation: self.generation,
-            sheet: sheet.is_some() || current_sheet.is_some(),
+            sheet: has_sheet,
             frontmost: self.app.flag("AXFrontmost"),
             windows: self.app.attr("AXWindows").and_then(|v| unsafe {
                 (CFGetTypeID(v.0) == CFArrayGetTypeID()).then(|| CFArrayGetCount(v.0) as usize)
@@ -1396,8 +1541,8 @@ impl Backend for Mac {
         if self.settings_read {
             bail!("target_denied")
         }
-        // Existing sheet occlusion and secure-field exclusions stay absolute.
-        if view.surface.sheet
+        if (view.surface.sheet
+            && (self.mode != Mode::Background || !matches!(cmd, Command::Press(_))))
             || (matches!(cmd, Command::Key(_) | Command::Type(_))
                 && self
                     .app
@@ -1406,7 +1551,10 @@ impl Backend for Mac {
         {
             bail!("confirmation_required")
         }
-        let (handle, target) = if self.mode == Mode::Background {
+        if view.surface.sheet != self.observed_sheet.is_some() {
+            return Err(Box::new(TargetChanged("sheet")));
+        }
+        let (handle, target) = if self.mode == Mode::Background && !view.surface.sheet {
             self.background_target(cmd, view)?
         } else if self.drive.is_some()
             && !matches!(
@@ -1455,7 +1603,11 @@ impl Backend for Mac {
         if self.mode == Mode::Background && !cmd.locked_menu() {
             self.recheck(&handle, cmd, &target)?;
         }
-        self.prepared_screen = Some(self.action_screen(&handle, &target, cmd)?);
+        let screen = self.action_screen(&handle, &target, cmd)?;
+        if view.surface.sheet && !sheet_press_allowed(self.mode, cmd, &target, &screen) {
+            bail!("confirmation_required")
+        }
+        self.prepared_screen = Some(screen);
         self.prepared = Some(handle);
         Ok(target)
     }

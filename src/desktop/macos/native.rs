@@ -85,6 +85,30 @@ fn modal_invalidates() {
             .to_string(),
         "confirmation_required"
     );
+    // Preparation only. Reuse the pinned parent and never inject input.
+    mac.mode = Mode::Background;
+    let sheet = mac.observe().unwrap();
+    let press = |label: &str| {
+        Command::Press(
+            sheet
+                .ax
+                .iter()
+                .position(|e| e.label == label && e.press)
+                .unwrap()
+                + 1,
+        )
+    };
+    for label in ["Default action", "Confirm Export"] {
+        assert_eq!(
+            mac.prepare(&press(label), &sheet).unwrap_err().to_string(),
+            "confirmation_required"
+        );
+    }
+    let cmd = press("JSON");
+    let choice = mac.prepare(&cmd, &sheet).unwrap();
+    assert_eq!(choice.role, "AXRadioButton");
+    mac.recheck(mac.prepared.as_ref().unwrap(), &cmd, &choice)
+        .unwrap();
 }
 
 #[test]
