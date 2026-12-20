@@ -973,6 +973,8 @@ def run(opts):
                 if level in (l5, l7):
                     row.update(target_apps=level.APPS[scenario], expected_steps=level.STEPS[scenario],
                                target_contract=meta["target_contract"])
+                if level is l7 and row["mode"] == "drive":
+                    row["canvas_calibration"] = "not_recorded"
                 skip = reason or (screen_status() if opts.drive else None)
                 if skip:
                     row["reason"] = skip

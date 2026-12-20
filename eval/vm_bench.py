@@ -352,7 +352,15 @@ def stage(directory, opts):
     shutil.copy(binary, directory / "hrns")
     build_runner(directory)
     native = getattr(opts, "level", None) in bench.LEVELS
-    if native:
+    if native and opts.level == "L7":
+        # Swift requires main.swift for top-level code in a multi-file build.
+        # Only this level links the guest calibration click.
+        with tempfile.TemporaryDirectory() as tmp:
+            main = Path(tmp) / "main.swift"
+            shutil.copy(ROOT / "eval/vm_guest/L3Probe.swift", main)
+            command("swiftc", "-D", "L7_CALIBRATION", main, ROOT / "eval/vm_guest/L7Calibration.swift",
+                    "-o", directory / "L3Probe", timeout=180)
+    elif native:
         command("swiftc", ROOT / "eval/vm_guest/L3Probe.swift", "-o", directory / "L3Probe", timeout=180)
     if native and opts.level == "L4":
         bench.build_app(directory, "DynamicFixture", env=ENV)

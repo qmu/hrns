@@ -317,11 +317,15 @@ into the operator config and open a test document first.
   focusable, non-pressable image. Some web canvases expose `AXPress` on an
   `AXImage`. The browser must identify that image as the focused element,
   with no children and an `AXWebArea` parent. The worker checks this again
-  before dispatch, including all intermediate points. After moving the
-  pointer to the start, it posts a left-button press, eight drag samples
-  and a release through the same HID tap at 12 ms intervals. On interruption
-  it releases at the last point sent only if that point still hits the
-  pinned foreground window. A partial gesture may already have landed.
+  before dispatch, including all intermediate points. After gliding to
+  the start, the worker uses the HID system state for the left-button
+  press, eight drag samples and release. It waits 60 ms after pressing
+  and 12 ms after each sample, plus time for the checks. Each sample
+  carries its displacement from the preceding point. The AX hit must
+  match the original canvas immediately before every button event.
+  On interruption the worker releases at the last point sent only if
+  it still hits that canvas in the pinned foreground window. A partial
+  gesture may already have landed.
   The worker compares local images
   of the canvas before and after the gesture. If no change is visible
   there, it stops with `effect_not_observed` before another model call.
@@ -602,7 +606,9 @@ conversation. The Web worker retains its existing restriction on desktop tools.
   It includes the hit element's `pid` and AX `role` when available, without
   labels or values. `probe_failed` marks a missing element or PID.
   `pointer_hit.tap` is `kCGHIDEventTap` if any pointer event was posted in
-  the step, including a glide before a later refusal. Otherwise it is absent.
+  the step, including a glide before a later refusal. `pointer_hit.source_state_id`
+  records the last posted event's Quartz source state ID (1 for a drag
+  from press through release). Both fields are absent if nothing was posted.
   This records dispatch only. It cannot confirm receipt by the app.
   The workspace holds up to 64 runs.
   Preserve or archive logs before removing them.
@@ -764,6 +770,15 @@ and verifies the pinned window before the turn. It records this in
 `fixture.became_active`. Canary records the transition in `front_apps`.
 Only background trials require Canary to stay in front throughout the turn.
 Do not add the global `--drive` flag.
+
+Before each L7 drive turn, the guest probe posts one HID click at the
+center of the pinned canvas (220, 220 in canvas coordinates). The row
+reports `canvas_calibration: recorded` only after the page reports a trusted
+mouse pointer down and up at that point. Otherwise it remains
+`not_recorded` and the turn does not start. `fixture.calibration_events`
+keeps the page-ready signal, pointer receipts and any compatibility
+mousedown separate from task events. Canary includes the probe's input
+in its totals. Use `fixture.calibration_pid` to identify the sender.
 
 ```sh
 python3 eval/vm_bench.py --offline --level L7 --seed 42

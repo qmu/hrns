@@ -12,6 +12,31 @@ window.addEventListener("focus", () => canvas.focus());
 document.addEventListener("mousedown", e => {
     if (e.target !== canvas) post(["outside"]);
 });
+const mouse = e => e.isTrusted && e.pointerType === "mouse";
+// Consume the probe click before either task sees it. A compatibility
+// mousedown is diagnostic only, never a substitute for a PointerEvent.
+let calibrating = true, probePointer = null;
+function calibrate(e) {
+    if (!calibrating) return;
+    e.stopImmediatePropagation();
+    if (e.type === "pointercancel") {
+        probePointer = null;
+        return;
+    }
+    const x = Math.round(e.offsetX), y = Math.round(e.offsetY);
+    if (!e.isTrusted || e.button !== 0 || x !== 220 || y !== 220) return;
+    if (e.type !== "mousedown") {
+        if (!mouse(e)) return;
+        if (e.type === "pointerdown") probePointer = e.pointerId;
+        else {
+            if (e.pointerId !== probePointer) return;
+            calibrating = false;
+        }
+    }
+    post([e.type, x, y, e.buttons], "/calibration");
+}
+for (const kind of ["pointerdown", "mousedown", "pointerup", "pointercancel"])
+    canvas.addEventListener(kind, calibrate, true);
 if (setup.target) {
     const [x, y, w, h] = setup.target;
     let box, start, applied = false;
@@ -33,7 +58,6 @@ if (setup.target) {
     draw();
     // Only WebKit-delivered mouse pointers can change the crop. Keep a
     // separate trace even if a down never reaches a matching release.
-    const mouse = e => e.isTrusted && e.pointerType === "mouse";
     const inside = e => e.offsetX >= 0 && e.offsetX < canvas.width &&
                          e.offsetY >= 0 && e.offsetY < canvas.height;
     canvas.onpointerdown = e => {
@@ -122,3 +146,4 @@ if (setup.target) {
         post(["move",dir,turns,score,...board]);
     };
 }
+post(["ready"], "/calibration");

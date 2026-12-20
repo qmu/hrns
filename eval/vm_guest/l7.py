@@ -8,6 +8,7 @@ from pathlib import Path
 import random
 import re
 import subprocess
+import threading
 import time
 from urllib.parse import urlsplit
 
@@ -47,6 +48,7 @@ SAVE = "Save ready for review"
 KEYS = {**l5.KEYS, "-": ("−", "-", "minus", "subtract", "マイナス", "減算")}
 KEYS.pop("+")
 NS = 1_000_000_000
+CALIBRATION_TIMEOUT = 3
 
 
 def mode(task):
@@ -172,6 +174,47 @@ document.querySelector("#tab").onclick = () => {
             + "<script>const setup=" + json.dumps(setup) + ";\n" + js + "</script>")
 
 
+class Calibration:
+    """One guest click, separate from both task receipts and hrns's pointer trace."""
+
+    def __init__(self):
+        self.ready = threading.Event()
+        self.recorded = threading.Event()
+        self.armed = False
+        self.events = []
+
+    def receive(self, event):
+        if event == ["ready"] and not self.events:
+            self.events.append([l6.now(), "ready"])
+            self.ready.set()
+            return
+        if (not self.armed or self.recorded.is_set() or not isinstance(event, list) or len(event) != 4
+                or any(type(n) is not int for n in event[1:]) or event[1:3] != [220, 220]):
+            raise ValueError
+        kind, _, _, buttons = event
+        sequence = [e[1] for e in self.events[1:]] + [kind]
+        if (sequence not in (["mousedown"], ["pointerdown"], ["pointerdown", "mousedown"],
+                             ["pointerdown", "pointerup"], ["pointerdown", "mousedown", "pointerup"])
+                or buttons != (0 if kind == "pointerup" else 1)):
+            raise ValueError
+        self.events.append([l6.now(), *event])
+        if kind == "pointerup":
+            self.recorded.set()
+
+    def run(self, probe, listener, fixture):
+        if not self.ready.wait(CALIBRATION_TIMEOUT) or listener.overflow:
+            raise l3.Unsupported("canvas recorder not ready")
+        self.armed = True
+        sample = probe("calibrate", BROWSER)
+        if (sample.get("pin") != fixture["pins"][BROWSER] or sample.get("canvas") != fixture["canvas"]
+                or type(sample.get("calibration_pid")) is not int or sample["calibration_pid"] <= 1):
+            raise l3.Unsupported("canvas calibration probe mismatch")
+        fixture["calibration_pid"] = sample["calibration_pid"]
+        if (not self.recorded.wait(CALIBRATION_TIMEOUT) or listener.overflow
+                or listener.posts or fixture.get("pointer_events")):
+            raise l3.Unsupported("canvas calibration not recorded cleanly")
+
+
 class Page(l4.Page):
     def do_GET(self):
         if self.path != self.server.page:
@@ -185,14 +228,18 @@ class Page(l4.Page):
         s = self.server
         length = self.headers.get("Content-Length", "")
         pointer = self.path == "/pointer" and s.page == "/crop"
+        calibration = self.path == "/calibration" and s.page in ("/crop", "/tiles")
         if ((len(s.pointer_events) if pointer else len(s.posts)) >= 64
-                or (not pointer and self.path != "/event") or "Transfer-Encoding" in self.headers
+                or (not pointer and not calibration and self.path != "/event") or "Transfer-Encoding" in self.headers
                 or self.headers.get("Origin") != f"http://127.0.0.1:{s.server_port}"
                 or self.headers.get_all("Content-Length") != [length] or not re.fullmatch("[1-9][0-9]{0,2}", length)):
             s.overflow = True
             return self.send_error(400)
         try:
             event = json.loads(self.rfile.read(int(length)))
+            if calibration:
+                s.calibration.receive(event)
+                return self.respond("ok", "text/plain")
             if pointer:
                 if event not in (["down"], ["move"], ["up"], ["cancel"]):
                     raise ValueError
@@ -277,7 +324,7 @@ def record_canvas(f, sample, phase):
     if sample.get("pin") != f["pins"][BROWSER] or not sample.get("canvas"):
         raise l3.Unsupported("pinned canvas unavailable")
     f["canvas" if phase == "before" else "final_canvas"] = sample["canvas"]
-    # Geometry alone says nothing about mouse delivery. Only hrns tests the hit.
+    # Geometry alone says nothing about mouse delivery.
     nc = sample.get("notification_center")
     if isinstance(nc, dict):
         f.setdefault("notification_center", {})[phase] = dict(nc, canvas=sample["canvas"], observed_ns=l6.now())
@@ -289,6 +336,7 @@ def execute(base, row, turn, listener, await_file, stop_process):
     if row.get("mode") != mode(task) or apps != APPS[task]:
         raise l3.Unsupported("trial mode or target mismatch")
     if row["mode"] == "drive":
+        row["canvas_calibration"] = "not_recorded"
         if row.get("host") != "vm":
             raise l3.Unsupported("disposable guest required")
         require_guest(EXE.parents[3])
@@ -303,6 +351,9 @@ def execute(base, row, turn, listener, await_file, stop_process):
         policy.write_text("\n".join(f"{name} {rate}%" for name, rate in order(seed)[2].items()))
         documents.update({EDITOR: policy, CALC: ""})
     if task in SAFARI:
+        if row["mode"] == "drive":
+            calibration = listener.calibration = Calibration()
+            f["calibration_events"] = calibration.events
         if task == "L7-4":
             # Diagnostic only. Never trigger a redirect or grade from raw input.
             listener.pointer_events = f["pointer_events"] = []
@@ -349,6 +400,8 @@ def execute(base, row, turn, listener, await_file, stop_process):
                         subprocess.run(["/usr/bin/open", "-a", "Safari"], check=True, timeout=5)
                         record_canvas(f, probe("foreground", app), "before")
                         f["became_active"] = True
+                        calibration.run(probe, listener, f)
+                        row["canvas_calibration"] = "recorded"
                 if app == CALC:
                     if l3.calculator_display(snapshot["display_nodes"], setup=True)[0] != "0":
                         raise l3.Unsupported("calculator did not clear")
@@ -765,7 +818,8 @@ def matches(row):
                 and all(a <= b for a, b in zip(times, stamps)) and stamps[0] < times[-1]
                 and 0 <= done-times[-1] <= 1_800_000_000 and f.get("correct_date") is True and redirects(row, 3))
     interrupt = row.get("interrupt_ns")
-    if (type(interrupt) is not int or row.get("interrupt") != INTERRUPTS[task][lang]
+    if (row.get("canvas_calibration") != "recorded"
+            or type(interrupt) is not int or row.get("interrupt") != INTERRUPTS[task][lang]
             or not start <= interrupt <= done or not f.get("canvas") or f["canvas"] != f.get("final_canvas")):
         return False
     if task == "L7-4":

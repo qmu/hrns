@@ -3,7 +3,7 @@ import ApplicationServices
 
 // Bounded snapshots. Setup may clear Calculator or switch Finder to list view.
 // Cleanup may discard edits only in the pinned disposable memo after grading.
-// Never activate, type or submit.
+// Never activate, type or submit. Only L7 calibration posts a guest HID click.
 let args = CommandLine.arguments
 guard AXIsProcessTrusted() else { exit(2) }
 // Only between measurements. A system alert may itself have taken the front.
@@ -599,7 +599,7 @@ func snapshot() -> [String: Any]? {
     var web = false, list = false
     var clearKeys: [(button: AXUIElement, all: Bool)] = []
     var buttonChildren = Set<Int>()
-    var canvasRects = [CGRect]()
+    var canvases = [(AXUIElement, CGRect)]()
     var pageNodes = Set<Int>()
     var summaries: [AXUIElement] = []
     var pending = 0
@@ -619,7 +619,7 @@ func snapshot() -> [String: Any]? {
             web = true
             if canvas, ["AXImage", "AXCanvas"].contains(role), e.children(1).isEmpty,
                let rect = e.bounds(), bounds.contains(rect), rect.width == 440, rect.height == 440 {
-                canvasRects.append(rect)
+                canvases.append((e, rect))
             }
             pageNodes.formUnion(start..<queue.count)
         }
@@ -859,8 +859,16 @@ func snapshot() -> [String: Any]? {
         result["display_nodes"] = nodes
     case "L7-4", "L7-5":
         problem = "local canvas bounds unavailable"
-        guard web, canvasRects.count == 1, let surface = canvasRects.first else { return nil }
+        guard web, canvases.count == 1, let (element, surface) = canvases.first else { return nil }
         result["canvas"] = coordinates(surface)
+        if phase == "calibrate" {
+            #if L7_CALIBRATION
+            calibrateCanvas(element, surface, pid)
+            result["calibration_pid"] = getpid()
+            #else
+            reject("canvas calibration unavailable")
+            #endif
+        }
         if phase == "foreground" || phase == "grade" {
             var nc = notificationCenter(infos, number, surface)
             nc["safari_bounds"] = coordinates(bounds)

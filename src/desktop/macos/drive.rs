@@ -38,6 +38,7 @@ unsafe extern "C" {
         x: i32,
         z: i32,
     ) -> Ref;
+    fn CGEventGetIntegerValueField(event: Ref, field: u32) -> i64;
     fn CGEventSetIntegerValueField(event: Ref, field: u32, value: i64);
     fn CGEventPost(tap: u32, event: Ref);
     fn CGEventPostToPid(pid: i32, event: Ref);
@@ -145,6 +146,7 @@ fn verify_hit<T: HitElement>(
     point: [f64; 2],
     pid: i32,
     window: Option<&T>,
+    canvas: Option<&T>,
     hit: Option<T>,
     frontmost: impl FnOnce() -> i32,
 ) -> Result<T> {
@@ -157,6 +159,9 @@ fn verify_hit<T: HitElement>(
         let pin = window.context("unsupported_pointer_target")?;
         let element = hit.as_ref().context("unsupported_pointer_target")?;
         require_window(element, role.as_deref(), pid, pin)?;
+        if canvas.is_some_and(|original| !element.matches(original)) {
+            bail!("target_changed")
+        }
         if frontmost() != pid {
             bail!("unsupported_pointer_target")
         }
@@ -185,12 +190,16 @@ pub(super) struct Drive {
 #[derive(Default)]
 struct PointerDispatch {
     hit: std::cell::RefCell<Option<serde_json::Value>>,
-    posted: std::cell::Cell<bool>,
+    posted_source: std::cell::Cell<Option<i32>>,
 }
 
 const HID_EVENT_TAP: u32 = 0; // kCGHIDEventTap
 const LEFT_DRAGGED: u32 = 6;
-const NON_COALESCED: u64 = 0x100; // kCGEventFlagMaskNonCoalesced
+const HID_SYSTEM_STATE: i32 = 1; // kCGEventSourceStateHIDSystemState
+const SOURCE_STATE_ID: u32 = 45; // kCGEventSourceStateID
+const MOUSE_DELTA_X: u32 = 4;
+const MOUSE_DELTA_Y: u32 = 5;
+const DRAG_HOLD: Duration = Duration::from_millis(60);
 const DRAG_MOVES: usize = 8;
 const DRAG_INTERVAL: Duration = Duration::from_millis(12);
 
@@ -225,15 +234,19 @@ impl Drive {
         Self::with_nonce(i64::from_ne_bytes(bytes) | 1)
     }
 
-    fn with_nonce(nonce: i64) -> Result<Self> {
-        let source =
-            Owned::new(unsafe { CGEventSourceCreate(-1) }).context("event source unavailable")?;
+    fn event_source(state: i32, nonce: i64) -> Result<Owned> {
+        let source = Owned::new(unsafe { CGEventSourceCreate(state) })
+            .context("event source unavailable")?;
         unsafe {
             CGEventSourceSetLocalEventsSuppressionInterval(source.0, 0.);
             CGEventSourceSetUserData(source.0, nonce);
         }
+        Ok(source)
+    }
+
+    fn with_nonce(nonce: i64) -> Result<Self> {
         Ok(Self {
-            source,
+            source: Self::event_source(-1, nonce)?,
             nonce,
             pointer: PointerDispatch::default(),
         })
@@ -257,12 +270,18 @@ impl Drive {
         self.pointer.take()
     }
 
-    pub(super) fn check_point(&self, app: &PinnedApp, point: [f64; 2]) -> Result<Owned> {
+    pub(super) fn check_point(
+        &self,
+        app: &PinnedApp,
+        point: [f64; 2],
+        canvas: Option<&Owned>,
+    ) -> Result<Owned> {
         verify_hit(
             &mut self.pointer.hit.borrow_mut(),
             point,
             app.target.pid,
             app.window.as_ref(),
+            canvas,
             element_at(point),
             || unsafe { desktop_frontmost_pid() },
         )
@@ -283,7 +302,7 @@ impl Drive {
             bail!("cancelled")
         }
         // Motion is feedback, not the action's first input.
-        self.post_pointer(app, &[e], active, &mut None)
+        self.post_pointer(app, &[e], None, active, &mut None)
     }
 
     fn keys(&self, code: u16, flags: u64, text: &[u16]) -> Result<Vec<Owned>> {
@@ -345,23 +364,47 @@ impl Drive {
         #[cfg(test)]
         let _appkit = APPKIT_MOUSE.lock().unwrap();
         let number = NEXT.fetch_add(1, Ordering::Relaxed) % 32767 + 1;
+        // A drag shares the HID button state from down through release.
+        // Keep clicks, keys, scroll and the initial glide on the private source.
+        let drag_source = end
+            .map(|_| Self::event_source(HID_SYSTEM_STATE, nonce))
+            .transpose()?;
+        let source = drag_source.as_ref().map_or(source, |s| s.0);
         let mouse = |kind, [x, y]: [f64; 2]| -> Result<Owned> {
             Self::event(
                 nonce,
                 unsafe {
                     desktop_create_mouse_event(source, window, kind, Location { x, y }, number)
                 },
-                if kind == LEFT_DRAGGED {
-                    NON_COALESCED
-                } else {
-                    0
-                },
+                0,
             )
         };
         if let Some(end) = end {
+            let mut previous = start.map(i64::from);
             drag_samples(start, end)
                 .into_iter()
-                .map(|(kind, at)| mouse(kind, at))
+                .map(|(kind, at)| {
+                    let event = mouse(kind, at)?;
+                    if kind == LEFT_DRAGGED {
+                        // Difference rounded positions so even fractional steps
+                        // sum to the requested displacement in either direction.
+                        let next = at.map(|v| v.round() as i64);
+                        unsafe {
+                            CGEventSetIntegerValueField(
+                                event.0,
+                                MOUSE_DELTA_X,
+                                next[0] - previous[0],
+                            );
+                            CGEventSetIntegerValueField(
+                                event.0,
+                                MOUSE_DELTA_Y,
+                                next[1] - previous[1],
+                            );
+                        }
+                        previous = next;
+                    }
+                    Ok(event)
+                })
                 .collect()
         } else {
             let at = start.map(f64::from);
@@ -372,6 +415,7 @@ impl Drive {
     pub fn send_pointer(
         &self,
         app: &PinnedApp,
+        element: &Owned,
         cmd: &Command,
         validate: &dyn Fn() -> Result<()>,
         live: &dyn Fn() -> bool,
@@ -406,13 +450,15 @@ impl Drive {
             _ => bail!("invalid_target"),
         };
         validate()?;
-        self.post_pointer(app, &events, live, first_input)
+        let canvas = matches!(cmd, Command::Drag(..)).then_some(element);
+        self.post_pointer(app, &events, canvas, live, first_input)
     }
 
     fn post_pointer(
         &self,
         app: &PinnedApp,
         events: &[Owned],
+        canvas: Option<&Owned>,
         live: &dyn Fn() -> bool,
         first_input: &mut Option<Input>,
     ) -> Result<()> {
@@ -421,11 +467,8 @@ impl Drive {
             events,
             live,
             first_input,
-            |point| self.check_point(app, point).map(drop),
-            |tap, event| unsafe {
-                CGEventSetTimestamp(event.0, clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW));
-                CGEventPost(tap, event.0);
-            },
+            |point| self.check_point(app, point, canvas).map(drop),
+            |tap, event| unsafe { CGEventPost(tap, event.0) },
         )
     }
 
@@ -464,10 +507,11 @@ impl Drive {
 impl PointerDispatch {
     fn take(&self) -> Option<serde_json::Value> {
         // A later refusal can replace the sample after an earlier post.
-        let posted = self.posted.take();
+        let source = self.posted_source.take();
         let mut hit = self.hit.take()?;
-        if posted {
+        if let Some(state) = source {
             hit["tap"] = json!("kCGHIDEventTap");
+            hit["source_state_id"] = json!(state);
         }
         Some(hit)
     }
@@ -488,16 +532,28 @@ impl PointerDispatch {
             bail!("drive_disabled")
         }
         let mut post = |event: &Owned| {
+            let source = unsafe { CGEventGetIntegerValueField(event.0, SOURCE_STATE_ID) };
+            unsafe { CGEventSetTimestamp(event.0, clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW)) }
             dispatch(HID_EVENT_TAP, event);
-            self.posted.set(true);
+            self.posted_source.set(Some(source as i32));
         };
         let drag = events.len() == DRAG_MOVES + 2;
         for (i, event) in events.iter().enumerate() {
+            let mut cancelled = false;
             if drag && i > 0 {
-                std::thread::sleep(DRAG_INTERVAL);
+                // Match the calibration press interval without delaying takeover.
+                let delay = if i == 1 { DRAG_HOLD } else { DRAG_INTERVAL };
+                let start = Instant::now();
+                while start.elapsed() < delay {
+                    if !live() {
+                        cancelled = true;
+                        break;
+                    }
+                    std::thread::sleep(DRAG_INTERVAL.min(delay.saturating_sub(start.elapsed())));
+                }
             }
             let check = hit(position(event.0));
-            let cancelled = !live();
+            cancelled |= !live();
             if cancelled || check.is_err() {
                 if cancelled && events.len() == 2 && i == 1 && check.is_ok() {
                     // A click already pressed here. Complete only its checked up.
@@ -706,6 +762,7 @@ fn check_ax_click(pid: Option<i32>, inside: Option<bool>, reason: Option<&str>) 
                 point,
                 pin.0,
                 Some(&pin),
+                None,
                 hit,
                 || pin.0,
             )
@@ -722,7 +779,8 @@ fn check_ax_click(pid: Option<i32>, inside: Option<bool>, reason: Option<&str>) 
         sample.get("tap").and_then(|t| t.as_str()),
         reason.is_none().then_some("kCGHIDEventTap")
     );
-    assert!(!log.posted.get());
+    assert!(log.posted_source.get().is_none());
+    assert_eq!(sample.get("source_state_id").is_some(), reason.is_none());
     assert_eq!(sample["pid"], json!(pid));
     assert_eq!(sample["role"], json!(pid.map(|_| "AXImage")));
     assert_eq!(sample["accepted"], reason.is_none());
@@ -734,8 +792,17 @@ fn check_ax_click(pid: Option<i32>, inside: Option<bool>, reason: Option<&str>) 
 #[test]
 fn drive_ax_hit_requires_bounded_same_pid_path_and_foreground() {
     let pin = MockHit(712, "AXWindow", 114);
-    let check =
-        |hit, front| verify_hit(&mut None, [1., 2.], pin.0, Some(&pin), Some(hit), || front);
+    let check = |hit, front| {
+        verify_hit(
+            &mut None,
+            [1., 2.],
+            pin.0,
+            Some(&pin),
+            None,
+            Some(hit),
+            || front,
+        )
+    };
     assert!(check(pin, 712).is_ok());
     // A different window cannot delegate its identity through a top-level group.
     assert!(check(MockHit(712, "AXWindow", 2), 712).is_err());
@@ -770,6 +837,7 @@ fn drive_hit_records_the_blocker_even_after_cleanup() {
                 at,
                 pin.0,
                 Some(&pin),
+                None,
                 Some(hit),
                 || pin.0,
             )
@@ -784,6 +852,7 @@ fn drive_hit_records_the_blocker_even_after_cleanup() {
     assert_eq!(checks, [start, blocked, start]);
     assert_eq!(posts, [(0, start), (0, start)]);
     let record = pointer.take().unwrap();
+    assert_eq!(record["source_state_id"], 1);
     assert_eq!(record["tap"], "kCGHIDEventTap");
     assert_eq!(record["point"], json!(blocked));
     assert_eq!(record["accepted"], false);
@@ -942,7 +1011,6 @@ fn takeover_latency() {
 #[ignore = "requires a GUI session for CGEventSourceCreate"]
 fn chord_including_flags_and_unicode_carries_nonce() {
     unsafe extern "C" {
-        fn CGEventGetIntegerValueField(event: Ref, field: u32) -> i64;
         fn CGEventGetType(event: Ref) -> u32;
         fn CGEventGetFlags(event: Ref) -> u64;
     }
@@ -965,7 +1033,6 @@ fn l3fix14_pid_save_chord_only_sets_command() {
     unsafe extern "C" {
         fn CGEventGetFlags(event: Ref) -> u64;
         fn CGEventGetType(event: Ref) -> u32;
-        fn CGEventGetIntegerValueField(event: Ref, field: u32) -> i64;
     }
     // Construct the chord without posting to any process.
     let drive = Drive::with_nonce(12345).unwrap();
@@ -993,7 +1060,6 @@ fn background_text_events_are_unmodified_unicode_pairs() {
     unsafe extern "C" {
         fn CGEventGetFlags(event: Ref) -> u64;
         fn CGEventGetType(event: Ref) -> u32;
-        fn CGEventGetIntegerValueField(event: Ref, field: u32) -> i64;
     }
     // Construct only. Never post an event from a unit test.
     let drive = Drive::with_nonce(12345).unwrap();
@@ -1014,7 +1080,8 @@ fn canvas_drag_is_a_bounded_left_button_sequence() {
         let events = drag_samples([396, 249], end);
         assert!((5..=16).contains(&events.len()), "{}", events.len());
         let last = events.len() - 1;
-        assert!((60..=200).contains(&(DRAG_INTERVAL.as_millis() * last as u128)));
+        let delay = DRAG_HOLD + DRAG_INTERVAL * (last as u32 - 1);
+        assert!((60..=200).contains(&delay.as_millis()));
         for (i, &(event, [x, y])) in events.iter().enumerate() {
             let kind = match i {
                 0 => 1,
@@ -1034,12 +1101,11 @@ fn canvas_drag_native_fields() {
     unsafe extern "C" {
         fn desktop_mouse_window(event: Ref) -> u32;
         fn CGEventGetType(event: Ref) -> u32;
-        fn CGEventGetIntegerValueField(event: Ref, field: u32) -> i64;
         fn CGEventGetFlags(event: Ref) -> u64;
         fn CGEventGetDoubleValueField(event: Ref, field: u32) -> f64;
     }
     // Inspect the actual CGEvents, without posting anything on this machine.
-    // CoreGraphics also permits construction with a null source in headless tests.
+    // A click also permits construction with a null source in headless tests.
     let private = Owned::new(unsafe { CGEventSourceCreate(-1) });
     let source = private.as_ref().map_or(ptr::null(), |s| s.0);
     let nonce = 12345;
@@ -1073,11 +1139,115 @@ fn canvas_drag_native_fields() {
     for (event, (kind, at)) in events.iter().zip(drag_samples([396, 249], [538, 357])) {
         unsafe {
             assert_eq!(CGEventGetType(event.0), kind);
-            assert_eq!(
-                CGEventGetFlags(event.0) & NON_COALESCED != 0,
-                kind == LEFT_DRAGGED
-            );
+            assert_eq!(CGEventGetFlags(event.0), 0);
         }
         assert_eq!(position(event.0), at);
     }
+}
+
+#[test]
+fn canvas_drag_calibration_fields() {
+    unsafe extern "C" {
+        fn CGEventGetType(event: Ref) -> u32;
+        fn CGEventGetFlags(event: Ref) -> u64;
+        fn CGEventGetDoubleValueField(event: Ref, field: u32) -> f64;
+    }
+    // Construct only. Include a reverse drag and sub-point increments.
+    let start = [396, 249];
+    for end in [[538, 357], [367, 248], [396, 250]] {
+        let events = Drive::mouse_events(ptr::null(), 12345, 114, start, Some(end)).unwrap();
+        let mut previous = start.map(i64::from);
+        let mut fields = Vec::new();
+        let mut expected = Vec::new();
+        for (event, (kind, point)) in events.iter().zip(drag_samples(start, end)) {
+            let at = point.map(|v| v.round() as i64);
+            let field = |key| unsafe { CGEventGetIntegerValueField(event.0, key) };
+            fields.push((
+                field(45),
+                unsafe { CGEventGetFlags(event.0) },
+                field(4),
+                field(5),
+            ));
+            expected.push((1, 0, at[0] - previous[0], at[1] - previous[1]));
+            assert_eq!(position(event.0), point);
+            assert_eq!(unsafe { CGEventGetType(event.0) }, kind);
+            assert_eq!((field(1), field(3), field(42)), (1, 0, 12345));
+            assert_eq!(
+                unsafe { CGEventGetDoubleValueField(event.0, 2) },
+                if kind == 2 { 0. } else { 1. }
+            );
+            previous = at;
+        }
+        assert_eq!(fields, expected, "source state, flags, dx, dy");
+    }
+}
+
+#[test]
+fn canvas_drag_calibration_post_times_and_source_record() {
+    unsafe extern "C" {
+        fn CGEventGetTimestamp(event: Ref) -> u64;
+    }
+    let events =
+        Drive::mouse_events(ptr::null(), 12345, 114, [396, 249], Some([538, 357])).unwrap();
+    let pointer = PointerDispatch::default();
+    let pin = MockHit(712, "AXWindow", 114);
+    let mut stamps = Vec::new();
+    let canvas = MockHit(712, "AXImage", 114);
+    let checked_at = std::cell::Cell::new(0);
+    pointer
+        .post_gesture(
+            true,
+            &events,
+            &|| true,
+            &mut None,
+            |at| {
+                verify_hit(
+                    &mut pointer.hit.borrow_mut(),
+                    at,
+                    pin.0,
+                    Some(&pin),
+                    Some(&canvas),
+                    Some(canvas),
+                    || pin.0,
+                )?;
+                checked_at.set(unsafe { clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW) });
+                Ok(())
+            },
+            |tap, event| {
+                assert_eq!(tap, 0);
+                let stamp = unsafe { CGEventGetTimestamp(event.0) };
+                assert!(stamp >= checked_at.get());
+                stamps.push(stamp);
+            },
+        )
+        .unwrap();
+    assert_eq!(stamps.len(), 10);
+    for (i, pair) in stamps.windows(2).enumerate() {
+        let gap = if i == 0 { 60 } else { 12 };
+        assert!(pair[1] >= pair[0] + gap * 1_000_000, "{stamps:?}");
+    }
+    let record = pointer.take().unwrap();
+    assert_eq!(record["source_state_id"], 1);
+    assert_eq!(record["tap"], "kCGHIDEventTap");
+}
+
+#[test]
+fn canvas_drag_rejects_a_replacement_control_in_the_same_window() {
+    let pin = MockHit(712, "AXWindow", 114);
+    let canvas = MockHit(712, "AXImage", 114);
+    let control = MockHit(712, "AXButton", 114);
+    let mut sample = None;
+    for (hit, accepted) in [(canvas, true), (control, false)] {
+        let result = verify_hit(
+            &mut sample,
+            [396., 249.],
+            pin.0,
+            Some(&pin),
+            Some(&canvas),
+            Some(hit),
+            || pin.0,
+        );
+        assert_eq!(result.is_ok(), accepted);
+    }
+    assert_eq!(sample.unwrap()["accepted"], false);
 }
