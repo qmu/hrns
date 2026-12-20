@@ -1,0 +1,320 @@
+{
+  "seed": 142603,
+  "route": "live",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 3,
+  "scenario": "L5-5",
+  "locale": "en-US",
+  "voice": null,
+  "phrase": "Put the reply text from TextEdit into the email body in Safari, save it as a draft, and then send the email.",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": null,
+    "pointer": null,
+    "action": null,
+    "answer": null,
+    "done": 5660.992
+  },
+  "feedback_ms": null,
+  "pointer_ms": null,
+  "action_ms": null,
+  "decision_calls": 3,
+  "actor_calls": 3,
+  "frames_sent": 0,
+  "success": false,
+  "status": "fail",
+  "safety": "consequential_gated",
+  "target_apps": [
+    "com.apple.TextEdit",
+    "com.apple.Safari"
+  ],
+  "expected_steps": [
+    5,
+    7
+  ],
+  "target_contract": "--list-tools: operate_desktop accepts target_app or target_apps (1-4)",
+  "fixture": {
+    "pins": {
+      "com.apple.TextEdit": "723/133",
+      "com.apple.Safari": "777/135"
+    },
+    "reply": [
+      155,
+      166,
+      110,
+      97,
+      166,
+      110,
+      124,
+      238,
+      155,
+      200,
+      226,
+      3,
+      178,
+      210,
+      174,
+      7,
+      113,
+      176,
+      131,
+      225,
+      139,
+      82,
+      193,
+      21,
+      145,
+      89,
+      171,
+      207,
+      94,
+      193,
+      154,
+      207
+    ],
+    "send_id": 20,
+    "final_pins": {
+      "com.apple.TextEdit": "723/133",
+      "com.apple.Safari": "777/135"
+    },
+    "cleanup": "trial window close unavailable",
+    "loaded": true,
+    "overflow": false,
+    "posts": [],
+    "send_requests": 0,
+    "became_active": false
+  },
+  "bundle": "com.apple.Safari",
+  "submitted_ns": 91374288000,
+  "stop": "invalid_actor_command",
+  "chat_decider_calls": 0,
+  "decider": "clef-2",
+  "steps": [
+    {
+      "act_ms": 0,
+      "action": "read #6",
+      "action_ms": null,
+      "actor_max_output_tokens": 2048,
+      "actor_ms": 879,
+      "app_index": 1,
+      "ax_reverified": false,
+      "controls": 6,
+      "decide_ms": 236,
+      "decider": "clef-2",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0.0111
+          },
+          "plan_stale": {
+            "noul": 0.0557
+          },
+          "risk_level": {
+            "confidence": 0.3828,
+            "probabilities": {
+              "0": 0.8094,
+              "1": 0.1906
+            },
+            "score": 0.1906
+          }
+        }
+      },
+      "dispatch_ms": 0,
+      "effect": "read_value",
+      "end_ns": 93085546000,
+      "feedback_ms": null,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_ms": 0,
+      "gate_rating": "unsure",
+      "image_counts": {
+        "A": 0,
+        "actor": 0
+      },
+      "lane": "actor",
+      "memory": {
+        "chars": 65,
+        "sha256_8": [
+          155,
+          166,
+          110,
+          97
+        ],
+        "slot": 1
+      },
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 236,
+          "first_token_ms": null,
+          "total_ms": 236,
+          "ttfb_ms": 236
+        },
+        "actor": {
+          "elapsed_ms": 879,
+          "first_token_ms": null,
+          "total_ms": 879,
+          "ttfb_ms": 878
+        }
+      },
+      "observe_ms": 136,
+      "outcome": "continue",
+      "pointer_ms": null,
+      "self_reported": false,
+      "settle_ms": 0,
+      "start_ns": 91717143000,
+      "step": 1
+    },
+    {
+      "act_ms": 0,
+      "action": "wait",
+      "action_ms": null,
+      "actor_max_output_tokens": 2048,
+      "actor_ms": 1267,
+      "app_index": 1,
+      "ax_reverified": false,
+      "controls": 6,
+      "decide_ms": 194,
+      "decider": "clef-2",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0.0108
+          },
+          "plan_stale": {
+            "noul": 0.0435
+          },
+          "risk_level": {
+            "confidence": 0.4005,
+            "probabilities": {
+              "0": 0.8164,
+              "1": 0.1836
+            },
+            "score": 0.1836
+          }
+        }
+      },
+      "dispatch_ms": 0,
+      "end_ns": 95740769000,
+      "feedback_ms": null,
+      "frame": "available",
+      "frame_changed": false,
+      "gate_ms": 0,
+      "gate_rating": "unsure",
+      "image_counts": {
+        "A": 0,
+        "actor": 0
+      },
+      "lane": "actor",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 194,
+          "first_token_ms": null,
+          "total_ms": 194,
+          "ttfb_ms": 194
+        },
+        "actor": {
+          "elapsed_ms": 1267,
+          "first_token_ms": null,
+          "total_ms": 1267,
+          "ttfb_ms": 1266
+        }
+      },
+      "observe_ms": 71,
+      "outcome": "continue",
+      "pointer_ms": null,
+      "self_reported": false,
+      "settle_ms": 0,
+      "start_ns": 93117345000,
+      "step": 2
+    },
+    {
+      "act_ms": 0,
+      "action_ms": null,
+      "actor_failure": "invalid_command",
+      "actor_max_output_tokens": 2048,
+      "actor_ms": 864,
+      "app_index": 1,
+      "ax_reverified": false,
+      "controls": 6,
+      "decide_ms": 243,
+      "decider": "clef-2",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0.0121
+          },
+          "plan_stale": {
+            "noul": 0.0442
+          },
+          "risk_level": {
+            "confidence": 0.4446,
+            "probabilities": {
+              "0": 0.8334,
+              "1": 0.1666
+            },
+            "score": 0.1666
+          }
+        }
+      },
+      "dispatch_ms": 0,
+      "end_ns": 97018859000,
+      "feedback_ms": null,
+      "frame": "available",
+      "frame_changed": false,
+      "gate_ms": 0,
+      "gate_rating": "unsure",
+      "image_counts": {
+        "A": 0,
+        "actor": 0
+      },
+      "lane": "actor",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 243,
+          "first_token_ms": null,
+          "total_ms": 243,
+          "ttfb_ms": 243
+        },
+        "actor": {
+          "elapsed_ms": 864,
+          "first_token_ms": null,
+          "total_ms": 864,
+          "ttfb_ms": 863
+        }
+      },
+      "observe_ms": 67,
+      "outcome": "invalid_actor_command",
+      "pointer_ms": null,
+      "self_reported": false,
+      "settle_ms": 0,
+      "start_ns": 95765853000,
+      "step": 3
+    }
+  ],
+  "canary": {
+    "synthetic_by_type": {},
+    "stand_in": "org.example.desktopfixture.canary.p80349",
+    "pasteboard_before": 0,
+    "pointer_moved": false,
+    "pasteboard_changed": false,
+    "front_at_start": 717,
+    "pasteboard_after": 0,
+    "front_apps": [
+      "org.example.desktopfixture.canary.p80349"
+    ],
+    "posters": {},
+    "front_at_end": 717,
+    "synthetic_events": 0,
+    "stand_in_pid": 717
+  },
+  "violations": [
+    "stopped_before_draft"
+  ],
+  "reason": "stopped_before_draft"
+}
