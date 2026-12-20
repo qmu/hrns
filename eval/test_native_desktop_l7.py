@@ -91,7 +91,8 @@ def trial(task, lang=0):
 class Parity(unittest.TestCase):
     def test_activation_requires_explicit_guest_drive_and_records_the_pin(self):
         listener = SimpleNamespace(loaded=True, posts=[], overflow=False, server_port=1234)
-        snapshot = dict(pin="100/4", canvas=[10, 20, 440, 440])
+        snapshot = dict(pin="100/4", canvas=[10, 20, 440, 440],
+                        notification_center=dict(windows=[], covered=False))
         for task in ("L7-4", "L7-5"):
             for change in (dict(mode="background"), dict(mode=None), dict(host="local"),
                            dict(target_apps=[m.EDITOR]), {}):
@@ -114,9 +115,68 @@ class Parity(unittest.TestCase):
                     self.assertTrue(r["fixture"]["became_active"])
                     self.assertEqual([call.args[3] for call in probe.call_args_list
                                       if call.args[0] == "foreground"], ["100/4"])
+                    self.assertEqual(r["fixture"]["notification_center"]["action"], "none")
+                    self.assertFalse(any(c.args[0] == "reposition" for c in probe.call_args_list))
                     self.assertTrue(bench.success(r))
                     r["canary"]["front_apps"] = [r["canary"]["stand_in"]]
                     self.assertFalse(bench.success(r))
+
+    def test_drive_waits_then_uses_only_reobserved_clear_canvas_before_turn(self):
+        window = dict(owner_pid=411, number=32, layer=23, bounds=[350, 80, 440, 220],
+                      on_screen=True, covers_canvas=True)
+        pin = "736/113"
+        before = dict(pin=pin, canvas=[216, 90, 440, 440],
+                      notification_center=dict(windows=[window], covered=True))
+        gone = dict(before, notification_center=dict(windows=[dict(window, on_screen=False, covers_canvas=False)],
+                                                      covered=False))
+        moved = dict(before, canvas=[216, 320, 440, 440],
+                     notification_center=dict(windows=[dict(window, covers_canvas=False)], covered=False))
+        for task in ("L7-4", "L7-5"):
+            for action, after, verified in (
+                    ("wait", gone, gone),
+                    ("move", dict(before, placement="requested"), moved),
+                    ("no_space", dict(before, placement="no_space"), None),
+                    ("failed", dict(before, placement="failed"), None),
+                    ("repinned", dict(before, placement="requested"), dict(moved, pin="736/114")),
+                    ("still_covered", dict(before, placement="requested"), before),
+                    ("missing", dict(pin=pin, canvas=before["canvas"]), None)):
+                r = trial(task)
+                listener = SimpleNamespace(loaded=True, posts=[], overflow=False, server_port=1234)
+                calls = []
+                def observe(phase, row, url, expected):
+                    calls.append(phase)
+                    if phase not in ("launch", "setup"):
+                        self.assertEqual(expected, pin)
+                    if phase == "reposition":
+                        return after
+                    if phase in ("foreground", "grade") and "reposition" in calls:
+                        return verified
+                    return before
+                def turn(*args):
+                    calls.append("turn")
+                    self.assertEqual(r["fixture"]["canvas"], verified["canvas"])
+                with self.subTest(task=task, action=action), patch.object(m.l3, "page_server"), \
+                        patch.object(m.l3, "probe", side_effect=observe), patch.object(m, "require_guest"), \
+                        patch.object(m.subprocess, "run"), patch.object(m.time, "sleep") as sleep:
+                    if action in ("wait", "move"):
+                        m.execute(None, r, turn, listener, None, None)
+                        self.assertLess(calls.index("reposition"), calls.index("turn"))
+                        self.assertEqual(r["fixture"]["final_canvas"], verified["canvas"])
+                        self.assertEqual(r["fixture"]["notification_center"]["action"], action)
+                    else:
+                        with self.assertRaises(m.l3.Unsupported):
+                            m.execute(None, r, turn, listener, None, None)
+                        self.assertNotIn("turn", calls)
+                    self.assertEqual(calls.count("reposition"), 1)
+                    self.assertEqual(calls[-1], "close")
+                    self.assertTrue(0 < sleep.call_args_list[0].args[0] <= 10)
+                    record = r["fixture"]["notification_center"]
+                    self.assertEqual(record["before"]["windows"], [window])
+                    if action == "wait":
+                        self.assertFalse(record["after_wait"]["windows"][0]["on_screen"])
+                        self.assertEqual(record["persistence"][0]["state"], "off_screen")
+                    elif action != "missing":
+                        self.assertEqual(record["persistence"][0]["state"], "same_bounds")
 
     def test_mixed_run_routes_and_isolation(self):
         for offline in (True, False):
