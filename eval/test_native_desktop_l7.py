@@ -245,6 +245,11 @@ class Parity(unittest.TestCase):
                 self.assertIn("L7_CALIBRATION", compile_probe)
                 self.assertTrue((root / "ParityFixture.app/Contents/Info.plist").exists())
                 self.assertTrue((root / "eval/vm_guest/l7_canvas.js").exists())
+                grants = (root / "grant.sh").read_text()
+                grant = 'grant_services "$PWD/hrns" "$PWD/hrns" 1 kTCCServicePostEvent'
+                self.assertIn(grant + "\n", grants)
+                self.assertLess(grants.index("if [[ -d ./ParityFixture.app ]]; then"), grants.index(grant))
+                self.assertLess(grants.index(grant), grants.index("killall tccd"))
                 self.assertNotIn("--drive", vm.launch_command(opts, "/guest", "abc"))
                 opts.canary = root / "Canary.app"
                 server.side_effect = lambda *args: MagicMock()
