@@ -1,5 +1,5 @@
 //! Only cursor motion goes to the session. Send button, wheel and key
-//! events directly to the pinned PID, even if focus changes during posting.
+//! events directly to the pinned PID. Drive never activates an application.
 use super::*;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -46,6 +46,103 @@ unsafe extern "C" {
 pub(super) fn position(event: Ref) -> [f64; 2] {
     let p = unsafe { CGEventGetLocation(event) };
     [p.x, p.y]
+}
+
+pub(super) fn moves_pointer(cmd: &Command) -> bool {
+    // Press, focus and set start with a real click in drive.
+    matches!(
+        cmd,
+        Command::Click(_)
+            | Command::Drag(..)
+            | Command::Scroll(..)
+            | Command::Press(_)
+            | Command::Focus(_)
+            | Command::Set(..)
+    )
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct Window {
+    number: u32,
+    owner_pid: i32,
+    owner_name: Option<String>,
+    layer: i32,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+pub(super) struct PointHit {
+    frontmost_pid: i32,
+    appkit: u32,
+    below: u32,
+    glass: u32,
+    ignores_mouse_events: bool,
+    windows: Vec<Window>,
+}
+
+impl PointHit {
+    pub(super) fn destination(&self, pin: (i32, u32), helper: u32) -> (i32, u32) {
+        // AppKit can look through a mouse-transparent panel. Check the
+        // WindowServer stack independently, including other processes.
+        let glass = self.ignores_mouse_events
+            && self.glass != 0
+            && helper > 1
+            && self
+                .windows
+                .first()
+                .is_some_and(|w| w.number == self.glass && w.owner_pid == helper as i32);
+        let Some(window) = self.windows.get(usize::from(glass)) else {
+            return (0, 0);
+        };
+        let owner = (window.owner_pid, window.number);
+        if owner != pin {
+            return owner;
+        }
+        let hit = if glass && self.appkit == self.glass {
+            self.below
+        } else {
+            self.appkit
+        };
+        (self.frontmost_pid, hit)
+    }
+
+    #[cfg(test)]
+    fn check(&self, pin: (i32, u32), helper: u32) -> Result<()> {
+        require_hit(pin, self.destination(pin, helper))
+    }
+}
+
+// Keep one sample per attempt. The first rejection supersedes a successful
+// preflight and survives any cleanup release at the previous point.
+pub(super) fn record_hit(
+    sample: &mut Option<serde_json::Value>,
+    point: [f64; 2],
+    pin: (i32, u32),
+    helper: u32,
+    hit: Option<PointHit>,
+) -> (i32, u32) {
+    let destination = hit.as_ref().map_or((0, 0), |h| h.destination(pin, helper));
+    let accepted = destination == pin;
+    if sample
+        .as_ref()
+        .is_none_or(|v| !accepted && v["accepted"] == true)
+    {
+        let mut record = hit.map_or_else(|| json!({"probe_failed":true}), |h| json!(h));
+        record["point"] = json!(point);
+        record["helper_pid"] = json!(helper);
+        record["accepted"] = json!(accepted);
+        *sample = Some(record);
+    }
+    destination
+}
+
+pub(super) fn require_hit(pin: (i32, u32), hit: (i32, u32)) -> Result<()> {
+    if hit.1 != 0 && hit.1 != pin.1 {
+        bail!("unsupported_covered_window")
+    }
+    if hit.0 <= 1 || hit.1 == 0 || hit.0 != pin.0 {
+        bail!("unsupported_pointer_target")
+    }
+    Ok(())
 }
 
 pub(super) struct Drive {
@@ -108,12 +205,22 @@ impl Drive {
         Ok(position(current.0))
     }
 
-    pub fn move_to(&self, [x, y]: [f64; 2], active: &dyn Fn() -> bool) -> Result<()> {
+    pub fn move_to(
+        &self,
+        overlay: &overlay::Overlay,
+        target: &Target,
+        [x, y]: [f64; 2],
+        active: &dyn Fn() -> bool,
+    ) -> Result<()> {
         let e = Self::event(
             self.nonce,
             unsafe { CGEventCreateMouseEvent(self.source.0, 5, Location { x, y }, 0) },
             0,
         )?;
+        if !active() {
+            bail!("cancelled")
+        }
+        overlay.check_point(target, position(e.0))?;
         if !active() {
             bail!("cancelled")
         }
@@ -202,49 +309,64 @@ impl Drive {
         }
     }
 
-    pub(super) fn drag(
+    pub fn send_pointer(
         &self,
+        overlay: &overlay::Overlay,
         target: &Target,
-        start: Point,
-        end: Point,
+        cmd: &Command,
         validate: &dyn Fn() -> Result<()>,
         live: &dyn Fn() -> bool,
         first_input: &mut Option<Input>,
     ) -> Result<()> {
         // Allocate even the release before the final AX check. Timestamp on
         // posting so preallocation does not collapse the gesture in AppKit.
-        let events =
-            Self::mouse_events(self.source.0, self.nonce, target.window, start, Some(end))?;
-        let post = |event: &Owned| unsafe {
-            CGEventSetTimestamp(event.0, clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW));
-            CGEventPostToPid(target.pid, event.0);
+        let source = self.source.0;
+        let events = match cmd {
+            Command::Click(p) => Self::mouse_events(source, self.nonce, target.window, *p, None)?,
+            Command::Drag(p, end) => {
+                Self::mouse_events(source, self.nonce, target.window, *p, Some(*end))?
+            }
+            Command::Scroll([x, y], dx, dy) => {
+                let e = Self::event(
+                    self.nonce,
+                    unsafe { CGEventCreateScrollWheelEvent2(source, 0, 2, *dy, *dx, 0) },
+                    0,
+                )?;
+                unsafe {
+                    CGEventSetLocation(
+                        e.0,
+                        Location {
+                            x: f64::from(*x),
+                            y: f64::from(*y),
+                        },
+                    )
+                }
+                vec![e]
+            }
+            _ => bail!("invalid_target"),
         };
         validate()?;
-        post(&events[0]);
-        first_input.get_or_insert_with(|| Input::Events(crate::desktop::run::clock_ns()));
-        let up = &events[DRAG_MOVES + 1];
-        for i in 1..events.len() {
-            std::thread::sleep(DRAG_INTERVAL);
-            if !live() {
-                // Never finish moving after takeover or leave a button down.
-                unsafe { CGEventSetLocation(up.0, CGEventGetLocation(events[i - 1].0)) }
-                post(up);
-                bail!("cancelled")
-            }
-            post(&events[i]);
-        }
-        Ok(())
+        post_gesture(
+            (target.pid, target.window),
+            &events,
+            live,
+            first_input,
+            |point| overlay.pointer_hit(target, point),
+            |event| unsafe {
+                CGEventSetTimestamp(event.0, clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW));
+                CGEventPostToPid(target.pid, event.0);
+            },
+        )
     }
 
-    pub fn send(
+    pub fn send_keys(
         &self,
         target: &Target,
         cmd: &Command,
         validate: &dyn Fn() -> Result<()>,
         first_input: &mut Option<Input>,
     ) -> Result<()> {
-        // Allocate the whole chord before validation. No fallible work or
-        // cancellation between a down and its matching release.
+        // Keep keyboard chords together after validation.
         let mut post = |events: &[Owned]| -> Result<()> {
             validate()?;
             for e in events {
@@ -253,28 +375,7 @@ impl Drive {
             first_input.get_or_insert_with(|| Input::Events(crate::desktop::run::clock_ns()));
             Ok(())
         };
-        let source = self.source.0;
-        let point = |p: Point| Location {
-            x: p[0] as f64,
-            y: p[1] as f64,
-        };
         match cmd {
-            Command::Click(p) => post(&Self::mouse_events(
-                source,
-                self.nonce,
-                target.window,
-                *p,
-                None,
-            )?),
-            Command::Scroll(p, dx, dy) => {
-                let e = Self::event(
-                    self.nonce,
-                    unsafe { CGEventCreateScrollWheelEvent2(source, 0, 2, *dy, *dx, 0) },
-                    0,
-                )?;
-                unsafe { CGEventSetLocation(e.0, point(*p)) }
-                post(&[e])
-            }
             Command::Key(name) => {
                 let (code, flags) = key_code(name).context("invalid_target")?;
                 post(&self.keys(code, flags, &[])?)
@@ -286,6 +387,297 @@ impl Drive {
                 Ok(())
             }
             _ => bail!("invalid_target"),
+        }
+    }
+}
+
+// A wheel event, a click pair, or a complete drag. Check the actual
+// event location immediately before every post, including a cleanup release.
+fn post_gesture(
+    pin: (i32, u32),
+    events: &[Owned],
+    live: &dyn Fn() -> bool,
+    first_input: &mut Option<Input>,
+    mut hit: impl FnMut([f64; 2]) -> (i32, u32),
+    mut post: impl FnMut(&Owned),
+) -> Result<()> {
+    let drag = events.len() == DRAG_MOVES + 2;
+    for (i, event) in events.iter().enumerate() {
+        if drag && i > 0 {
+            std::thread::sleep(DRAG_INTERVAL);
+        }
+        let at = hit(position(event.0));
+        let cancelled = !live();
+        let check = if cancelled {
+            Err(err!("cancelled"))
+        } else {
+            require_hit(pin, at)
+        };
+        if let Err(reason) = check {
+            if cancelled && events.len() == 2 && i == 1 && require_hit(pin, at).is_ok() {
+                // A click already pressed here. Complete only its checked up.
+                post(event);
+            } else if drag && i > 0 && (i <= DRAG_MOVES || cancelled) {
+                // Only release at the last posted point if it still belongs
+                // to the pin. Never send the next move or a global mouse-up.
+                let last = events[i - 1].0;
+                let up = &events[DRAG_MOVES + 1];
+                unsafe { CGEventSetLocation(up.0, CGEventGetLocation(last)) }
+                if require_hit(pin, hit(position(up.0))).is_ok() {
+                    post(up);
+                }
+            }
+            return Err(reason);
+        }
+        post(event);
+        first_input.get_or_insert_with(|| Input::Events(crate::desktop::run::clock_ns()));
+    }
+    Ok(())
+}
+
+#[test]
+fn drive_hit_keys_never_start_a_system_glide() {
+    for line in ["key up", "key cmd+a", r#"type "abc""#] {
+        assert!(!moves_pointer(&Command::parse(line).unwrap()), "{line}");
+    }
+    for line in [
+        "click 10 20",
+        "drag 10 20 30 40",
+        "scroll 10 20 0 5",
+        "press #1",
+        "focus #1",
+        r#"set #1 "x""#,
+    ] {
+        assert!(moves_pointer(&Command::parse(line).unwrap()), "{line}");
+    }
+}
+
+#[cfg(test)]
+fn glass_hit() -> PointHit {
+    serde_json::from_value(json!({
+        "frontmost_pid":712,"appkit":125,"below":114,"glass":125,"ignores_mouse_events":true,
+        "windows":[
+            {"number":125,"owner_pid":750,"owner_name":"hrns","layer":1000},
+            {"number":114,"owner_pid":712,"owner_name":"Safari","layer":0}
+        ]
+    }))
+    .unwrap()
+}
+
+#[test]
+fn drive_hit_verified_glass_exposes_the_pin_only() {
+    let mut hit = glass_hit();
+    hit.check((712, 114), 750).unwrap();
+    hit.appkit = 114;
+    hit.check((712, 114), 750).unwrap();
+    hit.windows[1].number = 119;
+    assert_eq!(
+        hit.check((712, 114), 750).unwrap_err().to_string(),
+        "unsupported_covered_window"
+    );
+    hit.windows.pop();
+    assert!(hit.check((712, 114), 750).is_err());
+}
+
+#[test]
+fn drive_hit_never_skips_foreign_or_interactive_windows() {
+    // Even if AppKit reports the target behind a click-through panel.
+    for (pid, number, ignores) in [(751, 125, true), (750, 126, true), (750, 125, false)] {
+        let mut hit = glass_hit();
+        hit.appkit = 114;
+        hit.windows[0].owner_pid = pid;
+        hit.windows[0].number = number;
+        hit.ignores_mouse_events = ignores;
+        assert_eq!(
+            hit.check((712, 114), 750).unwrap_err().to_string(),
+            "unsupported_covered_window"
+        );
+    }
+}
+
+#[test]
+fn drive_hit_requires_both_appkit_and_the_pinned_owner() {
+    let pin = (712, 114);
+    for (front, appkit, below, owner) in [
+        (712, 0, 114, 712),
+        (712, 125, 0, 712),
+        (712, 125, 116, 712),
+        (712, 114, 0, 711),
+        (711, 114, 0, 712),
+    ] {
+        let mut hit = glass_hit();
+        hit.frontmost_pid = front;
+        hit.appkit = appkit;
+        hit.below = below;
+        hit.windows[1].owner_pid = owner;
+        assert!(hit.check(pin, 750).is_err());
+    }
+    let mut hit = glass_hit();
+    hit.windows.remove(0);
+    hit.appkit = 114;
+    hit.check(pin, 750).unwrap();
+    hit.windows.clear();
+    assert!(hit.check(pin, 750).is_err());
+}
+
+#[test]
+fn drive_hit_records_the_blocker_even_after_cleanup() {
+    let mut sample = None;
+    let pin = (712, 114);
+    let start = [396., 249.];
+    let blocked = [413.75, 262.5];
+    let mut other = glass_hit();
+    other.windows[1].owner_pid = 751;
+    other.windows[1].owner_name = Some("Other".into());
+    other.windows[1].number = 130;
+    other.windows[1].layer = 3;
+    for (at, hit) in [(start, glass_hit()), (blocked, other), (start, glass_hit())] {
+        let dest = record_hit(&mut sample, at, pin, 750, Some(hit));
+        assert_eq!(require_hit(pin, dest).is_ok(), at == start);
+    }
+    let record = sample.unwrap();
+    assert_eq!(record["point"], json!(blocked));
+    assert_eq!(record["accepted"], false);
+    assert_eq!(
+        record["windows"][1],
+        json!({"number":130,"owner_pid":751,"owner_name":"Other","layer":3})
+    );
+}
+
+#[test]
+fn drive_hit_cancelled_click_releases_only_on_the_verified_pin() {
+    use std::cell::Cell;
+    let pin = (712, 114);
+    let events = Drive::mouse_events(ptr::null(), 12345, pin.1, [396, 249], None).unwrap();
+    for covered in [false, true] {
+        let posts = Cell::new(0);
+        let result = post_gesture(
+            pin,
+            &events,
+            &|| posts.get() == 0,
+            &mut None,
+            |_| {
+                if covered && posts.get() > 0 {
+                    (712, 120)
+                } else {
+                    pin
+                }
+            },
+            |_| posts.set(posts.get() + 1),
+        );
+        assert_eq!(result.unwrap_err().to_string(), "cancelled");
+        assert_eq!(posts.get(), if covered { 1 } else { 2 });
+    }
+}
+
+#[test]
+fn covered_pointer_never_posts_to_another_window() {
+    let pin = (740, 113);
+    let events =
+        Drive::mouse_events(ptr::null(), 12345, pin.1, [396, 249], Some([538, 357])).unwrap();
+    for (other, reason) in [
+        ((740, 119), "unsupported_covered_window"),
+        ((731, 112), "unsupported_covered_window"),
+        ((731, 113), "unsupported_pointer_target"),
+        ((740, 0), "unsupported_pointer_target"),
+    ] {
+        let mut sent = None;
+        let mut posts = vec![];
+        let result = post_gesture(
+            pin,
+            &events,
+            &|| true,
+            &mut sent,
+            |_| other,
+            |event| posts.push(position(event.0)),
+        );
+        assert!(
+            posts.is_empty() && sent.is_none(),
+            "unexpected posts: {posts:?}"
+        );
+        assert_eq!(result.unwrap_err().to_string(), reason);
+    }
+}
+
+#[test]
+fn covered_pointer_checks_click_release_and_drag_cleanup() {
+    use std::cell::Cell;
+    unsafe extern "C" {
+        fn CGEventGetType(event: Ref) -> u32;
+    }
+    let pin = (740, 113);
+    let start = [396, 249];
+    for (end, can_release) in [
+        (None, false),
+        (Some([538, 357]), false),
+        (Some([538, 357]), true),
+    ] {
+        let events = Drive::mouse_events(ptr::null(), 12345, pin.1, start, end).unwrap();
+        let mut sent = None;
+        let down = Cell::new(false);
+        let mut posts = vec![];
+        let result = post_gesture(
+            pin,
+            &events,
+            &|| end.is_none() || !down.get(),
+            &mut sent,
+            |point| {
+                if !down.get() || (can_release && point == start.map(f64::from)) {
+                    pin
+                } else {
+                    (740, 119)
+                }
+            },
+            |event| {
+                down.set(true);
+                posts.push(unsafe { CGEventGetType(event.0) });
+            },
+        );
+        let reason = if end.is_some() {
+            "cancelled"
+        } else {
+            "unsupported_covered_window"
+        };
+        assert_eq!(result.unwrap_err().to_string(), reason);
+        assert_eq!(posts, if can_release { vec![1, 2] } else { vec![1] });
+        assert!(matches!(sent, Some(Input::Events(_))));
+    }
+}
+
+#[test]
+fn covered_pointer_stops_even_after_a_verified_down() {
+    let pin = (740, 113);
+    let events =
+        Drive::mouse_events(ptr::null(), 12345, pin.1, [396, 249], Some([538, 357])).unwrap();
+    for blocked in [1, 4, DRAG_MOVES + 1, events.len()] {
+        let mut sent = None;
+        let mut posts = vec![];
+        let mut checks = 0;
+        let result = post_gesture(
+            pin,
+            &events,
+            &|| true,
+            &mut sent,
+            |point| {
+                if checks >= blocked {
+                    return (740, 119);
+                }
+                assert_eq!(point, position(events[checks].0));
+                checks += 1;
+                pin
+            },
+            |event| posts.push(position(event.0)),
+        );
+        assert_eq!(posts.len(), blocked);
+        assert!(matches!(sent, Some(Input::Events(_))));
+        if blocked == events.len() {
+            result.unwrap();
+            assert_eq!(checks, events.len());
+        } else {
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                "unsupported_covered_window"
+            );
         }
     }
 }

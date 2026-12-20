@@ -289,12 +289,23 @@ into the operator config and open a test document first.
   up to three more times. It rejects an unexpected value or a changed target.
   Only `type` inserts text.
 - `drive` also requires `"desktop_allow_drive": true` at the top level of the
-  operator configuration. Have the target in front before the tool starts.
+  operator configuration. Bring the target to the front before the tool starts.
+  The worker never activates or raises it. Keep the pointer path inside
+  the exposed window, including the glide from the current cursor position.
   Drive glides the pointer, clicks, scrolls, types into focused nonsecure fields
   and sends a small set of keys (arrows, Tab, Return, Delete, Cmd+A and Cmd+S).
   The actor uses global screen coordinates in points from the upper left,
   with y increasing downward. A target must resolve to an enabled AX control
   in the pinned window. An unrecognized surface cannot receive input.
+  `key` and `type` follow the focused AX element in the pinned foreground
+  window. They leave the system pointer in place and skip pointer hit testing.
+  Before each pointer event, including motion, scroll and release, the
+  worker checks the frontmost PID, the window stack at the point and
+  AppKit's click destination. It looks through only the current helper's
+  own drawing panel, after verifying its PID, window number and mouse
+  transparency. A different window stops the run with
+  `unsupported_covered_window`. A missing hit or unconfirmed foreground PID
+  stops it with `unsupported_pointer_target`.
   For clicks and drags, each button event must carry the pinned window
   number when read back through AppKit. If this check fails, the worker
   stops before pressing the button. It never retries through a global tap.
@@ -305,7 +316,9 @@ into the operator config and open a test document first.
   before dispatch, including all intermediate points. After moving the
   pointer to the start, it posts a left-button press, eight drag samples
   and a release to the pinned process at 12 ms intervals. On interruption
-  it releases at the last point sent. The worker compares local images
+  it releases at the last point sent only if that point still hits the
+  pinned foreground window. A partial gesture may already have landed.
+  The worker compares local images
   of the canvas before and after the gesture. If no change is visible
   there, it stops with `effect_not_observed` before another model call.
   A visible change still requires review.
@@ -383,9 +396,10 @@ In both acting modes, a yellow ring and label mark the target first. A cyan
 pointer glides there, shows a short ripple and stays visible between steps.
 A key badge identifies shortcuts and a caret marks text entry. The pointer
 fades at the end. The system pointer stays put in `background` and follows
-the same motion in `drive`. The overlay and system cursor are excluded from
-the window image. When another app is in front, background feedback sits
-directly above the target window, below the windows covering it.
+the same motion for mouse actions in `drive`. The overlay and system cursor
+are excluded from the window image. When another app is in front,
+background feedback sits directly above the target window, below the
+windows covering it.
 
 Set these top-level fields in the operator config to slow down the pointer
 and give yourself longer to see the highlighted target.
@@ -579,7 +593,11 @@ conversation. The Web worker retains its existing restriction on desktop tools.
   `pointer_ms` at the end of the glide and `action_ms` at the first successful
   AX action or posted input. These are elapsed milliseconds since step start.
   A null value means the step never reached that point. `dispatch_ms` measures
-  the dispatch duration separately. The workspace holds up to 64 runs.
+  the dispatch duration separately. For drive pointer checks, `pointer_hit`
+  records the first rejected point, or the first checked point if all passed.
+  Its `windows` list contains the window number, owner PID, owner name when
+  available, and layer at that point, without window titles. A missing reply
+  is marked `probe_failed`. The workspace holds up to 64 runs.
   Preserve or archive logs before removing them.
 
 The extension requires a writable local parent with execution enabled. It is
@@ -628,7 +646,8 @@ key probe to its own AppKit queue every 200 ms. Changes between samples
 can escape detection. It neither posts system input nor saves keystrokes.
 A missing canary receipt cannot pass. For L1 and L2, the only background
 posted input accepted is a locked Page Down for L1-3, also recorded by the target.
-`--drive` activates the fixture instead and grants drive for voice shortcuts.
+For these voice trials, the benchmark driver activates the fixture with
+`--drive` and grants drive for voice shortcuts.
 Missing permissions and a locked drive session are skips. Background still
 requires evidence of coexistence during lock. `--caffeinate` prevents idle
 display and system sleep for the pass. An explicit lock still applies.
@@ -733,7 +752,11 @@ driver only. Speech and model quality are unmeasured.
 
 L7 runs five tasks once per language, with a single Canary. The first three
 use background mode. The last two explicitly grant drive to Safari inside
-the disposable VM. Do not add the global `--drive` flag.
+the disposable VM. After Canary arms, the guest driver brings Safari forward
+and verifies the pinned window before the turn. It records this in
+`fixture.became_active`. Canary records the transition in `front_apps`.
+Only background trials require Canary to stay in front throughout the turn.
+Do not add the global `--drive` flag.
 
 ```sh
 python3 eval/vm_bench.py --offline --level L7 --seed 42

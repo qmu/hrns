@@ -959,14 +959,36 @@ impl Mac {
         if binding != cmd.approval(expected, &jpeg) {
             bail!("target_changed")
         }
-        self.recheck(element, cmd, expected)
-            .ok()
-            .context("target_changed")
+        self.recheck_dispatch(element, cmd, expected)
+    }
+
+    fn recheck_dispatch(&self, element: &Owned, cmd: &Command, expected: &Element) -> Result<()> {
+        self.recheck(element, cmd, expected).map_err(|e| {
+            if e.is::<TargetChanged>()
+                || matches!(
+                    e.to_string().as_str(),
+                    "unsupported_covered_window" | "unsupported_pointer_target"
+                )
+            {
+                e
+            } else {
+                err!("target_changed")
+            }
+        })
     }
 
     fn drive_target(&self, cmd: &Command, expected: Option<&Element>) -> Result<Owned> {
         let window = self.window()?;
+        let check_point = |point| {
+            self.overlay
+                .as_ref()
+                .context("overlay_unavailable")?
+                .check_point(&self.target, point)
+        };
         if !self.app.flag("AXFrontmost") {
+            if let Command::Drag(p, _) | Command::Click(p) | Command::Scroll(p, ..) = cmd {
+                check_point(p.map(f64::from))?;
+            }
             bail!("target_changed")
         }
         let target = match cmd {
@@ -986,6 +1008,7 @@ impl Mac {
                 let system = Owned::new(unsafe { AXUIElementCreateSystemWide() })
                     .context("target_changed")?;
                 let hit = |[x, y]: [f64; 2]| -> Result<Owned> {
+                    check_point([x, y])?;
                     let mut item = ptr::null();
                     if unsafe {
                         AXUIElementCopyElementAtPosition(system.0, x as f32, y as f32, &mut item)
@@ -1275,6 +1298,10 @@ fn animate(
 }
 
 impl Backend for Mac {
+    fn take_pointer_hit(&self) -> Option<serde_json::Value> {
+        self.overlay.as_ref()?.take_pointer_hit()
+    }
+
     fn verify_all_pins(&self) -> Result<()> {
         for slot in &self.apps {
             slot.window().map_err(|_| err!("target_changed"))?;
@@ -1458,8 +1485,10 @@ impl Backend for Mac {
         let live = || !tap.cancelled() && active() && (self.drive.is_none() || !locked());
         let overlay = self.overlay.as_mut().context("overlay_unavailable")?;
         let to = cmd.point(target).map(f64::from);
-        let from = match (&self.drive, overlay.cursor) {
+        let motion = self.drive.as_ref().filter(|_| drive::moves_pointer(cmd));
+        let from = match (motion, overlay.cursor) {
             (None, Some(last)) => last,
+            (None, None) if self.drive.is_some() => to,
             (None, None) if locked() => {
                 let [x, y, w, h] = self.apps[self.active].target.bounds;
                 [x + w / 2., y + h / 2.]
@@ -1468,8 +1497,8 @@ impl Backend for Mac {
         };
         animate(speed.duration(from, to), &live, |t| {
             let point = pointer::interpolate(from, to, t);
-            if let Some(drive) = &self.drive {
-                drive.move_to(point, &live)?;
+            if let Some(drive) = motion {
+                drive.move_to(overlay, &self.apps[self.active].target, point, &live)?;
             }
             if !live() {
                 bail!("cancelled")
@@ -1750,7 +1779,12 @@ impl Backend for Mac {
             return Ok(Input::Ax(super::run::clock_ns()));
         }
         let mut sent = None;
-        drive::Drive::new()?.send(&self.target, &cmd, &|| validate().map(|_| ()), &mut sent)?;
+        drive::Drive::new()?.send_keys(
+            &self.target,
+            &cmd,
+            &|| validate().map(|_| ()),
+            &mut sent,
+        )?;
         match sent {
             Some(Input::Events(t)) => Ok(Input::PidKey(t)),
             _ => bail!("action_failed"),
@@ -1818,9 +1852,8 @@ impl Backend for Mac {
         // An AX id binds to the observed handle. Never retarget a click to
         // whatever happens to cover that handle's center.
         if self.drive.is_some() {
-            // Even keyboard actions now move the real pointer. A focused
-            // field may extend beyond the visible part of the pinned window.
-            if !contains(view.window, cmd.point(&target)) {
+            // Keyboard input follows the retained AX focus, not a screen point.
+            if drive::moves_pointer(cmd) && !contains(view.window, cmd.point(&target)) {
                 bail!("invalid_target")
             }
             self.recheck(&handle, cmd, &target)?;
@@ -1930,13 +1963,7 @@ impl Backend for Mac {
             if !live() {
                 bail!("cancelled")
             }
-            self.recheck(&element, cmd, expected).map_err(|e| {
-                if e.is::<TargetChanged>() {
-                    e
-                } else {
-                    err!("target_changed")
-                }
-            })?;
+            self.recheck_dispatch(&element, cmd, expected)?;
             if saving {
                 let window = self.window()?;
                 if !self.save_clear() {
@@ -1957,7 +1984,7 @@ impl Backend for Mac {
         if pid_scroll {
             let key = cmd.locked_scroll().context("target_changed")?;
             let mut sent = None;
-            drive::Drive::new()?.send(
+            drive::Drive::new()?.send_keys(
                 &self.target,
                 &Command::Key(key.to_owned()),
                 &validate,
@@ -1976,35 +2003,37 @@ impl Backend for Mac {
             }
         }
         if let Some(drive) = &self.drive {
-            if matches!(
-                cmd,
-                Command::Press(_) | Command::Focus(_) | Command::Set(..)
-            ) {
-                drive.send(
-                    &self.target,
-                    &Command::Click(cmd.point(expected)),
-                    &validate,
-                    first_input,
-                )?;
-                if matches!(cmd, Command::Set(..)) {
-                    // A drive click must focus the retained field before any edit.
-                    validate()?;
-                    if !element.flag("AXFocused")
-                        || !self
-                            .app
-                            .attr("AXFocusedUIElement")
-                            .is_some_and(|f| f.same(&element))
-                    {
-                        bail!("focus_mismatch")
-                    }
-                    self.send_ax(&element, cmd, expected, &live, first_input)?;
+            if !drive::moves_pointer(cmd) {
+                return drive.send_keys(&self.target, cmd, &validate, first_input);
+            }
+            let pointer = match cmd {
+                Command::Press(_) | Command::Focus(_) | Command::Set(..) => {
+                    &Command::Click(cmd.point(expected))
                 }
-                return Ok(());
+                _ => cmd,
+            };
+            drive.send_pointer(
+                self.overlay.as_ref().context("overlay_unavailable")?,
+                &self.target,
+                pointer,
+                &validate,
+                &live,
+                first_input,
+            )?;
+            if matches!(cmd, Command::Set(..)) {
+                // A drive click must focus the retained field before any edit.
+                validate()?;
+                if !element.flag("AXFocused")
+                    || !self
+                        .app
+                        .attr("AXFocusedUIElement")
+                        .is_some_and(|f| f.same(&element))
+                {
+                    bail!("focus_mismatch")
+                }
+                self.send_ax(&element, cmd, expected, &live, first_input)?;
             }
-            if let Command::Drag(start, end) = cmd {
-                return drive.drag(&self.target, *start, *end, &validate, &live, first_input);
-            }
-            return drive.send(&self.target, cmd, &validate, first_input);
+            return Ok(());
         }
         if !self.web_fields.is_empty()
             && let Command::Set(n, _) = cmd

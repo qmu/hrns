@@ -4,7 +4,7 @@
 #import <sys/socket.h>
 #import <unistd.h>
 
-static NSPanel *panel(NSRect frame, BOOL passthrough) {
+static NSPanel *panel(NSRect frame) {
     NSPanel *p = [[NSPanel alloc] initWithContentRect:frame
         styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
         backing:NSBackingStoreBuffered defer:NO];
@@ -12,7 +12,7 @@ static NSPanel *panel(NSRect frame, BOOL passthrough) {
     p.opaque = NO;
     p.backgroundColor = NSColor.clearColor;
     p.hasShadow = NO;
-    p.ignoresMouseEvents = passthrough;
+    p.ignoresMouseEvents = YES;
     p.hidesOnDeactivate = NO;
     p.level = NSScreenSaverWindowLevel;
     p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
@@ -153,6 +153,48 @@ static void strokeHint(NSBezierPath *path) {
 @end
 
 @implementation Overlay
+// Run on the helper's AppKit main thread. Only glass exists in drive:
+// the cursor, halo and ripple are drawn in that same window. Never report
+// window titles or enumerate windows behind the first non-glass surface.
+- (void)probe:(NSArray *)coords {
+    CGPoint point = CGPointMake([coords[0] doubleValue], [coords[1] doubleValue]);
+    CGFloat top = CGRectGetMaxY(CGDisplayBounds(CGMainDisplayID()));
+    NSPoint at = NSMakePoint(point.x, top - point.y);
+    NSInteger glass = _glass.windowNumber;
+    BOOL ignores = _glass.isVisible && glass > 0 && _glass.ignoresMouseEvents;
+    NSMutableArray *hits = [NSMutableArray array];
+    NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly, kCGNullWindowID));
+    for (NSDictionary *entry in windows) {
+        CGRect bounds;
+        NSDictionary *rect = entry[(id)kCGWindowBounds];
+        if (!rect || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)rect, &bounds)) break;
+        if (!CGRectContainsPoint(bounds, point)) continue;
+        NSNumber *number = entry[(id)kCGWindowNumber];
+        NSNumber *pid = entry[(id)kCGWindowOwnerPID];
+        NSNumber *layer = entry[(id)kCGWindowLayer];
+        NSString *name = entry[(id)kCGWindowOwnerName];
+        if (!number || !pid || !layer) break;
+        [hits addObject:@{@"number":number, @"owner_pid":pid, @"layer":layer,
+            @"owner_name":name.length <= 256 && name ? name : NSNull.null}];
+        if (hits.count >= 2 || !ignores || pid.intValue != getpid() || number.integerValue != glass) break;
+    }
+    NSInteger hit = top > 0 ? [NSWindow windowNumberAtPoint:at belowWindowWithWindowNumber:0] : 0;
+    NSInteger below = 0;
+    if (ignores && hit == glass && hits.count == 2) {
+        below = [NSWindow windowNumberAtPoint:at belowWindowWithWindowNumber:glass];
+    }
+    NSDictionary *reply = @{
+        @"frontmost_pid":@(NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier),
+        @"glass":@(MAX(0,glass)), @"ignores_mouse_events":@(ignores),
+        @"windows":hits, @"appkit":@(MAX(0,hit)), @"below":@(MAX(0,below))
+    };
+    NSData *data = [NSJSONSerialization dataWithJSONObject:reply options:0 error:nil];
+    if (!data.length || data.length > 4096) _exit(1);
+    uint16_t size = htons((uint16_t)data.length);
+    if (write(STDIN_FILENO, &size, sizeof(size)) != sizeof(size) ||
+        write(STDIN_FILENO, data.bytes, data.length) != data.length) _exit(1);
+}
 - (void)placeGlass {
     if (_guide) {
         _glass.level = NSFloatingWindowLevel;
@@ -176,7 +218,9 @@ static void strokeHint(NSBezierPath *path) {
 }
 - (void)confirm:(NSString *)text {
     NSRect f = _glass.frame;
-    _pill = panel(NSMakeRect(NSMidX(f)-280,NSMidY(f)-100,560,200),NO);
+    // This is an interactive approval dialog, never a pass-through overlay.
+    _pill = panel(NSMakeRect(NSMidX(f)-280,NSMidY(f)-100,560,200));
+    _pill.ignoresMouseEvents = NO;
     NSView *v = _pill.contentView;
     v.wantsLayer = YES;
     v.layer.cornerRadius = 20;
@@ -215,6 +259,7 @@ static void strokeHint(NSBezierPath *path) {
     }];
 }
 - (void)update:(NSDictionary *)msg {
+    if (msg[@"probe"]) { [self probe:msg[@"probe"]]; return; }
     if (!msg[@"mode"] && msg[@"number"] && msg[@"pid"] && msg[@"app"]) {
         _targetNumber = [msg[@"number"] integerValue];
         _targetPid = [msg[@"pid"] intValue];
@@ -234,7 +279,7 @@ static void strokeHint(NSBezierPath *path) {
         NSRect f = screen.frame;
         if (msg[@"mode"]) {
             _guide = [msg[@"mode"] isEqual:@"guide"];
-            _glass = panel(f,YES);
+            _glass = panel(f);
             _ink = [[Ink alloc] initWithFrame:_glass.contentView.bounds];
             _app = msg[@"app"];
             _routePrefix = [NSString stringWithFormat:@"hrns   %@   •   ", msg[@"mode"]];
@@ -267,7 +312,7 @@ static void strokeHint(NSBezierPath *path) {
             // Two independently ordered panels can overlap during a redirect.
             // Move one WindowServer surface, but require a fresh draw receipt.
             if (!_ring) {
-                _ring = panel(frame,YES);
+                _ring = panel(frame);
                 _ring.animationBehavior = NSWindowAnimationBehaviorNone;
                 _ring.level = NSFloatingWindowLevel;
                 _ring.sharingType = NSWindowSharingReadOnly;
@@ -354,7 +399,7 @@ void desktop_listening(NSString *partial) {
     if (!partial) { [bar orderOut:nil]; return; }
     if (!bar) {
         NSRect screen = NSScreen.screens.firstObject.visibleFrame;
-        bar = panel(NSMakeRect(NSMinX(screen),NSMinY(screen),screen.size.width,210), YES);
+        bar = panel(NSMakeRect(NSMinX(screen),NSMinY(screen),screen.size.width,210));
         ink = [[Ink alloc] initWithFrame:bar.contentView.bounds];
         bar.contentView = ink;
     }
