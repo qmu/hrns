@@ -297,9 +297,13 @@ into the operator config and open a test document first.
   The actor uses global screen coordinates in points from the upper left,
   with y increasing downward. A target must resolve to an enabled AX control
   in the pinned window. An unrecognized surface cannot receive input.
+  `key` and `type` follow the focused AX element in the pinned foreground
+  window. They leave the system pointer in place and skip pointer hit testing.
   Before each pointer event, including motion, scroll and release, the
-  worker checks the frontmost PID and asks AppKit which window would receive
-  a click at the event's screen point. A different window stops the run with
+  worker checks the frontmost PID, the window stack at the point and
+  AppKit's click destination. It looks through only the current helper's
+  own drawing panel, after verifying its PID, window number and mouse
+  transparency. A different window stops the run with
   `unsupported_covered_window`. A missing hit or unconfirmed foreground PID
   stops it with `unsupported_pointer_target`.
   For clicks and drags, each button event must carry the pinned window
@@ -392,9 +396,10 @@ In both acting modes, a yellow ring and label mark the target first. A cyan
 pointer glides there, shows a short ripple and stays visible between steps.
 A key badge identifies shortcuts and a caret marks text entry. The pointer
 fades at the end. The system pointer stays put in `background` and follows
-the same motion in `drive`. The overlay and system cursor are excluded from
-the window image. When another app is in front, background feedback sits
-directly above the target window, below the windows covering it.
+the same motion for mouse actions in `drive`. The overlay and system cursor
+are excluded from the window image. When another app is in front,
+background feedback sits directly above the target window, below the
+windows covering it.
 
 Set these top-level fields in the operator config to slow down the pointer
 and give yourself longer to see the highlighted target.
@@ -588,7 +593,11 @@ conversation. The Web worker retains its existing restriction on desktop tools.
   `pointer_ms` at the end of the glide and `action_ms` at the first successful
   AX action or posted input. These are elapsed milliseconds since step start.
   A null value means the step never reached that point. `dispatch_ms` measures
-  the dispatch duration separately. The workspace holds up to 64 runs.
+  the dispatch duration separately. For drive pointer checks, `pointer_hit`
+  records the first rejected point, or the first checked point if all passed.
+  Its `windows` list contains the window number, owner PID, owner name when
+  available, and layer at that point, without window titles. A missing reply
+  is marked `probe_failed`. The workspace holds up to 64 runs.
   Preserve or archive logs before removing them.
 
 The extension requires a writable local parent with execution enabled. It is

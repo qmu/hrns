@@ -27,20 +27,6 @@ pid_t desktop_frontmost_pid(void) {
     }
 }
 
-// Query the window that would actually receive a mouse down. Never infer a
-// hit from the destination fields we wrote into the event ourselves.
-CGWindowID desktop_window_at_point(CGPoint point) {
-    @autoreleasepool {
-        // Quartz and AppKit share the primary display's left edge, but
-        // AppKit counts up from its bottom. Both use points, not pixels.
-        CGFloat top = CGRectGetMaxY(CGDisplayBounds(CGMainDisplayID()));
-        if (top <= 0 || !isfinite(point.x) || !isfinite(point.y)) return 0;
-        NSInteger hit = [NSWindow windowNumberAtPoint:NSMakePoint(point.x, top - point.y)
-                         belowWindowWithWindowNumber:0];
-        return hit > 0 && hit <= UINT32_MAX ? (CGWindowID)hit : 0;
-    }
-}
-
 CGWindowID desktop_mouse_window(CGEventRef event) {
     @autoreleasepool {
         return (CGWindowID)[NSEvent eventWithCGEvent:event].windowNumber;

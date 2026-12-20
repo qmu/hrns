@@ -153,6 +153,9 @@ pub(super) trait Backend {
         active: &dyn Fn() -> bool,
     ) -> Result<()>;
     fn ripple(&mut self, active: &dyn Fn() -> bool) -> Result<()>;
+    fn take_pointer_hit(&self) -> Option<Value> {
+        None
+    }
     fn takeover_kind(&self) -> Option<&'static str> {
         None
     }
@@ -1077,6 +1080,27 @@ impl Runner<'_> {
             bail!("protected_data")
         }
         Ok(())
+    }
+
+    fn record_pointer_hit(&mut self) {
+        let Some(mut hit) = self.backend.take_pointer_hit() else {
+            return;
+        };
+        if let Some(windows) = hit["windows"].as_array_mut() {
+            for window in windows {
+                let name = window["owner_name"]
+                    .as_str()
+                    .filter(|name| self.clean(name).is_ok())
+                    .map(|name| {
+                        name.chars()
+                            .filter(|c| !c.is_control())
+                            .take(64)
+                            .collect::<String>()
+                    });
+                window["owner_name"] = json!(name);
+            }
+        }
+        self.row["pointer_hit"] = hit;
     }
 
     fn focus_record(&self, info: &FocusMismatch) -> Value {
@@ -2908,6 +2932,7 @@ fn execute_inner(
                     e.to_string()
                 }
             };
+            r.record_pointer_hit();
             if outcome != "target_changed" || !r.recover_press() {
                 break outcome;
             }
