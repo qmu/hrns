@@ -308,7 +308,10 @@ into the operator config and open a test document first.
   hit, window membership or foreground PID cannot be verified, the worker
   stops with `unsupported_pointer_target`. Drawing panels ignore mouse events.
   Only in drive, the worker posts each verified move, click, scroll or drag
-  event through the system HID tap (`kCGHIDEventTap`). The system routes
+  event through the system HID tap (`kCGHIDEventTap`). Drive checks
+  `CGPreflightPostEventAccess()` at startup and before each HID post,
+  including a cleanup release. A denial stops the run with
+  `unsupported_post_event_access`. The system routes
   the event at that point. The worker does not restore the cursor position.
   For clicks and drags, each button event must carry the pinned window
   number when read back through AppKit. If this check fails, the worker
@@ -609,7 +612,14 @@ conversation. The Web worker retains its existing restriction on desktop tools.
   the step, including a glide before a later refusal. `pointer_hit.source_state_id`
   records the last posted event's Quartz source state ID (1 for a drag
   from press through release). Both fields are absent if nothing was posted.
-  This records dispatch only. It cannot confirm receipt by the app.
+  For a drag, `pointer_hit.drag` counts the gesture events successfully
+  constructed (`events_created`) and calls to `CGEventPost` that returned
+  (`events_posted`). A complete drag has ten of each. The counts include a
+  cleanup release if sent and exclude the glide and cursor probe.
+  `post_event_access` is the last preflight result in hrns, starting at drag
+  preparation. `cursor_after_down` is the screen point read from a fresh
+  null event immediately after posting the press, or null if no press was
+  posted or the read failed. These fields cannot confirm receipt by the app.
   The workspace holds up to 64 runs.
   Preserve or archive logs before removing them.
 
@@ -810,9 +820,11 @@ conclusions. A database grant alone cannot prove access.
 
 macOS attributes these TCC checks to the responsible process. The admin GUI
 uses LaunchServices (`open -W -n`) to start the ad-hoc signed `BenchRunner.app`,
-which stays alive while Python runs hrns, Ladder and Canary. Only the runner's
+which stays alive while Python runs hrns, Ladder and Canary. The runner's
 bundle ID and code requirement receive Accessibility, Screen Capture, Listen
-Event and Post Event grants. Canary still runs `--check-access` in background
+Event and Post Event grants. In the disposable L7 guest only, the staged
+hrns executable also receives Post Event access bound to its absolute path
+and its own code requirement. Canary still runs `--check-access` in background
 trials. Since `open` does not relay the child's output or exit status, the host
 collects `runner.stdout`, `runner.stderr` and `runner.exit` alongside the reports.
 

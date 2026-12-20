@@ -901,7 +901,7 @@ impl Mac {
             apps.push(slot);
         }
         let drive = (job.mode == Mode::Drive)
-            .then(drive::Drive::new)
+            .then(drive::Drive::for_drive)
             .transpose()?;
         let tap = escape::Tap::start(drive.as_ref().map(|d| d.nonce));
         if matches!(job.mode, Mode::Background | Mode::Drive) && tap.is_none() {
@@ -1800,12 +1800,15 @@ impl Backend for Mac {
         }
         let (handle, target) = if self.mode == Mode::Background && !view.surface.sheet {
             self.background_target(cmd, view)?
-        } else if self.drive.is_some()
+        } else if let Some(drive) = &self.drive
             && !matches!(
                 cmd,
                 Command::Press(_) | Command::Focus(_) | Command::Set(..)
             )
         {
+            if let Command::Drag(..) = cmd {
+                drive.begin_drag()?;
+            }
             let handle = self.drive_target(cmd, None)?;
             if handle.secure() {
                 bail!("confirmation_required")
