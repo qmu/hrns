@@ -1750,7 +1750,7 @@ impl Backend for Mac {
             return Ok(Input::Ax(super::run::clock_ns()));
         }
         let mut sent = None;
-        drive::Drive::new()?.send(self.target.pid, &cmd, &|| validate().map(|_| ()), &mut sent)?;
+        drive::Drive::new()?.send(&self.target, &cmd, &|| validate().map(|_| ()), &mut sent)?;
         match sent {
             Some(Input::Events(t)) => Ok(Input::PidKey(t)),
             _ => bail!("action_failed"),
@@ -1958,7 +1958,7 @@ impl Backend for Mac {
             let key = cmd.locked_scroll().context("target_changed")?;
             let mut sent = None;
             drive::Drive::new()?.send(
-                self.target.pid,
+                &self.target,
                 &Command::Key(key.to_owned()),
                 &validate,
                 &mut sent,
@@ -1976,13 +1976,12 @@ impl Backend for Mac {
             }
         }
         if let Some(drive) = &self.drive {
-            let pid = self.target.pid;
             if matches!(
                 cmd,
                 Command::Press(_) | Command::Focus(_) | Command::Set(..)
             ) {
                 drive.send(
-                    pid,
+                    &self.target,
                     &Command::Click(cmd.point(expected)),
                     &validate,
                     first_input,
@@ -2003,9 +2002,9 @@ impl Backend for Mac {
                 return Ok(());
             }
             if let Command::Drag(start, end) = cmd {
-                return drive.drag(pid, *start, *end, &validate, &live, first_input);
+                return drive.drag(&self.target, *start, *end, &validate, &live, first_input);
             }
-            return drive.send(pid, cmd, &validate, first_input);
+            return drive.send(&self.target, cmd, &validate, first_input);
         }
         if !self.web_fields.is_empty()
             && let Command::Set(n, _) = cmd

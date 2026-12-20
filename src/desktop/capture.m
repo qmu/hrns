@@ -27,6 +27,37 @@ pid_t desktop_frontmost_pid(void) {
     }
 }
 
+CGWindowID desktop_mouse_window(CGEventRef event) {
+    @autoreleasepool {
+        return (CGWindowID)[NSEvent eventWithCGEvent:event].windowNumber;
+    }
+}
+
+// PID posting skips session hit testing. The two Quartz "under pointer"
+// fields alone leave NSEvent.windowNumber at zero. Use AppKit to encode
+// the retained destination, then set the actual global Quartz point.
+CGEventRef desktop_create_mouse_event(CGEventSourceRef source, CGWindowID window,
+                                      uint32_t kind, CGPoint point, uint16_t number) {
+    @autoreleasepool {
+        if (!window || (kind != kCGEventLeftMouseDown && kind != kCGEventLeftMouseDragged &&
+                        kind != kCGEventLeftMouseUp)) return NULL;
+        NSEvent *mouse = [NSEvent mouseEventWithType:(NSEventType)kind location:NSZeroPoint
+            modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window
+            context:nil eventNumber:number clickCount:1 pressure:kind == kCGEventLeftMouseUp ? 0 : 1];
+        CGEventRef event = CGEventCreateCopy(mouse.CGEvent);
+        if (!event) return NULL;
+        CGEventSetSource(event, source);
+        CGEventSetLocation(event, point);
+        CGEventSetIntegerValueField(event, kCGMouseEventWindowUnderMousePointer, window);
+        CGEventSetIntegerValueField(event, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent, window);
+        if (desktop_mouse_window(event) != window) {
+            CFRelease(event);
+            return NULL;
+        }
+        return event;
+    }
+}
+
 bool desktop_window(const char *target, Target *out, CGWindowID pinned) {
     @autoreleasepool {
         NSString *wanted = [NSString stringWithUTF8String:target];

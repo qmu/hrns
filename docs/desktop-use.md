@@ -295,6 +295,9 @@ into the operator config and open a test document first.
   The actor uses global screen coordinates in points from the upper left,
   with y increasing downward. A target must resolve to an enabled AX control
   in the pinned window. An unrecognized surface cannot receive input.
+  For clicks and drags, each button event must carry the pinned window
+  number when read back through AppKit. If this check fails, the worker
+  stops before pressing the button. It never retries through a global tap.
   For `drag x1 y1 x2 y2` both ends must hit the same retained canvas or
   focusable, non-pressable image. Some web canvases expose `AXPress` on an
   `AXImage`. The browser must identify that image as the focused element,

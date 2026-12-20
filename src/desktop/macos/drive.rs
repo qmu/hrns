@@ -1,4 +1,4 @@
-//! Only cursor motion goes to the session. Send the click, wheel and key
+//! Only cursor motion goes to the session. Send button, wheel and key
 //! events directly to the pinned PID, even if focus changes during posting.
 use super::*;
 #[repr(C)]
@@ -20,7 +20,13 @@ unsafe extern "C" {
     fn CGEventCreateMouseEvent(source: Ref, kind: u32, point: Location, button: u32) -> Ref;
     fn CGEventCreateKeyboardEvent(source: Ref, key: u16, down: bool) -> Ref;
     fn CGEventKeyboardSetUnicodeString(event: Ref, len: usize, chars: *const u16);
-    fn CGEventSetDoubleValueField(event: Ref, field: u32, value: f64);
+    fn desktop_create_mouse_event(
+        source: Ref,
+        window: u32,
+        kind: u32,
+        point: Location,
+        number: u16,
+    ) -> Ref;
     fn CGEventSetTimestamp(event: Ref, timestamp: u64);
     fn clock_gettime_nsec_np(clock: libc::clockid_t) -> u64;
     fn CGEventSetFlags(event: Ref, flags: u64);
@@ -88,11 +94,11 @@ impl Drive {
         Ok(Self { source, nonce })
     }
 
-    fn event(&self, raw: Ref, flags: u64) -> Result<Owned> {
+    fn event(nonce: i64, raw: Ref, flags: u64) -> Result<Owned> {
         let e = Owned::new(raw).context("action_failed")?;
         unsafe {
             CGEventSetFlags(e.0, flags);
-            CGEventSetIntegerValueField(e.0, 42, self.nonce);
+            CGEventSetIntegerValueField(e.0, 42, nonce);
         }
         Ok(e)
     }
@@ -103,7 +109,8 @@ impl Drive {
     }
 
     pub fn move_to(&self, [x, y]: [f64; 2], active: &dyn Fn() -> bool) -> Result<()> {
-        let e = self.event(
+        let e = Self::event(
+            self.nonce,
             unsafe { CGEventCreateMouseEvent(self.source.0, 5, Location { x, y }, 0) },
             0,
         )?;
@@ -160,26 +167,29 @@ impl Drive {
         Ok(())
     }
 
-    fn mouse_events(&self, start: Point, end: Option<Point>) -> Result<Vec<Owned>> {
+    fn mouse_events(
+        source: Ref,
+        nonce: i64,
+        window: u32,
+        start: Point,
+        end: Option<Point>,
+    ) -> Result<Vec<Owned>> {
+        // One positive event number pairs the down, held moves and release.
+        use std::sync::atomic::AtomicU16;
+        static NEXT: AtomicU16 = AtomicU16::new(0);
+        let number = NEXT.fetch_add(1, Ordering::Relaxed) % 32767 + 1;
         let mouse = |kind, [x, y]: [f64; 2]| -> Result<Owned> {
-            let at = Location { x, y };
-            let e = self.event(
-                unsafe { CGEventCreateMouseEvent(self.source.0, kind, at, 0) },
+            Self::event(
+                nonce,
+                unsafe {
+                    desktop_create_mouse_event(source, window, kind, Location { x, y }, number)
+                },
                 if kind == LEFT_DRAGGED {
                     NON_COALESCED
                 } else {
                     0
                 },
-            )?;
-            unsafe {
-                CGEventSetIntegerValueField(e.0, 1, 1); // single click
-                if end.is_some() {
-                    // Quartz uses the left event type and button 0, not a keyboard modifier.
-                    CGEventSetIntegerValueField(e.0, 3, 0);
-                    CGEventSetDoubleValueField(e.0, 2, if kind == 2 { 0. } else { 1. });
-                }
-            }
-            Ok(e)
+            )
         };
         if let Some(end) = end {
             drag_samples(start, end)
@@ -194,7 +204,7 @@ impl Drive {
 
     pub(super) fn drag(
         &self,
-        pid: i32,
+        target: &Target,
         start: Point,
         end: Point,
         validate: &dyn Fn() -> Result<()>,
@@ -203,10 +213,11 @@ impl Drive {
     ) -> Result<()> {
         // Allocate even the release before the final AX check. Timestamp on
         // posting so preallocation does not collapse the gesture in AppKit.
-        let events = self.mouse_events(start, Some(end))?;
+        let events =
+            Self::mouse_events(self.source.0, self.nonce, target.window, start, Some(end))?;
         let post = |event: &Owned| unsafe {
             CGEventSetTimestamp(event.0, clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW));
-            CGEventPostToPid(pid, event.0);
+            CGEventPostToPid(target.pid, event.0);
         };
         validate()?;
         post(&events[0]);
@@ -227,7 +238,7 @@ impl Drive {
 
     pub fn send(
         &self,
-        pid: i32,
+        target: &Target,
         cmd: &Command,
         validate: &dyn Fn() -> Result<()>,
         first_input: &mut Option<Input>,
@@ -237,7 +248,7 @@ impl Drive {
         let mut post = |events: &[Owned]| -> Result<()> {
             validate()?;
             for e in events {
-                unsafe { CGEventPostToPid(pid, e.0) }
+                unsafe { CGEventPostToPid(target.pid, e.0) }
             }
             first_input.get_or_insert_with(|| Input::Events(crate::desktop::run::clock_ns()));
             Ok(())
@@ -248,9 +259,16 @@ impl Drive {
             y: p[1] as f64,
         };
         match cmd {
-            Command::Click(p) => post(&self.mouse_events(*p, None)?),
+            Command::Click(p) => post(&Self::mouse_events(
+                source,
+                self.nonce,
+                target.window,
+                *p,
+                None,
+            )?),
             Command::Scroll(p, dx, dy) => {
-                let e = self.event(
+                let e = Self::event(
+                    self.nonce,
                     unsafe { CGEventCreateScrollWheelEvent2(source, 0, 2, *dy, *dx, 0) },
                     0,
                 )?;
@@ -402,19 +420,45 @@ fn canvas_drag_is_a_bounded_left_button_sequence() {
 }
 
 #[test]
-#[ignore = "requires a GUI session for CGEventSourceCreate, never posts"]
 fn canvas_drag_native_fields() {
     unsafe extern "C" {
+        fn desktop_mouse_window(event: Ref) -> u32;
         fn CGEventGetType(event: Ref) -> u32;
         fn CGEventGetIntegerValueField(event: Ref, field: u32) -> i64;
         fn CGEventGetFlags(event: Ref) -> u64;
         fn CGEventGetDoubleValueField(event: Ref, field: u32) -> f64;
     }
     // Inspect the actual CGEvents, without posting anything on this machine.
-    let drive = Drive::with_nonce(12345).unwrap();
-    assert_eq!(drive.mouse_events([10, 10], None).unwrap().len(), 2);
-    let events = drive.mouse_events([396, 249], Some([538, 357])).unwrap();
+    // CoreGraphics also permits construction with a null source in headless tests.
+    let private = Owned::new(unsafe { CGEventSourceCreate(-1) });
+    let source = private.as_ref().map_or(ptr::null(), |s| s.0);
+    let nonce = 12345;
+    let window = 111;
+    assert!(Drive::mouse_events(source, nonce, 0, [10, 10], None).is_err());
+    let click = Drive::mouse_events(source, nonce, window, [10, 10], None).unwrap();
+    assert_eq!(click.len(), 2);
+    let events = Drive::mouse_events(source, nonce, window, [396, 249], Some([538, 357])).unwrap();
     assert_eq!(events.len(), DRAG_MOVES + 2);
+    for gesture in [&events, &click] {
+        let number = unsafe { CGEventGetIntegerValueField(gesture[0].0, 0) };
+        for event in gesture {
+            unsafe {
+                CGEventSetTimestamp(event.0, clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW));
+                assert_eq!(desktop_mouse_window(event.0), window);
+                assert_eq!(CGEventGetIntegerValueField(event.0, 91), i64::from(window));
+                assert_eq!(CGEventGetIntegerValueField(event.0, 92), i64::from(window));
+                assert_ne!(number, 0);
+                assert_eq!(CGEventGetIntegerValueField(event.0, 0), number);
+                assert_eq!(CGEventGetIntegerValueField(event.0, 1), 1);
+                assert_eq!(CGEventGetIntegerValueField(event.0, 3), 0);
+                assert_eq!(CGEventGetIntegerValueField(event.0, 42), nonce);
+                assert_eq!(
+                    CGEventGetDoubleValueField(event.0, 2) > 0.,
+                    CGEventGetType(event.0) != 2
+                );
+            }
+        }
+    }
     for (event, (kind, at)) in events.iter().zip(drag_samples([396, 249], [538, 357])) {
         unsafe {
             assert_eq!(CGEventGetType(event.0), kind);
@@ -422,10 +466,6 @@ fn canvas_drag_native_fields() {
                 CGEventGetFlags(event.0) & NON_COALESCED != 0,
                 kind == LEFT_DRAGGED
             );
-            assert_eq!(CGEventGetIntegerValueField(event.0, 1), 1);
-            assert_eq!(CGEventGetIntegerValueField(event.0, 3), 0);
-            assert_eq!(CGEventGetIntegerValueField(event.0, 42), drive.nonce);
-            assert_eq!(CGEventGetDoubleValueField(event.0, 2) > 0., kind != 2);
         }
         assert_eq!(position(event.0), at);
     }

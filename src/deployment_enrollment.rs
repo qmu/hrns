@@ -6,6 +6,8 @@ use std::{io::Write,os::{fd::AsRawFd,unix::fs::PermissionsExt}};
 pub(crate) struct Grant {
     root:PathBuf,config:PathBuf,bytes:Vec<u8>,value:Value,
     state:Confined,parent:Confined,generation:PathBuf,workspace:PathBuf,
+    #[cfg(test)]
+    fixture_executable:Option<PathBuf>,
 }
 fn canonical(value:&Value)->Result<PathBuf> {
     let path=PathBuf::from(value.as_str().context("enrollment path missing")?);
@@ -29,8 +31,16 @@ impl Grant {
         super::super::binding::profile(&value["local_binding"]["profile"])?;
         identifier(&value["local_binding"]["workspace_id"])?;
         let parent=Confined::open(generation.parent().context("generation parent missing")?)?;
-        let grant=Self{root,config,bytes,value,state,parent,generation:generation.to_owned(),workspace:workspace.to_owned()};
+        let grant=Self{root,config,bytes,value,state,parent,generation:generation.to_owned(),workspace:workspace.to_owned(),
+            #[cfg(test)] fixture_executable:None};
         grant.check()?;Ok(grant)
+    }
+    fn load_client(&self)->Result<Client> {
+        #[cfg(test)]
+        if let Some(path)=&self.fixture_executable {
+            return Client::load_with_executable(&self.root,&self.config,||Ok(path.clone()));
+        }
+        Client::load(&self.root,&self.config)
     }
     fn check(&self)->Result<()> {
         self.state.check_root_identity(&self.root)?;self.parent.check_root_identity(self.generation.parent().unwrap())?;
@@ -67,7 +77,7 @@ impl Grant {
     pub(crate) fn authority(&self,grant:&super::super::AuthorityGrant,initialize:bool,check_owner:&dyn Fn()->Result<()>)->Result<&'static str> {
         check_owner()?;self.check()?;let receipt=self.receipt()?;
         if initialize && self.execute(false,check_owner)?!="ready" {bail!("authority setup requires tracked ready local client");}
-        let client=Client::load(&self.root,&self.config)?;
+        let client=self.load_client()?;
         if client.config!=self.value {bail!("client configuration changed");}
         if initialize && client.initialized_status(&self.root)?!=Some("ready") {bail!("loaded client is not ready");}
         let outcome=grant.execute(initialize,&client.config,&client.key,&|| {check_owner()?;self.check()})?;
@@ -88,7 +98,7 @@ impl Grant {
     pub(crate) fn execute(&self,initialize:bool,check_owner:&dyn Fn()->Result<()>)->Result<&'static str> {
         let check=|| {check_owner()?;self.check()};
         check()?;let receipt=self.receipt()?;
-        let client=Client::load(&self.root,&self.config)?;
+        let client=self.load_client()?;
         if client.config!=self.value {bail!("enrollment configuration changed during load");}
         let leaf=format!(".hrns-client-{}.json",self.generation.file_name().unwrap().to_str().unwrap());
         let record=json!({"kind":"native_deployment_client_attempt_v1","version":1,
@@ -164,7 +174,7 @@ impl RuntimeGrant {
         // The caller checks complete grant integrity at its native gate. Reload
         // the pinned client here and refuse issued state under its counter lock.
         check()?;self.client.check()?;self.client.receipt()?;
-        let client=Client::load(&self.client.root,&self.client.config)?;
+        let client=self.client.load_client()?;
         if client.config!=self.client.value {bail!("runtime lease client configuration changed");}
         let (response,body)=client.invoke_with_policy(&self.client.root,request,&[],true,check)
             .map_err(|error| if error.to_string()=="coordinator refused request" {
@@ -199,7 +209,10 @@ mod tests {
         let save=|name:&str,bytes:&[u8]| {let path=base.join(name);std::fs::write(&path,bytes).unwrap();std::fs::set_permissions(&path,std::fs::Permissions::from_mode(0o600)).unwrap();path};
         let manifest_bytes=serde_json::to_vec(&json!({"version":1,"files":{}})).unwrap();
         let manifest=save("source-manifest.json",&manifest_bytes);
-        let executable=std::env::current_exe().unwrap().canonicalize().unwrap();
+        // Both the installed client and the SSH program have real size limits.
+        // Keep the debug test harness out of both fingerprints.
+        let executable=save("client-fixture",b"#!/bin/sh\nexit 1\n");
+        std::fs::set_permissions(&executable,std::fs::Permissions::from_mode(0o500)).unwrap();
         let profile=json!({"root":workspace,"runtime_source_sha256":digest(&manifest_bytes),"binary_sha256":executable_digest(&executable).unwrap(),
             "plugins_sha256":receipt["digests"]["plugins_sha256"],"capabilities_sha256":receipt["digests"]["capabilities_sha256"],
             "actions_sha256":receipt["digests"]["actions_sha256"],"request_limit":100,"token_limit":1000});
@@ -208,7 +221,8 @@ mod tests {
             "identity_file":save("identity",b"synthetic identity"),"known_hosts_file":save("pins",b"synthetic pins"),"key_file":save("key",&[0x71;32]),
             "local_binding":{"workspace_id":"workspace","profile":profile,"materials":materials}});
         let path=save("client.json",&serde_json::to_vec(&config).unwrap());
-        let grant=Grant::load(&json!({"root":root,"config":path,"sha256":digest(&serde_json::to_vec(&config).unwrap())}),&generation,&workspace).unwrap();
+        let mut grant=Grant::load(&json!({"root":root,"config":path,"sha256":digest(&serde_json::to_vec(&config).unwrap())}),&generation,&workspace).unwrap();
+        grant.fixture_executable=Some(executable);
         (directory,grant,root)
     }
     fn authority_fixture()->(crate::supervisor::scoped::Directory,Grant,super::super::super::AuthorityGrant,PathBuf) {
