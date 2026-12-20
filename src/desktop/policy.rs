@@ -267,6 +267,17 @@ pub(super) fn actor_key(key: &str) -> Option<(u16, u64)> {
 }
 
 impl Element {
+    pub fn same_table_button(&self, current: &Self) -> bool {
+        let mut moved = self.clone();
+        moved.rect[..2].copy_from_slice(&current.rect[..2]);
+        self.role == "AXButton"
+            && self.press
+            && self.enabled
+            && !self.label.trim().is_empty()
+            && current.rect.iter().all(|v| v.is_finite())
+            && moved == *current
+    }
+
     pub fn canvas(&self) -> bool {
         self.role == "AXCanvas" || (self.role == "AXImage" && self.focus && !self.press)
     }
@@ -627,6 +638,7 @@ pub(super) fn consequential(label: &str) -> bool {
         "postmessage",
         "reply",
         "approve",
+        "final approval",
         "upload",
         "subscribe",
         "subscription",

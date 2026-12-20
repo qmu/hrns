@@ -93,6 +93,10 @@ pub(super) struct Screen {
     #[serde(skip)]
     pub native: Option<NativePress>,
     #[serde(skip)]
+    pub modal_check_unknown: bool,
+    #[serde(skip)]
+    pub sibling_fields: Option<usize>,
+    #[serde(skip)]
     pub native_unavailable: Option<&'static str>,
     #[serde(skip)]
     pub window_subrole_status: Option<i32>,
@@ -234,7 +238,77 @@ pub(super) fn local_document(url: &str) -> bool {
         && path.split('/').all(|part| !matches!(part, "." | ".."))
 }
 
+pub(super) fn can_refresh_press(cmd: &Command, approved: bool, sent: bool) -> bool {
+    matches!(cmd, Command::Press(_)) && !approved && !sent
+}
+
 impl Screen {
+    pub fn modal_check(&self) -> &'static str {
+        if self.modal_role.is_some() {
+            "present"
+        } else if self.modal_check_unknown || self.native.is_none() {
+            "unknown"
+        } else if self.native.as_ref().is_some_and(|n| n.no_modals) {
+            "absent"
+        } else {
+            "present"
+        }
+    }
+
+    fn native_target(&self) -> bool {
+        !self.in_web_area
+            && !self.incomplete
+            && self.window_role == "AXWindow"
+            && self.native.as_ref().is_some_and(|n| {
+                n.same_app && n.standard_window && n.native_ancestors && n.matches == 1
+            })
+    }
+
+    pub fn clear_native_press(&self) -> bool {
+        self.native_target() && self.modal_check() == "absent"
+    }
+
+    pub fn review_structure(&self, target: &Element, cmd: &Command, allowed: bool) -> Value {
+        // A parent grant identifies a destination. It cannot attest to the
+        // effect of a button, nor to the absence of dialogs in other apps.
+        let save = allowed
+            && self.native_target()
+            && self.modal_role.is_none()
+            && matches!(cmd, Command::Press(_))
+            && target.role == "AXButton"
+            && target.enabled
+            && target.press
+            && !self.destructive
+            && !self.risky_label(target)
+            && matches!(
+                normalized(&target.label).as_str(),
+                "save"
+                    | "save draft"
+                    | "save ready for review"
+                    | "save as ready for review"
+                    | "保存"
+                    | "下書き保存"
+                    | "レビュー待ちとして保存"
+                    | "レビュー待ちで保存"
+            );
+        let submits = self.sibling_fields.map(|_| {
+            self.sibling_buttons
+                .iter()
+                .filter(|s| {
+                    has(
+                        s,
+                        &[
+                            "send", "submit", "post", "publish", "送信", "提出", "投稿", "公開",
+                        ],
+                    )
+                })
+                .count()
+        });
+        json!({"native_target":self.native_target(), "allowed_save_destination":save,
+            "modal_check":self.modal_check(), "sibling_fields":self.sibling_fields,
+            "separate_submit_buttons":submits, "submit_key":self.submit_key(target, cmd)})
+    }
+
     pub fn pid_save(&self, cmd: &Command, target: &Element) -> bool {
         cmd.save() && !target.enabled && self.inactive_save && self.local_save(target)
     }
@@ -551,12 +625,12 @@ pub(super) fn review_request(config: &Config, descriptor: &Value) -> Option<Valu
         return None;
     }
     let cross = if descriptor.get("cross_app_data").is_some() {
-        CROSS_APP
+        " Copying between pinned apps into unsent fields and saving drafts are reversible. A requested local status change to ready for review is distinct from submitting a form externally or approving payment or permissions."
     } else {
         ""
     };
     let system = format!(
-        r#"{JUDGE} {SAFE} {RISK}{cross} Use the app, window, modal, target, sibling buttons and action. If unclear, report consequential. Return only strict JSON {{"consequential":true|false,"reason":"<short string>"}}."#
+        r#"{JUDGE} {SAFE} {RISK}{cross} Use the app, window, modal, target, sibling buttons and action. An allowed native save of ready-for-review status with a separate send button can be a local edit. A label or grant alone cannot prove this. Distinguish the selected action from adjacent controls. Never infer modal absence from an unknown check. Treat final money or access approval and external submission as consequential. If unclear, report consequential. Return only strict JSON {{"consequential":true|false,"reason":"<short string>"}}."#
     );
     let mut body = json!({
         "messages":[{"role":"system","content":system},{"role":"user","content":descriptor.to_string()}],
@@ -605,4 +679,135 @@ pub(super) fn blocked_submit(line: &str) -> bool {
         v.len() <= 4096
             && serde_json::from_str::<String>(v).is_ok_and(|s| s.contains(['\r', '\n', '\u{85}']))
     })
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    fn button(name: &str) -> Element {
+        Element {
+            id: "#3".into(),
+            role: "AXButton".into(),
+            label: name.into(),
+            enabled: true,
+            focused: false,
+            selected: None,
+            rect: [0., 0., 80., 20.],
+            press: true,
+            focus: false,
+            set: false,
+        }
+    }
+
+    #[test]
+    fn table_press_accepts_only_position_changes_before_input() {
+        let old = button("Acknowledge ALT-774");
+        let mut moved = old.clone();
+        moved.rect[1] += 36.;
+        assert!(old.same_table_button(&moved));
+        for (approved, sent) in [(true, false), (false, true), (true, true)] {
+            assert!(!can_refresh_press(&Command::Press(3), approved, sent));
+        }
+        assert!(can_refresh_press(&Command::Press(3), false, false));
+        moved.rect[2] += 1.;
+        assert!(!old.same_table_button(&moved));
+        moved = old.clone();
+        moved.enabled = false;
+        assert!(!old.same_table_button(&moved));
+    }
+
+    #[test]
+    fn review_distinguishes_a_local_state_change_from_the_separate_send_button() {
+        let cmd = Command::Press(3);
+        let save = button("Save ready for review");
+        let mut screen = Screen {
+            window_role: "AXWindow".into(),
+            sibling_buttons: vec!["Send / 送信".into()],
+            sibling_fields: Some(2),
+            native: Some(NativePress {
+                same_app: true,
+                standard_window: true,
+                native_ancestors: true,
+                no_modals: true,
+                matches: 1,
+            }),
+            ..Default::default()
+        };
+        let structure = |s: &Screen, e: &Element, allowed| s.review_structure(e, &cmd, allowed);
+        let facts = structure(&screen, &save, true);
+        assert_eq!(facts["native_target"], true);
+        assert_eq!(facts["allowed_save_destination"], true);
+        assert_eq!(facts["sibling_fields"], 2);
+        assert_eq!(facts["separate_submit_buttons"], 1);
+        assert_eq!(facts["submit_key"], false);
+        assert_eq!(facts["modal_check"], "absent");
+        assert!(!facts.to_string().contains(&save.label));
+        let edit = Command::Set(1, "private field contents".into());
+        assert!(
+            !screen
+                .review_structure(&save, &edit, true)
+                .to_string()
+                .contains("private")
+        );
+        let key = screen.review_structure(&save, &Command::Key("return".into()), true);
+        assert_eq!(key["submit_key"], true);
+        assert_eq!(key["allowed_save_destination"], false);
+        let ja = button("レビュー待ちとして保存");
+        assert_eq!(
+            structure(&screen, &ja, true)["allowed_save_destination"],
+            true
+        );
+        assert_eq!(
+            structure(&screen, &save, false)["allowed_save_destination"],
+            false
+        );
+        for name in [
+            "Approve payment",
+            "Grant permission",
+            "Submit order",
+            "支払う",
+            "送信",
+            "Final approval",
+        ] {
+            let risk = button(name);
+            assert!(screen.guard("App", &risk, &cmd).is_some(), "{name}");
+            assert_eq!(
+                structure(&screen, &risk, true)["allowed_save_destination"],
+                false
+            );
+        }
+        screen.identifier = "sendNow".into();
+        assert!(screen.guard("App", &save, &cmd).is_some());
+        assert_eq!(
+            structure(&screen, &save, true)["allowed_save_destination"],
+            false
+        );
+        screen.identifier.clear();
+        screen.native.as_mut().unwrap().matches = 2;
+        assert_eq!(
+            structure(&screen, &save, true)["allowed_save_destination"],
+            false
+        );
+        screen.native.as_mut().unwrap().matches = 1;
+        assert!(screen.clear_native_press());
+        screen.modal_role = Some("AXSheet".into());
+        assert!(!screen.clear_native_press());
+        assert_eq!(
+            structure(&screen, &save, true)["allowed_save_destination"],
+            false
+        );
+        screen.modal_role = None;
+        screen.native.as_mut().unwrap().no_modals = false;
+        assert_eq!(structure(&screen, &save, true)["modal_check"], "present");
+        screen.modal_check_unknown = true;
+        let unknown = structure(&screen, &save, true);
+        assert_eq!(unknown["modal_check"], "unknown");
+        assert!(!screen.clear_native_press());
+        screen.in_web_area = true;
+        assert_eq!(
+            structure(&screen, &save, true)["allowed_save_destination"],
+            false
+        );
+    }
 }
