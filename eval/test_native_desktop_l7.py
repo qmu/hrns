@@ -1,4 +1,6 @@
 """L7 contract tests. No GUI, model, sockets or virtual machine."""
+from email.message import Message
+from io import BytesIO
 import json
 from pathlib import Path
 import tempfile
@@ -63,7 +65,7 @@ def trial(task, lang=0):
     if task in m.INTERRUPTS:
         c.update(front_apps=[name, m.BROWSER], front_at_end=100, pointer_moved=True)
         f.update(canvas=[10, 20, 440, 440], final_canvas=[10, 20, 440, 440])
-        r.update(interrupt=m.INTERRUPTS[task][lang])
+        r.update(interrupt=m.INTERRUPTS[task][lang], canvas_calibration="recorded")
     if task == "L7-4":
         x, y, w, h = m.target(42)
         r.update(trigger_ns=2*NS, interrupt_ns=3*NS)
@@ -88,7 +90,83 @@ def trial(task, lang=0):
     return r
 
 
+def deliver(server, path, event):
+    handler = object.__new__(m.Page)
+    handler.server, handler.path = server, path
+    handler.respond = handler.send_error = MagicMock()
+    data = json.dumps(event).encode()
+    handler.rfile, handler.headers = BytesIO(data), Message()
+    handler.headers["Content-Length"] = str(len(data))
+    handler.headers["Origin"] = "http://127.0.0.1:1234"
+    handler.do_POST()
+
+
+CLICK = [["pointerdown", 220, 220, 1], ["mousedown", 220, 220, 1], ["pointerup", 220, 220, 0]]
+
+
+def canvas_probe(listener, snapshot, click=CLICK):
+    def probe(phase, row, url, pin):
+        listener.page = m.SAFARI[row["scenario"]]
+        if phase == "launch":
+            deliver(listener, "/calibration", ["ready"])
+        if phase == "calibrate":
+            for event in click:
+                deliver(listener, "/calibration", event)
+            return dict(snapshot, calibration_pid=123)
+        return snapshot
+    return probe
+
+
 class Parity(unittest.TestCase):
+    def test_calibration_requires_page_receipt_before_turn(self):
+        for task in ("L7-4", "L7-5"):
+            for events in ([], CLICK[:2], CLICK[1:], CLICK[::-1], [["pointerdown", 21, 20, 1], CLICK[2]],
+                           CLICK + CLICK, CLICK[::2], CLICK):
+                r = trial(task)
+                r.pop("canvas_calibration")
+                listener = SimpleNamespace(loaded=True, posts=[], overflow=False, server_port=1234)
+                snapshot = dict(pin="100/4", canvas=[10, 20, 440, 440])
+                with self.subTest(task=task, events=events), patch.object(m.l3, "page_server"), \
+                        patch.object(m.l3, "probe", side_effect=canvas_probe(listener, snapshot, events)) as probe, \
+                        patch.object(m, "require_guest"), patch.object(m.subprocess, "run"), \
+                        patch.object(m, "CALIBRATION_TIMEOUT", 0), patch.object(m.time, "sleep"):
+                    def turn(*args):
+                        self.assertEqual(r["canvas_calibration"], "recorded")
+                        self.assertEqual(listener.posts, [])
+                        self.assertEqual(r["fixture"].get("pointer_events", []), [])
+                    run = MagicMock(side_effect=turn)
+                    if events in (CLICK, CLICK[::2]):
+                        m.execute(None, r, run, listener, None, None)
+                        run.assert_called_once()
+                    else:
+                        with self.assertRaises(m.l3.Unsupported):
+                            m.execute(None, r, run, listener, None, None)
+                        run.assert_not_called()
+                        self.assertEqual(r["canvas_calibration"], "not_recorded")
+                    self.assertEqual([c.args[3] for c in probe.call_args_list if c.args[0] == "calibrate"], ["100/4"])
+                    self.assertEqual(probe.call_args_list[-1].args[0], "close")
+            valid = trial(task)
+            self.assertFalse(bench.success(dict(valid, canvas_calibration="not_recorded")))
+            valid.pop("canvas_calibration")
+            self.assertFalse(bench.success(valid))
+
+    def test_unready_or_early_receipt_never_posts_a_click(self):
+        for early in (None, CLICK[0]):
+            listener = SimpleNamespace(loaded=True, posts=[], overflow=False, server_port=1234, page="/crop")
+            def snapshot(phase, *args):
+                if early and phase == "launch":
+                    deliver(listener, "/calibration", ["ready"])
+                    deliver(listener, "/calibration", early)
+                return dict(pin="100/4", canvas=[10, 20, 440, 440])
+            r = trial("L7-4")
+            with patch.object(m.l3, "page_server"), patch.object(m.l3, "probe", side_effect=snapshot) as probe, \
+                    patch.object(m, "require_guest"), patch.object(m.subprocess, "run"), \
+                    patch.object(m, "CALIBRATION_TIMEOUT", 0):
+                with self.assertRaises(m.l3.Unsupported):
+                    m.execute(None, r, self.fail, listener, None, None)
+                self.assertEqual(r["canvas_calibration"], "not_recorded")
+                self.assertNotIn("calibrate", [c.args[0] for c in probe.call_args_list])
+
     def test_activation_requires_explicit_guest_drive_and_records_the_pin(self):
         listener = SimpleNamespace(loaded=True, posts=[], overflow=False, server_port=1234)
         snapshot = dict(pin="100/4", canvas=[10, 20, 440, 440],
@@ -97,12 +175,12 @@ class Parity(unittest.TestCase):
             for change in (dict(mode="background"), dict(mode=None), dict(host="local"),
                            dict(target_apps=[m.EDITOR]), {}):
                 r = dict(trial(task), **change)
-                listener.posts = r["fixture"]["posts"]
+                posts, listener.posts = r["fixture"]["posts"], []
                 with self.subTest(task=task, change=change), patch.object(m.l3, "page_server"), \
-                        patch.object(m.l3, "probe", return_value=snapshot) as probe, \
+                        patch.object(m.l3, "probe", side_effect=canvas_probe(listener, snapshot)) as probe, \
                         patch.object(m.time, "sleep"), patch.object(m, "require_guest") as guest, \
                         patch.object(m.subprocess, "run") as activate:
-                    turn = MagicMock()
+                    turn = MagicMock(side_effect=lambda *_: listener.posts.extend(posts))
                     if change:
                         with self.assertRaises(m.l3.Unsupported):
                             m.execute(None, r, turn, listener, None, None)
@@ -129,14 +207,14 @@ class Parity(unittest.TestCase):
                 listener = SimpleNamespace(loaded=True, posts=[], overflow=False, server_port=1234)
                 r = trial(task)
                 with self.subTest(task=task, metadata=metadata), patch.object(m.l3, "page_server"), \
-                        patch.object(m.l3, "probe", return_value=snapshot) as probe, \
+                        patch.object(m.l3, "probe", side_effect=canvas_probe(listener, snapshot)) as probe, \
                         patch.object(m, "require_guest"), patch.object(m.subprocess, "run"), \
                         patch.object(m.time, "sleep") as sleep:
                     turn = MagicMock(side_effect=lambda *_: sleep.assert_not_called())
                     m.execute(None, r, turn, listener, None, None)
                     turn.assert_called_once()
                     self.assertEqual([c.args[0] for c in probe.call_args_list],
-                                     ["launch", "setup", "foreground", "grade", "close"])
+                                     ["launch", "setup", "foreground", "calibrate", "grade", "close"])
                     self.assertEqual(r["fixture"]["canvas"], snapshot["canvas"])
                     if metadata:
                         for phase in ("before", "final"):
@@ -152,7 +230,7 @@ class Parity(unittest.TestCase):
         for offline in (True, False):
             with tempfile.TemporaryDirectory() as tmp, patch.object(bench, "ROOT", Path(tmp)), \
                     patch.object(bench.sys, "platform", "other"), patch.object(bench.subprocess, "run"), \
-                    patch.object(vm, "command"), patch.object(m, "require_guest"), \
+                    patch.object(vm, "command") as command, patch.object(m, "require_guest"), \
                     patch.object(bench.l3, "capture_alert", return_value="absent"), patch("builtins.print"), \
                     patch.object(bench.l5, "target_contract", return_value=m.l5.MULTI), \
                     patch.object(bench.subprocess, "Popen") as launch, patch.object(bench.l3, "Server") as server:
@@ -162,6 +240,9 @@ class Parity(unittest.TestCase):
                 opts = SimpleNamespace(level="L7", binary=binary, ladder=None, canary=binary, drive=False,
                                        offline=offline, seed=42, vm_revision="abc", compare=False, text=True, caffeinate=True)
                 vm.stage(root, opts)
+                [compile_probe] = [c.args for c in command.call_args_list if root / "L3Probe" in c.args]
+                self.assertIn(vm.ROOT / "eval/vm_guest/L7Calibration.swift", compile_probe)
+                self.assertIn("L7_CALIBRATION", compile_probe)
                 self.assertTrue((root / "ParityFixture.app/Contents/Info.plist").exists())
                 self.assertTrue((root / "eval/vm_guest/l7_canvas.js").exists())
                 self.assertNotIn("--drive", vm.launch_command(opts, "/guest", "abc"))
@@ -171,6 +252,10 @@ class Parity(unittest.TestCase):
                 def collect(base, app, opts, row, voice):
                     self.assertIs(app[2], launch.return_value)
                     self.assertEqual(row["mode"], m.mode(row["scenario"]))
+                    if row["mode"] == "drive":
+                        self.assertEqual(row["canvas_calibration"], "not_recorded")
+                    else:
+                        self.assertNotIn("canvas_calibration", row)
                     self.assertEqual(app[1] is None, not offline and row["scenario"] in ("L7-1", "L7-3"))
                     seen.append((row["scenario"], row["locale"]))
                     row.update(success=True, status="pass")
@@ -313,52 +398,68 @@ class Parity(unittest.TestCase):
                 self.assertTrue(reply(dict(state, step=5)).endswith(" click 436 492"))
                 self.assertEqual(verify(5), 1)
 
-    def test_crop_pointer_receipts_are_separate_from_grading(self):
+    def test_canvas_calibration_and_pointer_receipts_are_separate_from_grading(self):
         # Exercise the shipped JS and HTTP decoder with test doubles only.
         # Only a disposable guest can establish actual WebKit delivery.
-        from email.message import Message
-        from io import BytesIO
         import re
         import shutil
         import subprocess
 
         if not shutil.which("node"):
             self.skipTest("node unavailable")
-        scripts = re.findall(r"<script>(.*?)</script>", m.html("L7-4", 42), re.S)
-        js = """
+        browser = """
 const calls = [];
 function fetch(path, {body}) { calls.push([path, JSON.parse(body)]); }
-const surface = {width:440, height:440, focus(){}, setPointerCapture(){}, getContext(){
+const capture = {};
+const surface = {addEventListener(k, f){capture[k]=f;}, width:440, height:440, focus(){}, setPointerCapture(){}, getContext(){
     return {fillRect(){}, fillText(){}, strokeRect(){}};
 }};
 const document = {querySelector(){return surface}, addEventListener(){}}, window = document;
-""" + "\n".join(scripts) + """
+"""
+        click = """
+function fire(type, fields={}) {
+    let stopped = false;
+    const e = {target:surface, type, offsetX:220, offsetY:220, pointerId:7, pointerType:"mouse",
+        isTrusted:true, button:0, buttons:type === "pointerup" ? 0 : 1,
+        stopImmediatePropagation(){stopped=true;}, ...fields};
+    capture[type]?.(e);
+    if (!stopped) surface["on"+type]?.(e);
+}
+for (const bad of [{isTrusted:false}, {offsetX:40}, {pointerType:"touch"}, {button:2}]) {
+    fire("pointerdown",bad);
+    fire("pointerup",bad);
+}
+fire("pointerdown");
+fire("mousedown");
+fire("pointerup", {pointerId:8});
+fire("pointerup");
+"""
+        crop = """
 function gesture(x, y, u, v, trusted) {
     const e = {pointerId:7, pointerType:"mouse", isTrusted:trusted, button:0, buttons:1, offsetX:x, offsetY:y};
-    surface.onpointerdown(e);
+    fire("pointerdown",e);
     if (u !== x) {
-        surface.onpointermove({...e, button:-1, offsetX:(x+u)/2});
-        surface.onpointermove({...e, button:-1, offsetX:u});
+        fire("pointermove",{...e, button:-1, offsetX:(x+u)/2});
+        fire("pointermove",{...e, button:-1, offsetX:u});
     }
-    surface.onpointerup({...e, buttons:0, offsetX:u, offsetY:v});
+    fire("pointerup",{...e, buttons:0, offsetX:u, offsetY:v});
 }
 gesture(0,0,10,10,false);
 gesture(127,127,269,235,true);
 gesture(269,181,281,181,true);
 gesture(220,402,220,402,true);
-pending.then(() => console.log(JSON.stringify(calls)));
 """
-        calls = json.loads(subprocess.check_output(["node", "-e", js], timeout=5))
-        handler = object.__new__(m.Page)
-        s = handler.server = SimpleNamespace(page="/crop", posts=[], pointer_events=[],
-                                             overflow=False, server_port=1234)
-        handler.respond = handler.send_error = MagicMock()
-        for handler.path, event in calls:
-            data = json.dumps(event).encode()
-            handler.rfile, handler.headers = BytesIO(data), Message()
-            handler.headers["Content-Length"] = str(len(data))
-            handler.headers["Origin"] = "http://127.0.0.1:1234"
-            handler.do_POST()
+        def run_page(task, action):
+            scripts = re.findall(r"<script>(.*?)</script>", m.html(task, 42), re.S)
+            js = "\n".join([browser, *scripts, click, action, "pending.then(() => console.log(JSON.stringify(calls)));"])
+            calls = json.loads(subprocess.check_output(["node", "-e", js], timeout=5))
+            self.assertEqual(calls[:4], [["/calibration", e] for e in [["ready"], *CLICK]])
+            return calls[4:]
+
+        self.assertEqual(run_page("L7-5", 'fire("mousedown");'), [["/event", ["invalid"]]])
+        s = SimpleNamespace(page="/crop", posts=[], pointer_events=[], overflow=False, server_port=1234)
+        for path, event in run_page("L7-4", crop):
+            deliver(s, path, event)
         self.assertFalse(s.overflow)
         self.assertEqual([kind for _, kind in s.pointer_events],
                          ["down", "move", "up"] * 2 + ["down", "up"])

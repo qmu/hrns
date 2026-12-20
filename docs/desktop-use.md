@@ -765,6 +765,15 @@ and verifies the pinned window before the turn. It records this in
 Only background trials require Canary to stay in front throughout the turn.
 Do not add the global `--drive` flag.
 
+Before each L7 drive turn, the guest probe posts one HID click at the
+center of the pinned canvas (220, 220 in canvas coordinates). The row
+reports `canvas_calibration: recorded` only after the page reports a trusted
+mouse pointer down and up at that point. Otherwise it remains
+`not_recorded` and the turn does not start. `fixture.calibration_events`
+keeps the page-ready signal, pointer receipts and any compatibility
+mousedown separate from task events. Canary includes the probe's input
+in its totals. Use `fixture.calibration_pid` to identify the sender.
+
 ```sh
 python3 eval/vm_bench.py --offline --level L7 --seed 42
 python3 eval/vm_bench.py --live --config /operator/vm-chat.json --level L7 --seed 42
