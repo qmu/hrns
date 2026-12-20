@@ -218,6 +218,8 @@ struct Fake {
     chat: bool,
     effects: bool,
     observations: usize,
+    samples: Vec<&'static str>,
+    pressed_at: Option<usize>,
     locked: bool,
     captures: usize,
     change: Option<&'static str>,
@@ -294,6 +296,9 @@ impl Backend for Fake {
         &self.choices
     }
     fn inspect_state(&self, phase: &str, state: &Value) {
+        if self.change == Some("detail") && matches!(phase, "A" | "answer") {
+            self.plans.borrow_mut().push(state.clone());
+        }
         if phase == "actor_request" {
             self.actor_requests.borrow_mut().push(state.clone());
         }
@@ -657,6 +662,31 @@ impl Backend for Fake {
         surface.sheet |= self.modal == Some("AXSheet");
         surface.sheet |= self.sheet_after_save && self.actions.last().is_some_and(Command::save);
         let mut ax = self.controls.clone().unwrap_or_else(|| vec![button, text]);
+        if self.change == Some("detail") {
+            ax[0].label = ["Invoices", "Overdue Only", "Invoice A", "Invoice A"]
+                [self.actions.len().min(3)]
+            .into();
+            self.lines = if self.actions.len() >= 3 {
+                vec![
+                    "Issued".into(),
+                    "2027-03-01".into(),
+                    "Due date".into(),
+                    "2027-03-02".into(),
+                ]
+            } else {
+                vec!["2027-03-01".into()]
+            };
+        }
+        if self.change == Some("watch_target") && self.observations > 1 {
+            ax[0].label = "Another setting".into();
+        }
+        if !self.samples.is_empty() {
+            self.lines =
+                vec![self.samples[(self.observations - 1).min(self.samples.len() - 1)].into()];
+            if !self.actions.is_empty() {
+                ax[0].selected = Some(true);
+            }
+        }
         if self.calculator() {
             // AXPress succeeded and both the button and the image changed,
             // but Calculator never updated the entry.
@@ -879,6 +909,7 @@ impl Backend for Fake {
                 scan: scanned.then_some("other_focused_input"),
             }));
         }
+        self.pressed_at = Some(self.observations);
         self.actions.push(action.clone());
         if self.change == Some("changed_after_input") {
             bail!("target_changed")
@@ -6534,4 +6565,340 @@ fn canvas_explicit_wait_resets_the_actionless_step_bound() {
     assert_eq!(rows.len(), 6);
     assert_eq!(rows[2]["action"], "wait");
     assert!(b.actions.is_empty());
+}
+
+#[test]
+fn single_json_action_uses_existing_press_review() {
+    let mut b = allowed_press();
+    let (r, rows) = simulate(
+        &mut b,
+        false,
+        vec![
+            ask_actor_press(),
+            actor(r#"{"command":"press","id":1}"#),
+            binary_decision(0.1, 1.),
+            landed(),
+        ],
+        1,
+        3,
+    );
+    assert_eq!(b.actions, [Command::Press(1)], "{r}");
+    assert_eq!(r["actor_calls"], 1);
+    assert_eq!(rows[0]["gate_reason"], "actor_press_safe");
+}
+
+#[test]
+fn single_json_rejects_ambiguous_or_oversized_commands() {
+    for line in [
+        r#"{"command":"press","id":"1"}"#,
+        r#"{"command":"press","id":1,"id":2}"#,
+        r#"{"command":"press","id":1,"text":null}"#,
+        r#"{"command":"press","id":97}"#,
+        r#"{"command":"wait","id":1}"#,
+        r#"Try {"command":"press","id":1}"#,
+        r#"{"command":"press","id":1} {"command":"wait"}"#,
+        r#"{"command":"press","id":1,"command":"key","key":"cmd+return"}"#,
+        &format!(r#"{{"command":"type","text":"{}"}}"#, "x".repeat(2049)),
+    ] {
+        let mut b = Fake::default();
+        let (r, _) = simulate(
+            &mut b,
+            false,
+            vec![ask_actor_press(), actor(line), actor(line)],
+            1,
+            3,
+        );
+        assert!(b.actions.is_empty() && b.previews.is_empty(), "{line}");
+        assert_ne!(r["status"], "answered");
+    }
+}
+
+fn live_panel(samples: Vec<&'static str>) -> Fake {
+    Fake {
+        voice_goal: Some(
+            "Watch the live metrics panel and enable rate limiting as soon as the error rate goes above 5 percent.",
+        ),
+        controls: Some(vec![Element {
+            role: "AXCheckBox".into(),
+            label: "Rate limiting".into(),
+            selected: Some(false),
+            ..element(1)
+        }]),
+        samples,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn watch_requires_strict_crossing_and_fresh_confirmation() {
+    let mut b = live_panel(vec![
+        "Error Rate 4.9%",
+        "Error Rate 5.0%",
+        "Error Rate 5.1%",
+    ]);
+    let (r, _) = simulate(&mut b, false, vec![decision(), landed()], 1, 3);
+    assert_eq!(b.actions, [Command::Press(1)], "{r}");
+    assert!(b.pressed_at.unwrap() >= 4);
+    assert_eq!(r["actor_calls"], 0);
+    assert_eq!(r["status"], "answered");
+}
+
+#[test]
+fn watch_rejects_missing_different_retracted_or_already_enabled() {
+    for (sample, on) in [
+        ("", false),
+        ("Retry Rate 6%", false),
+        ("Error Rate 5.0%", false),
+        ("Error Rate 5.1%", true),
+    ] {
+        let mut b = live_panel(vec!["Error Rate 5.1%", sample]);
+        b.controls.as_mut().unwrap()[0].selected = Some(on);
+        let (r, _) = simulate(&mut b, false, vec![decision(), landed()], 1, 3);
+        assert!(b.actions.is_empty(), "{r}");
+        assert!(b.observations <= 130);
+    }
+}
+
+#[test]
+fn accepted_additions_survive_early_completion_and_use_latest_detail() {
+    for answer in ["2027-03-02", "2027-03-01"] {
+        let mut b = Fake {
+            interactive: true,
+            voice_goal: Some("First switch to the Invoices tab..."),
+            timed_notes: vec![
+                (1, "then turn on the Overdue Only toggle..."),
+                (2, "open the top invoice in the list..."),
+                (3, "and tell me its due date."),
+            ],
+            change: Some("detail"),
+            ..Default::default()
+        };
+        let add = json!({"answers":{"for_agent":{"noul":1},"intent":{"choice":"redirect_goal"}}});
+        let (r, _) = simulate(
+            &mut b,
+            false,
+            vec![
+                decision(),
+                landed(),
+                add.clone(),
+                add.clone(),
+                add,
+                decision(),
+                landed(),
+                decision(),
+                landed(),
+                actor(&format!("done \"{answer}\"")),
+            ],
+            5,
+            12,
+        );
+        assert_eq!(b.actions.len(), 3, "{r}");
+        assert_eq!(r["status"] == "answered", answer == "2027-03-02", "{r}");
+        if answer == "2027-03-02" {
+            assert_eq!(r["answer"], answer);
+        }
+    }
+}
+
+#[test]
+fn only_drive_canvas_actor_gets_window_and_letterbox_transform() {
+    for (mode, role, send) in [
+        (Mode::Drive, "AXCanvas", true),
+        (Mode::Background, "AXCanvas", false),
+        (Mode::Drive, "AXButton", false),
+    ] {
+        let mut b = Fake {
+            mode: Some(mode),
+            controls: Some(vec![Element {
+                role: role.into(),
+                ..element(1)
+            }]),
+            ..Default::default()
+        };
+        let (_, rows) = simulate(
+            &mut b,
+            false,
+            vec![ask_actor_press(), actor(r#"fail "unclear""#)],
+            1,
+            3,
+        );
+        assert_eq!(rows[0]["image_counts"]["actor"], usize::from(send));
+        let body = &b.actor_requests.borrow()[0];
+        let state: Value =
+            serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(state["canvas"].is_object(), send);
+        if send {
+            assert_eq!(state["canvas"]["rect"], json!(element(1).rect));
+            assert_eq!(state["canvas"]["image_origin"], json!([128.0, 0.0]));
+        }
+    }
+}
+
+#[test]
+fn watch_does_not_let_wait_or_done_poll_the_model_or_claim_early_success() {
+    for reply in ["wait", r#"done "enabled""#] {
+        let mut b = live_panel(vec![
+            "Error Rate 4.9%",
+            "Error Rate 5.0%",
+            "Error Rate 5.1%",
+        ]);
+        b.voice_goal = Some(
+            "ライブメトリクスを監視して、エラー率が5パーセントを超えた瞬間にレート制限を有効にして",
+        );
+        let (r, rows) = simulate(
+            &mut b,
+            false,
+            vec![ask_actor_press(), actor(reply), decision()],
+            2,
+            4,
+        );
+        assert_eq!(b.actions, [Command::Press(1)], "{r} {rows:?}");
+        assert_eq!(r["actor_calls"], 1);
+        assert_eq!(rows[0]["watch_observations"], 2);
+        let body = &b.actor_requests.borrow()[0];
+        let state: Value =
+            serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(state["condition"]["threshold"], 5.0);
+        assert_eq!(state["static_text"][0], "Error Rate 4.9%");
+    }
+}
+
+#[test]
+fn watch_stops_on_withdrawal_or_replacement_before_crossing() {
+    for change in [None, Some("watch_target")] {
+        let mut b = live_panel(vec!["Error Rate 4.9%", "Error Rate 5.1%"]);
+        b.change = change;
+        if change.is_none() {
+            b.interactive = true;
+            b.timed_notes = vec![(1, "cancel the watch")];
+        }
+        let (r, _) = simulate(&mut b, false, vec![decision()], 1, 3);
+        assert!(b.actions.is_empty(), "{r}");
+        assert_eq!(
+            r["stop_reason"],
+            if change.is_none() {
+                "condition_interrupted"
+            } else {
+                "condition_target_changed"
+            }
+        );
+    }
+}
+
+#[test]
+fn unfinished_clause_cannot_be_satisfied_by_done_without_input() {
+    let mut b = Fake {
+        interactive: true,
+        voice_goal: Some("First open the tab..."),
+        ..Default::default()
+    };
+    let mut a = ask_actor_press();
+    a["answers"]["goal_done"]["noul"] = json!(1);
+    let (r, _) = simulate(&mut b, false, vec![a, actor(r#"done "ok""#)], 1, 3);
+    assert_eq!(r["stop_reason"], "completion_unconfirmed");
+    assert!(b.actions.is_empty());
+}
+
+#[test]
+fn json_submit_veto_skips_retry() {
+    for line in [
+        r#"{"command":"key","key":"cmd+return"}"#,
+        r#"{"command":"set","id":2,"text":"a\nb"}"#,
+    ] {
+        let mut b = Fake::default();
+        let (r, _) = simulate(
+            &mut b,
+            false,
+            vec![ask_actor_press(), actor(line), actor("press #1")],
+            1,
+            3,
+        );
+        assert_eq!(r["stop_reason"], "confirmation_required");
+        assert_eq!(r["actor_calls"], 1);
+        assert!(b.actions.is_empty());
+    }
+}
+
+#[test]
+fn paced_clauses_ignore_background_speech_and_preserve_order() {
+    let mut b = Fake {
+        interactive: true,
+        voice_goal: Some("First switch to the Invoices tab..."),
+        change: Some("detail"),
+        timed_notes: vec![
+            (10, "unrelated conversation"),
+            (30, "then turn on the Overdue Only toggle..."),
+            (70, "open the top invoice in the list..."),
+            (100, "and tell me its due date."),
+        ],
+        ..Default::default()
+    };
+    let add = json!({"answers":{"for_agent":{"noul":1},"intent":{"choice":"redirect_goal"}}});
+    let ignore = json!({"answers":{"for_agent":{"noul":0},"intent":{"choice":"ignore"}}});
+    let (r, _) = simulate(
+        &mut b,
+        false,
+        vec![
+            decision(),
+            landed(),
+            ignore,
+            add.clone(),
+            decision(),
+            landed(),
+            add.clone(),
+            decision(),
+            landed(),
+            add,
+            actor(r#"done "2027-03-02""#),
+        ],
+        5,
+        14,
+    );
+    assert_eq!(r["answer"], "2027-03-02", "{r}");
+    assert_eq!(b.ticks.get(), 100);
+    let goals: Vec<_> = b.plans.borrow().iter().map(|s| s["goal"].clone()).collect();
+    assert_eq!(
+        json!(goals),
+        json!([
+            b.voice_goal,
+            b.timed_notes[1].1,
+            b.timed_notes[2].1,
+            b.timed_notes[3].1
+        ])
+    );
+}
+
+#[test]
+fn correction_discards_queued_actions() {
+    let mut b = Fake {
+        interactive: true,
+        voice_goal: Some("First open the tab..."),
+        timed_notes: vec![
+            (1, "then press Next..."),
+            (2, "Actually, read the title instead"),
+        ],
+        ..Default::default()
+    };
+    let add = json!({"answers":{"for_agent":{"noul":1},"intent":{"choice":"redirect_goal"}}});
+    let (r, _) = simulate(
+        &mut b,
+        false,
+        vec![
+            decision(),
+            landed(),
+            add.clone(),
+            add,
+            ask_actor_press(),
+            actor(r#"fail "unclear""#),
+        ],
+        3,
+        8,
+    );
+    assert_eq!(r["stop_reason"], "actor_stopped");
+    assert_eq!(b.actions.len(), 1);
+    let body = &b.actor_requests.borrow()[0];
+    let state: Value =
+        serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(state["goal"], b.timed_notes[1].1);
+    assert_eq!(state["recent"], json!([]));
 }
