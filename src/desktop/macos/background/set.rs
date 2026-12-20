@@ -3,6 +3,7 @@ use crate::desktop::run::FocusMismatch;
 
 trait SetBackend {
     fn recheck(&self) -> Result<()>;
+    fn writable_value(&self) -> bool;
     fn value(&self) -> Result<Owned>;
     fn set_ax_value(&mut self, value: &Owned) -> Result<()>;
     fn focus(&mut self) -> Result<()>;
@@ -88,10 +89,6 @@ fn scan_on_focus_error(code: i32, background: bool) -> bool {
     background && matches!(code, -25204 | -25205 | -25208 | -25212)
 }
 
-fn web_focus_proxy(role: &str, background: bool, ancestor: impl FnOnce() -> bool) -> bool {
-    background && role == "AXWebArea" && ancestor()
-}
-
 fn check_focus(b: &impl SetBackend) -> Result<()> {
     b.recheck()?;
     if !b.focused() {
@@ -127,6 +124,25 @@ fn verify_delivery(b: &impl SetBackend, expected: &Owned, old: Option<&Owned>) -
         }
     }
     bail!("key_delivery_unverified")
+}
+
+// WebKit may activate Safari on a focus request. Preflight both directions
+// before the only write. A failed readback is an uncertain effect, never
+// permission to retry through selection, PID keys or drive.
+fn replace_web(b: &mut impl SetBackend, text: &str) -> Result<()> {
+    b.recheck()?;
+    if !b.writable_value() {
+        bail!("mode_escalation_required")
+    }
+    let old = b.value().map_err(|_| err!("mode_escalation_required"))?;
+    let value = Owned::string(text);
+    b.recheck()?;
+    b.set_ax_value(&value)?;
+    b.recheck()?;
+    if !replacement_visible(&old, &value, || b.value(), || b.recheck())? {
+        bail!("effect_not_observed")
+    }
+    Ok(())
 }
 
 fn replace(b: &mut impl SetBackend, text: &str) -> Result<()> {
@@ -186,6 +202,7 @@ fn replace(b: &mut impl SetBackend, text: &str) -> Result<()> {
 
 struct NativeSet<'a> {
     mac: &'a Mac,
+    background_web: bool,
     field: &'a Owned,
     cmd: &'a Command,
     target: &'a Element,
@@ -228,27 +245,6 @@ impl NativeSet<'_> {
         }
     }
 
-    fn web_ancestor(&self, node: &Owned) -> bool {
-        let Some(w) = self.mac.window.as_ref() else {
-            return false;
-        };
-        if !self.mac.in_window(node, w) {
-            return false;
-        }
-        let mut parent = self.field.attr("AXParent");
-        for _ in 0..16 {
-            let Some(ancestor) = parent else { return false };
-            if !ancestor.belongs(self.mac.target.pid) || ancestor.same(w) {
-                return false;
-            }
-            if ancestor.same(node) {
-                return true;
-            }
-            parent = ancestor.attr("AXParent");
-        }
-        false
-    }
-
     fn active(&self) -> Result<()> {
         if !(self.live)() {
             bail!("cancelled")
@@ -278,10 +274,24 @@ impl SetBackend for NativeSet<'_> {
     fn recheck(&self) -> Result<()> {
         self.active()?;
         self.mac.recheck(self.field, self.cmd, self.target)?;
-        if self.source.is_some() || self.mac.drive.is_some() {
+        if self.background_web {
+            if self.mac.under_web_area(self.field) != Some(true) {
+                bail!("target_changed")
+            }
+            if self.mac.require_background().is_err() || self.mac.check_background_pin().is_err() {
+                if self.first.is_some() {
+                    bail!("effect_not_observed")
+                }
+                bail!("mode_escalation_required")
+            }
+        } else if self.source.is_some() || self.mac.drive.is_some() {
             self.destination()?;
         }
         self.active()
+    }
+
+    fn writable_value(&self) -> bool {
+        self.field.writable("AXValue")
     }
 
     fn value(&self) -> Result<Owned> {
@@ -315,18 +325,6 @@ impl SetBackend for NativeSet<'_> {
         let background = self.mac.drive.is_none();
         match self.mac.app.attr_status("AXFocusedUIElement") {
             Ok(e) if e.same(self.field) => Ok(Some(true)),
-            // WebKit may expose the containing web area as first responder.
-            // This still requires a full scan, target focus and the canary.
-            Ok(e)
-                if e.belongs(self.mac.target.pid)
-                    && web_focus_proxy(
-                        &e.text("AXRole").unwrap_or_default(),
-                        background,
-                        || self.web_ancestor(&e),
-                    ) =>
-            {
-                Ok(None)
-            }
             Ok(e) => Err(Box::new(self.mismatch(Some(&e)))),
             Err(code) if scan_on_focus_error(code, background) => Ok(None),
             _ => bail!("focus_mismatch"),
@@ -356,9 +354,6 @@ impl SetBackend for NativeSet<'_> {
                         .attr("AXFocused")
                         .and_then(|v| v.as_bool())
                         .ok_or("AXFocused")?
-                        && !web_focus_proxy(role, self.mac.drive.is_none(), || {
-                            self.web_ancestor(node)
-                        })
                     {
                         // Capture this node at the conflict. Re-reading the
                         // app's focused element would lose the conflicting field.
@@ -415,19 +410,21 @@ impl SetBackend for NativeSet<'_> {
 }
 
 impl Mac {
-    pub(super) fn replace_field(
+    pub(in crate::desktop::macos) fn replace_field(
         &self,
         field: &Owned,
         cmd: &Command,
         target: &Element,
         live: &dyn Fn() -> bool,
         first: &mut Option<Input>,
+        background_web: bool,
     ) -> Result<()> {
         let Command::Set(_, text) = cmd else {
             bail!("invalid_target")
         };
         let mut backend = NativeSet {
             mac: self,
+            background_web,
             field,
             cmd,
             target,
@@ -435,6 +432,9 @@ impl Mac {
             first,
             source: None,
         };
+        if background_web {
+            return replace_web(&mut backend, text);
+        }
         replace(&mut backend, text).map_err(|err| {
             if !err.is::<FocusMismatch>() && err.to_string() == "focus_mismatch" {
                 // Other focus stops (e.g. target never focused) have no

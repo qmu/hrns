@@ -950,6 +950,30 @@ impl PinnedApp {
         })
     }
 
+    // Only a complete path to the pinned window proves a field is native.
+    // An unavailable ancestor must never enable selection or key fallback.
+    fn under_web_area(&self, field: &Owned) -> Option<bool> {
+        let window = self.window.as_ref()?;
+        if !field.belongs(self.target.pid) || !field.attr("AXWindow")?.same(window) {
+            return None;
+        }
+        let mut parent = field.attr("AXParent");
+        for _ in 0..16 {
+            let node = parent?;
+            if !node.belongs(self.target.pid) {
+                return None;
+            }
+            if node.same(window) {
+                return Some(false);
+            }
+            if node.text("AXRole")? == "AXWebArea" {
+                return Some(true);
+            }
+            parent = node.attr("AXParent");
+        }
+        None
+    }
+
     fn check_background_pin(&self) -> Result<()> {
         if self.app.attr("AXFrontmost").and_then(|v| v.binary_flag()) != Some(false) {
             bail!("unsupported_in_background")
@@ -1050,6 +1074,26 @@ impl Mac {
             bail!("target_changed")
         }
         self.recheck_dispatch(element, cmd, expected)
+    }
+
+    fn dispatch_screen(
+        &self,
+        handle: &Owned,
+        target: &Element,
+        cmd: &Command,
+    ) -> Result<super::gate::Screen> {
+        let mut screen = self.action_screen(handle, target, cmd)?;
+        if self.mode == Mode::Background && matches!(cmd, Command::Set(..)) {
+            // screen_for only records AXWebArea for multi-app jobs.
+            let web = self
+                .under_web_area(handle)
+                .context("mode_escalation_required")?;
+            if self.apps.len() > 1 && web != screen.in_web_area {
+                bail!("target_changed")
+            }
+            screen.in_web_area = web;
+        }
+        Ok(screen)
     }
 
     fn recheck_dispatch(&self, element: &Owned, cmd: &Command, expected: &Element) -> Result<()> {
@@ -1710,7 +1754,8 @@ impl Backend for Mac {
             sheet.filter(|s| current_sheet.as_ref().is_some_and(|now| s.same(now)));
         if !self.web_fields.is_empty() {
             let slot = &mut self.apps[self.active];
-            slot.web_fields.retain_mut(|(number, label)| {
+            let mut pinned = std::mem::take(&mut slot.web_fields);
+            pinned.retain_mut(|(number, label)| {
                 let Some(current) = follow_field(
                     *number,
                     &previous,
@@ -1721,8 +1766,12 @@ impl Backend for Mac {
                     return false;
                 };
                 *number = current;
-                &ax[current - 1].label == label
+                let field = &ax[current - 1];
+                &field.label == label
+                    && web_candidate(field)
+                    && slot.under_web_area(&slot.elements[current - 1]) == Some(true)
             });
+            slot.web_fields = pinned;
             if has_sheet || self.web_fields.is_empty() {
                 bail!("effect_not_observed")
             }
@@ -1939,7 +1988,7 @@ impl Backend for Mac {
         if self.mode == Mode::Background && !cmd.locked_menu() {
             self.recheck(&handle, cmd, &target)?;
         }
-        let screen = self.action_screen(&handle, &target, cmd)?;
+        let screen = self.dispatch_screen(&handle, &target, cmd)?;
         if view.surface.sheet && !sheet_press_allowed(self.mode, cmd, &target, &screen) {
             bail!("confirmation_required")
         }
@@ -1951,16 +2000,13 @@ impl Backend for Mac {
             if self.web_fields.is_empty() {
                 // Bind the whole form before the first edit, including the next
                 // field. A later replan may refer only to surviving identities.
-                self.web_fields = view
-                    .ax
-                    .iter()
-                    .zip(&self.field_ids)
-                    .enumerate()
-                    .filter(|(_, (e, id))| {
-                        id.is_ok() && web_field_role(&e.role) && !e.label.is_empty()
-                    })
-                    .map(|(i, (e, _))| (i + 1, e.label.clone()))
-                    .collect();
+                self.web_fields = web_form_fields(&view.ax, |i| {
+                    self.field_ids.get(i).is_some_and(|id| id.is_ok())
+                        && self
+                            .elements
+                            .get(i)
+                            .is_some_and(|e| self.under_web_area(e) == Some(true))
+                });
             }
             if !self
                 .web_fields
@@ -2011,7 +2057,7 @@ impl Backend for Mac {
         let element = self.prepared.take().context("target_changed")?;
         let prepared = self.prepared_screen.take().context("target_changed")?;
         let saving = self.unattended_background && cmd.save();
-        let current = self.action_screen(&element, expected, cmd)?;
+        let current = self.dispatch_screen(&element, expected, cmd)?;
         if saving && (!expected.enabled || !current.local_save(expected)) {
             bail!("confirmation_required")
         }
@@ -2117,11 +2163,12 @@ impl Backend for Mac {
             {
                 bail!("target_changed")
             }
-            if expected.role == "AXTextField" && self.web_fields.len() > 1 {
-                self.focus_web_field(&element, cmd, expected, &live, first_input)?;
-            }
         }
-        self.send_ax(&element, cmd, expected, &live, first_input)?;
+        if prepared.in_web_area && matches!(cmd, Command::Set(..)) {
+            self.replace_field(&element, cmd, expected, &live, first_input, true)?;
+        } else {
+            self.send_ax(&element, cmd, expected, &live, first_input)?;
+        }
         if self.apps.len() > 1
             && let Command::Set(n, _) = cmd
             && web_field_role(&expected.role)
@@ -2133,6 +2180,19 @@ impl Backend for Mac {
         first_input.get_or_insert_with(|| Input::Ax(super::run::clock_ns()));
         Ok(())
     }
+}
+
+fn web_candidate(e: &Element) -> bool {
+    e.enabled && e.set && web_field_role(&e.role) && !e.label.is_empty()
+}
+
+fn web_form_fields(fields: &[Element], verified: impl Fn(usize) -> bool) -> Vec<(usize, String)> {
+    fields
+        .iter()
+        .enumerate()
+        .filter(|(i, e)| web_candidate(e) && verified(*i))
+        .map(|(i, e)| (i + 1, e.label.clone()))
+        .collect()
 }
 
 fn web_field_role(role: &str) -> bool {
