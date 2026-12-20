@@ -980,7 +980,7 @@ impl Mac {
     fn drive_target(&self, cmd: &Command, expected: Option<&Element>) -> Result<Owned> {
         let window = self.window()?;
         let drive = self.drive.as_ref().context("drive_disabled")?;
-        let hit = |point| drive.check_point(self, point);
+        let hit = |point| drive.check_point(self, point, None);
         if !self.app.flag("AXFrontmost") {
             if let Command::Drag(p, _) | Command::Click(p) | Command::Scroll(p, ..) = cmd {
                 hit(p.map(f64::from))?;
@@ -1997,7 +1997,7 @@ impl Backend for Mac {
                 }
                 _ => cmd,
             };
-            drive.send_pointer(self, pointer, &validate, &live, first_input)?;
+            drive.send_pointer(self, &element, pointer, &validate, &live, first_input)?;
             if matches!(cmd, Command::Set(..)) {
                 // A drive click must focus the retained field before any edit.
                 validate()?;
