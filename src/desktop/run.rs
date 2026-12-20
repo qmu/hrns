@@ -630,6 +630,8 @@ struct Runner<'a> {
     deadline: Instant,
     config: &'a Config,
     chat_calls: usize,
+    actor_reasks: u8,
+    last_reask_step: u64,
     frames: usize,
     speed: PointerSpeed,
     feedback_ns: Option<u64>,
@@ -664,13 +666,12 @@ impl Runner<'_> {
         self.memory.cross_app(self.slot) || self.static_sources().next().is_some()
     }
 
-    fn resolve(&self, cmd: Command) -> Result<Command> {
+    fn resolve(&mut self, cmd: Command) -> Result<Command> {
         if let Command::SetFrom(n, k) = cmd {
-            let (_, value) = self
-                .memory
-                .reads
-                .get(usize::from(k) - 1)
-                .context("invalid_actor_command")?;
+            let Some((_, value)) = self.memory.reads.get(usize::from(k) - 1) else {
+                self.row["actor_failure"] = json!("memory_slot_empty");
+                bail!("invalid_actor_command")
+            };
             return Ok(Command::Set(n, value.clone()));
         }
         Ok(cmd)
@@ -678,6 +679,7 @@ impl Runner<'_> {
 
     fn memory_action(&mut self, cmd: &Command, view: &View) -> Result<&'static str> {
         if !self.job.multi() {
+            self.row["actor_failure"] = json!("not_multi_app");
             bail!("invalid_actor_command")
         }
         if self.backend.locked() {
@@ -838,7 +840,7 @@ impl Runner<'_> {
         }
         if counts != before {
             self.frames += images;
-            let key = if matches!(phase, "actor" | "answer" | "actor_gate") {
+            let key = if matches!(phase, "actor" | "actor_reask" | "answer" | "actor_gate") {
                 "actor_ms"
             } else {
                 self.chat_calls += counts.0 - before.0;
@@ -1187,11 +1189,7 @@ impl Runner<'_> {
         // emitting the first visible character. Keep the answer itself short.
         let options = decider::options(self.config, 2048, false);
         self.row["actor_max_output_tokens"] = options["max_output_tokens"].clone();
-        let body = json!({"messages":[
-            {"role":"system","content":prompt},
-            {"role":"user","content":state.to_string()}],
-            "options":options});
-        let phase = if read.is_some() { "answer" } else { "actor" };
+        let mut phase = if read.is_some() { "answer" } else { "actor" };
         #[cfg(test)]
         self.backend.inspect_state(phase, state);
         let image = read.or_else(|| {
@@ -1201,27 +1199,52 @@ impl Runner<'_> {
         });
         let frames = encode(image.filter(|img| !img.is_empty()));
         let config = self.config;
-        let r = self
-            .model_call(phase, frames.len(), |model, call| {
-                call.send(config, true, |end| model.desktop_chat(body, &frames, end))
-            })
-            .inspect_err(|err| match err.to_string().as_str() {
-                "actor_timeout" => self.row["actor_failure"] = json!("timeout"),
-                "actor_unavailable" => self.row["actor_failure"] = json!("unavailable"),
-                _ => {}
-            })?;
-        if let Some(reason) = actor_failure(&r, read.is_some()) {
-            self.row["actor_failure"] = json!(reason);
-            bail!("actor_failed")
-        }
-        let line = r["message"]["content"].as_str().context("actor_failed")?;
-        if gate::blocked_submit(line) {
-            bail!("confirmation_required")
-        }
-        let cmd = Command::parse(line).map_err(|_| {
-            self.row["actor_failure"] = json!("invalid_command");
-            err!("invalid_actor_command")
-        })?;
+        let cmd = loop {
+            let mut body = json!({"messages":[
+                {"role":"system","content":prompt},
+                {"role":"user","content":state.to_string()}],
+                "options":options});
+            if phase == "actor_reask" {
+                body["messages"].as_array_mut().unwrap().push(json!({
+                    "role":"user",
+                    "content":"Your previous reply was not a single command. Reply with exactly one allowed command line. No prose, JSON or code fences."
+                }));
+            }
+            #[cfg(test)]
+            self.backend.inspect_state("actor_request", &body);
+            let r = self
+                .model_call(phase, frames.len(), |model, call| {
+                    call.send(config, true, |end| model.desktop_chat(body, &frames, end))
+                })
+                .inspect_err(|err| match err.to_string().as_str() {
+                    "actor_timeout" => self.row["actor_failure"] = json!("timeout"),
+                    "actor_unavailable" => self.row["actor_failure"] = json!("unavailable"),
+                    _ => {}
+                })?;
+            if let Some(reason) = actor_failure(&r, read.is_some()) {
+                self.row["actor_failure"] = json!(reason);
+                bail!("actor_failed")
+            }
+            let line = r["message"]["content"].as_str().context("actor_failed")?;
+            if gate::blocked_submit(line) {
+                bail!("confirmation_required")
+            }
+            match Command::parse(line) {
+                Ok(cmd) => break cmd,
+                // A moved press can restart the attempt within this same step.
+                Err(_) if read.is_none() && self.last_reask_step != self.steps && self.actor_reasks < 3 => {
+                    self.last_reask_step = self.steps;
+                    self.actor_reasks += 1;
+                    self.row["actor_reask"] = json!(line_shape(line));
+                    phase = "actor_reask";
+                }
+                Err(_) => {
+                    self.row["actor_failure"] = json!("invalid_command");
+                    self.row["actor_line_shape"] = json!(line_shape(line));
+                    bail!("invalid_actor_command")
+                }
+            }
+        };
         if matches!(cmd, Command::Fail(_)) {
             self.row["actor_failure"] = json!("actor_stopped");
         }
@@ -2089,6 +2112,7 @@ impl Runner<'_> {
                 && self.job.mode == Mode::Drive
                 && matches!(cmd,Command::Key(k) if actor_key(k).is_none()))
         {
+            self.row["actor_failure"] = json!("not_permitted_in_mode");
             bail!("invalid_actor_command")
         }
         self.last_action_step = step;
@@ -2928,6 +2952,8 @@ fn execute_inner(
         deadline: Instant::now() + Duration::from_secs(config.computer_timeout_secs),
         config,
         chat_calls: 0,
+        actor_reasks: 0,
+        last_reask_step: 0,
         frames: 0,
         speed: config.desktop_pointer_speed,
         feedback_ns: None,

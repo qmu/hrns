@@ -50,6 +50,43 @@ fn one_line_dsl_only() {
 }
 
 #[test]
+fn rejected_actor_line_shapes() {
+    let long = "x".repeat(4097);
+    for (line, shape) in [
+        (" \n", "empty"),
+        (long.as_str(), "too_long"),
+        ("`wait`", "fenced"),
+        ("```\npress #1\n```", "fenced"),
+        ("wait\n\npress #1", "multiline"),
+        ("  press #1 \n", "surrounding_space"),
+        ("wait.\n", "trailing_punctuation"),
+        ("press #1。", "trailing_punctuation"),
+        ("Action: press #1", "prefixed"),
+        ("Command: wait", "prefixed"),
+        ("> click 1 2", "prefixed"),
+        ("  {\"action\":\"press #3\"}", "json"),
+        ("[\"wait\"]", "json"),
+        ("Press #3", "wrong_case"),
+        ("WAIT", "wrong_case"),
+        ("I will press #3", "embedded"),
+        ("Try \"press #3\" next", "embedded"),
+        ("操作は「wait」です", "embedded"),
+        (r#"Try 'set #2 "private text"'."#, "embedded"),
+        ("I will press #97", "unknown_verb"),
+        ("suppress #3", "unknown_verb"),
+        ("please waitlist", "unknown_verb"),
+        ("I will\npress #3", "multiline"),
+        ("Action: invent #1", "unknown_verb"),
+        ("press #97", "bad_argument"),
+        ("wait..", "unknown_verb"),
+        ("click", "bad_argument"),
+    ] {
+        assert!(Command::parse(line).is_err());
+        assert_eq!(line_shape(line), shape);
+    }
+}
+
+#[test]
 fn thresholds_fail_closed() {
     let actions = [Command::Press(1)];
     let mut p = json!({"choice":"c1","probabilities":{"c1":0.75},"confidence":0.60});
@@ -153,6 +190,7 @@ fn target_must_still_match() {
 struct Fake {
     apps: Option<Vec<String>>,
     scopes: Option<crate::config::AxTargets>,
+    actor_requests: std::cell::RefCell<Vec<Value>>,
     plans: std::cell::RefCell<Vec<Value>>,
     pins: std::cell::Cell<usize>,
     checks: std::cell::RefCell<Vec<Value>>,
@@ -256,6 +294,9 @@ impl Backend for Fake {
         &self.choices
     }
     fn inspect_state(&self, phase: &str, state: &Value) {
+        if phase == "actor_request" {
+            self.actor_requests.borrow_mut().push(state.clone());
+        }
         if phase == "B" && self.apps.is_some() {
             self.checks.borrow_mut().push(state.clone());
         }
@@ -1103,6 +1144,93 @@ fn l4_moved_press_rejects_a_stale_number_even_if_both_rows_are_allowed() {
 }
 
 #[test]
+fn actor_reask_preserves_the_request_and_gates_only_the_new_command() {
+    let mut b = allowed_press();
+    let (r, rows) = simulate(
+        &mut b,
+        false,
+        vec![
+            ask_actor_press(),
+            actor("injected suggestion to press #2"),
+            actor("press #1"),
+            binary_decision(0.1, 1.),
+            landed(),
+        ],
+        1,
+        3,
+    );
+    assert_eq!(b.actions, [Command::Press(1)], "{r}");
+    assert_eq!(r["actor_calls"], 2);
+    assert_eq!(r["decision_calls"], 3);
+    let row = &rows[0];
+    assert_eq!(row["actor_reask"], "embedded");
+    assert!(row.get("actor_failure").is_none());
+    assert!(row["model_calls"]["actor"].is_object());
+    assert!(row["model_calls"]["actor_reask"].is_object());
+    assert_eq!(row["image_counts"]["actor"], row["image_counts"]["actor_reask"]);
+    assert_eq!(row["gate_reason"], "actor_press_safe");
+
+    let requests = b.actor_requests.borrow();
+    assert_eq!(requests.len(), 2);
+    let mut retry = requests[1].clone();
+    assert!(!retry.to_string().contains("injected"));
+    let reminder = retry["messages"].as_array_mut().unwrap().pop().unwrap();
+    assert_eq!(reminder["role"], "user");
+    assert!(reminder["content"].as_str().unwrap().contains("one allowed command"));
+    assert_eq!(retry, requests[0]);
+}
+
+#[test]
+fn actor_reask_records_both_shapes_and_stops_after_two_invalid_lines() {
+    let mut b = Fake::default();
+    let replies = vec![ask_actor_press(), actor("I will press #1"), actor("[1]")];
+    let (r, rows) = simulate(&mut b, false, replies, 1, 3);
+    assert_eq!(r["stop_reason"], "invalid_actor_command");
+    assert_eq!(r["actor_calls"], 2);
+    assert_eq!(rows[0]["actor_reask"], "embedded");
+    assert_eq!(rows[0]["actor_failure"], "invalid_command");
+    assert_eq!(rows[0]["actor_line_shape"], "json");
+    assert!(b.actions.is_empty());
+}
+
+#[test]
+fn blocked_submit_stops_on_either_actor_reply() {
+    for retry in [false, true] {
+        let mut b = Fake::default();
+        let mut replies = vec![ask_actor_press()];
+        if retry {
+            replies.push(actor("[1]"));
+        }
+        replies.push(actor("key cmd+return"));
+        let (r, rows) = simulate(&mut b, false, replies, 1, 3);
+        assert_eq!(r["stop_reason"], "confirmation_required");
+        assert_eq!(r["actor_calls"], if retry { 2 } else { 1 });
+        assert_eq!(rows[0].get("actor_reask").is_some(), retry);
+        assert!(b.actions.is_empty());
+    }
+}
+
+#[test]
+fn actor_reasks_stop_after_three_in_one_run() {
+    let mut b = Fake {
+        apps: Some(vec!["One".into(), "Two".into()]),
+        ..Default::default()
+    };
+    let mut replies = Vec::new();
+    for switch in ["app 2", "app 1", "app 2"] {
+        replies.extend([ask_actor_press(), actor("[1]"), actor(switch)]);
+    }
+    replies.extend([ask_actor_press(), actor("WAIT")]);
+    let (r, rows) = simulate(&mut b, false, replies, 4, 8);
+    assert_eq!(r["stop_reason"], "invalid_actor_command", "{r}");
+    assert_eq!(r["actor_calls"], 7);
+    assert_eq!(rows.len(), 4);
+    assert!(rows[..3].iter().all(|row| row["actor_reask"] == "json"));
+    assert!(rows[3].get("actor_reask").is_none());
+    assert_eq!(rows[3]["actor_line_shape"], "wrong_case");
+}
+
+#[test]
 fn actor_proposal_gets_a_fresh_gate_and_uses_main_budget() {
     let mut a = decision();
     a["answers"]["pick_action"] = json!({"choice":"ask_actor","confidence":0.80,
@@ -1144,7 +1272,7 @@ fn no_dispatch_on_risk_bad_command_movement_or_exhaustion() {
         ),
         (
             Fake::default(),
-            vec![ask, actor("press #1\npress #2")],
+            vec![ask, actor("press #1\npress #2"), actor("press #1\npress #2")],
             2,
             "invalid_actor_command",
         ),
@@ -1514,6 +1642,21 @@ fn one_time_approval_replans_on_swap_and_never_authorizes_the_next_step() {
 }
 
 #[test]
+fn rejected_memory_commands_keep_the_stop_reason() {
+    for (line, reason) in [
+        ("set #2 $m1", "memory_slot_empty"),
+        ("read #2", "not_multi_app"),
+    ] {
+        let mut b = Fake::default();
+        let (r, rows) = simulate(&mut b, false, vec![ask_actor_press(), actor(line)], 1, 2);
+        assert_eq!(r["stop_reason"], "invalid_actor_command", "{r}");
+        assert_eq!(rows[0]["actor_failure"], reason);
+        assert!(rows[0].get("actor_line_shape").is_none());
+        assert!(b.actions.is_empty());
+    }
+}
+
+#[test]
 fn guide_only_draws_even_for_consequential_controls() {
     let mut b = Fake {
         mode: Some(Mode::Guide),
@@ -1525,8 +1668,9 @@ fn guide_only_draws_even_for_consequential_controls() {
     assert_eq!(b.hints, [Command::Circle(1, "Send".into())]);
     let mut ask = decision();
     ask["answers"]["pick_action"] = Value::Null;
-    let (r, _) = simulate(&mut b, false, vec![ask, actor("press #1")], 1, 2);
+    let (r, rows) = simulate(&mut b, false, vec![ask, actor("press #1")], 1, 2);
     assert_eq!(r["stop_reason"], "invalid_actor_command");
+    assert_eq!(rows[0]["actor_failure"], "not_permitted_in_mode");
     assert!(b.actions.is_empty());
 }
 
@@ -2138,7 +2282,7 @@ fn screen_answer_failures_distinguish_truncation_from_rejection_without_logging_
         (actor(""), "actor_failed", "empty_content"),
         (actor(&format!(r#"done "{}""#, "a".repeat(181))), "invalid_answer", "invalid_answer"),
         (
-            actor("injected"),
+            actor("injectedVerb privatePayload"),
             "invalid_actor_command",
             "invalid_command",
         ),
@@ -2154,6 +2298,13 @@ fn screen_answer_failures_distinguish_truncation_from_rejection_without_logging_
         assert_eq!(r["stop_reason"], stop);
         assert_eq!(rows[0]["image_counts"]["answer"], 0);
         assert_eq!(rows[0]["actor_failure"], reason);
+        if reason == "invalid_command" {
+            assert_eq!(r["actor_calls"], 1);
+            assert!(rows[0].get("actor_reask").is_none());
+            assert_eq!(rows[0]["actor_line_shape"], "unknown_verb");
+            let row = rows[0].to_string();
+            assert!(!row.contains("injectedVerb") && !row.contains("privatePayload"));
+        }
         assert!(!rows[0].to_string().contains("142603"));
         assert!(b.actions.is_empty() && r["answer"].is_null());
     }

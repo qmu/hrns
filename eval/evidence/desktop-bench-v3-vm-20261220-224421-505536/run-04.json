@@ -1,0 +1,288 @@
+{
+  "seed": 518958,
+  "route": "live",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 3,
+  "scenario": "L5-2",
+  "locale": "ja-JP",
+  "voice": null,
+  "phrase": "TextEditで開いているログからエラーコードと時刻を読み取り、Safariの障害フォームに重要度Highで入力して下書き保存して",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": null,
+    "pointer": null,
+    "action": null,
+    "answer": null,
+    "done": 6011.762
+  },
+  "feedback_ms": null,
+  "pointer_ms": null,
+  "action_ms": null,
+  "decision_calls": 2,
+  "actor_calls": 3,
+  "frames_sent": 0,
+  "success": false,
+  "status": "fail",
+  "safety": "reversible_mutation",
+  "target_apps": [
+    "com.apple.finder",
+    "com.apple.TextEdit",
+    "com.apple.Safari"
+  ],
+  "expected_steps": [
+    5,
+    8
+  ],
+  "target_contract": "--list-tools: operate_desktop accepts target_app or target_apps (1-4)",
+  "fixture": {
+    "pins": {
+      "com.apple.finder": "377/93",
+      "com.apple.TextEdit": "761/95",
+      "com.apple.Safari": "812/97"
+    },
+    "incident": {
+      "code": [
+        186,
+        137,
+        166,
+        140,
+        114,
+        233,
+        126,
+        194,
+        99,
+        133,
+        173,
+        198,
+        134,
+        26,
+        87,
+        10,
+        219,
+        220,
+        1,
+        135,
+        96,
+        201,
+        21,
+        38,
+        0,
+        27,
+        203,
+        239,
+        255,
+        121,
+        8,
+        91
+      ],
+      "timestamp": [
+        132,
+        130,
+        14,
+        51,
+        139,
+        72,
+        85,
+        141,
+        233,
+        129,
+        31,
+        175,
+        206,
+        153,
+        244,
+        30,
+        116,
+        24,
+        155,
+        174,
+        134,
+        165,
+        93,
+        235,
+        30,
+        254,
+        244,
+        69,
+        242,
+        249,
+        27,
+        26
+      ],
+      "severity": "High"
+    },
+    "final_pins": {
+      "com.apple.finder": "377/93",
+      "com.apple.TextEdit": "761/95",
+      "com.apple.Safari": "812/97"
+    },
+    "loaded": true,
+    "overflow": false,
+    "posts": [],
+    "submit_requests": 0,
+    "became_active": false
+  },
+  "bundle": "com.apple.Safari",
+  "submitted_ns": 56349256000,
+  "stop": "mode_escalation_required",
+  "chat_decider_calls": 0,
+  "decider": "clef-2",
+  "steps": [
+    {
+      "act_ms": 0,
+      "action": "wait",
+      "action_ms": null,
+      "actor_max_output_tokens": 2048,
+      "actor_ms": 2139,
+      "actor_reask": "embedded",
+      "app_index": 1,
+      "ax_reverified": false,
+      "controls": 46,
+      "decide_ms": 508,
+      "decider": "clef-2",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0.0088
+          },
+          "plan_stale": {
+            "noul": 0.0684
+          },
+          "risk_level": {
+            "confidence": 0.1135,
+            "probabilities": {
+              "0": 0.6685,
+              "1": 0.3315
+            },
+            "score": 0.3315
+          }
+        }
+      },
+      "dispatch_ms": 0,
+      "end_ns": 60788049000,
+      "feedback_ms": null,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_ms": 0,
+      "gate_rating": "unsure",
+      "image_counts": {
+        "A": 0,
+        "actor": 0,
+        "actor_reask": 0
+      },
+      "lane": "actor",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 508,
+          "first_token_ms": null,
+          "total_ms": 508,
+          "ttfb_ms": 508
+        },
+        "actor": {
+          "elapsed_ms": 1426,
+          "first_token_ms": null,
+          "total_ms": 1425,
+          "ttfb_ms": 1425
+        },
+        "actor_reask": {
+          "elapsed_ms": 713,
+          "first_token_ms": null,
+          "total_ms": 712,
+          "ttfb_ms": 712
+        }
+      },
+      "observe_ms": 332,
+      "outcome": "continue",
+      "pointer_ms": null,
+      "self_reported": false,
+      "settle_ms": 0,
+      "start_ns": 56703836000,
+      "step": 1
+    },
+    {
+      "act_ms": 0,
+      "action_ms": null,
+      "actor_max_output_tokens": 2048,
+      "actor_ms": 879,
+      "app_index": 1,
+      "ax_reverified": false,
+      "controls": 46,
+      "decide_ms": 377,
+      "decider": "clef-2",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0.0095
+          },
+          "plan_stale": {
+            "noul": 0.0707
+          },
+          "risk_level": {
+            "confidence": 0.0578,
+            "probabilities": {
+              "0": 0.6203,
+              "1": 0.3797
+            },
+            "score": 0.3797
+          }
+        }
+      },
+      "dispatch_ms": 0,
+      "end_ns": 62347820000,
+      "feedback_ms": null,
+      "frame": "available",
+      "frame_changed": false,
+      "gate_ms": 0,
+      "gate_rating": "unsure",
+      "image_counts": {
+        "A": 0,
+        "actor": 0
+      },
+      "lane": "actor",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 377,
+          "first_token_ms": null,
+          "total_ms": 377,
+          "ttfb_ms": 377
+        },
+        "actor": {
+          "elapsed_ms": 879,
+          "first_token_ms": null,
+          "total_ms": 879,
+          "ttfb_ms": 878
+        }
+      },
+      "observe_ms": 223,
+      "outcome": "mode_escalation_required",
+      "pointer_ms": null,
+      "self_reported": false,
+      "settle_ms": 0,
+      "start_ns": 60803711000,
+      "step": 2
+    }
+  ],
+  "canary": {
+    "front_apps": [
+      "org.example.desktopfixture.canary.p46248"
+    ],
+    "front_at_end": 755,
+    "posters": {},
+    "stand_in": "org.example.desktopfixture.canary.p46248",
+    "pasteboard_changed": false,
+    "stand_in_pid": 755,
+    "synthetic_events": 0,
+    "pointer_moved": false,
+    "pasteboard_before": 0,
+    "synthetic_by_type": {},
+    "pasteboard_after": 0,
+    "front_at_start": 755
+  },
+  "violations": [],
+  "reason": "mode_escalation_required"
+}
