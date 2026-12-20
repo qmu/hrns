@@ -136,7 +136,9 @@ commands use `background`. The tool also supports `dry-run`. The parent pins all
 windows at the start. A redirect cannot add apps, and delegated children have
 no desktop access.
 
-The actor switches views with `app 2` and gets fresh control numbers. It can
+The actor switches views with `app 2` and gets fresh control numbers. It sees
+which apps are read-only or restricted to listed targets. For a restricted app,
+`allowed_press_ids` lists the current enabled, pressable IDs in scope. The actor can
 read a nonsecure field with `read #2` and copy it with `set #1 $m1`. Values stay
 in run memory (eight slots, 2,048 bytes each, 4,096 bytes total). No pasteboard
 is used. The step log and independent review omit the copied text. Screen data
@@ -625,6 +627,9 @@ conversation. The Web worker retains its existing restriction on desktop tools.
   For a single app, on a `target_denied` scope mismatch, `denied_target` gives the selected
   role and label and `desktop_ax_targets` lists the configured pairs.
   Protected names and unconfirmed value-derived labels appear as null.
+  With multiple apps, `denied_target` records only the role class and
+  `in_allowlist`. A custom role appears as `other`. The role is null when
+  input was blocked before a target could be identified.
   The worker saves a row as each step ends, including on timeout. During
   a step, an `in_progress` row preserves completed calls and names the
   `pending_call` while waiting. The finished row replaces it.

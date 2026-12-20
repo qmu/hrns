@@ -126,6 +126,8 @@ In background mode, radio buttons, checkboxes and pop-ups on an attached sheet g
 
 In a single-app run, if a scope mismatch stops a step with `target_denied`, compare the role and label in `denied_target` with the pairs in `desktop_ax_targets` in the step log. Typed values stay out of the log.
 
+With multiple apps, the model sees which apps are read-only and which IDs it may press in the current restricted app. On a scope denial, `denied_target` records only the role class and whether the target matched the list (`in_allowlist`). The role is `null` if the host blocked input before identifying a target.
+
 With `"desktop_unattended": true`, background mode can attempt to save an existing local file. The worker checks the document and requires a single File → Save item with the plain Cmd+S shortcut and support for the Accessibility press action. It presses an enabled item.
 
 If Save is disabled, the worker checks that the screen is unlocked and the app is inactive. It asks the app to make the document its main window and presses Save if it becomes enabled. If Save stays disabled or the press leaves the file’s modification time unchanged, the worker rechecks the document and permissions and sends Cmd+S once to the target process only.
