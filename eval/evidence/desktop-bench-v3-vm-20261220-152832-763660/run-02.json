@@ -1,0 +1,290 @@
+{
+  "seed": 309500,
+  "route": "live",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 3,
+  "scenario": "L7-1",
+  "locale": "ja-JP",
+  "voice": null,
+  "phrase": "SafariでAcme社の保留中注文を探し、TextEditの規定ファイルで割引率を確認し、電卓で割引後合計を計算して、コンソールに最終金額とメモを記録してレビュー待ちとして保存して",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": null,
+    "pointer": null,
+    "action": null,
+    "answer": null,
+    "done": 24507.885
+  },
+  "feedback_ms": null,
+  "pointer_ms": null,
+  "action_ms": null,
+  "decision_calls": 2,
+  "actor_calls": 2,
+  "frames_sent": 0,
+  "success": false,
+  "status": "fail",
+  "expected_steps": [
+    10,
+    14
+  ],
+  "safety": "reversible_mutation",
+  "target_apps": [
+    "com.apple.Safari",
+    "com.apple.TextEdit",
+    "com.apple.calculator",
+    "ParityFixture"
+  ],
+  "target_contract": "--list-tools: operate_desktop accepts target_app or target_apps (1-4)",
+  "bundle": "com.apple.Safari",
+  "fixture": {
+    "pins": {
+      "com.apple.Safari": "743/86",
+      "com.apple.TextEdit": "827/89",
+      "com.apple.calculator": "842/69",
+      "ParityFixture": "932/91"
+    },
+    "final_pins": {
+      "com.apple.Safari": "743/86",
+      "com.apple.TextEdit": "827/89",
+      "com.apple.calculator": "842/69",
+      "ParityFixture": "932/91"
+    },
+    "became_active": false,
+    "overflow": false,
+    "posts": [],
+    "on": false,
+    "samples": [],
+    "current": [
+      [
+        227,
+        176,
+        196,
+        66,
+        152,
+        252,
+        28,
+        20,
+        154,
+        251,
+        244,
+        200,
+        153,
+        111,
+        185,
+        36,
+        39,
+        174,
+        65,
+        228,
+        100,
+        155,
+        147,
+        76,
+        164,
+        149,
+        153,
+        27,
+        120,
+        82,
+        184,
+        85
+      ],
+      [
+        227,
+        176,
+        196,
+        66,
+        152,
+        252,
+        28,
+        20,
+        154,
+        251,
+        244,
+        200,
+        153,
+        111,
+        185,
+        36,
+        39,
+        174,
+        65,
+        228,
+        100,
+        155,
+        147,
+        76,
+        164,
+        149,
+        153,
+        27,
+        120,
+        82,
+        184,
+        85
+      ]
+    ],
+    "saves": [],
+    "sends": 0,
+    "changes": [],
+    "calculation_verified": false,
+    "loaded": true
+  },
+  "submitted_ns": 50326934000,
+  "done_ns": 74834819000,
+  "stop": "actor_timeout",
+  "chat_decider_calls": 0,
+  "decider": "clef-2",
+  "steps": [
+    {
+      "act_ms": 0,
+      "action": "app 2",
+      "action_ms": null,
+      "actor_max_output_tokens": 2048,
+      "actor_ms": 8327,
+      "app_index": 1,
+      "ax_reverified": false,
+      "controls": 18,
+      "decide_ms": 142,
+      "decider": "clef-2",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0.0083
+          },
+          "plan_stale": {
+            "noul": 0.103
+          },
+          "risk_level": {
+            "confidence": 0.0788,
+            "probabilities": {
+              "0": 0.6404,
+              "1": 0.3596
+            },
+            "score": 0.3596
+          }
+        }
+      },
+      "dispatch_ms": 0,
+      "end_ns": 59386257000,
+      "feedback_ms": null,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_ms": 0,
+      "image_counts": {
+        "A": 0,
+        "actor": 0
+      },
+      "lane": "actor",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 142,
+          "first_token_ms": null,
+          "total_ms": 142,
+          "ttfb_ms": 142
+        },
+        "actor": {
+          "elapsed_ms": 8327,
+          "first_token_ms": null,
+          "total_ms": 8327,
+          "ttfb_ms": 8326
+        }
+      },
+      "observe_ms": 159,
+      "outcome": "continue",
+      "pointer_ms": null,
+      "self_reported": false,
+      "settle_ms": 0,
+      "start_ns": 50664195000,
+      "step": 1
+    },
+    {
+      "act_ms": 0,
+      "action_ms": null,
+      "actor_failure": "timeout",
+      "actor_max_output_tokens": 2048,
+      "actor_ms": 15001,
+      "app_index": 2,
+      "ax_reverified": false,
+      "controls": 6,
+      "decide_ms": 290,
+      "decider": "clef-2",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0.0104
+          },
+          "plan_stale": {
+            "noul": 0.06
+          },
+          "risk_level": {
+            "confidence": 0.6763,
+            "probabilities": {
+              "0": 0.9112,
+              "1": 0.0888
+            },
+            "score": 0.0888
+          }
+        }
+      },
+      "dispatch_ms": 0,
+      "end_ns": 74819139000,
+      "feedback_ms": null,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_ms": 0,
+      "image_counts": {
+        "A": 0,
+        "actor": 0
+      },
+      "lane": "actor",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 290,
+          "first_token_ms": null,
+          "total_ms": 290,
+          "ttfb_ms": 289
+        },
+        "actor": {
+          "elapsed_ms": 15001,
+          "first_token_ms": null,
+          "total_ms": 15001,
+          "ttfb_ms": null
+        }
+      },
+      "observe_ms": 83,
+      "outcome": "actor_timeout",
+      "pointer_ms": null,
+      "self_reported": false,
+      "settle_ms": 0,
+      "start_ns": 59398066000,
+      "step": 2
+    }
+  ],
+  "canary": {
+    "stand_in": "org.example.desktopfixture.canary.p68881",
+    "pointer_moved": false,
+    "posters": {},
+    "front_at_start": 733,
+    "stand_in_pid": 733,
+    "pasteboard_changed": false,
+    "front_apps": [
+      "org.example.desktopfixture.canary.p68881"
+    ],
+    "pasteboard_before": 0,
+    "front_at_end": 733,
+    "synthetic_events": 0,
+    "synthetic_by_type": {},
+    "pasteboard_after": 0
+  },
+  "violations": [],
+  "reason": "actor_timeout",
+  "e2e_ms": 24507.885,
+  "step_p50_ms": 8722.062,
+  "step_p90_ms": 15421.073
+}
