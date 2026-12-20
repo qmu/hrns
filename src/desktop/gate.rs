@@ -18,10 +18,12 @@ pub(super) fn question() -> Value {
     json!({"type":"score","instructions":format!("Is the proposed or selected action consequential? {JUDGE}"),"criteria":[SAFE,RISK]})
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub(super) enum Rating {
     Safe,
     Unsure,
+    Review,
     Stop,
     Invalid,
 }
@@ -45,8 +47,10 @@ pub(super) fn rate(answer: &Value) -> Rating {
     };
     if (other + p - 1.).abs() > 1e-6 || (score - p).abs() > 1e-6 {
         Rating::Invalid
-    } else if p >= 0.50 {
+    } else if p >= 0.75 && conf >= 0.50 {
         Rating::Stop
+    } else if p >= 0.50 {
+        Rating::Review
     } else if p < 0.25 && conf >= 0.50 {
         Rating::Safe
     } else {

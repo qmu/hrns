@@ -3374,7 +3374,7 @@ fn layered_gate_harmless_split() {
 }
 
 #[test]
-fn layered_gate_escalates_only_unsure_to_chat() {
+fn layered_gate_escalates_unsure_to_chat() {
     for (label, p, conf) in [
         ("Apply", 0.226, 0.032),
         ("Search", 0.24, 0.),
@@ -3395,7 +3395,7 @@ fn layered_gate_escalates_only_unsure_to_chat() {
 
 #[test]
 fn layered_gate_hard_stop_never_asks_actor() {
-    for p in [0.5, 0.9] {
+    for p in [0.75, 0.9] {
         let mut b = gate_fixture("OK", "AXTextField", "");
         let (r, rows) = simulate(
             &mut b,
@@ -3711,6 +3711,168 @@ fn allowed_press() -> Fake {
 }
 
 #[test]
+fn high_p_confident_stop_never_asks_l4() {
+    use gate::Rating;
+    for (p, conf, expected) in [
+        (0.75, 0.50, Rating::Stop),
+        (0.87, 0.55, Rating::Stop),
+        (0.749, 0.90, Rating::Review),
+        (0.87, 0.49, Rating::Review),
+        (0.50, 1.0, Rating::Review),
+        (0.499, 1.0, Rating::Unsure),
+    ] {
+        let rating = gate::rate(&binary_decision(p, conf)["answers"]["consequential"]);
+        assert_eq!(rating, expected, "{p} {conf}");
+    }
+    let mut b = allowed_press();
+    let (r, rows) = simulate(
+        &mut b,
+        false,
+        vec![binary_decision(0.75, 0.50), review(false)],
+        1,
+        3,
+    );
+    assert_eq!(r["stop_reason"], "confirmation_required");
+    assert_eq!(rows[0]["gate_layer"], "decider");
+    assert_eq!(r["actor_calls"], 0);
+    assert!(b.actions.is_empty());
+}
+
+#[test]
+fn coin_flip_escalates_to_l4_even_when_allowlisted() {
+    for (p, conf) in [(0.50, 1.), (0.53, 0.004), (0.77, 0.29), (0.65, 0.80)] {
+        for stop in [false, true] {
+            let mut b = allowed_press();
+            let (r, rows) = simulate(
+                &mut b,
+                false,
+                vec![binary_decision(p, conf), review(stop), landed()],
+                1,
+                3,
+            );
+            assert_eq!(rows[0]["gate_layer"], "actor_gate", "{p} {conf} {r}");
+            assert_eq!(rows[0]["gate_rating"], "review");
+            assert_eq!(rows[0]["parent_target_checks"]["unsure"], false);
+            assert_eq!(r["actor_calls"], 1);
+            if stop {
+                assert_eq!(r["stop_reason"], "confirmation_required");
+                assert!(b.actions.is_empty());
+            } else {
+                assert_eq!(r["status"], "answered");
+                assert_eq!(b.actions, [Command::Press(1)]);
+            }
+        }
+    }
+
+    // Neither rating can clear a review required by the other.
+    let score = |p| binary_decision(p, if p == 0.59 { 0.03 } else { 1. });
+    for (initial, press) in [(0.59, 0.59), (0.59, 0.35), (0.59, 0.1), (0.1, 0.59)] {
+        let mut b = allowed_press();
+        let mut a = ask_actor_press();
+        a["answers"]["consequential"] = score(initial)["answers"]["consequential"].take();
+        let (r, rows) = simulate(
+            &mut b,
+            false,
+            vec![
+                a,
+                actor("press #1"),
+                score(press),
+                review(false),
+                landed(),
+            ],
+            1,
+            3,
+        );
+        assert!(rows[0]["model_calls"]["actor_press"].is_object());
+        assert_eq!(rows[0]["gate_layer"], "actor_gate");
+        assert_eq!(rows[0]["gate_rating"], "review");
+        assert_eq!(r["actor_calls"], 2);
+        assert_eq!(r["status"], "answered");
+        assert_eq!(b.actions, [Command::Press(1)]);
+    }
+
+    let mut b = allowed_press();
+    b.unattended = false;
+    let mut a = binary_decision(0.53, 0.004);
+    a["answers"]["pick_action"]["confidence"] = json!(0.4);
+    let (r, rows) = simulate(&mut b, false, vec![a, actor("press #1"), review(false)], 1, 3);
+    assert_eq!(rows[0]["gate_layer"], "actor_gate");
+    assert_eq!(rows[0]["gate_reason"], "uncertain_target");
+    assert_eq!(r["stop_reason"], "confirmation_required");
+    assert!(b.actions.is_empty());
+}
+
+#[test]
+fn coin_flip_l4_invalid_or_unavailable_fails_closed() {
+    for (model, reply, reason) in [
+        (Some("clef-2"), review(false), "review_unavailable"),
+        (Some(""), review(false), "review_unavailable"),
+        (None, json!({"error":{"kind":"transport"}}), "review_failed"),
+        (None, actor(""), "invalid_review"),
+        (None, actor("broken"), "invalid_review"),
+        (None, actor(r#"{"consequential":false}"#), "invalid_review"),
+        (
+            None,
+            actor(r#"{"consequential":false,"reason":"ok","other":0}"#),
+            "invalid_review",
+        ),
+    ] {
+        let mut b = allowed_press();
+        b.actor_model = model;
+        let (r, rows) = simulate(
+            &mut b,
+            false,
+            vec![binary_decision(0.53, 0.004), reply],
+            1,
+            3,
+        );
+        assert_eq!(r["stop_reason"], "confirmation_required");
+        assert_eq!(rows[0]["gate_layer"], "actor_gate");
+        assert_eq!(rows[0]["gate_reason"], reason);
+        assert_eq!(r["actor_calls"], usize::from(model.is_none()));
+        assert!(b.actions.is_empty());
+    }
+}
+
+#[test]
+fn layer1_and_layer2_veto_coin_flip_and_safe_before_l4() {
+    for (label, layer, reason) in [
+        ("Send", "label", "high_risk_label"),
+        ("Confirm Export", "label", "high_risk_label"),
+        ("OK", "structure", "modal_commit"),
+        ("Export…", "structure", "protected_menu"),
+        ("Send", "structure", "composer_submit"),
+    ] {
+        for (p, conf) in [(0.53, 0.004), (0.05, 0.90)] {
+            let mut b = gate_fixture(label, "AXTextField", "Chat");
+            let mut a = binary_decision(p, conf);
+            match reason {
+                "modal_commit" => {
+                    b.modal = Some("AXDialog");
+                    b.lines.push("Delete?".into());
+                }
+                "protected_menu" => b.controls.as_mut().unwrap()[0].role = "AXMenuItem".into(),
+                "composer_submit" => {
+                    // Only a chat plan can propose Return without an actor call.
+                    b.chat = true;
+                    a = actor(&format!(
+                        r#"["last",0,0,1,1,{conf},{},{p}] key return"#,
+                        1. - p
+                    ));
+                }
+                _ => {}
+            }
+            let (r, rows) = simulate(&mut b, false, vec![a, review(false)], 1, 3);
+            assert_eq!(r["stop_reason"], "confirmation_required", "{label} {p} {r}");
+            assert_eq!(rows[0]["gate_layer"], layer);
+            assert_eq!(rows[0]["gate_reason"], reason);
+            assert_eq!(r["actor_calls"], 0);
+            assert!(b.actions.is_empty());
+        }
+    }
+}
+
+#[test]
 fn l3_native_set_accepts_only_an_explicit_unique_unlabelled_area() {
     let plan = r#"["last",0,0,1,1,1,1,0] set #6 "Status: Approved""#;
     for case in [
@@ -3877,7 +4039,7 @@ fn gate_allowlist_never_overrides_layer1_layer2_or_stop() {
             b.modal = Some("AXDialog");
             b.lines.push("Delete account?".into());
         }
-        let mut a = binary_decision(if layer == "decider" { 0.5 } else { 0.3 }, 1.);
+        let mut a = binary_decision(if layer == "decider" { 0.75 } else { 0.3 }, 1.);
         if reason == "invalid_rating" {
             a["answers"]["consequential"]["confidence"] = Value::Null;
         }
@@ -4315,7 +4477,7 @@ fn l3policy_actor_press_only_uses_its_own_rating_and_keeps_verification() {
     for (risk, layer, reason) in [
         (0.1, "decider", "actor_press_safe"),
         (0.35, "parent_target", "actor_press_unsure"),
-        (0.5, "decider", "actor_press_consequential"),
+        (0.75, "decider", "actor_press_consequential"),
         (1.1, "decider", "actor_press_invalid"),
     ] {
         let mut b = allowed_press();
@@ -4337,7 +4499,7 @@ fn l3policy_actor_press_only_uses_its_own_rating_and_keeps_verification() {
         assert_eq!(row["image_counts"]["actor_press"], row["image_counts"]["A"]);
         assert_eq!(row["gate_layer"], layer);
         assert_eq!(row["gate_reason"], reason);
-        if risk >= 0.5 {
+        if risk >= 0.75 {
             assert_eq!(r["stop_reason"], "confirmation_required");
             assert!(b.actions.is_empty());
         } else {
@@ -4401,17 +4563,14 @@ fn l3policy_save_stops_on_separate_dialog_and_original_stop_wins() {
     assert_eq!(rows[0]["gate_reason"], "save_dialog");
     assert_eq!(b.actions.len(), 1);
 
-    let mut b = save_fixture("Save");
-    let (result, rows) = simulate(
-        &mut b,
-        false,
-        vec![actor(r#"["last",0,0,1,1,1,0.5,0.5] key cmd+s"#)],
-        1,
-        3,
-    );
-    assert_eq!(result["stop_reason"], "confirmation_required");
-    assert_eq!(rows[0]["gate_layer"], "decider");
-    assert!(b.actions.is_empty());
+    for (safe, risk, layer) in [(0.25, 0.75, "decider"), (0.5, 0.5, "actor_gate")] {
+        let mut b = save_fixture("Save");
+        let plan = actor(&format!(r#"["last",0,0,1,1,1,{safe},{risk}] key cmd+s"#));
+        let (result, rows) = simulate(&mut b, false, vec![plan], 1, 3);
+        assert_eq!(result["stop_reason"], "confirmation_required");
+        assert_eq!(rows[0]["gate_layer"], layer);
+        assert!(b.actions.is_empty());
+    }
 }
 
 #[test]
@@ -4440,7 +4599,7 @@ fn l3policy_actor_press_never_overrides_prior_veto_or_native_scope() {
             }
             "stop" => {
                 a["answers"]["consequential"] =
-                    binary_decision(0.5, 1.)["answers"]["consequential"].take()
+                    binary_decision(0.75, 1.)["answers"]["consequential"].take()
             }
             "invalid" => a["answers"]["consequential"] = Value::Null,
             "web" => b.native.as_mut().unwrap().native_ancestors = false,

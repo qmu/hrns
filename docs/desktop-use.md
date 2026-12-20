@@ -467,9 +467,22 @@ a cleared field or a consequential label still asks.
 
 With `"desktop_unattended": true` in the parent configuration, the worker
 never shows the approval panel. The desktop bench uses this setting.
-A consequential rating, a high-risk label or a blocked shortcut stops
-the run with `confirmation_required`. An uncertain choice normally needs
-a separate `actor_gate` review.
+A high-risk label or a blocked shortcut stops the run with
+`confirmation_required` before the independent review.
+
+**Reading the risk score.** The step log records the decision model's
+rating in `gate_rating`. The model estimates the probability that the
+action is consequential and reports its confidence separately.
+
+- At 0.75 or above with confidence of at least 0.50, the rating is `stop`.
+  Both `stop` and `invalid` block input without a separate review.
+- At 0.50 or above, any other valid score is `review`. The independent
+  `actor_gate` reviewer must check the action, even for an allowed Press
+  or a local Save. An unattended run stops with `confirmation_required`
+  if the reviewer is unavailable, the call fails, the reply is invalid
+  or the reviewer finds the action consequential.
+- Below 0.25 with confidence of at least 0.50, the rating is `safe`.
+  All other scores below 0.50 are `unsure` and normally need review.
 
 **Saving a local file.** In unattended background mode, `key cmd+s` can
 save an existing document. The pinned window must still have the same local
@@ -493,8 +506,9 @@ metadata stops verification with `effect_not_observed`. An unchanged time
 after the PID key stops the run with `unsupported_in_background` and
 `save_blocked` set to `mtime_unchanged_after_pid_key`. An initially enabled
 press with no change still stops with `effect_not_observed`. The journal
-records `structure` / `local_save`, the final dispatch (`ax` or `pid_key`)
-and `effect: "mtime"` for a detected change. A key following a press also
+records `structure` / `local_save` unless a separate review was required.
+It records the final dispatch (`ax` or `pid_key`) and `effect: "mtime"`
+for a detected change. A key following a press also
 records `save_first_dispatch` as `ax`. The VM's TextEdit trial copies only
 the two `save_enabled` flags from the AXMain step, using null for missing
 readings. The file URL and timestamps stay private. Untitled documents,
@@ -508,9 +522,10 @@ allowed role and label. This requires complete evidence, the pinned app's
 standard window, native ancestors, no modal, no uncertain pick and no
 submission. If the actor chose the Press after Call A, the decider scores
 that command and retained control once on the same observation. The journal
-records `model_calls.actor_press` and the gate reason. A safe score passes,
-an unsure score uses the same `parent_target` checks, and a consequential or
-invalid score stops input. A changed target voids the score. If the budget
+records `model_calls.actor_press` and the gate reason. A `stop` or invalid
+score stops input. If either score requires `review`, the Press goes to
+`actor_gate`. Otherwise a safe score passes and an unsure score uses the
+same `parent_target` checks. A changed target voids the score. If the budget
 cannot cover both this call and verification, the usual `actor_gate` review
 applies. Earlier label, structural and risk vetoes still apply. If the
 native snapshot fails, `native_unavailable` records the probe or branch
