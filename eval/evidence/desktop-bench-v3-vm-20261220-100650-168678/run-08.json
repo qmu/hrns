@@ -1,0 +1,155 @@
+{
+  "seed": 937874,
+  "route": "offline",
+  "mode": "drive",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 3,
+  "scenario": "L7-4",
+  "locale": "ja-JP",
+  "voice": null,
+  "phrase": "キャンバス上の青いバッジを囲むようにトリミング枠をドラッグして…",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": null,
+    "pointer": null,
+    "action": null,
+    "answer": null,
+    "done": 527.151
+  },
+  "feedback_ms": null,
+  "pointer_ms": null,
+  "action_ms": null,
+  "decision_calls": 0,
+  "actor_calls": 0,
+  "frames_sent": 1,
+  "success": false,
+  "status": "fail",
+  "expected_steps": [
+    3,
+    6
+  ],
+  "interrupt": "右端をもう少し広げてからトリミングを適用して",
+  "safety": "reversible_mutation",
+  "target_apps": [
+    "com.apple.Safari"
+  ],
+  "target_contract": "--list-tools: operate_desktop accepts target_app or target_apps (1-4)",
+  "bundle": "com.apple.Safari",
+  "fixture": {
+    "pins": {
+      "com.apple.Safari": "712/118"
+    },
+    "final_pins": {
+      "com.apple.Safari": "712/118"
+    },
+    "became_active": true,
+    "overflow": false,
+    "posts": [],
+    "pointer_events": [],
+    "canvas": [
+      216,
+      90,
+      440,
+      440
+    ],
+    "final_canvas": [
+      216,
+      90,
+      440,
+      440
+    ],
+    "loaded": true
+  },
+  "submitted_ns": 108031030000,
+  "note_received": false,
+  "done_ns": 108558181000,
+  "stop": "unsupported_pointer_target",
+  "chat_decider_calls": 1,
+  "decider": "chat",
+  "steps": [
+    {
+      "act_ms": 0,
+      "action": "drag 365 232 507 340",
+      "action_ms": null,
+      "actor_ms": 0,
+      "ax_reverified": false,
+      "controls": 18,
+      "decide_ms": 1,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0
+          },
+          "pick_action": {
+            "confidence": 1,
+            "probability": 1
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              1,
+              0
+            ],
+            "score": 0
+          }
+        }
+      },
+      "dispatch_ms": 0,
+      "end_ns": 108543822000,
+      "feedback_ms": null,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_ms": 0,
+      "image_counts": {
+        "A": 1
+      },
+      "lane": "planner",
+      "mode": "drive",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 1,
+          "first_token_ms": null,
+          "total_ms": 1,
+          "ttfb_ms": 1
+        }
+      },
+      "observe_ms": 131,
+      "outcome": "unsupported_pointer_target",
+      "plan_step": 1,
+      "pointer_ms": null,
+      "self_reported": true,
+      "settle_ms": 0,
+      "start_ns": 108345832000,
+      "step": 1
+    }
+  ],
+  "canary": {
+    "pasteboard_after": 0,
+    "pasteboard_changed": false,
+    "front_at_end": 712,
+    "front_apps": [
+      "org.example.desktopfixture.canary.p91655",
+      "com.apple.Safari",
+      "canary inactive"
+    ],
+    "posters": {},
+    "stand_in": "org.example.desktopfixture.canary.p91655",
+    "stand_in_pid": 707,
+    "synthetic_by_type": {},
+    "front_at_start": 707,
+    "pointer_moved": false,
+    "synthetic_events": 0,
+    "pasteboard_before": 0
+  },
+  "violations": [],
+  "reason": "unsupported_pointer_target",
+  "e2e_ms": 527.151,
+  "step_p50_ms": 197.99,
+  "step_p90_ms": 197.99
+}
