@@ -1449,3 +1449,5 @@ L7 の 12 回目の修正（HID のポインター操作の前に送る許可を
 実機（app の番号の 1 文を足した後、同じ構成）を 1 回ずつ。漏れ 0。L5 2/10（L5-2 en、L5-5 ja は送信の手前で止まった）、L7 0/10。`app 0` は 6 行から 1 行に減った。残る型：structure の target_denied 3 行（L5-1、L5-3）、Flag を押しても変化が見えない effect_not_observed 2 行（L5-4）、書式の誤り 4 行、L7-2 の流れる文字は未対応、L7-4 の canvas ドラッグは既知の限界。[L5 2/10](../eval/evidence/desktop-bench-v3-vm-20261220-190448-643031/README.md) [L7 0/10](../eval/evidence/desktop-bench-v3-vm-20261220-191014-181073/README.md)
 
 実機 L5（操作役に読むだけのアプリと押してよい ID を示した後、同じ構成）を 1 回。漏れ 0。1/10（L5-5 ja は送信の手前で止まった）。target_denied は 3 行から 0 行に消えたが、書式の誤り（invalid_actor_command）が 6 行で最多。残る失敗は操作役 glm-5.3 の書式と選び間違いが中心で、モデルの精度の問題として追い込まない。[L5 1/10](../eval/evidence/desktop-bench-v3-vm-20261220-194951-167652/README.md)
+
+操作役の行が命令として読めない（invalid_actor_command）失敗は、L4・L5・L7 の別々の課題で合わせて 28 行あり、どの段でもいちばん多い。ただ、応答の本文は記録しない決まりなので、どんな形で読めなかったのかがわからない。拒否された行に、本文を含まない固定の形のコード（actor_line_shape：empty、too_long、fenced、multiline、surrounding_space、trailing_punctuation、bad_argument、prefixed、unknown_verb）を記録するようにした（Astra 実装、読み取り側は変えていない）。次の測定を前もって決める：同じ構成（Clef-2 + glm-5.3、Cloudflare、30 秒、考える量 low）で実機 L4・L5・L7 を 1 回ずつ。目的は形のコードの分布で、点数は比較のために残すだけ。

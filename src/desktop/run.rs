@@ -1220,6 +1220,7 @@ impl Runner<'_> {
         }
         let cmd = Command::parse(line).map_err(|_| {
             self.row["actor_failure"] = json!("invalid_command");
+            self.row["actor_line_shape"] = json!(line_shape(line));
             err!("invalid_actor_command")
         })?;
         if matches!(cmd, Command::Fail(_)) {

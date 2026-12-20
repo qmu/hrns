@@ -50,6 +50,31 @@ fn one_line_dsl_only() {
 }
 
 #[test]
+fn rejected_actor_line_shapes() {
+    let long = "x".repeat(4097);
+    for (line, shape) in [
+        (" \n", "empty"),
+        (long.as_str(), "too_long"),
+        ("`wait`", "fenced"),
+        ("```\npress #1\n```", "fenced"),
+        ("wait\n\npress #1", "multiline"),
+        ("  press #1 \n", "surrounding_space"),
+        ("wait.\n", "trailing_punctuation"),
+        ("press #1。", "trailing_punctuation"),
+        ("Action: press #1", "prefixed"),
+        ("Command: wait", "prefixed"),
+        ("> click 1 2", "prefixed"),
+        ("Action: invent #1", "unknown_verb"),
+        ("press #97", "bad_argument"),
+        ("wait..", "unknown_verb"),
+        ("click", "bad_argument"),
+    ] {
+        assert!(Command::parse(line).is_err());
+        assert_eq!(line_shape(line), shape);
+    }
+}
+
+#[test]
 fn thresholds_fail_closed() {
     let actions = [Command::Press(1)];
     let mut p = json!({"choice":"c1","probabilities":{"c1":0.75},"confidence":0.60});
@@ -2138,7 +2163,7 @@ fn screen_answer_failures_distinguish_truncation_from_rejection_without_logging_
         (actor(""), "actor_failed", "empty_content"),
         (actor(&format!(r#"done "{}""#, "a".repeat(181))), "invalid_answer", "invalid_answer"),
         (
-            actor("injected"),
+            actor("injectedVerb privatePayload"),
             "invalid_actor_command",
             "invalid_command",
         ),
@@ -2154,6 +2179,11 @@ fn screen_answer_failures_distinguish_truncation_from_rejection_without_logging_
         assert_eq!(r["stop_reason"], stop);
         assert_eq!(rows[0]["image_counts"]["answer"], 0);
         assert_eq!(rows[0]["actor_failure"], reason);
+        if reason == "invalid_command" {
+            assert_eq!(rows[0]["actor_line_shape"], "unknown_verb");
+            let row = rows[0].to_string();
+            assert!(!row.contains("injectedVerb") && !row.contains("privatePayload"));
+        }
         assert!(!rows[0].to_string().contains("142603"));
         assert!(b.actions.is_empty() && r["answer"].is_null());
     }

@@ -283,6 +283,48 @@ impl Element {
     }
 }
 
+// Diagnostics only for rejected lines. Never return provider text.
+pub fn line_shape(line: &str) -> &'static str {
+    fn known_verb(s: &str) -> bool {
+        let verbs = [
+            "wait", "circle", "label", "arrow", "drag", "scroll", "say", "click", "type", "key",
+            "app", "read", "press", "focus", "set", "done", "fail",
+        ];
+        s.split_whitespace()
+            .next()
+            .is_some_and(|v| verbs.contains(&v))
+    }
+
+    if line.strip_suffix('\n').unwrap_or(line).len() > 4096 {
+        return "too_long";
+    }
+    let s = line.trim();
+    if s.is_empty() {
+        "empty"
+    } else if s.len() >= 2 && s.starts_with('`') && s.ends_with('`') {
+        "fenced"
+    } else if s.lines().filter(|l| !l.trim().is_empty()).nth(1).is_some() {
+        "multiline"
+    } else if s != line && Command::parse(s).is_ok() {
+        "surrounding_space"
+    } else if s
+        .strip_suffix(['.', '。'])
+        .is_some_and(|t| Command::parse(t).is_ok())
+    {
+        "trailing_punctuation"
+    } else if known_verb(s) {
+        "bad_argument"
+    } else if s
+        .strip_prefix('>')
+        .or_else(|| s.split_once([':', '：']).map(|(_, t)| t))
+        .is_some_and(known_verb)
+    {
+        "prefixed"
+    } else {
+        "unknown_verb"
+    }
+}
+
 impl Command {
     // Only unmodified navigation keys may cross the locked PID boundary.
     pub fn locked_scroll(&self) -> Option<&str> {

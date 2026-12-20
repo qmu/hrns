@@ -642,6 +642,7 @@ conversation. The Web worker retains its existing restriction on desktop tools.
   limit. The row records `actor_max_output_tokens` and, on failure, a
   fixed `actor_failure` code such as `length`, `refusal`, `empty_content`,
   `invalid_command` or `http`. It omits the response body.
+  For rejected actor commands, `actor_line_shape` records a fixed local code and never the line itself.
   Each step measures `feedback_ms` at the acknowledged target highlight,
   `pointer_ms` at the end of the glide and `action_ms` at the first successful
   AX action or posted input. These are elapsed milliseconds since step start.
