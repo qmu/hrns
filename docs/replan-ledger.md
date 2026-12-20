@@ -1423,3 +1423,7 @@ L7 の 11 回目の修正（drive のドラッグの送り元を HID のシス�
 L7 の 12 回目の修正（HID のポインター操作の前に送る許可を確かめる、送ったイベントの数を記録、ゲストの hrns に Post Event の許可）。Cargo は 3 構成とも合格。オフラインは L7 8/10、L6 10/10、L5 10/10、L4 8/10、L3 10/12、L1+L2 24/24。L7-4 は 10 個のイベントを作って 10 個とも送り、送る許可もあり、押した直後のカーソルも正しい位置なのに、canvas の記録は 0 件。12 回直して届かないので、drive の canvas ドラッグは既知の限界として記録し、ここで追うのをやめる。[オフライン L7 8/10](../eval/evidence/desktop-bench-v3-vm-20261220-144035-156324/README.md)
 
 2026-12-20 利用者の判断：OpenRouter のクレジットは追加しない。Jev はやめ、実機は Clef-2 だけで測る。Clef-2 は判定専用で文を作れないので、操作役も Cloudflare の同じアカウントのモデル（@cf/openai/gpt-oss-120b）に替え、OpenRouter を一切使わない構成で回す。
+
+実機 L4（OpenRouter を使わない構成：判定 Clef-2、操作役 @cf/openai/gpt-oss-120b、どちらも Cloudflare）を 1 回。0/10。経路は動いた（アカウント ID・鍵の記録への漏れ 0）。失敗は操作役の書式：invalid_actor_command 5、empty_content 2、L4-1 と L4-3 は判定役が consequential と見て確認待ちで止まった 4。最初の試みは、設定に本物のアカウント ID が入っていてベンチがモデルを呼ぶ前に拒否した（モデル呼び出し 0、行なし）。ベンチは設定のアカウントを dummy と書かせ、中継でだけ差し込むように直した。[実機 L4 0/10](../eval/evidence/desktop-bench-v3-vm-20261220-151105-545443/README.md)
+
+次の操作役を選ぶため、Cloudflare の会話モデル 7 つに同じ 1 行コマンドの問い（名前を Atlas に変える）を 1 回ずつ送った。1 行の正しい書式で返したのは glm-5.3、qwen3.8-27b、deepseek-v4.1-flash、inkling-2-small。gpt-oss-120b は 3 行返した（これが invalid_actor_command の原因と見られる）。以後の実機は操作役 @cf/zai-org/glm-5.3 で、L4〜L7 を 1 回ずつ。上の gpt-oss-120b の L4 はそのまま残す。
