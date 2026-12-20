@@ -1436,3 +1436,5 @@ L7 の 12 回目の修正（HID のポインター操作の前に送る許可を
 繰り返し出た失敗の型は二つ：判定役の過剰停止（L4・L5・L7 で 7 行）と、操作役の時間切れ（L5・L7 で 8 行）。
 
 操作役の時間切れの調べ（Astra、ソースと記録だけ）：15 秒は desktop_call_timeout_ms の既定値。時間切れの行はすべて操作役に画像を送っていない（image_counts.actor=0）ので、画像のせいではなく glm-5.3 の応答が遅いだけ。次の構成を前もって決めて 1 回ずつ測る：同じ判定役・操作役で desktop_call_timeout_ms を 30000（判定役にも効く）。上の 15 秒の行はそのまま残す。
+
+実機（Clef-2 + glm-5.3、Cloudflare、desktop_call_timeout_ms 30000）を 1 回ずつ。漏れ 0。L4 2/10、L5 2/10、L7 0/10（15 秒のときと同じ数）。時間切れは消えたが、代わりに操作役が出力の上限（2048）を考えるだけで使い切る length が 7 行。判定役 Clef-2 の consequential による停止は 11 行で、いちばん多い失敗の型。これ以上、上限を動かして測り直すことはしない。[L4](../eval/evidence/desktop-bench-v3-vm-20261220-153654-148704/README.md) [L5](../eval/evidence/desktop-bench-v3-vm-20261220-154123-470356/README.md) [L7](../eval/evidence/desktop-bench-v3-vm-20261220-154941-198295/README.md)
