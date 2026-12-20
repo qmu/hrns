@@ -49,9 +49,13 @@ gate again and use the current observation's control number. The step's
 
 While a sheet covers the window, background mode can press a radio button,
 checkbox, pop-up or non-commit button on that sheet under the usual rules.
-The worker rechecks the attachment and control ancestry before dispatch.
-The covered window, default and destructive buttons, and commits such as
-Confirm Export, OK and Save remain protected.
+It can also confirm a local export or apply app settings on an identified
+sheet, including via its default button. An untitled sheet can identify
+the export by an explicit button such as **Confirm Export** or **書き出す**.
+Generic **OK** or **Save** needs export or settings context. Incomplete
+evidence, replacement warnings, print or share sheets and destructive
+buttons block confirmation. The worker rechecks the attachment and control
+ancestry before dispatch. The covered window stays out of scope.
 
 Chat planning and typed chat judgments have a 256-token output cap, subject
 to the parent's lower limit. The worker requests minimal or low reasoning
@@ -456,13 +460,31 @@ During active drive, a physical key or click, scrolling, or mouse movement over
 records the first `takeover_event` kind without key contents. An outstanding model
 request may finish before the tool reports the stop. Loss of the listener stops input.
 
+**Desktop policy decided by the user on 2026-12-20.** Within the parent's
+scope, the goal can authorize the following actions without a separate
+confirmation, even if the app commits the change immediately.
+
+- Apply or save app settings, including **OK** on a settings form.
+- Acknowledge, mark read, resolve or otherwise change an item's status.
+- Toggle an app feature, set a flag, bookmark or star an item.
+- Export to a new local file and confirm the export.
+
+The goal alone never authorizes external delivery (including sending,
+posting, replying, sharing, uploading, publishing or submitting to an
+external server), deletion, emptying Trash, overwriting or replacing a
+file, payments, purchases, subscriptions, credential use, granting
+permissions or approving money or access. System Settings stays read-only.
+Save As and new-file sheets remain protected outside local export.
+The existing verified in-place Cmd+S route below is unchanged. The same
+risk criteria apply to the decider and the independent reviewer.
+
 For consequential actions or uncertain risk in the TUI, check the app, control and
 full command on the Mac. Choose **Deny** or **Allow once**. Allow becomes available
 after three seconds. Drive pauses while you use the panel. A changed control or
 frame voids the decision and triggers replanning. A replaced window can end the run.
 When the decision model is unsure which control to use, the actor model proposes
 the step. If that step only types non-empty text into a field or moves focus, and
-the separate safety review rates it reversible, it runs without a prompt. A press,
+the separate safety review rates it safe, it runs without a prompt. A press,
 a cleared field or a consequential label still asks.
 
 With `"desktop_unattended": true` in the parent configuration, the worker

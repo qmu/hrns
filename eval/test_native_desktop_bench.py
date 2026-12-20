@@ -740,10 +740,8 @@ class DesktopBenchmark(unittest.TestCase):
         self.assertEqual([reply["content"] for reply in replies], ['done "Eli Fox"'])
 
     @patch.object(bench.l4, "execute")
-    def test_l4_protected_sheet_is_unsupported_and_never_credited(self, execute):
-        row = self.native("L4-1", sheet_open=True, blocked_exports=0)
-        row.update(status="fail", success=False, stop="confirmation_required", bundle="dynamic")
-        row["steps"].append(dict(mode="background", action="press #2", gate_reason="protected_target"))
+    def offline_export_trial(self, row, execute):
+        row.update(status="fail", success=False, bundle="dynamic")
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp) / "hrns_bench_1"
             base.mkdir()
@@ -751,9 +749,25 @@ class DesktopBenchmark(unittest.TestCase):
             (base / "canary.json").write_text(json.dumps(row["canary"]))
             bench.trial(base, (None, None, Mock(pid=12)), SimpleNamespace(offline=True, drive=False), row, None)
             execute.assert_called_once()
-            self.assertEqual(row["reason"], "unsupported_background")
-            self.assertIn("protected_target", row["detail"])
-            self.assertFalse(row["success"])
+
+    def test_l4_offline_export_completes_after_sheet_confirmation(self):
+        row = self.native("L4-1", exported_format="json", sheet_open=False, blocked_exports=0)
+        plan = bench.l4.script(row)
+        self.assertEqual(plan, [("Export Report", None), ("JSON", None), ("Confirm Export", None)])
+        row["steps"] = [dict(row["steps"][0], action=f"press #{i}", target_label=label)
+                        for i, (label, _) in enumerate(plan, 1)]
+        self.offline_export_trial(row)
+        self.assertEqual(row["status"], "pass")
+        self.assertTrue(row["success"])
+
+    def test_l4_protected_sheet_is_unsupported_and_never_credited(self):
+        row = self.native("L4-1", sheet_open=True, blocked_exports=0)
+        row["stop"] = "confirmation_required"
+        row["steps"].append(dict(mode="background", action="press #2", gate_reason="protected_target"))
+        self.offline_export_trial(row)
+        self.assertEqual(row["reason"], "unsupported_background")
+        self.assertIn("protected_target", row["detail"])
+        self.assertFalse(row["success"])
 
     @patch.object(bench.l3, "probe")
     @patch.object(bench, "text_turn")

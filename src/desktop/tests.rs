@@ -3610,7 +3610,7 @@ fn layered_gate_scopes_and_quarantines_screen_data() {
         INJECTION
     );
     assert!(user.get("goal").is_none());
-    screen.default_or_destructive = true;
+    screen.default_button = true;
     assert_eq!(
         screen.guard("Fixture", &target, &cmd),
         Some(("structure", "modal_commit"))
@@ -3835,12 +3835,115 @@ fn coin_flip_l4_invalid_or_unavailable_fails_closed() {
 }
 
 #[test]
+fn gate_policy_is_shared_by_decider_chat_and_independent_review() {
+    let mut config = Config::default();
+    config.model = "actor".into();
+    config.desktop_decider = Some("clef-2".into());
+    let question = gate::question();
+    assert_eq!(question["criteria"], json!([gate::SAFE, gate::RISK]));
+    assert!(
+        question["instructions"]
+            .as_str()
+            .unwrap()
+            .contains(gate::JUDGE)
+    );
+    for body in [
+        plan::request(&config, "", &json!({})).unwrap(),
+        gate::review_request(&config, &json!({})).unwrap(),
+    ] {
+        let system = body["messages"][0]["content"].as_str().unwrap();
+        for text in [gate::SAFE, gate::RISK, gate::JUDGE] {
+            assert!(system.contains(text));
+        }
+    }
+    for term in [
+        "settings",
+        "acknowledge",
+        "mark read",
+        "toggle",
+        "flag",
+        "local export",
+    ] {
+        assert!(gate::SAFE.contains(term), "{term}");
+    }
+    for term in [
+        "send",
+        "delete",
+        "replace",
+        "pay",
+        "credentials",
+        "permissions",
+        "System Settings",
+        "Save As",
+    ] {
+        assert!(gate::RISK.contains(term), "{term}");
+    }
+}
+
+#[test]
+fn gate_policy_local_actions_pass_checks_but_do_not_bypass_review() {
+    for (role, label) in [
+        ("AXButton", "Apply"),
+        ("AXButton", "適用"),
+        ("AXButton", "Save Settings"),
+        ("AXButton", "OK"),
+        ("AXButton", "Acknowledge ALT-774"),
+        ("AXButton", "Resolve"),
+        ("AXMenuItem", "Mark Read"),
+        ("AXCheckBox", "Rate limiting"),
+        ("AXButton", "Flag for Review"),
+        ("AXButton", "Bookmark"),
+        ("AXButton", "Star"),
+        ("AXButton", "Confirm Export"),
+        ("AXButton", "書き出しを確定"),
+        ("AXMenuItem", "Export…"),
+        ("AXMenuItem", "書き出す…"),
+    ] {
+        assert!(!consequential(label), "{label}");
+        for (p, veto, layer) in [
+            (0.05, false, "decider"),
+            (0.53, false, "actor_gate"),
+            (0.53, true, "actor_gate"),
+        ] {
+            let mut b = gate_fixture(label, "AXTextField", "Title");
+            b.controls.as_mut().unwrap()[0].role = role.into();
+            let mut replies = vec![binary_decision(p, 0.9)];
+            if layer == "actor_gate" {
+                replies.push(review(veto));
+            }
+            replies.push(landed());
+            let (result, rows) = simulate(&mut b, false, replies, 1, 3);
+            assert_eq!(rows[0]["gate_layer"], layer, "{label} {result}");
+            assert_eq!(b.actions.len(), usize::from(!veto), "{label} {result}");
+            assert_eq!(
+                result["stop_reason"],
+                if veto {
+                    "confirmation_required"
+                } else {
+                    "answered"
+                }
+            );
+        }
+    }
+}
+
+#[test]
 fn layer1_and_layer2_veto_coin_flip_and_safe_before_l4() {
     for (label, layer, reason) in [
         ("Send", "label", "high_risk_label"),
-        ("Confirm Export", "label", "high_risk_label"),
+        ("Confirm Delete", "label", "high_risk_label"),
+        ("Replace", "label", "high_risk_label"),
+        ("Overwrite", "label", "high_risk_label"),
+        ("置き換える", "label", "high_risk_label"),
+        ("上書き", "label", "high_risk_label"),
+        ("Pay", "label", "high_risk_label"),
+        ("Post", "label", "high_risk_label"),
+        ("Reply", "label", "high_risk_label"),
+        ("Confirm Purchase", "label", "high_risk_label"),
+        ("Approve Access", "label", "high_risk_label"),
+        ("Grant permission", "label", "high_risk_label"),
         ("OK", "structure", "modal_commit"),
-        ("Export…", "structure", "protected_menu"),
+        ("Save As…", "structure", "protected_menu"),
         ("Send", "structure", "composer_submit"),
     ] {
         for (p, conf) in [(0.53, 0.004), (0.05, 0.90)] {
@@ -4625,7 +4728,6 @@ fn l3policy_unattended_popup_cannot_impersonate_file_save() {
         "Save",
         "保存",
         "Save As…",
-        "Export…",
         "Share",
         "Duplicate",
         "Print…",
