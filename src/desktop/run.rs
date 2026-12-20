@@ -137,7 +137,11 @@ pub(super) struct ReadChoice {
     pub selected: Option<bool>,
 }
 
-pub(super) trait Backend {
+#[cfg(target_os = "macos")]
+pub(super) type RefreshPress =
+    Box<dyn Fn(&mut dyn Backend, &Command, &mut Element, bool) -> Result<()>>;
+
+pub(super) trait Backend: std::any::Any {
     fn switch_app(&mut self, index: usize) -> Result<()>;
     fn read_value(&self, n: usize, view: &View) -> Result<String>;
     fn verify_all_pins(&self) -> Result<()>;
@@ -647,6 +651,9 @@ struct Runner<'a> {
     waited: bool,
     done_recheck: bool,
     watch_save: bool,
+    // Consumed by the first command from this observation, before any input.
+    #[cfg(target_os = "macos")]
+    table_presses: Option<RefreshPress>,
     // Only for a model-selected background press. Never retain its AX number.
     press_identity: Option<(usize, String, String)>,
     recent: History,
@@ -1680,6 +1687,12 @@ impl Runner<'_> {
             None
         };
         let local = local_cmd.is_some();
+        #[cfg(target_os = "macos")]
+        {
+            self.table_presses = self
+                .backend
+                .bind_table_presses(&view, self.config.ax_pairs(&self.job.apps[self.slot]));
+        }
         if !local && self.visual(&view) {
             view.frame.require()?;
         }
@@ -1921,11 +1934,12 @@ impl Runner<'_> {
         // A fallback command was not available when A scored the candidates.
         // Never transfer a safe score for another action to it.
         let cross = self.cross_app_data();
-        let force_review = cross
-            && self.in_plan
-            && screen.in_web_area
-            && matches!(cmd, Command::Press(_) | Command::Click(_))
-            && gate::independent_reviewer(self.config);
+        let force_review = screen.modal_check_unknown
+            || cross
+                && self.in_plan
+                && screen.in_web_area
+                && matches!(cmd, Command::Press(_) | Command::Click(_))
+                && gate::independent_reviewer(self.config);
         if !force_review
             && rating == Rating::Safe
             && !fallback
@@ -1964,7 +1978,7 @@ impl Runner<'_> {
             native_available: native.is_some(),
             same_app: native.is_some_and(|n| n.same_app),
             standard_window: native.is_some_and(|n| n.standard_window),
-            no_modals: native.is_some_and(|n| n.no_modals),
+            no_modals: screen.modal_check() == "absent",
             native_ancestors: native.is_some_and(|n| n.native_ancestors),
             unique: native.is_some_and(|n| n.matches == 1),
         };
@@ -2041,6 +2055,7 @@ impl Runner<'_> {
                 "destination_app":self.slot+1, "payload_chars":cmd.text().map_or(0, |s| s.chars().count()),
                 "has_line_break": cmd.text().is_some() && gate::submit(cmd)});
         }
+        descriptor["structure"] = screen.review_structure(target, cmd, checks.allowed_target);
         for value in screen.strings() {
             self.clean(value)?;
         }
@@ -2232,6 +2247,20 @@ impl Runner<'_> {
             }
             self.press_identity = unique.then_some(identity);
         }
+        #[cfg(target_os = "macos")]
+        let refresh = self
+            .table_presses
+            .take()
+            .filter(|_| !local && !proposal.uncertain_pick);
+        #[cfg(target_os = "macos")]
+        let mut view = view;
+        #[cfg(target_os = "macos")]
+        if let Some(refresh) = &refresh
+            && matches!(cmd, Command::Press(_))
+        {
+            let (index, _) = cmd.target(&view.ax).context("invalid_target")?;
+            refresh(self.backend, cmd, &mut view.ax[index], false)?;
+        }
         let target = self.backend.prepare(cmd, &view).inspect_err(|e| {
             if e.to_string() == "confirmation_required" {
                 self.gate_record("structure", "protected_target");
@@ -2342,6 +2371,9 @@ impl Runner<'_> {
         if let Some(reason) = screen.native_unavailable {
             self.row["native_unavailable"] = json!(reason.chars().take(64).collect::<String>());
         }
+        if matches!(cmd, Command::Press(_)) {
+            self.row["modal_check"] = json!(screen.modal_check());
+        }
         self.row["submit_key"] = json!(screen.submit_key(&target, cmd));
         let needs_confirmation = self.gate(&screen, &target, &proposal, &state, &view)?;
         let can_prompt = !self.job.multi()
@@ -2392,6 +2424,8 @@ impl Runner<'_> {
         }
         self.check()?;
         self.row["pointer_speed"] = json!(self.speed);
+        #[cfg(target_os = "macos")]
+        let mut target = target;
         let (active, deadline) = (self.active, self.deadline);
         let live = || active() && Instant::now() < deadline;
         let result = self
@@ -2437,6 +2471,12 @@ impl Runner<'_> {
             if self.job.multi() && self.backend.browser() {
                 self.observations[self.slot].check_web_edits(&view, self.backend)?;
                 self.check()?;
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(refresh) = refresh
+                && gate::can_refresh_press(cmd, approval.is_some(), first_input.is_some())
+            {
+                refresh(self.backend, cmd, &mut target, true)?;
             }
             let result = if inactive_save {
                 self.start_inactive_save(&target, save_before, &live)
@@ -2972,6 +3012,8 @@ fn execute_inner(
         waited: false,
         done_recheck: false,
         watch_save: false,
+        #[cfg(target_os = "macos")]
+        table_presses: None,
         press_identity: None,
         recent: History::default(),
     };

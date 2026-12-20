@@ -15,6 +15,19 @@ unsafe extern "C" {
     ) -> i32;
 }
 
+// A positive sighting is conclusive even if another app could not be inspected.
+fn combine_modals(checks: impl IntoIterator<Item = Option<bool>>) -> Option<bool> {
+    let mut clear = Some(true);
+    for check in checks {
+        match check {
+            Some(false) => return Some(false),
+            None => clear = None,
+            Some(true) => {}
+        }
+    }
+    clear
+}
+
 fn is_modal(role: &str) -> bool {
     matches!(role, "AXAlert" | "AXSheet" | "AXDialog" | "AXSystemDialog")
 }
@@ -143,16 +156,41 @@ impl Mac {
                 screen.in_web_area = true;
             }
             if depth == 0 {
-                let items = node.children(97);
+                // A partial sibling list cannot prove there are no fields
+                // or no separate submission controls. Keep the usual L2
+                // label checks even if the stricter count is unavailable.
+                let siblings = (self.apps.len() > 1 && target.role == "AXButton")
+                    .then(|| node.bounded_list("AXChildren", 96))
+                    .flatten();
+                screen.sibling_fields = siblings
+                    .as_ref()
+                    .filter(|items| items.iter().any(|b| b.same(handle)))
+                    .map(|_| 0);
+                let items = siblings.unwrap_or_else(|| node.children(97));
                 screen.incomplete = items.len() > 96;
                 for b in items.iter().take(96) {
                     if start.elapsed() > Duration::from_secs(2) || self.cancelled() {
                         bail!("target_changed")
                     }
-                    if !b.belongs(self.target.pid)
-                        || unsafe { CFEqual(b.0, handle.0) != 0 }
-                        || b.text("AXRole").as_deref() != Some("AXButton")
-                    {
+                    if b.same(handle) {
+                        continue;
+                    }
+                    let Some(role) = b
+                        .belongs(self.target.pid)
+                        .then(|| b.text("AXRole"))
+                        .flatten()
+                    else {
+                        screen.sibling_fields = None;
+                        continue;
+                    };
+                    if role != "AXButton" {
+                        if matches!(
+                            role.as_str(),
+                            "AXTextField" | "AXTextArea" | "AXEditableText"
+                        ) && let Some(n) = &mut screen.sibling_fields
+                        {
+                            *n += 1;
+                        }
                         continue;
                     }
                     let name = ["AXTitle", "AXLabel", "AXDescription", "AXIdentifier"]
@@ -641,25 +679,28 @@ impl Mac {
             match self.native_press(handle, target, &mut screen.window_subrole_status) {
                 Ok(mut snapshot) => {
                     if snapshot.no_modals && self.apps.len() > 1 {
-                        snapshot.no_modals = self.apps.iter().enumerate().all(|(i, slot)| {
-                            i == self.active
-                                || slot
-                                    .app
-                                    .bounded_list("AXWindows", 32)
-                                    .is_some_and(|windows| {
-                                        slot.window.as_ref().is_some_and(|w| {
-                                            windows.iter().any(|item| item.same(w))
-                                        }) && self.inspect_pid_tree(
-                                            slot.target.pid,
-                                            windows,
-                                            Self::modal_free,
-                                        ) == Ok(true)
-                                    })
-                        });
+                        let clear =
+                            combine_modals(self.apps.iter().enumerate().map(|(i, slot)| {
+                                if i == self.active {
+                                    return Some(true);
+                                }
+                                let windows = slot.app.bounded_list("AXWindows", 32)?;
+                                let pinned = slot.window.as_ref()?;
+                                if !windows.iter().any(|item| item.same(pinned)) {
+                                    return None;
+                                }
+                                self.inspect_pid_tree(slot.target.pid, windows, Self::modal_free)
+                                    .ok()
+                            }));
+                        screen.modal_check_unknown = clear.is_none();
+                        snapshot.no_modals = clear == Some(true);
                     }
                     screen.native = Some(snapshot);
                 }
-                Err(reason) => screen.native_unavailable = Some(reason),
+                Err(reason) => {
+                    screen.modal_check_unknown = true;
+                    screen.native_unavailable = Some(reason);
+                }
             }
         }
         Ok(screen)
@@ -813,4 +854,229 @@ fn l3fix11_nonwindow_subrole_failure_keeps_its_code_and_blocks_the_walk() {
         modal_metadata("AXGroup", Err(error), |_| panic!()),
         Err(error)
     );
+}
+
+#[test]
+fn other_app_modal_probe_does_not_conflate_failure_and_presence() {
+    assert_eq!(combine_modals([Some(true), Some(true)]), Some(true));
+    assert_eq!(combine_modals([Some(true), None]), None);
+    assert_eq!(combine_modals([None, Some(false)]), Some(false));
+    assert_eq!(combine_modals([Some(false), None]), Some(false));
+}
+
+#[test]
+fn rebuilt_row_requires_one_matching_identifier_in_the_original_table() {
+    let find = |rows: &[(&str, bool)]| {
+        let mut result = None;
+        for (index, &(id, same_table)) in rows.iter().enumerate() {
+            record_button(&mut result, index, "ALT-774", id, same_table).ok()?;
+        }
+        result
+    };
+    assert_eq!(find(&[("ALT-774", true)]), Some(0));
+    assert_eq!(find(&[("ALT-773", true)]), None);
+    assert_eq!(find(&[("ALT-774", false)]), None);
+    assert_eq!(find(&[("ALT-774", true), ("ALT-774", true)]), None);
+    assert_eq!(find(&[("ALT-774", true), ("ALT-773", true)]), None);
+}
+
+// The observation number only selects a binding. It is never used to
+// locate a control in the new tree.
+struct TableButton {
+    index: usize,
+    table: Owned,
+    screen: Screen,
+}
+
+fn record_button<T>(
+    found: &mut Option<T>,
+    candidate: T,
+    expected_id: &str,
+    id: &str,
+    same_table: bool,
+) -> Probe<()> {
+    if found.is_some() || expected_id.trim().is_empty() || expected_id != id || !same_table {
+        return Err("table.identity");
+    }
+    *found = Some(candidate);
+    Ok(())
+}
+
+impl Owned {
+    fn parent_table(&self, pid: i32) -> Option<Owned> {
+        let mut parent = self.attr("AXParent")?;
+        for _ in 0..16 {
+            if !parent.belongs(pid) {
+                return None;
+            }
+            match parent.text("AXRole")?.as_str() {
+                "AXTable" => return Some(parent),
+                "AXRow" | "AXCell" | "AXGroup" => parent = parent.attr("AXParent")?,
+                _ => return None,
+            }
+        }
+        None
+    }
+}
+
+// Keep the AX handles inside the adapter. Other backends retain their
+// ordinary prepare/dispatch behavior and never receive a rebinding hook.
+impl dyn Backend {
+    pub(in crate::desktop) fn bind_table_presses(
+        &self,
+        view: &View,
+        pairs: Option<&[[String; 2]]>,
+    ) -> Option<crate::desktop::run::RefreshPress> {
+        let mac = (self as &dyn std::any::Any).downcast_ref::<Mac>()?;
+        let pairs = pairs?;
+        let app = mac.name.to_str().ok()?;
+        if mac.mode != Mode::Background
+            || mac.apps.len() != 1
+            || !mac.complete
+            || view.surface.sheet
+            || mac.settings_read
+            || mac.browser()
+            || !mac.restricted
+        {
+            return None;
+        }
+        let w = mac.window.as_ref()?;
+        let start = Instant::now();
+        let mut pins = Vec::new();
+        for (index, (target, handle)) in view.ax.iter().zip(&mac.elements).enumerate() {
+            if mac.cancelled() || start.elapsed() > Duration::from_millis(250) {
+                break;
+            }
+            if target.role != "AXButton"
+                || !target.press
+                || !target.enabled
+                || !crate::desktop::gate::allowed_target(pairs, target)
+                || view
+                    .ax
+                    .iter()
+                    .filter(|e| e.role == target.role && e.label == target.label)
+                    .count()
+                    != 1
+            {
+                continue;
+            }
+            let Some(table) = handle.parent_table(mac.target.pid) else {
+                continue;
+            };
+            if !mac.in_window(handle, w)
+                || !mac.in_window(&table, w)
+                || handle.native_path(w, mac.target.pid) != Ok(true)
+                || handle.describe(target.id.clone()).as_ref() != Some(target)
+            {
+                continue;
+            }
+            let Ok(screen) = mac.screen_for(handle, target) else {
+                continue;
+            };
+            if screen.identifier.trim().is_empty()
+                || screen.incomplete
+                || screen.modal_role.is_some()
+                || screen
+                    .guard(app, target, &Command::Press(index + 1))
+                    .is_some()
+                || handle.optional_text("AXIdentifier").as_ref() != Some(&screen.identifier)
+            {
+                continue;
+            }
+            pins.push(TableButton {
+                index,
+                table,
+                screen,
+            });
+        }
+        if pins.is_empty() || mac.no_modals() != Some(true) {
+            return None;
+        }
+        let window = Owned::new(unsafe { CFRetain(w.0) })?;
+        let pid = mac.target.pid;
+        Some(Box::new(move |backend, cmd, target, prepared| {
+            let Command::Press(n) = cmd else {
+                return Ok(());
+            };
+            let Some(pin) = pins.iter().find(|p| p.index + 1 == *n) else {
+                return Ok(());
+            };
+            let mac = (backend as &mut dyn std::any::Any)
+                .downcast_mut::<Mac>()
+                .ok_or(TargetChanged("backend"))?;
+            if pid != mac.target.pid || !mac.window()?.same(&window) || mac.observed_sheet.is_some()
+            {
+                return Err(Box::new(TargetChanged("pid_or_window")));
+            }
+            pin.refresh(mac, &window, cmd, target, prepared)
+        }))
+    }
+}
+
+impl TableButton {
+    fn refresh(
+        &self,
+        mac: &mut Mac,
+        window: &Owned,
+        cmd: &Command,
+        target: &mut Element,
+        prepared: bool,
+    ) -> Result<()> {
+        let mut found = None;
+        let complete = mac.inspect_tree(
+            vec![Owned::new(unsafe { CFRetain(window.0) }).context("target_changed")?],
+            |node, role| {
+                if role == target.role
+                    && control_label(|key| node.optional_text(key))? == target.label
+                {
+                    record_button(
+                        &mut found,
+                        Owned::new(unsafe { CFRetain(node.0) }).ok_or("table.handle")?,
+                        &self.screen.identifier,
+                        &node
+                            .optional_text("AXIdentifier")
+                            .ok_or("table.identifier")?,
+                        node.parent_table(mac.target.pid)
+                            .is_some_and(|t| t.same(&self.table)),
+                    )?;
+                }
+                Ok(true)
+            },
+        );
+        if complete != Ok(true) {
+            return Err(Box::new(TargetChanged("identity")));
+        }
+        let handle = found.ok_or(TargetChanged("identity"))?;
+        let current = handle
+            .describe(target.id.clone())
+            .ok_or(TargetChanged("handle"))?;
+        if !target.same_table_button(&current) {
+            return Err(Box::new(TargetChanged("identity")));
+        }
+        mac.recheck(&handle, cmd, &current)?;
+        let screen = mac.action_screen(&handle, &current, cmd)?;
+        if !screen.clear_native_press()
+            || screen.guard(mac.name.to_str()?, &current, cmd).is_some()
+            || (prepared && mac.prepared_screen.as_ref() != Some(&screen))
+        {
+            return Err(Box::new(TargetChanged("screen")));
+        }
+        // Compare the same scope captured before planning. The two extra
+        // native probes above must pass and, at dispatch, match preparation.
+        let mut context = screen;
+        context.native = None;
+        context.window_subrole_status = None;
+        if context != self.screen {
+            return Err(Box::new(TargetChanged("screen")));
+        }
+        if prepared {
+            mac.prepared = Some(handle);
+        } else {
+            *mac.elements
+                .get_mut(self.index)
+                .ok_or(TargetChanged("index"))? = handle;
+        }
+        *target = current;
+        Ok(())
+    }
 }
