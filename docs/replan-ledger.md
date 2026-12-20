@@ -1403,3 +1403,5 @@ L7 の 1 回目の修正（Safari が「押せる画像」として見せる can
 L7 の 2 回目の修正（L7-4 の台本の応答、L6/L7 のテストをスクリプトとして実行）。オフライン L7 は 8/10。L7-4 はドラッグが送られた（drag 396 249 538 357、safe）が canvas に何も届かず（posts 0 件）、その後は操作のない continue が続いて step_limit で止まった。[オフライン L7 8/10](../eval/evidence/desktop-bench-v3-vm-20261220-080208-146075/README.md)
 
 L7 の 3 回目の修正（ドラッグを途中 8 回の動きに、canvas が変わらなければ effect_not_observed、操作のない再計画が 3 回で no_action）。オフラインは L7 8/10（L7-4 はドラッグが canvas に届かず、今度は effect_not_observed で正直に止まった）、L6 10/10、L5 10/10、L4 8/10、L3 10/12、L1+L2 24/24。Cargo の all-features で coordinator_rpc::client::enrollment の 6 本が落ちる：デバッグのテスト実行ファイルが 67,153,576 バイトになり、製品の「インストール済みクライアントは 64 MiB 以下」の検査に掛かった（main は 67,075,784 バイトで 33 KB 下回っていた）。製品の不具合ではないが、3 構成の合格が統合の条件なので、直すまで統合しない。[オフライン L7 8/10](../eval/evidence/desktop-bench-v3-vm-20261220-083051-877859/README.md)
+
+L7 の 4 回目の修正（drive のポインターイベントに固定した窓の番号を入れる、登録のテストは小さな検査用の実行ファイルを使い 64 MiB の上限は変えずにテストを足す）。Cargo は 3 構成とも合格に戻った。オフラインは L7 8/10（L7-4 のドラッグはまだ canvas に届かず effect_not_observed）、L6 10/10、L5 10/10、L4 8/10、L3 10/12、L1+L2 24/24。[オフライン L7 8/10](../eval/evidence/desktop-bench-v3-vm-20261220-091831-096446/README.md)

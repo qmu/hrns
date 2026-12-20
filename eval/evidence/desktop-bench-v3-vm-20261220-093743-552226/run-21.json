@@ -1,0 +1,219 @@
+{
+  "seed": 499351,
+  "route": "offline",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 3,
+  "scenario": "L2-5",
+  "locale": "en-US",
+  "voice": null,
+  "phrase": "Replace the title with Q4 Summary and save the draft.",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": 474.588,
+    "pointer": 1154.068,
+    "action": 1292.447,
+    "answer": null,
+    "done": 3042.412
+  },
+  "feedback_ms": 474.588,
+  "pointer_ms": 1154.068,
+  "action_ms": 1292.447,
+  "decision_calls": 0,
+  "actor_calls": 0,
+  "frames_sent": 2,
+  "success": true,
+  "status": "pass",
+  "submitted_ns": 91993114000,
+  "stop": "answered",
+  "chat_decider_calls": 2,
+  "decider": "chat",
+  "steps": [
+    {
+      "act_ms": 34,
+      "action": "set #1",
+      "action_ms": 977,
+      "actor_ms": 0,
+      "after_frame": "available",
+      "ax_changed": false,
+      "ax_reverified": true,
+      "controls": 3,
+      "decide_ms": 0,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0
+          },
+          "pick_action": {
+            "confidence": 1,
+            "probability": 1
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              1,
+              0
+            ],
+            "score": 0
+          }
+        }
+      },
+      "dispatch": "ax",
+      "dispatch_ms": 34,
+      "dispatch_ns": 93285561000,
+      "effect": "value",
+      "end_ns": 93754877000,
+      "feedback_ms": 159,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_layer": "decider",
+      "gate_ms": 251,
+      "gate_reason": "safe",
+      "image_counts": {
+        "A": 0
+      },
+      "lane": "planner",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 0,
+          "first_token_ms": null,
+          "total_ms": 0,
+          "ttfb_ms": null
+        }
+      },
+      "observe_ms": 122,
+      "outcome": "continue",
+      "pixels_changed": true,
+      "plan_step": 1,
+      "pointer_ms": 838,
+      "pointer_speed": "normal",
+      "self_reported": true,
+      "settle_ms": 459,
+      "start_ns": 92308318000,
+      "step": 1,
+      "submit_key": false,
+      "target_feedback_us": 8365
+    },
+    {
+      "act_ms": 111,
+      "action": "press #2",
+      "action_ms": 763,
+      "actor_ms": 0,
+      "after_frame": "available",
+      "ax_changed": true,
+      "ax_reverified": true,
+      "controls": 3,
+      "decide_ms": 0,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0
+          },
+          "pick_action": {
+            "confidence": 1,
+            "probability": 1
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              1,
+              0
+            ],
+            "score": 0
+          }
+        },
+        "B": {
+          "effect_landed": {
+            "noul": 1
+          },
+          "goal_done": {
+            "noul": 1
+          },
+          "recovery": {
+            "choice": "continue",
+            "confidence": 1,
+            "probabilities": {
+              "blocked_external": 0,
+              "continue": 1,
+              "reground_visual": 0,
+              "replan_actor": 0
+            }
+          }
+        }
+      },
+      "dispatch": "ax",
+      "dispatch_ms": 111,
+      "dispatch_ns": 94533129000,
+      "end_ns": 95024092000,
+      "feedback_ms": 41,
+      "frame": "available",
+      "frame_changed": false,
+      "gate_layer": "decider",
+      "gate_ms": 252,
+      "gate_reason": "safe",
+      "image_counts": {
+        "B": 2
+      },
+      "lane": "planner",
+      "mode": "background",
+      "model_calls": {
+        "B": {
+          "elapsed_ms": 0,
+          "first_token_ms": null,
+          "total_ms": 0,
+          "ttfb_ms": null
+        }
+      },
+      "observe_ms": 33,
+      "outcome": "answered",
+      "pixels_changed": true,
+      "plan_step": 1,
+      "pointer_ms": 539,
+      "pointer_speed": "normal",
+      "self_reported": true,
+      "settle_ms": 461,
+      "start_ns": 93769814000,
+      "step": 2,
+      "submit_key": false,
+      "target_feedback_us": 7268
+    }
+  ],
+  "fixture": {
+    "message": "Saved — Q4 Summary",
+    "presses": [
+      "save"
+    ],
+    "became_active": false,
+    "selections": [],
+    "find_bar_visible": true,
+    "saved_draft_title": "Q4 Summary",
+    "page_index": 1,
+    "scroll_y": 0,
+    "keys": [],
+    "field": "Q4 Summary"
+  },
+  "canary": {
+    "posters": {},
+    "synthetic_events": 0,
+    "front_at_start": 774,
+    "pasteboard_after": 0,
+    "pasteboard_changed": false,
+    "front_apps": [
+      "com.apple.calculator"
+    ],
+    "pasteboard_before": 0,
+    "front_at_end": 774,
+    "synthetic_by_type": {}
+  }
+}
