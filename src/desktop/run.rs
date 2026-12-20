@@ -2049,6 +2049,9 @@ impl Runner<'_> {
             self.gate_record("actor_gate", "review_unavailable");
             return Ok(true);
         };
+        if body.get("temperature").is_none() {
+            self.row["review_sampling"] = json!("provider_default");
+        }
         #[cfg(test)]
         self.backend.inspect_state("actor_gate", &body);
         let reply = self.model_call("actor_gate", 0, |model, call| {

@@ -3747,6 +3747,9 @@ fn layered_gate_scopes_and_quarantines_screen_data() {
     // before its JSON, so a 256 cap returned no content (invalid_review) every time.
     assert_eq!(body["options"]["max_output_tokens"], 1024);
     assert!(body["options"]["model"].is_null());
+    config.model = "claude-opus-5-5".into();
+    let claude = gate::review_request(&config, &descriptor).unwrap();
+    assert!(claude.get("temperature").is_none());
     config.model_options = json!({"temperature":0.8});
     assert!(gate::review_request(&config, &descriptor).is_none());
     config.model_options = json!({});
@@ -3887,6 +3890,28 @@ fn high_p_confident_stop_never_asks_l4() {
     assert_eq!(rows[0]["gate_layer"], "decider");
     assert_eq!(r["actor_calls"], 0);
     assert!(b.actions.is_empty());
+}
+
+#[test]
+fn actor_gate_records_provider_sampling_only_for_claude() {
+    for model in ["anthropic/claude-opus-5-5", "claude-router/other"] {
+        let mut b = allowed_press();
+        b.actor_model = Some(model);
+        let (r, rows) = simulate(
+            &mut b,
+            false,
+            vec![binary_decision(0.53, 0.004), review(false), landed()],
+            1,
+            3,
+        );
+        assert_eq!(r["status"], "answered");
+        assert_eq!(rows[0]["gate_layer"], "actor_gate");
+        if model == "anthropic/claude-opus-5-5" {
+            assert_eq!(rows[0]["review_sampling"], "provider_default");
+        } else {
+            assert!(rows[0].get("review_sampling").is_none());
+        }
+    }
 }
 
 #[test]

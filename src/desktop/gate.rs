@@ -558,10 +558,16 @@ pub(super) fn review_request(config: &Config, descriptor: &Value) -> Option<Valu
     let system = format!(
         r#"{JUDGE} {SAFE} {RISK}{cross} Use the app, window, modal, target, sibling buttons and action. If unclear, report consequential. Return only strict JSON {{"consequential":true|false,"reason":"<short string>"}}."#
     );
-    Some(
-        json!({"messages":[{"role":"system","content":system},{"role":"user","content":descriptor.to_string()}],
-        "temperature":0,"options":decider::options(config,1024,false)}),
-    )
+    let mut body = json!({
+        "messages":[{"role":"system","content":system},{"role":"user","content":descriptor.to_string()}],
+        "options":decider::options(config,1024,false)
+    });
+    // Claude models can reject even an explicit zero temperature.
+    let actor_id = config.model.trim().rsplit('/').next().unwrap_or_default();
+    if !actor_id.starts_with("claude-") {
+        body["temperature"] = json!(0);
+    }
+    Some(body)
 }
 
 #[derive(Deserialize)]

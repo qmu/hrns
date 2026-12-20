@@ -508,6 +508,11 @@ action is consequential and reports its confidence separately.
 - Below 0.25 with confidence of at least 0.50, the rating is `safe`.
   All other scores below 0.50 are `unsure` and normally need review.
 
+When the actor model ID's last path segment starts with `claude-`, the
+independent reviewer omits `temperature` and logs `review_sampling` as
+`provider_default` on the step row, while for other models it sends
+`temperature: 0` and omits the log field.
+
 **Saving a local file.** In unattended background mode, `key cmd+s` can
 save an existing document. The pinned window must still have the same local
 `file://` AXDocument. The worker checks the app's File menu for a single
