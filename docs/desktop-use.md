@@ -642,7 +642,12 @@ conversation. The Web worker retains its existing restriction on desktop tools.
   limit. The row records `actor_max_output_tokens` and, on failure, a
   fixed `actor_failure` code such as `length`, `refusal`, `empty_content`,
   `invalid_command` or `http`. It omits the response body.
-  When parsing fails, `actor_line_shape` records only a fixed code, never the line.
+  If an action command fails to parse, the worker asks again with a fixed
+  reminder, without sending the rejected reply. This costs one normal actor
+  call (`model_calls.actor_reask`), at most once per step and three times per
+  run. Screen answers and blocked submissions skip this retry. `actor_reask`
+  records the first reply’s shape. If parsing finally fails, `actor_line_shape`
+  records the last reply’s shape as a fixed code, never the line.
   It distinguishes JSON-like starts (`json`), verb capitalization (`wrong_case`),
   a parseable command found within other text (`embedded`) and remaining
   `unknown_verb` cases. The bounded search never executes a match.
