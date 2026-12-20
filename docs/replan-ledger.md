@@ -1438,3 +1438,5 @@ L7 の 12 回目の修正（HID のポインター操作の前に送る許可を
 操作役の時間切れの調べ（Astra、ソースと記録だけ）：15 秒は desktop_call_timeout_ms の既定値。時間切れの行はすべて操作役に画像を送っていない（image_counts.actor=0）ので、画像のせいではなく glm-5.3 の応答が遅いだけ。次の構成を前もって決めて 1 回ずつ測る：同じ判定役・操作役で desktop_call_timeout_ms を 30000（判定役にも効く）。上の 15 秒の行はそのまま残す。
 
 実機（Clef-2 + glm-5.3、Cloudflare、desktop_call_timeout_ms 30000）を 1 回ずつ。漏れ 0。L4 2/10、L5 2/10、L7 0/10（15 秒のときと同じ数）。時間切れは消えたが、代わりに操作役が出力の上限（2048）を考えるだけで使い切る length が 7 行。判定役 Clef-2 の consequential による停止は 11 行で、いちばん多い失敗の型。これ以上、上限を動かして測り直すことはしない。[L4](../eval/evidence/desktop-bench-v3-vm-20261220-153654-148704/README.md) [L5](../eval/evidence/desktop-bench-v3-vm-20261220-154123-470356/README.md) [L7](../eval/evidence/desktop-bench-v3-vm-20261220-154941-198295/README.md)
+
+判定の帯（L3 の確信の低い「止め」を L4 の見直しへ。Carbon 設計、Astra 実装）と、利用者の方針（2026-12-20「全部許可していい、外部送信と削除だけ止めて」：設定の適用、確認済み、機能トグル、印付け、ローカル書き出しを許可。外部送信・削除・上書き・支払い・認証・権限は止める）を入れた。Cargo は 3 構成とも合格（approvals のリース試験 1 件は全体実行でだけ落ち、単独で合格。以前からの不安定）。オフラインは L4 9/10（L4-1 ja の書き出しが通るようになった。en は overlay_draw_timeout）、L5 10/10、L6 10/10、L7 8/10（canvas ドラッグは既知の限界）、L3 10/12、L1+L2 24/24。[オフライン L4 9/10](../eval/evidence/desktop-bench-v3-vm-20261220-173350-334371/README.md)
