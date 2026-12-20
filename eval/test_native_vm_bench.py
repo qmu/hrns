@@ -834,6 +834,19 @@ class HostOnlyProxy(unittest.TestCase):
         split.do_POST()
         self.assertNotIn(delta("only"), split.wfile.getvalue())
 
+    @patch.object(vm, "decision_credentials", return_value=("decision-secret", "account-A"))
+    def test_cloudflare_chat_base_gets_the_account_only_on_the_host_route(self, credentials):
+        source = {"base_url": "https://api.cloudflare.com/client/v4/accounts/dummy/ai/v1",
+                  "model": "@cf/openai/gpt-oss-120b"}
+        guest, routes, protected = vm.proxy_routes(source, "actor-secret", "tok")
+        route = routes["/tok/chat/completions"]
+        self.assertEqual(route.path, "/client/v4/accounts/account-A/ai/v1/chat/completions")
+        self.assertIn("account-A", protected)
+        self.assertNotIn("account-A", json.dumps(guest))
+        with self.assertRaises(vm.BenchError):
+            vm.proxy_routes(dict(source, base_url=source["base_url"].replace("dummy", "account-A")),
+                            "actor-secret", "tok")
+
     @patch.object(vm, "LocalProxy")
     @patch.object(vm, "host_key", return_value="actor-secret")
     @patch.object(vm, "decision_credentials")
