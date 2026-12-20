@@ -298,7 +298,8 @@ into the operator config and open a test document first.
   with y increasing downward. A target must resolve to an enabled AX control
   in the pinned window. An unrecognized surface cannot receive input.
   `key` and `type` follow the focused AX element in the pinned foreground
-  window. They leave the system pointer in place and skip pointer hit testing.
+  window. They send keys directly to the pinned PID, leave the system
+  pointer in place and skip pointer hit testing.
   Before each pointer event, including motion, scroll and release, the
   worker asks macOS Accessibility which element is at the point. Its PID
   must match the foreground target. The element must be the retained window
@@ -306,16 +307,19 @@ into the operator config and open a test document first.
   process or window stops the run with `unsupported_covered_window`. If the
   hit, window membership or foreground PID cannot be verified, the worker
   stops with `unsupported_pointer_target`. Drawing panels ignore mouse events.
+  Only in drive, the worker posts each verified move, click, scroll or drag
+  event through the system HID tap (`kCGHIDEventTap`). The system routes
+  the event at that point. The worker does not restore the cursor position.
   For clicks and drags, each button event must carry the pinned window
   number when read back through AppKit. If this check fails, the worker
-  stops before pressing the button. It never retries through a global tap.
+  stops before pressing the button. It never retries through another route.
   For `drag x1 y1 x2 y2` both ends must hit the same retained canvas or
   focusable, non-pressable image. Some web canvases expose `AXPress` on an
   `AXImage`. The browser must identify that image as the focused element,
   with no children and an `AXWebArea` parent. The worker checks this again
   before dispatch, including all intermediate points. After moving the
   pointer to the start, it posts a left-button press, eight drag samples
-  and a release to the pinned process at 12 ms intervals. On interruption
+  and a release through the same HID tap at 12 ms intervals. On interruption
   it releases at the last point sent only if that point still hits the
   pinned foreground window. A partial gesture may already have landed.
   The worker compares local images
@@ -597,6 +601,9 @@ conversation. The Web worker retains its existing restriction on desktop tools.
   records the first rejected point, or the first checked point if all passed.
   It includes the hit element's `pid` and AX `role` when available, without
   labels or values. `probe_failed` marks a missing element or PID.
+  `pointer_hit.tap` is `kCGHIDEventTap` if any pointer event was posted in
+  the step, including a glide before a later refusal. Otherwise it is absent.
+  This records dispatch only. It cannot confirm receipt by the app.
   The workspace holds up to 64 runs.
   Preserve or archive logs before removing them.
 
