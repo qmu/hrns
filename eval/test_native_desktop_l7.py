@@ -91,7 +91,8 @@ def trial(task, lang=0):
 class Parity(unittest.TestCase):
     def test_activation_requires_explicit_guest_drive_and_records_the_pin(self):
         listener = SimpleNamespace(loaded=True, posts=[], overflow=False, server_port=1234)
-        snapshot = dict(pin="100/4", canvas=[10, 20, 440, 440])
+        snapshot = dict(pin="100/4", canvas=[10, 20, 440, 440],
+                        notification_center=dict(windows=[], covered=False))
         for task in ("L7-4", "L7-5"):
             for change in (dict(mode="background"), dict(mode=None), dict(host="local"),
                            dict(target_apps=[m.EDITOR]), {}):
@@ -114,9 +115,38 @@ class Parity(unittest.TestCase):
                     self.assertTrue(r["fixture"]["became_active"])
                     self.assertEqual([call.args[3] for call in probe.call_args_list
                                       if call.args[0] == "foreground"], ["100/4"])
+                    self.assertFalse(any(c.args[0] == "reposition" for c in probe.call_args_list))
                     self.assertTrue(bench.success(r))
                     r["canary"]["front_apps"] = [r["canary"]["stand_in"]]
                     self.assertFalse(bench.success(r))
+
+    def test_drive_records_full_display_window_without_waiting_or_moving(self):
+        window = dict(owner_pid=411, number=32, layer=23, bounds=[0, 0, 1440, 900],
+                      on_screen=True, covers_canvas=True, alpha=1)
+        for task in ("L7-4", "L7-5"):
+            for metadata in (dict(notification_center=dict(windows=[window], covered=True)), {}):
+                snapshot = dict(pin="736/113", canvas=[216, 90, 440, 440], **metadata)
+                listener = SimpleNamespace(loaded=True, posts=[], overflow=False, server_port=1234)
+                r = trial(task)
+                with self.subTest(task=task, metadata=metadata), patch.object(m.l3, "page_server"), \
+                        patch.object(m.l3, "probe", return_value=snapshot) as probe, \
+                        patch.object(m, "require_guest"), patch.object(m.subprocess, "run"), \
+                        patch.object(m.time, "sleep") as sleep:
+                    turn = MagicMock(side_effect=lambda *_: sleep.assert_not_called())
+                    m.execute(None, r, turn, listener, None, None)
+                    turn.assert_called_once()
+                    self.assertEqual([c.args[0] for c in probe.call_args_list],
+                                     ["launch", "setup", "foreground", "grade", "close"])
+                    self.assertEqual(r["fixture"]["canvas"], snapshot["canvas"])
+                    if metadata:
+                        for phase in ("before", "final"):
+                            self.assertEqual(r["fixture"]["notification_center"][phase]["windows"], [window])
+
+    def test_drive_still_requires_the_pinned_canvas(self):
+        f = dict(pins={m.BROWSER: "736/113"})
+        for sample in (dict(pin="736/114", canvas=[216, 90, 440, 440]), dict(pin="736/113")):
+            with self.assertRaises(m.l3.Unsupported):
+                m.record_canvas(f, sample, "before")
 
     def test_mixed_run_routes_and_isolation(self):
         for offline in (True, False):

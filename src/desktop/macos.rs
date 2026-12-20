@@ -979,15 +979,11 @@ impl Mac {
 
     fn drive_target(&self, cmd: &Command, expected: Option<&Element>) -> Result<Owned> {
         let window = self.window()?;
-        let check_point = |point| {
-            self.overlay
-                .as_ref()
-                .context("overlay_unavailable")?
-                .check_point(&self.target, point)
-        };
+        let drive = self.drive.as_ref().context("drive_disabled")?;
+        let hit = |point| drive.check_point(self, point);
         if !self.app.flag("AXFrontmost") {
             if let Command::Drag(p, _) | Command::Click(p) | Command::Scroll(p, ..) = cmd {
-                check_point(p.map(f64::from))?;
+                hit(p.map(f64::from))?;
             }
             bail!("target_changed")
         }
@@ -1005,19 +1001,6 @@ impl Mac {
                 if !contains(window.rect().context("target_changed")?, p) {
                     bail!("invalid_target")
                 }
-                let system = Owned::new(unsafe { AXUIElementCreateSystemWide() })
-                    .context("target_changed")?;
-                let hit = |[x, y]: [f64; 2]| -> Result<Owned> {
-                    check_point([x, y])?;
-                    let mut item = ptr::null();
-                    if unsafe {
-                        AXUIElementCopyElementAtPosition(system.0, x as f32, y as f32, &mut item)
-                    } != 0
-                    {
-                        bail!("target_changed")
-                    }
-                    Owned::new(item).context("target_changed")
-                };
                 let target = hit(p.map(f64::from))?;
                 if let Command::Drag(start, end) = cmd {
                     if !contains(window.rect().context("target_changed")?, *end) {
@@ -1034,7 +1017,7 @@ impl Mac {
                         bail!("target_changed")
                     }
                 }
-                target
+                return Ok(target);
             }
             Command::Type(_) | Command::Key(_) => self
                 .app
@@ -1164,12 +1147,12 @@ impl Mac {
         if self.mode == Mode::Background {
             return self.check_background(&w, element, cmd, expected);
         }
-        let same = element.belongs(self.target.pid)
-            && element
-                .attr("AXWindow")
-                .is_some_and(|owner| unsafe { CFEqual(owner.0, w.0) != 0 })
-            && (self.drive.is_none()
-                || unsafe { CFEqual(self.drive_target(cmd, Some(expected))?.0, element.0) != 0 });
+        let same = if self.drive.is_some() {
+            // drive_target checks the pinned AX window for the hit or focused key target.
+            self.drive_target(cmd, Some(expected))?.same(element)
+        } else {
+            self.in_window(element, &w)
+        };
         self.check_control(cmd, expected, element, same)
     }
 }
@@ -1299,7 +1282,7 @@ fn animate(
 
 impl Backend for Mac {
     fn take_pointer_hit(&self) -> Option<serde_json::Value> {
-        self.overlay.as_ref()?.take_pointer_hit()
+        self.drive.as_ref()?.take_pointer_hit()
     }
 
     fn verify_all_pins(&self) -> Result<()> {
@@ -1498,7 +1481,9 @@ impl Backend for Mac {
         animate(speed.duration(from, to), &live, |t| {
             let point = pointer::interpolate(from, to, t);
             if let Some(drive) = motion {
-                drive.move_to(overlay, &self.apps[self.active].target, point, &live)?;
+                drive.move_to(&self.apps[self.active], point, &|| {
+                    live() && overlay.alive()
+                })?;
             }
             if !live() {
                 bail!("cancelled")
@@ -2012,14 +1997,7 @@ impl Backend for Mac {
                 }
                 _ => cmd,
             };
-            drive.send_pointer(
-                self.overlay.as_ref().context("overlay_unavailable")?,
-                &self.target,
-                pointer,
-                &validate,
-                &live,
-                first_input,
-            )?;
+            drive.send_pointer(self, pointer, &validate, &live, first_input)?;
             if matches!(cmd, Command::Set(..)) {
                 // A drive click must focus the retained field before any edit.
                 validate()?;

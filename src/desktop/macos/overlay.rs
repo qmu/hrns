@@ -1,10 +1,8 @@
 //! A connected socket pair has no pathname or other clients. Only the helper
-//! inherits the second endpoint. Drawing and drive hit tests share this
-//! channel synchronously. Neither sends frames.
+//! inherits the second endpoint. Drawing commands never send frames.
 use super::*;
 use serde_json::{Value, json};
 use std::{
-    cell::{Cell, RefCell},
     io::{Read, Write},
     os::{fd::OwnedFd, unix::net::UnixStream},
     process::{Child, Stdio},
@@ -79,8 +77,6 @@ fn label_tracks_the_actual_decision_transport() {
 pub(super) struct Overlay {
     io: UnixStream,
     child: Child,
-    probe_failed: Cell<bool>,
-    hit: RefCell<Option<Value>>,
     ready_deadline: Option<Instant>,
     pub cursor: Option<[f64; 2]>,
 }
@@ -94,8 +90,6 @@ fn scripted_overlay() -> (Overlay, UnixStream) {
         Overlay {
             io,
             child,
-            probe_failed: Cell::new(false),
-            hit: RefCell::default(),
             ready_deadline: None,
             cursor: None,
         },
@@ -241,8 +235,6 @@ impl Overlay {
         let mut overlay = Self {
             io,
             child,
-            probe_failed: Cell::new(false),
-            hit: RefCell::default(),
             ready_deadline: None,
             cursor: None,
         };
@@ -265,42 +257,6 @@ impl Overlay {
             revents: 0,
         };
         unsafe { libc::poll(&mut fd, 1, 0) == 0 }
-    }
-
-    // A probe has one bounded, length-prefixed reply on the same private
-    // channel as drawing. A partial reply must never authorize a later up.
-    fn probe(&self, point: [f64; 2]) -> Result<drive::PointHit> {
-        if self.probe_failed.replace(true) {
-            bail!("unsupported_pointer_target")
-        }
-        let mut io = &self.io;
-        io.set_read_timeout(Some(Duration::from_millis(150)))?;
-        writeln!(io, "{}", json!({"probe": point}))?;
-        let mut size = [0; 2];
-        io.read_exact(&mut size)?;
-        let mut bytes = [0; 4096];
-        let data = bytes
-            .get_mut(..u16::from_be_bytes(size) as usize)
-            .context("unsupported_pointer_target")?;
-        io.read_exact(data)?;
-        let hit = serde_json::from_slice(data)?;
-        self.probe_failed.set(false);
-        Ok(hit)
-    }
-
-    pub(super) fn check_point(&self, target: &Target, point: [f64; 2]) -> Result<()> {
-        drive::require_hit((target.pid, target.window), self.pointer_hit(target, point))
-    }
-
-    pub(super) fn pointer_hit(&self, target: &Target, point: [f64; 2]) -> (i32, u32) {
-        let pin = (target.pid, target.window);
-        let helper = self.child.id();
-        let hit = self.probe(point).ok();
-        drive::record_hit(&mut self.hit.borrow_mut(), point, pin, helper, hit)
-    }
-
-    pub(super) fn take_pointer_hit(&self) -> Option<Value> {
-        self.hit.take()
     }
 
     pub fn move_to(&mut self, point: [f64; 2], ripple: f64, arrived: bool) -> Result<()> {

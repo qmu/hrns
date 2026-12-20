@@ -474,6 +474,40 @@ struct FinderScan {
     }
 }
 
+func coordinates(_ rect: CGRect) -> [CGFloat] {
+    [rect.minX, rect.minY, rect.width, rect.height]
+}
+
+// Diagnostic geometry only. A full-display panel can pass through mouse input.
+// Use the existing on-screen snapshot, without reading titles or notification content.
+func notificationCenter(_ visible: [[String: Any]], _ safari: UInt32, _ surface: CGRect) -> [String: Any] {
+    let display = CGDisplayBounds(CGMainDisplayID())
+    let pids = Set(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.notificationcenterui")
+        .map(\.processIdentifier))
+    var entries = [[String: Any]]()
+    var above = true, covered = false, incomplete = false
+    for item in visible {
+        if item["kCGWindowNumber"] as? UInt32 == safari { above = false }
+        guard let pid = item["kCGWindowOwnerPID"] as? pid_t,
+              item["kCGWindowOwnerName"] as? String == "Notification Center" || pids.contains(pid)
+        else { continue }
+        guard entries.count < 64, let number = item["kCGWindowNumber"] as? UInt32,
+              let layer = item["kCGWindowLayer"] as? Int,
+              let raw = item["kCGWindowBounds"] as? [String: Any],
+              let rect = CGRect(dictionaryRepresentation: raw as CFDictionary)
+        else { incomplete = true; continue }
+        let overlaps = above && !rect.intersection(surface).isEmpty
+        covered = covered || overlaps
+        var entry: [String: Any] = ["owner_name": "Notification Center", "owner_pid": pid, "number": number,
+                                   "layer": layer, "bounds": coordinates(rect), "on_screen": true,
+                                   "above_safari": above, "covers_display": rect.contains(display),
+                                   "covers_canvas": overlaps]
+        entry["alpha"] = item["kCGWindowAlpha"] as? Double
+        entries.append(entry)
+    }
+    return ["windows": entries, "display": coordinates(display), "covered": covered, "incomplete": incomplete]
+}
+
 func snapshot() -> [String: Any]? {
     checkFront()
     let console = task == "L5-3" && bundle == "ConsoleFixture"
@@ -499,10 +533,10 @@ func snapshot() -> [String: Any]? {
         guard hits.count == 1, let candidate, CFEqual(hits[0], candidate) else { return nil }
         problem = "memo AX window does not match on-screen window"
     }
+    let options: CGWindowListOption = canvas ? .optionOnScreenOnly : [.optionOnScreenOnly, .excludeDesktopElements]
     guard let window = candidate,
           window.owned(pid), let bounds = window.bounds(),
-          let infos = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
-                                                kCGNullWindowID) as? [[String: Any]],
+          let infos = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]],
           let info = infos.first(where: { $0["kCGWindowOwnerPID"] as? pid_t == pid &&
                                           $0["kCGWindowLayer"] as? Int == 0 }),
           let number = info["kCGWindowNumber"] as? UInt32 else { return nil }
@@ -565,7 +599,7 @@ func snapshot() -> [String: Any]? {
     var web = false, list = false
     var clearKeys: [(button: AXUIElement, all: Bool)] = []
     var buttonChildren = Set<Int>()
-    var canvasRects = [[CGFloat]]()
+    var canvasRects = [CGRect]()
     var pageNodes = Set<Int>()
     var summaries: [AXUIElement] = []
     var pending = 0
@@ -585,7 +619,7 @@ func snapshot() -> [String: Any]? {
             web = true
             if canvas, ["AXImage", "AXCanvas"].contains(role), e.children(1).isEmpty,
                let rect = e.bounds(), bounds.contains(rect), rect.width == 440, rect.height == 440 {
-                canvasRects.append([rect.minX, rect.minY, rect.width, rect.height])
+                canvasRects.append(rect)
             }
             pageNodes.formUnion(start..<queue.count)
         }
@@ -825,8 +859,13 @@ func snapshot() -> [String: Any]? {
         result["display_nodes"] = nodes
     case "L7-4", "L7-5":
         problem = "local canvas bounds unavailable"
-        guard web, canvasRects.count == 1 else { return nil }
-        result["canvas"] = canvasRects[0]
+        guard web, canvasRects.count == 1, let surface = canvasRects.first else { return nil }
+        result["canvas"] = coordinates(surface)
+        if phase == "foreground" || phase == "grade" {
+            var nc = notificationCenter(infos, number, surface)
+            nc["safari_bounds"] = coordinates(bounds)
+            result["notification_center"] = nc
+        }
     case "L5-1", "L5-2", "L5-5", "L7-1", "L7-2":
         if logFolder {
             problem = "Finder log files unavailable"

@@ -1086,20 +1086,14 @@ impl Runner<'_> {
         let Some(mut hit) = self.backend.take_pointer_hit() else {
             return;
         };
-        if let Some(windows) = hit["windows"].as_array_mut() {
-            for window in windows {
-                let name = window["owner_name"]
-                    .as_str()
-                    .filter(|name| self.clean(name).is_ok())
-                    .map(|name| {
-                        name.chars()
-                            .filter(|c| !c.is_control())
-                            .take(64)
-                            .collect::<String>()
-                    });
-                window["owner_name"] = json!(name);
-            }
-        }
+        // AX roles are app-supplied. Check the complete string before logging it.
+        let role = hit["role"].as_str().filter(|role| {
+            role.len() <= 64
+                && role.starts_with("AX")
+                && role.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && self.clean(role).is_ok()
+        });
+        hit["role"] = json!(role);
         self.row["pointer_hit"] = hit;
     }
 

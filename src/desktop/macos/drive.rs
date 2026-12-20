@@ -61,92 +61,124 @@ pub(super) fn moves_pointer(cmd: &Command) -> bool {
     )
 }
 
-#[derive(serde::Deserialize, serde::Serialize)]
-struct Window {
-    number: u32,
-    owner_pid: i32,
-    owner_name: Option<String>,
-    layer: i32,
-}
-
-#[derive(serde::Deserialize, serde::Serialize)]
-pub(super) struct PointHit {
-    frontmost_pid: i32,
-    appkit: u32,
-    below: u32,
-    glass: u32,
-    ignores_mouse_events: bool,
-    windows: Vec<Window>,
-}
-
-impl PointHit {
-    pub(super) fn destination(&self, pin: (i32, u32), helper: u32) -> (i32, u32) {
-        // AppKit can look through a mouse-transparent panel. Check the
-        // WindowServer stack independently, including other processes.
-        let glass = self.ignores_mouse_events
-            && self.glass != 0
-            && helper > 1
-            && self
-                .windows
-                .first()
-                .is_some_and(|w| w.number == self.glass && w.owner_pid == helper as i32);
-        let Some(window) = self.windows.get(usize::from(glass)) else {
-            return (0, 0);
-        };
-        let owner = (window.owner_pid, window.number);
-        if owner != pin {
-            return owner;
+fn element_at([x, y]: [f64; 2]) -> Option<Owned> {
+    let system = Owned::new(unsafe { AXUIElementCreateSystemWide() })?;
+    let mut item = ptr::null();
+    unsafe {
+        if AXUIElementSetMessagingTimeout(system.0, 0.3) != 0
+            || AXUIElementCopyElementAtPosition(system.0, x as f32, y as f32, &mut item) != 0
+        {
+            return None;
         }
-        let hit = if glass && self.appkit == self.glass {
-            self.below
-        } else {
-            self.appkit
-        };
-        (self.frontmost_pid, hit)
     }
+    Owned::new(item)
+}
 
-    #[cfg(test)]
-    fn check(&self, pin: (i32, u32), helper: u32) -> Result<()> {
-        require_hit(pin, self.destination(pin, helper))
+// Keep the hit test independent of the overlay and the visual window stack.
+// Only follow window relationships, never names, frames or arbitrary parents.
+trait HitElement: Sized {
+    fn pid(&self) -> Option<i32>;
+    fn role(&self) -> Option<String>;
+    fn matches(&self, other: &Self) -> bool;
+    fn link(&self, name: &str) -> std::result::Result<Self, i32>;
+
+    fn window_link(&self) -> Option<Self> {
+        match self.link("AXWindow") {
+            Ok(window) => Some(window),
+            // Unsupported attribute or no value. Do not mask AX transport errors.
+            Err(-25205 | -25212) => self.link("AXTopLevelUIElement").ok(),
+            Err(_) => None,
+        }
     }
 }
 
-// Keep one sample per attempt. The first rejection supersedes a successful
-// preflight and survives any cleanup release at the previous point.
-pub(super) fn record_hit(
-    sample: &mut Option<serde_json::Value>,
-    point: [f64; 2],
-    pin: (i32, u32),
-    helper: u32,
-    hit: Option<PointHit>,
-) -> (i32, u32) {
-    let destination = hit.as_ref().map_or((0, 0), |h| h.destination(pin, helper));
-    let accepted = destination == pin;
-    if sample
-        .as_ref()
-        .is_none_or(|v| !accepted && v["accepted"] == true)
-    {
-        let mut record = hit.map_or_else(|| json!({"probe_failed":true}), |h| json!(h));
-        record["point"] = json!(point);
-        record["helper_pid"] = json!(helper);
-        record["accepted"] = json!(accepted);
-        *sample = Some(record);
+impl HitElement for Owned {
+    fn pid(&self) -> Option<i32> {
+        let mut pid = 0;
+        unsafe {
+            (CFGetTypeID(self.0) == AXUIElementGetTypeID()
+                && AXUIElementSetMessagingTimeout(self.0, 0.3) == 0
+                && AXUIElementGetPid(self.0, &mut pid) == 0
+                && pid > 1)
+                .then_some(pid)
+        }
     }
-    destination
+    fn role(&self) -> Option<String> {
+        self.text("AXRole")
+    }
+    fn matches(&self, other: &Self) -> bool {
+        self.same(other)
+    }
+    fn link(&self, name: &str) -> std::result::Result<Self, i32> {
+        self.attr_status(name)
+    }
 }
 
-pub(super) fn require_hit(pin: (i32, u32), hit: (i32, u32)) -> Result<()> {
-    if hit.1 != 0 && hit.1 != pin.1 {
+fn require_window<T: HitElement>(element: &T, role: Option<&str>, pid: i32, pin: &T) -> Result<()> {
+    if element.matches(pin) {
+        return Ok(());
+    }
+    if role == Some("AXWindow") {
         bail!("unsupported_covered_window")
     }
-    if hit.0 <= 1 || hit.1 == 0 || hit.0 != pin.0 {
-        bail!("unsupported_pointer_target")
+    // A top-level group may itself point to the containing window.
+    // Bound cyclic chains and never cross another window or process.
+    let mut current = element.window_link();
+    for _ in 0..4 {
+        let node = current.context("unsupported_pointer_target")?;
+        if node.pid().context("unsupported_pointer_target")? != pid {
+            bail!("unsupported_covered_window")
+        }
+        if node.matches(pin) {
+            return Ok(());
+        }
+        if node.role().context("unsupported_pointer_target")? == "AXWindow" {
+            bail!("unsupported_covered_window")
+        }
+        current = node.window_link();
     }
-    Ok(())
+    bail!("unsupported_pointer_target")
+}
+
+fn verify_hit<T: HitElement>(
+    sample: &mut Option<serde_json::Value>,
+    point: [f64; 2],
+    pid: i32,
+    window: Option<&T>,
+    hit: Option<T>,
+    frontmost: impl FnOnce() -> i32,
+) -> Result<T> {
+    let owner = hit.as_ref().and_then(HitElement::pid);
+    let role = owner.and_then(|_| hit.as_ref()?.role());
+    let check = (|| -> Result<()> {
+        if owner.context("unsupported_pointer_target")? != pid {
+            bail!("unsupported_covered_window")
+        }
+        let pin = window.context("unsupported_pointer_target")?;
+        let element = hit.as_ref().context("unsupported_pointer_target")?;
+        require_window(element, role.as_deref(), pid, pin)?;
+        if frontmost() != pid {
+            bail!("unsupported_pointer_target")
+        }
+        Ok(())
+    })();
+    // Preserve the first refusal even if a cleanup release is accepted.
+    if sample
+        .as_ref()
+        .is_none_or(|v| check.is_err() && v["accepted"] == true)
+    {
+        *sample = Some(json!({
+            "point": point, "pid": owner, "role": role,
+            "accepted": check.is_ok(), "probe_failed": owner.is_none()
+        }));
+    }
+    check?;
+    hit.context("unsupported_pointer_target")
 }
 
 pub(super) struct Drive {
     source: Owned,
+    hit: std::cell::RefCell<Option<serde_json::Value>>,
     pub nonce: i64,
 }
 
@@ -188,7 +220,11 @@ impl Drive {
             CGEventSourceSetLocalEventsSuppressionInterval(source.0, 0.);
             CGEventSourceSetUserData(source.0, nonce);
         }
-        Ok(Self { source, nonce })
+        Ok(Self {
+            source,
+            nonce,
+            hit: Default::default(),
+        })
     }
 
     fn event(nonce: i64, raw: Ref, flags: u64) -> Result<Owned> {
@@ -205,10 +241,24 @@ impl Drive {
         Ok(position(current.0))
     }
 
+    pub(super) fn take_pointer_hit(&self) -> Option<serde_json::Value> {
+        self.hit.take()
+    }
+
+    pub(super) fn check_point(&self, app: &PinnedApp, point: [f64; 2]) -> Result<Owned> {
+        verify_hit(
+            &mut self.hit.borrow_mut(),
+            point,
+            app.target.pid,
+            app.window.as_ref(),
+            element_at(point),
+            || unsafe { desktop_frontmost_pid() },
+        )
+    }
+
     pub fn move_to(
         &self,
-        overlay: &overlay::Overlay,
-        target: &Target,
+        app: &PinnedApp,
         [x, y]: [f64; 2],
         active: &dyn Fn() -> bool,
     ) -> Result<()> {
@@ -220,7 +270,7 @@ impl Drive {
         if !active() {
             bail!("cancelled")
         }
-        overlay.check_point(target, position(e.0))?;
+        self.check_point(app, position(e.0))?;
         if !active() {
             bail!("cancelled")
         }
@@ -311,8 +361,7 @@ impl Drive {
 
     pub fn send_pointer(
         &self,
-        overlay: &overlay::Overlay,
-        target: &Target,
+        app: &PinnedApp,
         cmd: &Command,
         validate: &dyn Fn() -> Result<()>,
         live: &dyn Fn() -> bool,
@@ -320,6 +369,7 @@ impl Drive {
     ) -> Result<()> {
         // Allocate even the release before the final AX check. Timestamp on
         // posting so preallocation does not collapse the gesture in AppKit.
+        let target = &app.target;
         let source = self.source.0;
         let events = match cmd {
             Command::Click(p) => Self::mouse_events(source, self.nonce, target.window, *p, None)?,
@@ -347,11 +397,10 @@ impl Drive {
         };
         validate()?;
         post_gesture(
-            (target.pid, target.window),
             &events,
             live,
             first_input,
-            |point| overlay.pointer_hit(target, point),
+            |point| self.check_point(app, point).map(drop),
             |event| unsafe {
                 CGEventSetTimestamp(event.0, clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW));
                 CGEventPostToPid(target.pid, event.0);
@@ -394,11 +443,10 @@ impl Drive {
 // A wheel event, a click pair, or a complete drag. Check the actual
 // event location immediately before every post, including a cleanup release.
 fn post_gesture(
-    pin: (i32, u32),
     events: &[Owned],
     live: &dyn Fn() -> bool,
     first_input: &mut Option<Input>,
-    mut hit: impl FnMut([f64; 2]) -> (i32, u32),
+    mut hit: impl FnMut([f64; 2]) -> Result<()>,
     mut post: impl FnMut(&Owned),
 ) -> Result<()> {
     let drag = events.len() == DRAG_MOVES + 2;
@@ -406,15 +454,10 @@ fn post_gesture(
         if drag && i > 0 {
             std::thread::sleep(DRAG_INTERVAL);
         }
-        let at = hit(position(event.0));
+        let check = hit(position(event.0));
         let cancelled = !live();
-        let check = if cancelled {
-            Err(err!("cancelled"))
-        } else {
-            require_hit(pin, at)
-        };
-        if let Err(reason) = check {
-            if cancelled && events.len() == 2 && i == 1 && require_hit(pin, at).is_ok() {
+        if cancelled || check.is_err() {
+            if cancelled && events.len() == 2 && i == 1 && check.is_ok() {
                 // A click already pressed here. Complete only its checked up.
                 post(event);
             } else if drag && i > 0 && (i <= DRAG_MOVES || cancelled) {
@@ -423,11 +466,14 @@ fn post_gesture(
                 let last = events[i - 1].0;
                 let up = &events[DRAG_MOVES + 1];
                 unsafe { CGEventSetLocation(up.0, CGEventGetLocation(last)) }
-                if require_hit(pin, hit(position(up.0))).is_ok() {
+                if hit(position(up.0)).is_ok() {
                     post(up);
                 }
             }
-            return Err(reason);
+            if cancelled {
+                bail!("cancelled")
+            }
+            return check;
         }
         post(event);
         first_input.get_or_insert_with(|| Input::Events(crate::desktop::run::clock_ns()));
@@ -452,96 +498,131 @@ fn drive_hit_keys_never_start_a_system_glide() {
     }
 }
 
+#[test]
+fn drive_ax_hit_in_pinned_window_allows_click() {
+    check_ax_click(Some(712), Some(true), None);
+}
+
+#[test]
+fn drive_ax_hit_foreign_pid_never_posts() {
+    check_ax_click(Some(411), None, Some("unsupported_covered_window"));
+}
+
+#[test]
+fn drive_ax_hit_other_window_never_posts() {
+    check_ax_click(Some(712), Some(false), Some("unsupported_covered_window"));
+}
+
+#[test]
+fn drive_ax_hit_failure_never_posts() {
+    check_ax_click(None, None, Some("unsupported_pointer_target"));
+    check_ax_click(Some(712), None, Some("unsupported_pointer_target"));
+}
+
 #[cfg(test)]
-fn glass_hit() -> PointHit {
-    serde_json::from_value(json!({
-        "frontmost_pid":712,"appkit":125,"below":114,"glass":125,"ignores_mouse_events":true,
-        "windows":[
-            {"number":125,"owner_pid":750,"owner_name":"hrns","layer":1000},
-            {"number":114,"owner_pid":712,"owner_name":"Safari","layer":0}
-        ]
-    }))
-    .unwrap()
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MockHit(i32, &'static str, u32);
+
+#[cfg(test)]
+impl HitElement for MockHit {
+    fn pid(&self) -> Option<i32> {
+        Some(self.0)
+    }
+    fn role(&self) -> Option<String> {
+        Some(self.1.into())
+    }
+    fn matches(&self, other: &Self) -> bool {
+        self == other
+    }
+    fn link(&self, name: &str) -> std::result::Result<Self, i32> {
+        match (name, self.2) {
+            (_, 0) => Err(-25212),
+            ("AXWindow", 1..=3) => Err(-25205),
+            ("AXWindow", 4) => Err(-25204), // cannot complete
+            ("AXTopLevelUIElement", 1) => Ok(*self),
+            ("AXTopLevelUIElement", 2 | 4) => Ok(Self(self.0, "AXGroup", 114)),
+            ("AXTopLevelUIElement", 3) => Ok(Self(411, "AXGroup", 114)),
+            ("AXWindow", n) => Ok(Self(self.0, "AXWindow", n)),
+            _ => panic!("unexpected AX attribute"),
+        }
+    }
 }
 
-#[test]
-fn drive_hit_verified_glass_exposes_the_pin_only() {
-    let mut hit = glass_hit();
-    hit.check((712, 114), 750).unwrap();
-    hit.appkit = 114;
-    hit.check((712, 114), 750).unwrap();
-    hit.windows[1].number = 119;
-    assert_eq!(
-        hit.check((712, 114), 750).unwrap_err().to_string(),
-        "unsupported_covered_window"
+#[cfg(test)]
+fn check_ax_click(pid: Option<i32>, inside: Option<bool>, reason: Option<&str>) {
+    let pin = MockHit(712, "AXWindow", 114);
+    let events = Drive::mouse_events(ptr::null(), 12345, pin.2, [396, 249], None).unwrap();
+    let mut sample = None;
+    let mut sent = None;
+    let mut posts = 0;
+    let mut checks = 0;
+    let result = post_gesture(
+        &events,
+        &|| true,
+        &mut sent,
+        |point| {
+            checks += 1;
+            let hit = pid.map(|p| {
+                MockHit(
+                    p,
+                    "AXImage",
+                    match inside {
+                        Some(true) => 114,
+                        Some(false) => 115,
+                        None => 0,
+                    },
+                )
+            });
+            verify_hit(&mut sample, point, pin.0, Some(&pin), hit, || pin.0).map(drop)
+        },
+        |_| posts += 1,
     );
-    hit.windows.pop();
-    assert!(hit.check((712, 114), 750).is_err());
+    assert_eq!(posts, if reason.is_none() { 2 } else { 0 });
+    assert_eq!(checks, posts.max(1));
+    assert_eq!(sent.is_some(), reason.is_none());
+    assert_eq!(result.err().map(|e| e.to_string()).as_deref(), reason);
+    let sample = sample.unwrap();
+    assert_eq!(sample["pid"], json!(pid));
+    assert_eq!(sample["role"], json!(pid.map(|_| "AXImage")));
+    assert_eq!(sample["accepted"], reason.is_none());
+    assert_eq!(sample["probe_failed"], pid.is_none());
+    assert!(sample.get("windows").is_none());
+    assert!(sample.get("value").is_none());
 }
 
 #[test]
-fn drive_hit_never_skips_foreign_or_interactive_windows() {
-    // Even if AppKit reports the target behind a click-through panel.
-    for (pid, number, ignores) in [(751, 125, true), (750, 126, true), (750, 125, false)] {
-        let mut hit = glass_hit();
-        hit.appkit = 114;
-        hit.windows[0].owner_pid = pid;
-        hit.windows[0].number = number;
-        hit.ignores_mouse_events = ignores;
-        assert_eq!(
-            hit.check((712, 114), 750).unwrap_err().to_string(),
-            "unsupported_covered_window"
-        );
-    }
-}
-
-#[test]
-fn drive_hit_requires_both_appkit_and_the_pinned_owner() {
-    let pin = (712, 114);
-    for (front, appkit, below, owner) in [
-        (712, 0, 114, 712),
-        (712, 125, 0, 712),
-        (712, 125, 116, 712),
-        (712, 114, 0, 711),
-        (711, 114, 0, 712),
-    ] {
-        let mut hit = glass_hit();
-        hit.frontmost_pid = front;
-        hit.appkit = appkit;
-        hit.below = below;
-        hit.windows[1].owner_pid = owner;
-        assert!(hit.check(pin, 750).is_err());
-    }
-    let mut hit = glass_hit();
-    hit.windows.remove(0);
-    hit.appkit = 114;
-    hit.check(pin, 750).unwrap();
-    hit.windows.clear();
-    assert!(hit.check(pin, 750).is_err());
+fn drive_ax_hit_requires_bounded_same_pid_path_and_foreground() {
+    let pin = MockHit(712, "AXWindow", 114);
+    let check =
+        |hit, front| verify_hit(&mut None, [1., 2.], pin.0, Some(&pin), Some(hit), || front);
+    assert!(check(pin, 712).is_ok());
+    // A different window cannot delegate its identity through a top-level group.
+    assert!(check(MockHit(712, "AXWindow", 2), 712).is_err());
+    assert!(check(MockHit(712, "AXImage", 2), 712).is_ok());
+    assert!(check(MockHit(712, "AXImage", 1), 712).is_err());
+    assert!(check(MockHit(712, "AXImage", 3), 712).is_err());
+    assert!(check(MockHit(712, "AXImage", 4), 712).is_err());
+    assert!(check(MockHit(712, "AXImage", 114), 711).is_err());
 }
 
 #[test]
 fn drive_hit_records_the_blocker_even_after_cleanup() {
     let mut sample = None;
-    let pin = (712, 114);
+    let pin = MockHit(712, "AXWindow", 114);
     let start = [396., 249.];
     let blocked = [413.75, 262.5];
-    let mut other = glass_hit();
-    other.windows[1].owner_pid = 751;
-    other.windows[1].owner_name = Some("Other".into());
-    other.windows[1].number = 130;
-    other.windows[1].layer = 3;
-    for (at, hit) in [(start, glass_hit()), (blocked, other), (start, glass_hit())] {
-        let dest = record_hit(&mut sample, at, pin, 750, Some(hit));
-        assert_eq!(require_hit(pin, dest).is_ok(), at == start);
+    let other = MockHit(751, "AXButton", 130);
+    for (at, hit) in [(start, pin), (blocked, other), (start, pin)] {
+        assert_eq!(
+            verify_hit(&mut sample, at, pin.0, Some(&pin), Some(hit), || pin.0).is_ok(),
+            at == start
+        );
     }
     let record = sample.unwrap();
     assert_eq!(record["point"], json!(blocked));
     assert_eq!(record["accepted"], false);
-    assert_eq!(
-        record["windows"][1],
-        json!({"number":130,"owner_pid":751,"owner_name":"Other","layer":3})
-    );
+    assert_eq!(record["pid"], 751);
+    assert_eq!(record["role"], "AXButton");
 }
 
 #[test]
@@ -552,50 +633,20 @@ fn drive_hit_cancelled_click_releases_only_on_the_verified_pin() {
     for covered in [false, true] {
         let posts = Cell::new(0);
         let result = post_gesture(
-            pin,
             &events,
             &|| posts.get() == 0,
             &mut None,
             |_| {
                 if covered && posts.get() > 0 {
-                    (712, 120)
+                    Err(err!("unsupported_covered_window"))
                 } else {
-                    pin
+                    Ok(())
                 }
             },
             |_| posts.set(posts.get() + 1),
         );
         assert_eq!(result.unwrap_err().to_string(), "cancelled");
         assert_eq!(posts.get(), if covered { 1 } else { 2 });
-    }
-}
-
-#[test]
-fn covered_pointer_never_posts_to_another_window() {
-    let pin = (740, 113);
-    let events =
-        Drive::mouse_events(ptr::null(), 12345, pin.1, [396, 249], Some([538, 357])).unwrap();
-    for (other, reason) in [
-        ((740, 119), "unsupported_covered_window"),
-        ((731, 112), "unsupported_covered_window"),
-        ((731, 113), "unsupported_pointer_target"),
-        ((740, 0), "unsupported_pointer_target"),
-    ] {
-        let mut sent = None;
-        let mut posts = vec![];
-        let result = post_gesture(
-            pin,
-            &events,
-            &|| true,
-            &mut sent,
-            |_| other,
-            |event| posts.push(position(event.0)),
-        );
-        assert!(
-            posts.is_empty() && sent.is_none(),
-            "unexpected posts: {posts:?}"
-        );
-        assert_eq!(result.unwrap_err().to_string(), reason);
     }
 }
 
@@ -617,15 +668,14 @@ fn covered_pointer_checks_click_release_and_drag_cleanup() {
         let down = Cell::new(false);
         let mut posts = vec![];
         let result = post_gesture(
-            pin,
             &events,
             &|| end.is_none() || !down.get(),
             &mut sent,
             |point| {
                 if !down.get() || (can_release && point == start.map(f64::from)) {
-                    pin
+                    Ok(())
                 } else {
-                    (740, 119)
+                    Err(err!("unsupported_covered_window"))
                 }
             },
             |event| {
@@ -654,17 +704,16 @@ fn covered_pointer_stops_even_after_a_verified_down() {
         let mut posts = vec![];
         let mut checks = 0;
         let result = post_gesture(
-            pin,
             &events,
             &|| true,
             &mut sent,
             |point| {
                 if checks >= blocked {
-                    return (740, 119);
+                    bail!("unsupported_covered_window")
                 }
                 assert_eq!(point, position(events[checks].0));
                 checks += 1;
-                pin
+                Ok(())
             },
             |event| posts.push(position(event.0)),
         );

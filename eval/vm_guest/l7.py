@@ -273,6 +273,16 @@ def calculated(seed, lines, history):
         return False
 
 
+def record_canvas(f, sample, phase):
+    if sample.get("pin") != f["pins"][BROWSER] or not sample.get("canvas"):
+        raise l3.Unsupported("pinned canvas unavailable")
+    f["canvas" if phase == "before" else "final_canvas"] = sample["canvas"]
+    # Geometry alone says nothing about mouse delivery. Only hrns tests the hit.
+    nc = sample.get("notification_center")
+    if isinstance(nc, dict):
+        f.setdefault("notification_center", {})[phase] = dict(nc, canvas=sample["canvas"], observed_ns=l6.now())
+
+
 def execute(base, row, turn, listener, await_file, stop_process):
     task, seed = row["scenario"], row["seed"]
     apps = row["target_apps"]
@@ -337,7 +347,7 @@ def execute(base, row, turn, listener, await_file, stop_process):
                         raise l3.Unsupported("local page not received")
                     if row["mode"] == "drive":
                         subprocess.run(["/usr/bin/open", "-a", "Safari"], check=True, timeout=5)
-                        f["canvas"] = probe("foreground", app)["canvas"]
+                        record_canvas(f, probe("foreground", app), "before")
                         f["became_active"] = True
                 if app == CALC:
                     if l3.calculator_display(snapshot["display_nodes"], setup=True)[0] != "0":
@@ -379,7 +389,7 @@ def execute(base, row, turn, listener, await_file, stop_process):
                 if app == CALC:
                     f["calculation_verified"] = calculated(seed, l5.display_lines(final["display_nodes"]), history)
                 if app == BROWSER and mode(task) == "drive":
-                    f["final_canvas"] = final["canvas"]
+                    record_canvas(f, final, "final")
         finally:
             if task in SAFARI:
                 f.update(loaded=listener.loaded, posts=listener.posts, overflow=f["overflow"] or listener.overflow)
