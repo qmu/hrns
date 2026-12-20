@@ -1,3 +1,7 @@
+mod clauses;
+mod command;
+mod watch;
+
 use super::{Interaction, policy::*, stopped};
 use super::{
     decider,
@@ -614,6 +618,7 @@ struct Runner<'a> {
     root: &'a Path,
     ui: Interaction<'a>,
     goal: String,
+    pending: std::collections::VecDeque<String>,
     notes: usize,
     model: &'a mut Provider,
     in_plan: bool,
@@ -1039,6 +1044,10 @@ impl Runner<'_> {
                 },
             )?;
             outcome = result;
+            if result == "next_line" && self.series() {
+                outcome = "continue";
+                return Ok(false);
+            }
             if result == "next_line" {
                 let Some(target) = target else {
                     outcome = "continue";
@@ -1182,8 +1191,11 @@ impl Runner<'_> {
         } else {
             format!("Reply with ONE line only. {}", self.ui.prompt)
         };
-        if read.is_some() && state["tab_read"] == true {
-            prompt.push_str(" The requested tab is selected. Copy the single relevant static_text line verbatim as the answer, or fail if unclear.");
+        if read.is_some() && (state["tab_read"] == true || state["detail_read"] == true) {
+            if state["tab_read"] == true {
+                prompt.push_str(" The requested tab is selected.");
+            }
+            prompt.push_str(" Copy the single relevant static_text line verbatim as the answer, or fail if unclear.");
         }
         // Chat Completions can spend the output allowance on reasoning before
         // emitting the first visible character. Keep the answer itself short.
@@ -1193,8 +1205,7 @@ impl Runner<'_> {
         #[cfg(test)]
         self.backend.inspect_state(phase, state);
         let image = read.or_else(|| {
-            self.backend
-                .locked()
+            (self.job.mode == Mode::Drive && state["canvas"].is_object())
                 .then_some(self.observations[self.slot].last_image.as_slice())
         });
         let frames = encode(image.filter(|img| !img.is_empty()));
@@ -1207,7 +1218,7 @@ impl Runner<'_> {
             if phase == "actor_reask" {
                 body["messages"].as_array_mut().unwrap().push(json!({
                     "role":"user",
-                    "content":"Your previous reply was not a single command. Reply with exactly one allowed command line. No prose, JSON or code fences."
+                    "content":"Your previous reply was not a single command. Reply with exactly one allowed command line. No prose or code fences."
                 }));
             }
             #[cfg(test)]
@@ -1229,8 +1240,9 @@ impl Runner<'_> {
             if gate::blocked_submit(line) {
                 bail!("confirmation_required")
             }
-            match Command::parse(line) {
+            match command::parse(line) {
                 Ok(cmd) => break cmd,
+                Err(e) if e.to_string() == "confirmation_required" => return Err(e),
                 // A moved press can restart the attempt within this same step.
                 Err(_) if read.is_none() && self.last_reask_step != self.steps && self.actor_reasks < 3 => {
                     self.last_reask_step = self.steps;
@@ -1409,9 +1421,21 @@ impl Runner<'_> {
                     crate::steer::accept_redirect(self.root, session, self.notes - 1, &text)
                         .ok()
                         .context("steer_unavailable")?;
+                    if self.job.mode == Mode::Background
+                        && !self.job.multi()
+                        && (!self.waited || clauses::unfinished(&self.job.goal))
+                        && (self.series() || clauses::explicit_addition(&text))
+                        && clauses::addition(&text)
+                    {
+                        self.pending.push_back(text);
+                        self.row["pending_clauses"] = json!(self.pending.len());
+                        continue;
+                    }
+                    self.pending.clear();
                     self.row["goal_redirected"] = json!(true);
                     self.ui.direct = false; // a redirected goal is never the original direct request
                     self.goal = text;
+                    self.answer = None;
                     self.landed = false;
                     self.misses = 0;
                     self.replan = false;
@@ -1497,6 +1521,20 @@ impl Runner<'_> {
         if answer.contains("{{") || answer.chars().any(char::is_control) {
             bail!("protected_data")
         }
+        if state["detail_read"] == true {
+            let fresh = self.observe()?;
+            if fresh.surface.sheet
+                || fresh.surface.generation != view.surface.generation
+                || fresh.window != view.window
+                || !self.backend.complete_tree()
+                || fresh.ax != view.ax
+                || state["static_text"] != json!(self.backend.static_text())
+                || !clauses::grounded(&self.goal, self.backend.static_text(), &answer)
+            {
+                self.row["actor_failure"] = json!("ungrounded_answer");
+                bail!("completion_unconfirmed")
+            }
+        }
         if state["tab_read"] == true
             && !self
                 .backend
@@ -1538,6 +1576,7 @@ impl Runner<'_> {
         }
         // A replan has no message history, even when the pixels are identical.
         if self.backend.locked()
+            || (self.job.mode == Mode::Drive && view.ax.iter().any(|e| self.canvas_candidate(e)))
             || (self.replan && !self.observations[self.slot].last_sent.is_empty())
             || ((self.replan || changed || self.press_identity.is_some()) && self.visual(view))
         {
@@ -1594,6 +1633,23 @@ impl Runner<'_> {
         let changed = !view.jpeg.is_empty() && self.observations[self.slot].last_image != view.jpeg;
         let mut state = json!({"step":step,"goal":self.goal,"window":view.window,"target_app":self.job.apps[self.slot],
             "mode":self.job.mode,"ax":view.ax,"recent":self.recent,"frame_changed":changed});
+        if self.job.mode == Mode::Drive {
+            let mut candidates = view.ax.iter().filter(|e| self.canvas_candidate(e));
+            if let Some(canvas) = candidates.next()
+                && candidates.next().is_none()
+                && !view.jpeg.is_empty()
+            {
+                // capture.m scales the pinned window to fit a centered 1024x576 raster.
+                let [x, y, w, h] = view.window;
+                let scale = (w / 1024.).max(h / 576.);
+                if w <= 0. || h <= 0. || !view.window.iter().all(|v| v.is_finite()) {
+                    bail!("invalid_target")
+                }
+                state["canvas"] = json!({"id":canvas.id, "rect":canvas.rect,
+                    "image_size":[1024,576], "image_origin":[(1024.-w/scale)/2.,(576.-h/scale)/2.],
+                    "screen_origin":[x,y], "screen_points_per_pixel":scale});
+            }
+        }
         self.row["controls"] = json!(view.ax.len());
         self.row["frame_changed"] = json!(changed);
         if self.backend.locked() {
@@ -1645,10 +1701,36 @@ impl Runner<'_> {
         if self.job.answer_only(self.config, &self.goal)
             || (self.job.mode == Mode::Background
                 && !self.job.multi()
-                && self.row["goal_redirected"] == true
+                && self.notes > 0
                 && spoken::followup_question(&self.goal))
         {
+            if self.notes > 0 && spoken::followup_question(&self.goal) {
+                if !self.backend.complete_tree()
+                    || view.surface.sheet
+                    || self.backend.static_text().is_empty()
+                {
+                    bail!("completion_unconfirmed")
+                }
+                state["detail_read"] = json!(true);
+            }
             return self.read(&view, &mut state);
+        }
+        if let Some(condition) = watch::Condition::parse(&self.goal)? {
+            if self.job.multi()
+                || self.job.mode != Mode::Background
+                || !self.backend.complete_tree()
+            {
+                bail!("unsupported_condition")
+            }
+            let lines = self.backend.static_text();
+            if serde_json::to_vec(lines)?.len() > 4096 {
+                bail!("unsupported_condition")
+            }
+            for line in lines {
+                self.clean(line)?;
+            }
+            state["static_text"] = json!(lines);
+            state["condition"] = json!(condition);
         }
         if self.job.mode == Mode::Background && spoken::canvas_input(&self.goal) {
             bail!("mode_escalation_required")
@@ -2094,6 +2176,18 @@ impl Runner<'_> {
             ..
         } = proposal;
         let step = self.steps;
+        let condition = watch::Condition::parse(&self.goal)?;
+        if let Some(condition) = &condition
+            && !matches!(cmd, Command::Fail(_))
+        {
+            if matches!(cmd, Command::Wait | Command::Done(_)) {
+                self.last_action_step = step;
+                self.row["action"] = json!("wait");
+                self.watch_condition(condition, &view, None)?;
+                return Ok("continue");
+            }
+            condition.validate(&view, cmd)?;
+        }
         if self.job.mode == Mode::Background
             && match cmd {
                 Command::Drag(..) => true,
@@ -2426,7 +2520,6 @@ impl Runner<'_> {
                 );
                 self.check()?;
             }
-            let start = Instant::now();
             let mut first_input = None;
             if self.watch_save {
                 self.check_save(false)?;
@@ -2438,6 +2531,12 @@ impl Runner<'_> {
                 self.observations[self.slot].check_web_edits(&view, self.backend)?;
                 self.check()?;
             }
+            if let Some(condition) = &condition {
+                let watching = Instant::now();
+                self.watch_condition(condition, &view, Some((cmd, &target, &screen)))?;
+                self.row["watch_ms"] = json!(watching.elapsed().as_millis());
+            }
+            let start = Instant::now();
             let result = if inactive_save {
                 self.start_inactive_save(&target, save_before, &live)
                     .map(|input| first_input = Some(input))
@@ -2513,6 +2612,21 @@ impl Runner<'_> {
         let after = self.settle(&view);
         self.row["settle_ms"] = json!(start.elapsed().as_millis());
         let mut after = after?;
+        if condition.is_some() {
+            let mut expected = target.clone();
+            expected.selected = Some(true);
+            if after.surface.generation != view.surface.generation
+                || after.surface.sheet
+                || after.window != view.window
+                || !self.backend.complete_tree()
+                || !after.ax.contains(&expected)
+            {
+                bail!("effect_not_observed")
+            }
+            self.row["effect"] = json!("checked");
+            self.landed = true;
+            return Ok("answered");
+        }
         let mut save_after = if saving {
             save_time(self.backend)
         } else {
@@ -2939,6 +3053,7 @@ fn execute_inner(
         root,
         ui,
         goal: job.goal.clone(),
+        pending: Default::default(),
         notes: 0,
         model: provider,
         in_plan: false,
@@ -2983,6 +3098,7 @@ fn execute_inner(
                 .clean(&job.goal)
                 .and_then(|_| job.apps.iter().try_for_each(|app| r.clean(app)))
                 .and_then(|_| r.step(r.steps))
+                .and_then(|code| r.finish_clause(code))
                 .and_then(|code| {
                     if job.multi() && code == "answered" {
                         r.backend.verify_all_pins()?;
