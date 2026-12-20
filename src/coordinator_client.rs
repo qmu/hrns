@@ -61,7 +61,7 @@ fn executable_digest(executable:&Path)->Result<String> {
 }
 
 // Parent preflight only: installed-file identity, not remote/hardware attestation.
-fn local_binding(config:&Value,state_root:&Path,config_path:&Path)->Result<Confined> {
+fn local_binding(config:&Value,state_root:&Path,config_path:&Path,executable:&Path)->Result<Confined> {
     let binding=&config["local_binding"];
     fields(binding,if config["version"]==3 {&["workspace_id","profile","materials"]} else {&["workspace_id","profile"]})?;
     identifier(&binding["workspace_id"])?;
@@ -72,7 +72,7 @@ fn local_binding(config:&Value,state_root:&Path,config_path:&Path)->Result<Confi
         || workspace.starts_with(state_root) {bail!("client state and canonical job workspace must be disjoint");}
     let pinned=Confined::open(&workspace)?;
     pinned.check_root_identity(declared)?;
-    let executable=std::env::current_exe()?.canonicalize()?;
+    let executable=executable.canonicalize()?;
     for path in [config_path,Path::new(config["program"].as_str().context("SSH program missing")?),
         Path::new(config["identity_file"].as_str().context("SSH identity missing")?),
         Path::new(config["known_hosts_file"].as_str().context("host pins missing")?),
@@ -124,13 +124,16 @@ pub(super) fn prepare_binding(spec_path:&Path)->Result<Value> {
 
 impl Client {
     fn load(root:&Path,path:&Path)->Result<Self> {
+        Self::load_with_executable(root,path,std::env::current_exe)
+    }
+    fn load_with_executable(root:&Path,path:&Path,current_exe:impl FnOnce()->std::io::Result<PathBuf>)->Result<Self> {
         let config=crate::controller::json::parse(&crate::secret_broker::private_bytes(path,root,16384)?)?;
         let mut names=vec!["version","node_id","service_id","program","host","port","user",
             "identity_file","known_hosts_file","key_file","seconds"];
         if matches!(config["version"].as_u64(),Some(2|3)) {names.push("local_binding");}
         fields(&config,&names)?;
         if !matches!(config["version"].as_u64(),Some(1..=3)) {bail!("unsupported coordinator client version");}
-        let workspace=if config["version"]!=1 {Some(local_binding(&config,root,path)?)} else {None};
+        let workspace=if config["version"]!=1 {Some(local_binding(&config,root,path,&current_exe()?)?)} else {None};
         let materials=if config["version"]==3 {
             Some(material::Materials::load(&config["local_binding"]["materials"],&config["local_binding"]["profile"],
                 Path::new(config["local_binding"]["profile"]["root"].as_str().unwrap()),root)?)
@@ -563,6 +566,15 @@ fn lock_briefly(lock:&std::fs::File)->Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    #[test]
+    fn installed_digest_refuses_executables_above_64_mib() {
+        let directory=crate::supervisor::scoped::Directory::new().unwrap();
+        let path=directory.0.join("installed");
+        let file=std::fs::File::create(&path).unwrap();
+        file.set_permissions(std::fs::Permissions::from_mode(0o500)).unwrap();
+        file.set_len(64*1024*1024+1).unwrap();
+        assert!(executable_digest(&path).is_err());
+    }
     #[test]
     fn installed_digest_checks_bytes_and_refuses_shared_or_writable_executables() {
         let directory=crate::supervisor::scoped::Directory::new().unwrap();

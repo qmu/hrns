@@ -144,9 +144,11 @@ The chat model reviews actions and risk together using control labels. It can al
 
 A yellow ring and label mark the target before a cyan pointer glides there and pulses. The system pointer also moves in `drive`. In your config, set `desktop_pointer_speed` to `slow`, `normal` (default), `fast` or `instant`. Set `desktop_feedback_ms` for the minimum highlight time (default 250 ms). During a desktop run, say “slower” or “faster” on its own. The next steer check changes speed one level for the rest of the run. These phrases stay local.
 
-Grant Input Monitoring for `background` Accessibility actions and for `drive`. Drive also requires `"desktop_allow_drive": true` in the parent configuration and sends pointer and keyboard input to the frontmost target. Press Esc twice within one second to stop. A key, click or mouse movement over 12 pixels interrupts active drive.
+Grant Input Monitoring for `background` Accessibility actions and for `drive`. Drive also requires `"desktop_allow_drive": true` in the parent configuration. Bring the target window to the front before starting so hrns can send it mouse and keyboard input. If hrns cannot address a click or drag to that window, it stops before pressing the mouse button. Press Esc twice within one second to stop. A key, click or mouse movement over 12 pixels interrupts active drive.
 
 A canvas drag in background mode stops with `mode_escalation_required`. The agent cannot switch modes on its own. In `drive`, both ends of a drag must lie on the same canvas or the same focusable image without a press action. If a browser exposes a canvas as a pressable image, the image must have keyboard focus, have no children and sit directly under the web area.
+
+The agent checks that each drag point stays on the same canvas. If the canvas looks unchanged after the drag, the run stops with `effect_not_observed`. Three consecutive steps without an action stop the run with `no_action`. An explicit wait counts as an action.
 
 Each one-second wait for a screen change in the background uses one step. Type a follow-up and press Enter to end the wait early. The same app and control permissions apply. A follow-up cannot reopen a finished turn.
 

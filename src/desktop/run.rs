@@ -188,6 +188,7 @@ pub(super) trait Backend {
     }
     fn locked(&self) -> bool;
     fn capture(&mut self) -> Vec<u8>;
+    fn canvas_frame(&mut self, rect: [f64; 4]) -> Option<Vec<u8>>;
     fn frame(&mut self) -> (FrameState, Vec<u8>) {
         let jpeg = self.capture();
         if jpeg.is_empty() && self.locked() {
@@ -617,6 +618,7 @@ struct Runner<'a> {
     verification: Option<Verification>,
     before_action: Option<BeforeAction>,
     steps: u64,
+    last_action_step: u64,
     journal: Vec<u8>,
     dir: &'a Confined,
     backend: &'a mut dyn Backend,
@@ -2025,6 +2027,7 @@ impl Runner<'_> {
         {
             bail!("invalid_actor_command")
         }
+        self.last_action_step = step;
         self.row["action"] = json!(cmd.action());
         if self.job.multi() && self.press_identity.is_some() && !matches!(cmd, Command::Press(_)) {
             self.press_identity = None;
@@ -2308,6 +2311,7 @@ impl Runner<'_> {
                 .as_deref()
                 .and_then(|url| backend.save_mtime(url))
         };
+        let mut canvas_before = None;
         let mut save_before = None;
         let mut pressed_save = false;
         let result = if result.is_ok() {
@@ -2317,6 +2321,16 @@ impl Runner<'_> {
             self.check()?;
             self.backend.ripple(&live)?;
             self.check()?;
+            if matches!(cmd, Command::Drag(..)) {
+                // Take the baseline after hover and before final dispatch validation.
+                view.frame.require()?;
+                canvas_before = Some(
+                    self.backend
+                        .canvas_frame(target.rect)
+                        .context("frames_unavailable")?,
+                );
+                self.check()?;
+            }
             let start = Instant::now();
             let mut first_input = None;
             if self.watch_save {
@@ -2439,6 +2453,26 @@ impl Runner<'_> {
         self.row["after_frame"] = json!(after.frame);
         self.row["pixels_changed"] = json!(pixels);
         self.row["ax_changed"] = json!(view.ax != after.ax || view.surface != after.surface);
+        if let Some(before) = canvas_before {
+            // Window chrome may change even when the canvas receives no input.
+            // A changed crop permits review, never establishes success by itself.
+            let changed = pixels
+                && view.window == after.window
+                && !after.surface.sheet
+                && after
+                    .ax
+                    .iter()
+                    .any(|e| e.id == target.id && e.role == target.role && e.rect == target.rect)
+                && self
+                    .backend
+                    .canvas_frame(target.rect)
+                    .is_some_and(|frame| frame != before);
+            self.row["canvas_changed"] = json!(changed);
+            self.check()?;
+            if !changed {
+                bail!("effect_not_observed")
+            }
+        }
         // A keypad highlight, disabled button or changing image is not
         // evidence of input. Stop before a batch, replan or final review
         // can transfer an unchanged display to a different application.
@@ -2816,6 +2850,7 @@ fn execute_inner(
         stopping: false,
         dir: &dir,
         steps: 0,
+        last_action_step: 0,
         journal: vec![],
         verification: None,
         before_action: None,
@@ -2903,6 +2938,14 @@ fn execute_inner(
                 r.row["steer_unconfirmed"] = json!(true);
             }
         }
+        // A stale decision can discard its command before apply(), in either
+        // planner. Only allow two more observations. Explicit wait, read and
+        // app commands (including steps inside a batch) count as actions.
+        let outcome = if outcome == "continue" && r.steps - r.last_action_step >= 3 {
+            "no_action".to_owned()
+        } else {
+            outcome
+        };
         if r.record(&outcome).is_err() {
             reason = "log_failed".into();
             break;

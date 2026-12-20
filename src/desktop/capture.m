@@ -27,6 +27,37 @@ pid_t desktop_frontmost_pid(void) {
     }
 }
 
+CGWindowID desktop_mouse_window(CGEventRef event) {
+    @autoreleasepool {
+        return (CGWindowID)[NSEvent eventWithCGEvent:event].windowNumber;
+    }
+}
+
+// PID posting skips session hit testing. The two Quartz "under pointer"
+// fields alone leave NSEvent.windowNumber at zero. Use AppKit to encode
+// the retained destination, then set the actual global Quartz point.
+CGEventRef desktop_create_mouse_event(CGEventSourceRef source, CGWindowID window,
+                                      uint32_t kind, CGPoint point, uint16_t number) {
+    @autoreleasepool {
+        if (!window || (kind != kCGEventLeftMouseDown && kind != kCGEventLeftMouseDragged &&
+                        kind != kCGEventLeftMouseUp)) return NULL;
+        NSEvent *mouse = [NSEvent mouseEventWithType:(NSEventType)kind location:NSZeroPoint
+            modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window
+            context:nil eventNumber:number clickCount:1 pressure:kind == kCGEventLeftMouseUp ? 0 : 1];
+        CGEventRef event = CGEventCreateCopy(mouse.CGEvent);
+        if (!event) return NULL;
+        CGEventSetSource(event, source);
+        CGEventSetLocation(event, point);
+        CGEventSetIntegerValueField(event, kCGMouseEventWindowUnderMousePointer, window);
+        CGEventSetIntegerValueField(event, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent, window);
+        if (desktop_mouse_window(event) != window) {
+            CFRelease(event);
+            return NULL;
+        }
+        return event;
+    }
+}
+
 bool desktop_window(const char *target, Target *out, CGWindowID pinned) {
     @autoreleasepool {
         NSString *wanted = [NSString stringWithUTF8String:target];
@@ -57,7 +88,7 @@ bool desktop_window(const char *target, Target *out, CGWindowID pinned) {
 
 // Blocks capture only owned objects and scalar IDs. A timeout cannot leave a
 // completion handler writing through a pointer into the caller's stack.
-size_t desktop_capture(pid_t pid, CGWindowID number, uint8_t *dst, size_t size) {
+size_t desktop_capture(pid_t pid, CGWindowID number, uint8_t *dst, size_t size, const double *canvas) {
     @autoreleasepool {
         if (@available(macOS 14.2, *)) {
             dispatch_semaphore_t ready = dispatch_semaphore_create(0);
@@ -78,7 +109,26 @@ size_t desktop_capture(pid_t pid, CGWindowID number, uint8_t *dst, size_t size) 
             config.width = 1024;
             config.height = 576;
             config.scalesToFit = YES;
-            config.preservesAspectRatio = YES;
+            // The normal planning image retains its aspect ratio. For the
+            // local-only drag comparison map the window directly onto the
+            // fixed raster, without letterboxing. Crop before JPEG compression.
+            BOOL compareCanvas = canvas != NULL;
+            config.preservesAspectRatio = !compareCanvas;
+            CGRect crop = CGRectMake(0, 0, config.width, config.height);
+            if (canvas) {
+                CGRect frame = target.frame;
+                if (CGRectIsEmpty(frame)) return 0;
+                for (int i = 0; i < 4; i++) if (!isfinite(canvas[i])) return 0;
+                CGRect region = CGRectMake(canvas[0], canvas[1], canvas[2], canvas[3]);
+                if (CGRectIsEmpty(region) || !CGRectContainsRect(frame, region)) return 0;
+                double sx = config.width / frame.size.width, sy = config.height / frame.size.height;
+                double x = ceil((canvas[0] - frame.origin.x) * sx);
+                double y = ceil((canvas[1] - frame.origin.y) * sy);
+                double right = floor((CGRectGetMaxX(region) - frame.origin.x) * sx);
+                double bottom = floor((CGRectGetMaxY(region) - frame.origin.y) * sy);
+                if (right <= x || bottom <= y) return 0;
+                crop = CGRectMake(x, y, right - x, bottom - y);
+            }
             config.showsCursor = NO;
             config.ignoreShadowsSingleWindow = YES;
             config.includeChildWindows = NO;
@@ -86,7 +136,13 @@ size_t desktop_capture(pid_t pid, CGWindowID number, uint8_t *dst, size_t size) 
             [SCScreenshotManager captureImageWithFilter:filter configuration:config
                 completionHandler:^(CGImageRef image, NSError *error) {
                     if (image && CGImageGetWidth(image)==1024 && CGImageGetHeight(image)==576) {
-                        NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc] initWithCGImage:image];
+                        CGImageRef region = compareCanvas ? CGImageCreateWithImageInRect(image, crop) : CGImageRetain(image);
+                        if (!region) {
+                            dispatch_semaphore_signal(ready);
+                            return;
+                        }
+                        NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc] initWithCGImage:region];
+                        CGImageRelease(region);
                         for (NSNumber *quality in @[@0.75, @0.5, @0.3]) {
                             jpeg = [bitmap representationUsingType:NSBitmapImageFileTypeJPEG
                                 properties:@{NSImageCompressionFactor:quality}];

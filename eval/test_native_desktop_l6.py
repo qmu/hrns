@@ -297,3 +297,7 @@ class Steering(unittest.TestCase):
             for suffix in ["stdout", "stderr", "exit"]:
                 (root / "results" / ("runner." + suffix)).write_text("0\n")
             vm.check_results(root / "results", "L6")
+
+
+if __name__ == "__main__":
+    unittest.main()

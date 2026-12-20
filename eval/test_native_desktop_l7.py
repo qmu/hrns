@@ -205,6 +205,104 @@ class Parity(unittest.TestCase):
         f["samples"][-1][1] = 50
         self.assertFalse(bench.success(r))
 
+    def test_offline_crop_reobserves_until_the_goal_is_redirected(self):
+        for lang, (locale, _) in enumerate(bench.LOCALES):
+            with self.subTest(locale=locale):
+                goal, note = m.SCENARIOS["L7-4"][lang], m.INTERRUPTS["L7-4"][lang]
+                seed = bench.trial_seed(42, 7 + lang)
+                row = dict(scenario="L7-4", locale=locale, seed=seed, phrase=goal, interrupt=note,
+                           fixture=dict(canvas=[216, 90, 440, 440], posts=[]))
+                handler = object.__new__(m.Script)
+                handler.server = SimpleNamespace(plan=m.script(row), check=bench.check)
+
+                def reply(message, frames=1):
+                    content = json.dumps(message)
+                    if frames:
+                        image = dict(type="image_url", image_url=dict(url="data:image/jpeg;base64,/9j/"))
+                        content = [dict(type="text", text=content)] + [image] * frames
+                    return handler.respond_to(dict(messages=[{}, dict(role="user", content=content)]))["content"]
+
+                def verify(step):
+                    questions = dict(effect_landed={}, goal_done={}, recovery={})
+                    check = reply(dict(state=dict(step=step), questions=questions), frames=2)
+                    return json.loads(check)["goal_done"]["noul"]
+
+                x, y, w, h = m.target(seed)
+                x, y = x + 216, y + 90
+                state = dict(step=1, goal=goal, mode="drive")
+                self.assertTrue(reply(state).endswith(f" drag {x} {y} {x+w-12} {y+h}"))
+                self.assertEqual(verify(1), 0)
+                # A second visual plan can arrive before WebKit and the TUI deliver the note.
+                for step in (2, 3):
+                    pending = reply(dict(state, step=step))
+                    header, command = pending.split("] ", 1)
+                    self.assertEqual(json.loads(header + "]")[:3], ["replan", 0, 1])
+                    self.assertTrue(command.startswith('fail "'))
+                    self.assertFalse(handler.server.last)
+                self.assertEqual(row["fixture"]["posts"], [])
+                intent = dict(criteria=dict(redirect_goal="", stop_now="", approve_pending="", ignore=""))
+                route = reply(dict(state=dict(goal=goal, note=note), questions=dict(intent=intent, for_agent={})), 0)
+                self.assertEqual(json.loads(route)["intent"]["choice"], "redirect_goal")
+                state.update(step=4, goal=note)
+                self.assertTrue(reply(state).endswith(f" drag {x+w-12} {y+h//2} {x+w} {y+h//2}"))
+                self.assertEqual(verify(4), 0)
+                with self.assertRaises(ValueError):
+                    reply(dict(state, step=5, goal="unexpected"))
+                self.assertTrue(reply(dict(state, step=5)).endswith(" click 436 492"))
+                self.assertEqual(verify(5), 1)
+
+    def test_crop_pointer_receipts_are_separate_from_grading(self):
+        # Exercise the shipped JS and HTTP decoder with test doubles only.
+        # Only a disposable guest can establish actual WebKit delivery.
+        from email.message import Message
+        from io import BytesIO
+        import re
+        import shutil
+        import subprocess
+
+        if not shutil.which("node"):
+            self.skipTest("node unavailable")
+        scripts = re.findall(r"<script>(.*?)</script>", m.html("L7-4", 42), re.S)
+        js = """
+const calls = [];
+function fetch(path, {body}) { calls.push([path, JSON.parse(body)]); }
+const surface = {width:440, height:440, focus(){}, setPointerCapture(){}, getContext(){
+    return {fillRect(){}, fillText(){}, strokeRect(){}};
+}};
+const document = {querySelector(){return surface}, addEventListener(){}}, window = document;
+""" + "\n".join(scripts) + """
+function gesture(x, y, u, v, trusted) {
+    const e = {pointerId:7, pointerType:"mouse", isTrusted:trusted, button:0, buttons:1, offsetX:x, offsetY:y};
+    surface.onpointerdown(e);
+    if (u !== x) {
+        surface.onpointermove({...e, button:-1, offsetX:(x+u)/2});
+        surface.onpointermove({...e, button:-1, offsetX:u});
+    }
+    surface.onpointerup({...e, buttons:0, offsetX:u, offsetY:v});
+}
+gesture(0,0,10,10,false);
+gesture(127,127,269,235,true);
+gesture(269,181,281,181,true);
+gesture(220,402,220,402,true);
+pending.then(() => console.log(JSON.stringify(calls)));
+"""
+        calls = json.loads(subprocess.check_output(["node", "-e", js], timeout=5))
+        handler = object.__new__(m.Page)
+        s = handler.server = SimpleNamespace(page="/crop", posts=[], pointer_events=[],
+                                             overflow=False, server_port=1234)
+        handler.respond = handler.send_error = MagicMock()
+        for handler.path, event in calls:
+            data = json.dumps(event).encode()
+            handler.rfile, handler.headers = BytesIO(data), Message()
+            handler.headers["Content-Length"] = str(len(data))
+            handler.headers["Origin"] = "http://127.0.0.1:1234"
+            handler.do_POST()
+        self.assertFalse(s.overflow)
+        self.assertEqual([kind for _, kind in s.pointer_events],
+                         ["down", "move", "up"] * 2 + ["down", "up"])
+        self.assertEqual([e for _, e in s.posts], [
+            ["select", 127, 127, 142, 108], ["widen", 127, 127, 154, 108], ["apply", 127, 127, 154, 108]])
+
     def test_crop_requires_steered_widen_apply_and_no_chrome_input(self):
         r = trial("L7-4")
         self.assertEqual(m.iou([0, 0, 3, 4], [0, 0, 4, 4]), .75)
@@ -355,3 +453,7 @@ class Parity(unittest.TestCase):
         r = trial("L7-4")
         r["fixture"]["posts"][-1][0] = r["done_ns"] + NS
         self.assertFalse(bench.success(r))
+
+
+if __name__ == "__main__":
+    unittest.main()

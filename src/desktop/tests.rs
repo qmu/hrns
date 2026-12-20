@@ -527,6 +527,14 @@ impl Backend for Fake {
     fn locked(&self) -> bool {
         self.locked
     }
+    fn canvas_frame(&mut self, rect: [f64; 4]) -> Option<Vec<u8>> {
+        assert_eq!(rect, element(1).rect);
+        if self.change == Some("outside_canvas") {
+            return Some(vec![0]);
+        }
+        let bytes = self.capture();
+        (!bytes.is_empty()).then_some(bytes)
+    }
     fn capture(&mut self) -> Vec<u8> {
         self.captures += 1;
         let version = if self.unchanged {
@@ -5925,8 +5933,114 @@ fn canvas_drive_accounts_for_a_gesture_and_rechecks_takeover_before_input() {
             assert!(b.actions.is_empty());
         } else {
             assert_eq!(rows[0]["dispatch"], "events");
+            assert_eq!(rows[0]["canvas_changed"], true);
+            assert_eq!(result["stop_reason"], "answered");
             assert!(rows[0]["dispatch_ns"].is_u64());
             assert_eq!(b.actions.len(), 1);
         }
     }
+}
+
+#[test]
+fn canvas_drag_requires_a_changed_canvas_before_review_or_replan() {
+    for (change, reason) in [
+        (None, "effect_not_observed"),
+        (Some("outside_canvas"), "effect_not_observed"),
+        (Some("lost_frame"), "frames_unavailable"),
+    ] {
+        let mut b = Fake {
+            mode: Some(Mode::Drive),
+            controls: Some(vec![Element {
+                role: "AXImage".into(),
+                focused: true,
+                press: false,
+                ..element(1)
+            }]),
+            chat: true,
+            unchanged: change.is_none(),
+            change,
+            ..Default::default()
+        };
+        let (result, rows) = simulate(
+            &mut b,
+            false,
+            vec![
+                mail_plan("drag 25 40 36 55"),
+                actor(
+                    r#"{"goal_done":{"noul":1},"effect_landed":{"noul":1},"recovery":{"choice":"continue","confidence":1,"probabilities":{"continue":1,"reground_visual":0,"replan_actor":0,"blocked_external":0}}}"#,
+                ),
+            ],
+            6,
+            8,
+        );
+        assert_eq!(result["stop_reason"], reason, "{change:?} {rows:?}");
+        if change == Some("outside_canvas") {
+            assert_eq!(rows[0]["pixels_changed"], true);
+            assert_eq!(rows[0]["canvas_changed"], false);
+        }
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["dispatch"], "events");
+        assert!(rows[0]["decisions"]["B"].is_null());
+        assert_eq!(b.actions.len(), 1);
+    }
+}
+
+#[test]
+fn canvas_stale_plans_stop_after_three_actionless_steps() {
+    for chat in [true, false] {
+        let mut b = Fake {
+            chat,
+            mode: Some(Mode::Drive),
+            ..Default::default()
+        };
+        let stale = if chat {
+            actor(r#"["replan",0,1,1,1,1,1,0] fail "Awaiting crop adjustment""#)
+        } else {
+            let mut a = decision();
+            a["answers"]["plan_stale"]["noul"] = json!(1);
+            a
+        };
+        let (result, rows) = simulate(&mut b, false, vec![stale; 20], 20, 21);
+        assert_eq!(result["stop_reason"], "no_action");
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[2]["outcome"], "no_action");
+        assert!(b.actions.is_empty() && b.previews.is_empty());
+    }
+}
+
+#[test]
+fn canvas_empty_or_malformed_plan_fails_on_the_first_step() {
+    for plan in ["", "  ", "drag 25 40 36 55"] {
+        let mut b = Fake {
+            chat: true,
+            mode: Some(Mode::Drive),
+            ..Default::default()
+        };
+        let (result, rows) = simulate(&mut b, false, vec![actor(plan)], 20, 21);
+        assert_eq!(result["stop_reason"], "decision_failed");
+        assert_eq!(rows.len(), 1);
+        assert!(b.actions.is_empty());
+    }
+}
+
+#[test]
+fn canvas_explicit_wait_resets_the_actionless_step_bound() {
+    let mut b = Fake {
+        chat: true,
+        ..Default::default()
+    };
+    let stale = actor(r#"["replan",0,1,1,1,1,1,0] fail "stale""#);
+    let replies = vec![
+        stale.clone(),
+        stale.clone(),
+        mail_plan("wait"),
+        stale.clone(),
+        stale.clone(),
+        stale,
+    ];
+    let (result, rows) = simulate(&mut b, false, replies, 10, 12);
+    assert_eq!(result["stop_reason"], "no_action");
+    assert_eq!(rows.len(), 6);
+    assert_eq!(rows[2]["action"], "wait");
+    assert!(b.actions.is_empty());
 }
