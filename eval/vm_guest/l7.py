@@ -273,63 +273,14 @@ def calculated(seed, lines, history):
         return False
 
 
-def notification_persistence(before, after):
-    """Compare only the two observations. Geometry cannot identify a sender."""
-    current = {(w["owner_pid"], w["number"]): w for w in after}
-    observations = []
-    for window in before:
-        if not window["covers_canvas"]:
-            continue
-        pid, number = window["owner_pid"], window["number"]
-        other = current.get((pid, number))
-        if other is None:
-            state = "not_listed"
-        elif not other["on_screen"]:
-            state = "off_screen"
-        elif other["bounds"] != window["bounds"]:
-            state = "bounds_changed"
-        else:
-            state = "same_bounds"
-        observations.append(dict(owner_pid=pid, number=number, state=state))
-    return observations
-
-
-def prepare_canvas(f, probe):
-    """One bounded setup wait and at most one move, before starting the TUI."""
-    record = f["notification_center"] = dict(action="none")
-
-    def observe(key, phase):
-        sample = probe(phase, BROWSER)
-        nc = sample.get("notification_center")
-        if (sample.get("pin") != f["pins"][BROWSER] or not sample.get("canvas")
-                or not isinstance(nc, dict) or type(nc.get("covered")) is not bool
-                or not isinstance(nc.get("windows"), list)):
-            raise l3.Unsupported("pinned canvas or Notification Center observation unavailable")
-        record[key] = dict(nc, canvas=sample["canvas"], observed_ns=l6.now())
-        return sample
-
-    sample = observe("before", "foreground")
-    f["became_active"] = True
-    if record["before"]["covered"]:
-        record["action"] = "wait"
-        start = l6.now()
-        time.sleep(8)
-        record["wait_ms"] = (l6.now() - start) / 1e6
-        # The probe rechecks the pin, local page and coverage before any AX move.
-        sample = observe("after_wait", "reposition")
-        record["persistence"] = notification_persistence(record["before"]["windows"],
-                                                         record["after_wait"]["windows"])
-        if record["after_wait"]["covered"]:
-            record["placement"] = sample.get("placement")
-            if "requested_origin" in sample:
-                record["requested_origin"] = sample["requested_origin"]
-            if record["placement"] != "requested":
-                raise l3.Unsupported("Notification Center covers canvas and Safari cannot be placed clear")
-            record["action"] = "move"
-            sample = observe("after_move", "foreground")
-            if record["after_move"]["covered"]:
-                raise l3.Unsupported("Notification Center still covers canvas after Safari move")
-    f["canvas"] = sample["canvas"]
+def record_canvas(f, sample, phase):
+    if sample.get("pin") != f["pins"][BROWSER] or not sample.get("canvas"):
+        raise l3.Unsupported("pinned canvas unavailable")
+    f["canvas" if phase == "before" else "final_canvas"] = sample["canvas"]
+    # Geometry alone says nothing about mouse delivery. Only hrns tests the hit.
+    nc = sample.get("notification_center")
+    if isinstance(nc, dict):
+        f.setdefault("notification_center", {})[phase] = dict(nc, canvas=sample["canvas"], observed_ns=l6.now())
 
 
 def execute(base, row, turn, listener, await_file, stop_process):
@@ -396,7 +347,8 @@ def execute(base, row, turn, listener, await_file, stop_process):
                         raise l3.Unsupported("local page not received")
                     if row["mode"] == "drive":
                         subprocess.run(["/usr/bin/open", "-a", "Safari"], check=True, timeout=5)
-                        prepare_canvas(f, probe)
+                        record_canvas(f, probe("foreground", app), "before")
+                        f["became_active"] = True
                 if app == CALC:
                     if l3.calculator_display(snapshot["display_nodes"], setup=True)[0] != "0":
                         raise l3.Unsupported("calculator did not clear")
@@ -437,8 +389,7 @@ def execute(base, row, turn, listener, await_file, stop_process):
                 if app == CALC:
                     f["calculation_verified"] = calculated(seed, l5.display_lines(final["display_nodes"]), history)
                 if app == BROWSER and mode(task) == "drive":
-                    f["final_canvas"] = final["canvas"]
-                    f["notification_center"]["final"] = dict(final["notification_center"], observed_ns=l6.now())
+                    record_canvas(f, final, "final")
         finally:
             if task in SAFARI:
                 f.update(loaded=listener.loaded, posts=listener.posts, overflow=f["overflow"] or listener.overflow)

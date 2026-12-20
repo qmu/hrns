@@ -300,12 +300,12 @@ into the operator config and open a test document first.
   `key` and `type` follow the focused AX element in the pinned foreground
   window. They leave the system pointer in place and skip pointer hit testing.
   Before each pointer event, including motion, scroll and release, the
-  worker checks the frontmost PID, the window stack at the point and
-  AppKit's click destination. It looks through only the current helper's
-  own drawing panel, after verifying its PID, window number and mouse
-  transparency. A different window stops the run with
-  `unsupported_covered_window`. A missing hit or unconfirmed foreground PID
-  stops it with `unsupported_pointer_target`.
+  worker asks macOS Accessibility which element is at the point. Its PID
+  must match the foreground target. The element must be the retained window
+  or lead to it through `AXWindow` or `AXTopLevelUIElement`. A hit in another
+  process or window stops the run with `unsupported_covered_window`. If the
+  hit, window membership or foreground PID cannot be verified, the worker
+  stops with `unsupported_pointer_target`. Drawing panels ignore mouse events.
   For clicks and drags, each button event must carry the pinned window
   number when read back through AppKit. If this check fails, the worker
   stops before pressing the button. It never retries through a global tap.
@@ -595,9 +595,9 @@ conversation. The Web worker retains its existing restriction on desktop tools.
   A null value means the step never reached that point. `dispatch_ms` measures
   the dispatch duration separately. For drive pointer checks, `pointer_hit`
   records the first rejected point, or the first checked point if all passed.
-  Its `windows` list contains the window number, owner PID, owner name when
-  available, and layer at that point, without window titles. A missing reply
-  is marked `probe_failed`. The workspace holds up to 64 runs.
+  It includes the hit element's `pid` and AX `role` when available, without
+  labels or values. `probe_failed` marks a missing element or PID.
+  The workspace holds up to 64 runs.
   Preserve or archive logs before removing them.
 
 The extension requires a writable local parent with execution enabled. It is

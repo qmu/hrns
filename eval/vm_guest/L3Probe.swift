@@ -1,8 +1,7 @@
 import AppKit
 import ApplicationServices
 
-// Bounded snapshots. Setup may clear Calculator, switch Finder to list view
-// or reposition the pinned local Safari canvas in a disposable drive guest.
+// Bounded snapshots. Setup may clear Calculator or switch Finder to list view.
 // Cleanup may discard edits only in the pinned disposable memo after grading.
 // Never activate, type or submit.
 let args = CommandLine.arguments
@@ -479,16 +478,16 @@ func coordinates(_ rect: CGRect) -> [CGFloat] {
     [rect.minX, rect.minY, rect.width, rect.height]
 }
 
-// The on-screen list is front-to-back, unlike the list including hidden windows.
-// Only the former determines coverage. Never inspect notification titles or AX.
-func notificationCenter(_ visible: [[String: Any]], _ hidden: [[String: Any]], _ pids: Set<pid_t>,
-                        _ safari: UInt32, _ display: CGRect, _ surface: CGRect)
-    -> (record: [String: Any], obstacles: [CGRect])? {
-    guard let index = visible.firstIndex(where: { $0["kCGWindowNumber"] as? UInt32 == safari })
-    else { return nil }
-    var entries = [[String: Any]](), obstacles = [CGRect]()
-    var seen = Set<UInt32>()
-    for (i, item) in (visible + hidden).enumerated() {
+// Diagnostic geometry only. A full-display panel can pass through mouse input.
+// Use the existing on-screen snapshot, without reading titles or notification content.
+func notificationCenter(_ visible: [[String: Any]], _ safari: UInt32, _ surface: CGRect) -> [String: Any] {
+    let display = CGDisplayBounds(CGMainDisplayID())
+    let pids = Set(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.notificationcenterui")
+        .map(\.processIdentifier))
+    var entries = [[String: Any]]()
+    var above = true, covered = false, incomplete = false
+    for item in visible {
+        if item["kCGWindowNumber"] as? UInt32 == safari { above = false }
         guard let pid = item["kCGWindowOwnerPID"] as? pid_t,
               item["kCGWindowOwnerName"] as? String == "Notification Center" || pids.contains(pid)
         else { continue }
@@ -496,46 +495,17 @@ func notificationCenter(_ visible: [[String: Any]], _ hidden: [[String: Any]], _
               let layer = item["kCGWindowLayer"] as? Int,
               let raw = item["kCGWindowBounds"] as? [String: Any],
               let rect = CGRect(dictionaryRepresentation: raw as CFDictionary)
-        else { return nil }
-        // A notice may have gone off screen between the two CG queries.
-        guard seen.insert(number).inserted else { continue }
-        let above = i < index
-        if above && !rect.isEmpty { obstacles.append(rect) }
+        else { incomplete = true; continue }
+        let overlaps = above && !rect.intersection(surface).isEmpty
+        covered = covered || overlaps
         var entry: [String: Any] = ["owner_name": "Notification Center", "owner_pid": pid, "number": number,
-                                   "layer": layer, "bounds": coordinates(rect), "on_screen": i < visible.count,
+                                   "layer": layer, "bounds": coordinates(rect), "on_screen": true,
                                    "above_safari": above, "covers_display": rect.contains(display),
-                                   "covers_canvas": above && !rect.intersection(surface).isEmpty]
+                                   "covers_canvas": overlaps]
         entry["alpha"] = item["kCGWindowAlpha"] as? Double
         entries.append(entry)
     }
-    let covered = obstacles.contains { !$0.intersection(surface).isEmpty }
-    return (["windows": entries, "display": coordinates(display), "covered": covered], obstacles)
-}
-
-// Slide the whole window, preserving the canvas offset. Test the free-space
-// boundaries on each axis so that a gap between two notices is usable too.
-func clearOrigin(_ window: CGRect, _ surface: CGRect, _ area: CGRect, _ obstacles: [CGRect]) -> CGPoint? {
-    let dx = surface.minX - window.minX, dy = surface.minY - window.minY
-    var xs = [window.minX, area.minX, area.maxX - window.width]
-    var ys = [window.minY, area.minY, area.maxY - window.height]
-    for rect in obstacles {
-        xs += [floor(rect.minX - surface.width - dx), ceil(rect.maxX - dx)]
-        ys += [floor(rect.minY - surface.height - dy), ceil(rect.maxY - dy)]
-    }
-    // Prefer the entire window on screen. With a large Safari window its
-    // trailing edge may extend past the display, never the canvas or origin.
-    var fallback: CGPoint?
-    for x in xs {
-        for y in ys {
-            let moved = CGRect(x: x + dx, y: y + dy, width: surface.width, height: surface.height)
-            let origin = CGPoint(x: x, y: y)
-            guard area.contains(origin), area.contains(moved),
-                  !obstacles.contains(where: { !$0.intersection(moved).isEmpty }) else { continue }
-            if area.contains(CGRect(origin: origin, size: window.size)) { return origin }
-            if fallback == nil { fallback = origin }
-        }
-    }
-    return fallback
+    return ["windows": entries, "display": coordinates(display), "covered": covered, "incomplete": incomplete]
 }
 
 func snapshot() -> [String: Any]? {
@@ -891,39 +861,10 @@ func snapshot() -> [String: Any]? {
         problem = "local canvas bounds unavailable"
         guard web, canvasRects.count == 1, let surface = canvasRects.first else { return nil }
         result["canvas"] = coordinates(surface)
-        if phase == "close" || phase == "setup" { break }
-        problem = "Notification Center window metadata unavailable"
-        let display = CGDisplayBounds(CGMainDisplayID())
-        guard let all = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]],
-              let screen = NSScreen.screens.first, display.contains(surface) else { return nil }
-        let hidden = all.filter { $0["kCGWindowIsOnscreen"] as? Bool != true }
-        let pids = Set(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.notificationcenterui")
-            .map(\.processIdentifier))
-        guard var nc = notificationCenter(infos, hidden, pids, number, display, surface) else { return nil }
-        let frame = screen.visibleFrame
-        let area = CGRect(x: frame.minX, y: display.maxY - frame.maxY, width: frame.width, height: frame.height)
-        nc.record["visible_frame"] = coordinates(area)
-        nc.record["safari_bounds"] = coordinates(bounds)
-        result["notification_center"] = nc.record
-        if phase == "reposition", nc.record["covered"] as? Bool == true {
-            guard var origin = clearOrigin(bounds, surface, area, nc.obstacles) else {
-                result["placement"] = "no_space"
-                break
-            }
-            checkFront()
-            guard pin == args[5], window.owned(pid), window.bounds() == bounds,
-                  let focused = app.node("AXFocusedWindow"), CFEqual(focused, window),
-                  attachedSheets(window).isEmpty, window.writable("AXPosition"),
-                  let position = AXValueCreate(.cgPoint, &origin)
-            else {
-                result["placement"] = "unavailable"
-                break
-            }
-            result["requested_origin"] = [origin.x, origin.y]
-            result["placement"] = AXUIElementSetAttributeValue(window, "AXPosition" as CFString, position)
-                == .success ? "requested" : "failed"
-            // Return once, even on failure. A new observation must verify the move.
-            return result
+        if phase == "foreground" || phase == "grade" {
+            var nc = notificationCenter(infos, number, surface)
+            nc["safari_bounds"] = coordinates(bounds)
+            result["notification_center"] = nc
         }
     case "L5-1", "L5-2", "L5-5", "L7-1", "L7-2":
         if logFolder {
