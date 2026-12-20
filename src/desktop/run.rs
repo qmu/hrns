@@ -664,13 +664,12 @@ impl Runner<'_> {
         self.memory.cross_app(self.slot) || self.static_sources().next().is_some()
     }
 
-    fn resolve(&self, cmd: Command) -> Result<Command> {
+    fn resolve(&mut self, cmd: Command) -> Result<Command> {
         if let Command::SetFrom(n, k) = cmd {
-            let (_, value) = self
-                .memory
-                .reads
-                .get(usize::from(k) - 1)
-                .context("invalid_actor_command")?;
+            let Some((_, value)) = self.memory.reads.get(usize::from(k) - 1) else {
+                self.row["actor_failure"] = json!("memory_slot_empty");
+                bail!("invalid_actor_command")
+            };
             return Ok(Command::Set(n, value.clone()));
         }
         Ok(cmd)
@@ -678,6 +677,7 @@ impl Runner<'_> {
 
     fn memory_action(&mut self, cmd: &Command, view: &View) -> Result<&'static str> {
         if !self.job.multi() {
+            self.row["actor_failure"] = json!("not_multi_app");
             bail!("invalid_actor_command")
         }
         if self.backend.locked() {
@@ -2090,6 +2090,7 @@ impl Runner<'_> {
                 && self.job.mode == Mode::Drive
                 && matches!(cmd,Command::Key(k) if actor_key(k).is_none()))
         {
+            self.row["actor_failure"] = json!("not_permitted_in_mode");
             bail!("invalid_actor_command")
         }
         self.last_action_step = step;

@@ -642,7 +642,14 @@ conversation. The Web worker retains its existing restriction on desktop tools.
   limit. The row records `actor_max_output_tokens` and, on failure, a
   fixed `actor_failure` code such as `length`, `refusal`, `empty_content`,
   `invalid_command` or `http`. It omits the response body.
-  For rejected actor commands, `actor_line_shape` records a fixed local code and never the line itself.
+  When parsing fails, `actor_line_shape` records only a fixed code, never the line.
+  It distinguishes JSON-like starts (`json`), verb capitalization (`wrong_case`),
+  a parseable command found within other text (`embedded`) and remaining
+  `unknown_verb` cases. The bounded search never executes a match.
+  After parsing, `actor_failure` identifies an unfilled read slot (`memory_slot_empty`),
+  an app switch or read in a single-app job (`not_multi_app`), or a command
+  rejected by the mode or window checks (`not_permitted_in_mode`).
+  The stop reason remains `invalid_actor_command`.
   Each step measures `feedback_ms` at the acknowledged target highlight,
   `pointer_ms` at the end of the glide and `action_ms` at the first successful
   AX action or posted input. These are elapsed milliseconds since step start.

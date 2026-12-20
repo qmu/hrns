@@ -285,14 +285,39 @@ impl Element {
 
 // Diagnostics only for rejected lines. Never return provider text.
 pub fn line_shape(line: &str) -> &'static str {
+    const VERBS: &[&str] = &[
+        "wait", "circle", "label", "arrow", "drag", "scroll", "say", "click", "type", "key",
+        "app", "read", "press", "focus", "set", "done", "fail",
+    ];
     fn known_verb(s: &str) -> bool {
-        let verbs = [
-            "wait", "circle", "label", "arrow", "drag", "scroll", "say", "click", "type", "key",
-            "app", "read", "press", "focus", "set", "done", "fail",
-        ];
         s.split_whitespace()
             .next()
-            .is_some_and(|v| verbs.contains(&v))
+            .is_some_and(|v| VERBS.contains(&v))
+    }
+
+    fn embedded(s: &str) -> bool {
+        // Only probe word boundaries after a prefix. Cap parser calls even
+        // for a line full of verbs or a long quoted argument.
+        let separator = |c: char| !c.is_alphanumeric() && c != '_';
+        let mut probes = 0;
+        for (i, sep) in s.match_indices(separator) {
+            let tail = &s[i + sep.len()..];
+            let verb = tail.split(separator).next().unwrap_or_default();
+            if !VERBS.contains(&verb) {
+                continue;
+            }
+            let ends = tail.match_indices(separator).map(|(j, _)| j);
+            for end in std::iter::once(tail.len()).chain(ends) {
+                if probes == 64 {
+                    return false;
+                }
+                probes += 1;
+                if Command::parse(&tail[..end]).is_ok() {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     if line.strip_suffix('\n').unwrap_or(line).len() > 4096 {
@@ -312,6 +337,8 @@ pub fn line_shape(line: &str) -> &'static str {
         .is_some_and(|t| Command::parse(t).is_ok())
     {
         "trailing_punctuation"
+    } else if s.starts_with(['{', '[']) {
+        "json"
     } else if known_verb(s) {
         "bad_argument"
     } else if s
@@ -320,6 +347,14 @@ pub fn line_shape(line: &str) -> &'static str {
         .is_some_and(known_verb)
     {
         "prefixed"
+    } else if s
+        .split_whitespace()
+        .next()
+        .is_some_and(|v| VERBS.iter().any(|verb| verb.eq_ignore_ascii_case(v)))
+    {
+        "wrong_case"
+    } else if embedded(s.lines().next().unwrap_or_default()) {
+        "embedded"
     } else {
         "unknown_verb"
     }

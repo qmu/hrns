@@ -64,6 +64,18 @@ fn rejected_actor_line_shapes() {
         ("Action: press #1", "prefixed"),
         ("Command: wait", "prefixed"),
         ("> click 1 2", "prefixed"),
+        ("  {\"action\":\"press #3\"}", "json"),
+        ("[\"wait\"]", "json"),
+        ("Press #3", "wrong_case"),
+        ("WAIT", "wrong_case"),
+        ("I will press #3", "embedded"),
+        ("Try \"press #3\" next", "embedded"),
+        ("操作は「wait」です", "embedded"),
+        (r#"Try 'set #2 "private text"'."#, "embedded"),
+        ("I will press #97", "unknown_verb"),
+        ("suppress #3", "unknown_verb"),
+        ("please waitlist", "unknown_verb"),
+        ("I will\npress #3", "multiline"),
         ("Action: invent #1", "unknown_verb"),
         ("press #97", "bad_argument"),
         ("wait..", "unknown_verb"),
@@ -1539,6 +1551,21 @@ fn one_time_approval_replans_on_swap_and_never_authorizes_the_next_step() {
 }
 
 #[test]
+fn rejected_memory_commands_keep_the_stop_reason() {
+    for (line, reason) in [
+        ("set #2 $m1", "memory_slot_empty"),
+        ("read #2", "not_multi_app"),
+    ] {
+        let mut b = Fake::default();
+        let (r, rows) = simulate(&mut b, false, vec![ask_actor_press(), actor(line)], 1, 2);
+        assert_eq!(r["stop_reason"], "invalid_actor_command", "{r}");
+        assert_eq!(rows[0]["actor_failure"], reason);
+        assert!(rows[0].get("actor_line_shape").is_none());
+        assert!(b.actions.is_empty());
+    }
+}
+
+#[test]
 fn guide_only_draws_even_for_consequential_controls() {
     let mut b = Fake {
         mode: Some(Mode::Guide),
@@ -1550,8 +1577,9 @@ fn guide_only_draws_even_for_consequential_controls() {
     assert_eq!(b.hints, [Command::Circle(1, "Send".into())]);
     let mut ask = decision();
     ask["answers"]["pick_action"] = Value::Null;
-    let (r, _) = simulate(&mut b, false, vec![ask, actor("press #1")], 1, 2);
+    let (r, rows) = simulate(&mut b, false, vec![ask, actor("press #1")], 1, 2);
     assert_eq!(r["stop_reason"], "invalid_actor_command");
+    assert_eq!(rows[0]["actor_failure"], "not_permitted_in_mode");
     assert!(b.actions.is_empty());
 }
 
