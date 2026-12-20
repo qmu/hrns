@@ -413,6 +413,7 @@ impl Backend for Fake {
             },
             window_role: "AXWindow".into(),
             modal_role: self.modal.map(str::to_owned),
+            modal_check_unknown: self.change == Some("unknown_modal"),
             native: self.native.clone(),
             native_unavailable: self.native_unavailable,
             save_document: self.document.map(str::to_owned),
@@ -4314,6 +4315,23 @@ fn require_review(mut b: Fake) {
     );
     assert_eq!(rows[0]["gate_layer"], "actor_gate", "{rows:?}");
     assert!(rows[0]["model_calls"]["actor_gate"].is_object());
+    assert!(b.actions.is_empty());
+}
+
+#[test]
+fn failed_modal_probe_cannot_be_cleared_by_a_safe_review() {
+    let mut b = allowed_press();
+    b.change = Some("unknown_modal");
+    b.native.as_mut().unwrap().no_modals = false;
+    let (result, rows) = simulate(
+        &mut b,
+        false,
+        vec![binary_decision(0.35, 0.9), review(false), landed()],
+        1,
+        3,
+    );
+    assert_eq!(rows[0]["gate_layer"], "actor_gate");
+    assert_eq!(result["stop_reason"], "confirmation_required");
     assert!(b.actions.is_empty());
 }
 

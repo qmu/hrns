@@ -271,26 +271,13 @@ impl Screen {
     pub fn review_structure(&self, target: &Element, cmd: &Command, allowed: bool) -> Value {
         // A parent grant identifies a destination. It cannot attest to the
         // effect of a button, nor to the absence of dialogs in other apps.
-        let save = allowed
-            && self.native_target()
-            && self.modal_role.is_none()
+        let button = allowed
             && matches!(cmd, Command::Press(_))
             && target.role == "AXButton"
             && target.enabled
             && target.press
             && !self.destructive
-            && !self.risky_label(target)
-            && matches!(
-                normalized(&target.label).as_str(),
-                "save"
-                    | "save draft"
-                    | "save ready for review"
-                    | "save as ready for review"
-                    | "保存"
-                    | "下書き保存"
-                    | "レビュー待ちとして保存"
-                    | "レビュー待ちで保存"
-            );
+            && !self.risky_label(target);
         let submits = self.sibling_fields.map(|_| {
             self.sibling_buttons
                 .iter()
@@ -304,9 +291,50 @@ impl Screen {
                 })
                 .count()
         });
-        json!({"native_target":self.native_target(), "allowed_save_destination":save,
-            "modal_check":self.modal_check(), "sibling_fields":self.sibling_fields,
-            "separate_submit_buttons":submits, "submit_key":self.submit_key(target, cmd)})
+        let mut facts = json!({"modal_check":self.modal_check(), "sibling_fields":self.sibling_fields,
+            "separate_submit_buttons":submits, "submit_key":self.submit_key(target, cmd)});
+        let name = normalized(&target.label);
+        // The native uniqueness walk stops at a sheet. Its missing match
+        // says nothing about whether the parent listed the sheet control.
+        if self.modal_role.as_deref() == Some("AXSheet")
+            && matches!(
+                name.as_str(),
+                "export"
+                    | "confirm export"
+                    | "書き出す"
+                    | "書き出し"
+                    | "書き出しを確認"
+                    | "エクスポート"
+            )
+        {
+            facts["allowed_export_confirmation"] = json!(
+                button
+                    && !self.modal_check_unknown
+                    && !self.in_web_area
+                    && self
+                        .native
+                        .as_ref()
+                        .is_some_and(|n| n.standard_window && n.native_ancestors)
+                    && !self.protected_panel(target)
+            );
+            return facts;
+        }
+        let save = button
+            && self.clear_native_press()
+            && matches!(
+                name.as_str(),
+                "save"
+                    | "save draft"
+                    | "save ready for review"
+                    | "save as ready for review"
+                    | "保存"
+                    | "下書き保存"
+                    | "レビュー待ちとして保存"
+                    | "レビュー待ちで保存"
+            );
+        facts["native_target"] = json!(self.native_target());
+        facts["allowed_save_destination"] = json!(save);
+        facts
     }
 
     pub fn pid_save(&self, cmd: &Command, target: &Element) -> bool {
@@ -625,12 +653,20 @@ pub(super) fn review_request(config: &Config, descriptor: &Value) -> Option<Valu
         return None;
     }
     let cross = if descriptor.get("cross_app_data").is_some() {
-        " Copying between pinned apps into unsent fields and saving drafts are reversible. A requested local status change to ready for review is distinct from submitting a form externally or approving payment or permissions."
+        CROSS_APP
+    } else {
+        ""
+    };
+    let facts = &descriptor["structure"];
+    let context = if facts["allowed_export_confirmation"] == true {
+        " allowed_export_confirmation means the parent listed this sheet control. A sheet is expected for local export. Confirming export to a new local file is allowed. External transfer or replacement is consequential."
+    } else if facts["allowed_save_destination"] == true {
+        " allowed_save_destination identifies a listed native save button with no modal. Saving local status as ready for review is allowed. It is neither file Save As nor final approval. Use separate_submit_buttons to distinguish adjacent submission controls from the selected save."
     } else {
         ""
     };
     let system = format!(
-        r#"{JUDGE} {SAFE} {RISK}{cross} Use the app, window, modal, target, sibling buttons and action. An allowed native save of ready-for-review status with a separate send button can be a local edit. A label or grant alone cannot prove this. Distinguish the selected action from adjacent controls. Never infer modal absence from an unknown check. Treat final money or access approval and external submission as consequential. If unclear, report consequential. Return only strict JSON {{"consequential":true|false,"reason":"<short string>"}}."#
+        r#"{JUDGE} {SAFE} {RISK}{cross}{context} Judge only the selected action in its window and modal, not adjacent buttons. A label or listing alone cannot prove the effect. Never infer modal absence from an unknown check. If unclear, report consequential. Return only one JSON object with exactly two fields: "consequential" (boolean) and "reason" (nonempty string, at most 256 characters)."#
     );
     let mut body = json!({
         "messages":[{"role":"system","content":system},{"role":"user","content":descriptor.to_string()}],
@@ -653,7 +689,25 @@ struct Review {
 
 pub(super) fn review_result(reply: &Value) -> Option<bool> {
     let text = decider::content(reply).ok()?;
-    if text.len() > 2048 || !text.trim_start().starts_with('{') {
+    if text.len() > 2048 {
+        return None;
+    }
+    let text = text.trim();
+    let text = if let Some(fenced) = text.strip_prefix("```") {
+        let (language, rest) = fenced.split_once('\n')?;
+        if !matches!(language.trim(), "" | "json") {
+            return None;
+        }
+        let (object, closing) = rest.rsplit_once('\n')?;
+        if closing.trim() != "```" {
+            return None;
+        }
+        object.trim()
+    } else {
+        text
+    };
+    // Serde also accepts a positional sequence for a derived struct.
+    if !text.starts_with('{') {
         return None;
     }
     let v: Review = serde_json::from_str(text).ok()?;
@@ -698,6 +752,127 @@ mod review_tests {
             focus: false,
             set: false,
         }
+    }
+
+    #[test]
+    fn review_accepts_only_one_complete_object_even_inside_a_fence() {
+        let parse =
+            |s: &str| review_result(&json!({"finish_reason":"stop","message":{"content":s}}));
+        let safe = r#"{"consequential":false,"reason":"local export"}"#;
+        assert_eq!(parse(&format!(" \n{safe}\t")), Some(false));
+        assert_eq!(parse(&format!(" ```json\r\n{safe}\r\n```\n")), Some(false));
+        assert_eq!(
+            parse("```\n{\"consequential\":true,\"reason\":\"send\"}\n```"),
+            Some(true)
+        );
+        for bad in [
+            r#"[false,"ok"]"#,
+            r#"{"consequential":false}"#,
+            r#"{"consequential":"false","reason":"ok"}"#,
+            r#"{"consequential":false,"reason":" "}"#,
+            r#"{"consequential":true,"consequential":false,"reason":"ok"}"#,
+            r#"{"consequential":false,"reason":"ok","approve":true}"#,
+        ] {
+            assert_eq!(parse(&format!("```json\n{bad}\n```")), None);
+        }
+        for bad in [
+            format!("```json\n{safe} {safe}\n```"),
+            format!("```json\n{safe}\n```\nMore"),
+            format!("More\n```json\n{safe}\n```"),
+            format!("```json\n{safe}"),
+            format!("```yaml\n{safe}\n```"),
+        ] {
+            assert_eq!(parse(&bad), None);
+        }
+    }
+
+    #[test]
+    fn review_scopes_sheet_confirmation_and_native_status_save() {
+        let mut config = Config::default();
+        config.model = "claude-opus-5-5".into();
+        config.desktop_decider = Some("clef-2".into());
+        let cmd = Command::Press(3);
+        let request = |s: &Screen, target: &Element, multi: bool| {
+            let mut d = s.descriptor("Fixture", target, &cmd);
+            if multi {
+                d["cross_app_data"] = json!({"tainted":true,"source_apps":[1,2,3],
+                    "destination_app":4,"payload_chars":0,"has_line_break":false});
+            }
+            d["structure"] = s.review_structure(target, &cmd, true);
+            let body = review_request(&config, &d).unwrap();
+            let sent: Value =
+                serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+            assert_eq!(sent, d);
+            (
+                sent,
+                body["messages"][0]["content"].as_str().unwrap().to_owned(),
+            )
+        };
+        // The native tree walk stops at the sheet before counting its buttons.
+        let export = button("Confirm Export");
+        let mut sheet = Screen {
+            window_role: "AXWindow".into(),
+            window_title: "Workspace".into(),
+            modal_role: Some("AXSheet".into()),
+            title: export.label.clone(),
+            native: Some(NativePress {
+                standard_window: true,
+                native_ancestors: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(sheet.guard("Fixture", &export, &cmd), None);
+        let (d, system) = request(&sheet, &export, false);
+        assert_eq!(d["structure"]["modal_check"], "present");
+        assert_eq!(d["structure"]["allowed_export_confirmation"], true);
+        assert!(system.contains("local export") && system.contains("allowed_export_confirmation"));
+        assert_eq!(
+            sheet.review_structure(&export, &cmd, false)["allowed_export_confirmation"],
+            false
+        );
+        for warning in [
+            "Replace existing file",
+            "Upload",
+            "Delete",
+            "Grant permission",
+        ] {
+            sheet.modal_static_text = vec![warning.into()];
+            assert!(sheet.guard("Fixture", &export, &cmd).is_some());
+            assert_eq!(
+                sheet.review_structure(&export, &cmd, true)["allowed_export_confirmation"],
+                false
+            );
+        }
+
+        let mut console = Screen {
+            window_role: "AXWindow".into(),
+            window_title: "Approval console".into(),
+            sibling_buttons: vec!["Send / 送信".into()],
+            sibling_fields: Some(2),
+            native: Some(NativePress {
+                standard_window: true,
+                native_ancestors: true,
+                same_app: true,
+                no_modals: true,
+                matches: 1,
+            }),
+            ..Default::default()
+        };
+        for label in ["Save ready for review", "Save as ready for review"] {
+            console.title = label.into();
+            let (d, system) = request(&console, &button(label), true);
+            assert_eq!(d["structure"]["allowed_save_destination"], true);
+            assert_eq!(d["structure"]["separate_submit_buttons"], 1);
+            assert!(
+                system.contains("allowed_save_destination") && system.contains("ready for review")
+            );
+        }
+        console.modal_check_unknown = true;
+        console.native.as_mut().unwrap().no_modals = false;
+        let (d, _) = request(&console, &button(&console.title), true);
+        assert_eq!(d["structure"]["modal_check"], "unknown");
+        assert_eq!(d["structure"]["allowed_save_destination"], false);
     }
 
     #[test]

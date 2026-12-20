@@ -2167,9 +2167,14 @@ impl Runner<'_> {
             Err(e) if e.to_string() == "log_failed" => return Err(e),
             Err(_) => ("review_failed", true),
         };
-        // A safe risk review cannot resolve uncertainty about the target.
-        if uncertain_target && !stop {
-            self.gate_record("actor_gate", "uncertain_target");
+        // A safe review cannot resolve a failed modal probe or uncertain pick.
+        if !stop && (screen.modal_check_unknown || uncertain_target) {
+            let reason = if screen.modal_check_unknown {
+                "modal_check_unknown"
+            } else {
+                "uncertain_target"
+            };
+            self.gate_record("actor_gate", reason);
             return Ok(true);
         }
         self.gate_record("actor_gate", reason);
