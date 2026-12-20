@@ -10,7 +10,10 @@ struct Field {
     reads: std::cell::Cell<usize>,
     focused: bool,
     app_focus: Option<bool>,
-    web_area: bool,
+    unreadable: bool,
+    range_only: bool,
+    activates_on_focus: bool,
+    changed_after_write: bool,
     other: bool,
     lost_after: Option<usize>,
     moved_after: Option<usize>,
@@ -51,7 +54,9 @@ impl SetBackend for Field {
         }
         let mut current = expected.clone();
         current.focused = self.focused;
-        if self.moved_after == Some(self.sent.len()) {
+        if self.moved_after == Some(self.sent.len())
+            || (self.changed_after_write && !self.actions.is_empty())
+        {
             current.rect[0] += 3.;
         }
         if !same_target_identity(&expected, Some(&current), true) {
@@ -59,7 +64,13 @@ impl SetBackend for Field {
         }
         Ok(())
     }
+    fn writable_value(&self) -> bool {
+        !self.range_only
+    }
     fn value(&self) -> Result<Owned> {
+        if self.unreadable {
+            bail!("effect_not_observed")
+        }
         if let Some(value) = self.delayed
             && !self.actions.is_empty()
         {
@@ -72,7 +83,9 @@ impl SetBackend for Field {
     }
     fn set_ax_value(&mut self, value: &Owned) -> Result<()> {
         self.actions.push("value");
-        self.focused = true;
+        if !self.activates_on_focus {
+            self.focused = true;
+        }
         if self.direct {
             assert!(value.same(&Owned::string("Draft")));
             self.value = "Draft".into();
@@ -81,6 +94,9 @@ impl SetBackend for Field {
     }
     fn focus(&mut self) -> Result<()> {
         self.actions.push("focus");
+        if self.activates_on_focus {
+            bail!("unsupported_in_background")
+        }
         self.focused = true;
         Ok(())
     }
@@ -88,13 +104,6 @@ impl SetBackend for Field {
         self.focused
     }
     fn app_focus_matches(&self) -> Result<Option<bool>> {
-        if self.web_area {
-            return Ok(if web_focus_proxy("AXWebArea", true, || true) {
-                None
-            } else {
-                Some(false)
-            });
-        }
         Ok(self.app_focus)
     }
     fn other_focused_input(&self) -> Result<bool> {
@@ -175,11 +184,10 @@ fn l5_webkit_delayed_multiline_value_never_types_or_repeats_the_write() {
     let text = "first\nsecond";
     for delayed in [Some(text), Some("first"), None] {
         let mut b = Field {
-            web_area: true,
             delayed,
             ..Default::default()
         };
-        let result = replace(&mut b, text);
+        let result = replace_web(&mut b, text);
         assert_eq!(result.is_ok(), delayed == Some(text));
         assert_eq!(b.actions, ["value"]);
         assert!(b.sent.is_empty());
@@ -187,11 +195,10 @@ fn l5_webkit_delayed_multiline_value_never_types_or_repeats_the_write() {
 }
 
 #[test]
-fn l5_webkit_printable_reply_checks_the_canary_before_the_remaining_chunks() {
+fn native_printable_reply_checks_the_canary_before_the_remaining_chunks() {
     let reply = "0123456789abcdef".repeat(4) + "z";
     for dropped in [None, Some(1), Some(4)] {
         let mut b = Field {
-            web_area: true,
             dropped,
             ..Default::default()
         };
@@ -204,7 +211,7 @@ fn l5_webkit_printable_reply_checks_the_canary_before_the_remaining_chunks() {
 }
 
 #[test]
-fn set_webkit_empty_after_ax_value_falls_back_to_focused_pid_typing() {
+fn set_native_empty_after_ax_value_falls_back_to_focused_pid_typing() {
     let mut b = Field {
         app_focus: Some(true),
         ..Default::default()
@@ -376,17 +383,10 @@ fn l3fix9_inactive_app_focus_requires_window_scan_and_canary() {
         assert!(!scan_on_focus_error(code, false));
     }
     assert!(!scan_on_focus_error(-25202, true));
-    assert!(!web_focus_proxy("AXTextField", true, || true));
-    assert!(!web_focus_proxy("AXWebArea", true, || false));
-    assert!(!web_focus_proxy("AXWebArea", false, || true));
-    let mut b = Field {
-        web_area: true,
-        ..Default::default()
-    };
+    let mut b = Field::default();
     replace(&mut b, "Draft").unwrap();
     assert_eq!(b.sent, ["D", "raft"]);
     let mut b = Field {
-        web_area: true,
         other: true,
         ..Default::default()
     };
@@ -396,7 +396,6 @@ fn l3fix9_inactive_app_focus_requires_window_scan_and_canary() {
     );
     assert!(b.sent.is_empty());
     let mut b = Field {
-        web_area: true,
         dropped: Some(1),
         ..Default::default()
     };
@@ -470,4 +469,92 @@ fn l3fix10_nstextview_description_is_not_set_identity() {
         let after = read(description).expect("advertised description can become unreadable");
         assert_eq!(before.difference(&after), None);
     }
+}
+
+#[test]
+fn web_form_excludes_browser_chrome_and_noneditable_controls() {
+    for count in [1, 2] {
+        let mut fields = vec![Element {
+            label: "Address".into(),
+            ..target()
+        }];
+        fields.extend((1..=count).map(|i| Element {
+            label: format!("Field {i}"),
+            ..target()
+        }));
+        fields.push(Element {
+            enabled: false,
+            ..target()
+        });
+        fields.push(Element {
+            set: false,
+            ..target()
+        });
+        fields.push(Element {
+            role: "AXSecureTextField".into(),
+            ..target()
+        });
+        let pinned = web_form_fields(&fields, |i| i != 0);
+        assert_eq!(pinned.len(), count);
+        for (i, (number, _)) in pinned.iter().enumerate() {
+            assert_eq!(*number, i + 2);
+            let mut field = Field {
+                activates_on_focus: true,
+                delayed: Some("Draft"),
+                ..Default::default()
+            };
+            replace_web(&mut field, "Draft").unwrap();
+            assert_eq!(field.actions, ["value"]);
+            assert_eq!(field.reads.get(), 3);
+            assert!(!field.focused);
+        }
+    }
+}
+
+#[test]
+fn web_set_requires_readable_writable_value_before_any_input() {
+    for unreadable in [true, false] {
+        let mut field = Field {
+            unreadable,
+            range_only: !unreadable,
+            ..Default::default()
+        };
+        assert_eq!(
+            replace_web(&mut field, "Draft").unwrap_err().to_string(),
+            "mode_escalation_required"
+        );
+        assert!(field.actions.is_empty());
+    }
+}
+
+#[test]
+fn web_set_stale_or_unexpected_readback_never_focuses_selects_or_types() {
+    for delayed in [None, Some("wrong")] {
+        let mut field = Field {
+            value: "existing".into(),
+            delayed,
+            activates_on_focus: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            replace_web(&mut field, "Draft").unwrap_err().to_string(),
+            "effect_not_observed"
+        );
+        assert_eq!(field.actions, ["value"]);
+    }
+}
+
+#[test]
+fn web_set_rejects_a_changed_target_even_if_the_value_would_match() {
+    let mut field = Field {
+        direct: true,
+        changed_after_write: true,
+        activates_on_focus: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        replace_web(&mut field, "Draft").unwrap_err().to_string(),
+        "target_changed"
+    );
+    assert_eq!(field.actions, ["value"]);
 }
