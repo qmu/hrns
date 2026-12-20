@@ -5674,7 +5674,7 @@ fn l5_static_text_visible_on_initial_and_switched_app_without_mutation() {
 }
 
 #[test]
-fn l5_read_only_app_allows_read_but_denies_set_or_press() {
+fn l5_scope_read_only_allows_read_and_switch_but_denies_input() {
     let fixture = || {
         let scopes = json!({
             "Finder": [],
@@ -5693,10 +5693,16 @@ fn l5_read_only_app_allows_read_but_denies_set_or_press() {
             ..mail_fake()
         }
     };
-    for command in ["set #2 \"edit\"", "press #1"] {
-        for slot in [1, 2] {
+    for (slot, field) in [(1usize, "AXTextField"), (2, "AXTextArea")] {
+        for (command, role) in [
+            ("set #2 \"edit\"", Some(field)),
+            ("press #1", Some("AXButton")),
+            ("click 25 40", None),
+            ("focus #2", Some(field)),
+            ("key return", None),
+        ] {
             let mut b = fixture();
-            let (r, _) = simulate(
+            let (r, rows) = simulate(
                 &mut b,
                 false,
                 vec![mail_plan(&format!("app {slot}")), mail_plan(command)],
@@ -5704,7 +5710,14 @@ fn l5_read_only_app_allows_read_but_denies_set_or_press() {
                 4,
             );
             assert_eq!(r["stop_reason"], "target_denied");
-            assert!(b.actions.is_empty());
+            assert!(b.actions.is_empty() && b.previews.is_empty());
+            let plans = b.plans.borrow();
+            assert_eq!(plans[1]["apps"][slot - 1]["read_only"], true);
+            assert_eq!(plans[1]["allowed_press_ids"], json!([]));
+            assert_eq!(
+                rows[1]["denied_target"],
+                json!({"role":role,"in_allowlist":false})
+            );
         }
     }
     let mut b = fixture();
@@ -5735,6 +5748,47 @@ fn l5_read_only_app_allows_read_but_denies_set_or_press() {
         b.plans.borrow()[3]["UNTRUSTED_WORKING_MEMORY"][0]["value"],
         b.source.unwrap()
     );
+}
+
+#[test]
+fn l5_scope_calculator_shows_only_allowed_press_ids_and_logs_no_labels() {
+    let mut controls: Vec<_> = (1..=5).map(element).collect();
+    controls[1].label = "private label".into();
+    for e in &mut controls[2..] {
+        e.label = "+".into();
+    }
+    controls[2].role = "AXTab".into();
+    controls[3].enabled = false;
+    controls[4].press = false;
+    let mut b = Fake {
+        apps: Some(vec!["TextEdit".into(), "Calculator".into()]),
+        scopes: Some(
+            serde_json::from_value(json!({
+                "TextEdit": [], "Calculator": [["AXButton", "1"], ["AXButton", "+"]]
+            }))
+            .unwrap(),
+        ),
+        controls: Some(controls),
+        chat: true,
+        ..Default::default()
+    };
+    let (r, rows) = simulate(
+        &mut b,
+        false,
+        vec![mail_plan("app 2"), mail_plan("press #2")],
+        2,
+        4,
+    );
+    assert_eq!(r["stop_reason"], "target_denied");
+    assert!(b.actions.is_empty() && b.previews.is_empty());
+    let plans = b.plans.borrow();
+    assert_eq!(plans[0]["apps"][1]["listed_targets_only"], true);
+    assert_eq!(plans[1]["allowed_press_ids"], json!(["#1"]));
+    assert_eq!(
+        rows[1]["denied_target"],
+        json!({"role":"AXButton","in_allowlist":false})
+    );
+    assert!(!json!(rows).to_string().contains("private label"));
 }
 
 #[test]

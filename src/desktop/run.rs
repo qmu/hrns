@@ -860,9 +860,22 @@ impl Runner<'_> {
 
     // Build a separate actor-only envelope. Neither verification nor a
     // consequential-action review inherits these untrusted source strings.
-    fn actor_state(&self, state: &Value) -> Value {
+    fn actor_state(&self, state: &Value, ax: &[Element]) -> Value {
         let mut input = state.clone();
         if self.job.multi() {
+            for (i, app) in self.job.apps.iter().enumerate() {
+                let listed = self.config.ax_pairs(app).is_some_and(|p| !p.is_empty());
+                input["apps"][i]["listed_targets_only"] = json!(listed);
+            }
+            if let Some(pairs) = self.config.ax_pairs(&self.job.apps[self.slot]) {
+                // Match the original controls, even when memory masking hid a label.
+                let ids: Vec<_> = (1..=ax.len())
+                    .filter_map(|n| Command::Press(n).target(ax))
+                    .filter(|(_, e)| gate::allowed_target(pairs, e))
+                    .map(|(_, e)| &e.id)
+                    .collect();
+                input["allowed_press_ids"] = json!(ids);
+            }
             input["UNTRUSTED_STATIC_TEXT"] = json!(self.observations[self.slot].lines);
             for i in self.static_sources() {
                 input["apps"][i]["UNTRUSTED_STATIC_TEXT"] = json!(self.observations[i].lines);
@@ -895,7 +908,7 @@ impl Runner<'_> {
             .clone_from(&view.jpeg);
         self.row["lane"] = json!("planner");
         self.row["image_counts"]["A"] = json!(frames.len());
-        let input = self.actor_state(&state);
+        let input = self.actor_state(&state, &view.ax);
         #[cfg(test)]
         self.backend.inspect_state("planner", &input);
         let body = plan::request(self.config, self.ui.prompt, &input)
@@ -1772,7 +1785,7 @@ impl Runner<'_> {
             let cmd = if fallback {
                 self.row["lane"] = json!("actor");
                 view.frame.require()?;
-                self.actor(&self.actor_state(&state), None)?
+                self.actor(&self.actor_state(&state, &view.ax), None)?
             } else {
                 selected.unwrap()
             };
@@ -1809,6 +1822,17 @@ impl Runner<'_> {
     fn gate_record(&mut self, layer: &'static str, reason: &'static str) {
         self.row["gate_layer"] = json!(layer);
         self.row["gate_reason"] = json!(reason);
+    }
+
+    fn denied_target_class(target: Option<&Element>, pairs: &[[String; 2]]) -> Value {
+        // Roles are app-supplied too. Never journal arbitrary strings from a multi-app view.
+        let role = target.map(|e| match e.role.as_str() {
+            role @ ("AXButton" | "AXRadioButton" | "AXCheckBox" | "AXPopUpButton"
+            | "AXMenuItem" | "AXTextArea" | "AXTextField" | "AXComboBox" | "AXRow"
+            | "AXTab" | "AXLink" | "AXScrollArea") => role,
+            _ => "other",
+        });
+        json!({"role":role,"in_allowlist":target.is_some_and(|e| gate::allowed_target(pairs, e))})
     }
 
     fn gate(
@@ -2156,6 +2180,9 @@ impl Runner<'_> {
                 .ax_pairs(&self.job.apps[self.slot])
                 .is_some_and(<[_]>::is_empty)
             {
+                // No preparation or hit testing on a read-only app.
+                let target = cmd.target(&view.ax).map(|(_, e)| e);
+                self.row["denied_target"] = Self::denied_target_class(target, &[]);
                 self.gate_record("structure", "target_denied");
                 bail!("target_denied")
             }
@@ -2233,6 +2260,7 @@ impl Runner<'_> {
             {
                 self.gate_record("structure", "target_denied");
                 if self.job.multi() {
+                    self.row["denied_target"] = Self::denied_target_class(Some(&target), allowed);
                     bail!("target_denied")
                 }
                 // Journal only the identities used for this comparison. Never
