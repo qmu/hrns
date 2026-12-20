@@ -1,5 +1,5 @@
-//! Only cursor motion goes to the session. Send button, wheel and key
-//! events directly to the pinned PID. Drive never activates an application.
+//! Drive posts checked pointer events through the HID tap. Keys and text
+//! stay PID-directed. Drive never activates an application.
 use super::*;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -178,14 +178,26 @@ fn verify_hit<T: HitElement>(
 
 pub(super) struct Drive {
     source: Owned,
-    hit: std::cell::RefCell<Option<serde_json::Value>>,
+    pointer: PointerDispatch,
     pub nonce: i64,
 }
 
+#[derive(Default)]
+struct PointerDispatch {
+    hit: std::cell::RefCell<Option<serde_json::Value>>,
+    posted: std::cell::Cell<bool>,
+}
+
+const HID_EVENT_TAP: u32 = 0; // kCGHIDEventTap
 const LEFT_DRAGGED: u32 = 6;
 const NON_COALESCED: u64 = 0x100; // kCGEventFlagMaskNonCoalesced
 const DRAG_MOVES: usize = 8;
 const DRAG_INTERVAL: Duration = Duration::from_millis(12);
+
+// Parallel test workers can crash in AppKit's eventWithCGEvent: conversion.
+// Serialize construction and window-number readback in the test process.
+#[cfg(test)]
+static APPKIT_MOUSE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 // A convex path between the checked endpoints, including short and reverse drags.
 pub(super) fn drag_samples(start: Point, end: Point) -> [(u32, [f64; 2]); DRAG_MOVES + 2] {
@@ -223,7 +235,7 @@ impl Drive {
         Ok(Self {
             source,
             nonce,
-            hit: Default::default(),
+            pointer: PointerDispatch::default(),
         })
     }
 
@@ -242,12 +254,12 @@ impl Drive {
     }
 
     pub(super) fn take_pointer_hit(&self) -> Option<serde_json::Value> {
-        self.hit.take()
+        self.pointer.take()
     }
 
     pub(super) fn check_point(&self, app: &PinnedApp, point: [f64; 2]) -> Result<Owned> {
         verify_hit(
-            &mut self.hit.borrow_mut(),
+            &mut self.pointer.hit.borrow_mut(),
             point,
             app.target.pid,
             app.window.as_ref(),
@@ -270,12 +282,8 @@ impl Drive {
         if !active() {
             bail!("cancelled")
         }
-        self.check_point(app, position(e.0))?;
-        if !active() {
-            bail!("cancelled")
-        }
-        unsafe { CGEventPost(0, e.0) }
-        Ok(())
+        // Motion is feedback, not the action's first input.
+        self.post_pointer(app, &[e], active, &mut None)
     }
 
     fn keys(&self, code: u16, flags: u64, text: &[u16]) -> Result<Vec<Owned>> {
@@ -334,6 +342,8 @@ impl Drive {
         // One positive event number pairs the down, held moves and release.
         use std::sync::atomic::AtomicU16;
         static NEXT: AtomicU16 = AtomicU16::new(0);
+        #[cfg(test)]
+        let _appkit = APPKIT_MOUSE.lock().unwrap();
         let number = NEXT.fetch_add(1, Ordering::Relaxed) % 32767 + 1;
         let mouse = |kind, [x, y]: [f64; 2]| -> Result<Owned> {
             Self::event(
@@ -396,14 +406,25 @@ impl Drive {
             _ => bail!("invalid_target"),
         };
         validate()?;
-        post_gesture(
-            &events,
+        self.post_pointer(app, &events, live, first_input)
+    }
+
+    fn post_pointer(
+        &self,
+        app: &PinnedApp,
+        events: &[Owned],
+        live: &dyn Fn() -> bool,
+        first_input: &mut Option<Input>,
+    ) -> Result<()> {
+        self.pointer.post_gesture(
+            app.driving,
+            events,
             live,
             first_input,
             |point| self.check_point(app, point).map(drop),
-            |event| unsafe {
+            |tap, event| unsafe {
                 CGEventSetTimestamp(event.0, clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW));
-                CGEventPostToPid(target.pid, event.0);
+                CGEventPost(tap, event.0);
             },
         )
     }
@@ -440,45 +461,151 @@ impl Drive {
     }
 }
 
-// A wheel event, a click pair, or a complete drag. Check the actual
-// event location immediately before every post, including a cleanup release.
-fn post_gesture(
-    events: &[Owned],
-    live: &dyn Fn() -> bool,
-    first_input: &mut Option<Input>,
-    mut hit: impl FnMut([f64; 2]) -> Result<()>,
-    mut post: impl FnMut(&Owned),
-) -> Result<()> {
-    let drag = events.len() == DRAG_MOVES + 2;
-    for (i, event) in events.iter().enumerate() {
-        if drag && i > 0 {
-            std::thread::sleep(DRAG_INTERVAL);
+impl PointerDispatch {
+    fn take(&self) -> Option<serde_json::Value> {
+        // A later refusal can replace the sample after an earlier post.
+        let posted = self.posted.take();
+        let mut hit = self.hit.take()?;
+        if posted {
+            hit["tap"] = json!("kCGHIDEventTap");
         }
-        let check = hit(position(event.0));
-        let cancelled = !live();
-        if cancelled || check.is_err() {
-            if cancelled && events.len() == 2 && i == 1 && check.is_ok() {
-                // A click already pressed here. Complete only its checked up.
-                post(event);
-            } else if drag && i > 0 && (i <= DRAG_MOVES || cancelled) {
-                // Only release at the last posted point if it still belongs
-                // to the pin. Never send the next move or a global mouse-up.
-                let last = events[i - 1].0;
-                let up = &events[DRAG_MOVES + 1];
-                unsafe { CGEventSetLocation(up.0, CGEventGetLocation(last)) }
-                if hit(position(up.0)).is_ok() {
-                    post(up);
-                }
-            }
-            if cancelled {
-                bail!("cancelled")
-            }
-            return check;
-        }
-        post(event);
-        first_input.get_or_insert_with(|| Input::Events(crate::desktop::run::clock_ns()));
+        Some(hit)
     }
-    Ok(())
+
+    // One move or wheel event, a click pair, or a complete drag. Check the actual
+    // event location immediately before every post, including a cleanup release.
+    fn post_gesture(
+        &self,
+        driving: bool,
+        events: &[Owned],
+        live: &dyn Fn() -> bool,
+        first_input: &mut Option<Input>,
+        mut hit: impl FnMut([f64; 2]) -> Result<()>,
+        mut dispatch: impl FnMut(u32, &Owned),
+    ) -> Result<()> {
+        // Background also constructs Drive for PID-only keyboard input.
+        if !driving {
+            bail!("drive_disabled")
+        }
+        let mut post = |event: &Owned| {
+            dispatch(HID_EVENT_TAP, event);
+            self.posted.set(true);
+        };
+        let drag = events.len() == DRAG_MOVES + 2;
+        for (i, event) in events.iter().enumerate() {
+            if drag && i > 0 {
+                std::thread::sleep(DRAG_INTERVAL);
+            }
+            let check = hit(position(event.0));
+            let cancelled = !live();
+            if cancelled || check.is_err() {
+                if cancelled && events.len() == 2 && i == 1 && check.is_ok() {
+                    // A click already pressed here. Complete only its checked up.
+                    post(event);
+                } else if drag && i > 0 && (i <= DRAG_MOVES || cancelled) {
+                    // Only release at the last posted point if it still belongs
+                    // to the pin. Never release at an unchecked point.
+                    let last = events[i - 1].0;
+                    let up = &events[DRAG_MOVES + 1];
+                    unsafe { CGEventSetLocation(up.0, CGEventGetLocation(last)) }
+                    if hit(position(up.0)).is_ok() {
+                        post(up);
+                    }
+                }
+                if cancelled {
+                    bail!("cancelled")
+                }
+                return check;
+            }
+            post(event);
+            first_input.get_or_insert_with(|| Input::Events(crate::desktop::run::clock_ns()));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn pointer_tap_drive_checks_each_event_before_hid_post() {
+    use std::cell::Cell;
+    let start = [396, 249];
+    let source = ptr::null();
+    let wheel = Drive::event(
+        12345,
+        unsafe { CGEventCreateScrollWheelEvent2(source, 0, 2, 5, 0, 0) },
+        0,
+    )
+    .unwrap();
+    let motion = Drive::event(
+        12345,
+        unsafe { CGEventCreateMouseEvent(source, 5, Location { x: 396., y: 249. }, 0) },
+        0,
+    )
+    .unwrap();
+    for events in [
+        vec![motion],
+        Drive::mouse_events(source, 12345, 114, start, None).unwrap(),
+        Drive::mouse_events(source, 12345, 114, start, Some([538, 357])).unwrap(),
+        vec![wheel],
+    ] {
+        let checked = Cell::new(None);
+        let mut posts = 0;
+        let mut sent = None;
+        PointerDispatch::default()
+            .post_gesture(
+                true,
+                &events,
+                &|| true,
+                &mut sent,
+                |point| {
+                    assert!(checked.replace(Some(point)).is_none());
+                    Ok(())
+                },
+                |tap, event| {
+                    assert_eq!(tap, 0); // kCGHIDEventTap
+                    assert_eq!(checked.take(), Some(position(event.0)));
+                    posts += 1;
+                },
+            )
+            .unwrap();
+        assert_eq!(posts, events.len());
+        assert!(sent.is_some());
+    }
+}
+
+#[test]
+fn pointer_tap_background_never_posts() {
+    let events = Drive::mouse_events(ptr::null(), 12345, 114, [396, 249], None).unwrap();
+    let mut sent = None;
+    let result = PointerDispatch::default().post_gesture(
+        false,
+        &events,
+        &|| true,
+        &mut sent,
+        |_| Ok(()),
+        |_, _| panic!("background posted a pointer event"),
+    );
+    assert_eq!(result.unwrap_err().to_string(), "drive_disabled");
+    assert!(sent.is_none());
+}
+
+#[test]
+fn pointer_tap_failed_hit_never_posts() {
+    let events =
+        Drive::mouse_events(ptr::null(), 12345, 114, [396, 249], Some([538, 357])).unwrap();
+    let mut sent = None;
+    let result = PointerDispatch::default().post_gesture(
+        true,
+        &events,
+        &|| true,
+        &mut sent,
+        |_| Err(err!("unsupported_pointer_target")),
+        |_, _| panic!("posted after failed hit"),
+    );
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "unsupported_pointer_target"
+    );
+    assert!(sent.is_none());
 }
 
 #[test]
@@ -552,11 +679,12 @@ impl HitElement for MockHit {
 fn check_ax_click(pid: Option<i32>, inside: Option<bool>, reason: Option<&str>) {
     let pin = MockHit(712, "AXWindow", 114);
     let events = Drive::mouse_events(ptr::null(), 12345, pin.2, [396, 249], None).unwrap();
-    let mut sample = None;
+    let log = PointerDispatch::default();
     let mut sent = None;
     let mut posts = 0;
     let mut checks = 0;
-    let result = post_gesture(
+    let result = log.post_gesture(
+        true,
         &events,
         &|| true,
         &mut sent,
@@ -573,15 +701,28 @@ fn check_ax_click(pid: Option<i32>, inside: Option<bool>, reason: Option<&str>) 
                     },
                 )
             });
-            verify_hit(&mut sample, point, pin.0, Some(&pin), hit, || pin.0).map(drop)
+            verify_hit(
+                &mut log.hit.borrow_mut(),
+                point,
+                pin.0,
+                Some(&pin),
+                hit,
+                || pin.0,
+            )
+            .map(drop)
         },
-        |_| posts += 1,
+        |_, _| posts += 1,
     );
     assert_eq!(posts, if reason.is_none() { 2 } else { 0 });
     assert_eq!(checks, posts.max(1));
     assert_eq!(sent.is_some(), reason.is_none());
     assert_eq!(result.err().map(|e| e.to_string()).as_deref(), reason);
-    let sample = sample.unwrap();
+    let sample = log.take().unwrap();
+    assert_eq!(
+        sample.get("tap").and_then(|t| t.as_str()),
+        reason.is_none().then_some("kCGHIDEventTap")
+    );
+    assert!(!log.posted.get());
     assert_eq!(sample["pid"], json!(pid));
     assert_eq!(sample["role"], json!(pid.map(|_| "AXImage")));
     assert_eq!(sample["accepted"], reason.is_none());
@@ -607,18 +748,43 @@ fn drive_ax_hit_requires_bounded_same_pid_path_and_foreground() {
 
 #[test]
 fn drive_hit_records_the_blocker_even_after_cleanup() {
-    let mut sample = None;
+    let pointer = PointerDispatch::default();
     let pin = MockHit(712, "AXWindow", 114);
     let start = [396., 249.];
     let blocked = [413.75, 262.5];
     let other = MockHit(751, "AXButton", 130);
-    for (at, hit) in [(start, pin), (blocked, other), (start, pin)] {
-        assert_eq!(
-            verify_hit(&mut sample, at, pin.0, Some(&pin), Some(hit), || pin.0).is_ok(),
-            at == start
-        );
-    }
-    let record = sample.unwrap();
+    let events =
+        Drive::mouse_events(ptr::null(), 12345, pin.2, [396, 249], Some([538, 357])).unwrap();
+    let mut checks = vec![];
+    let mut posts = vec![];
+    let result = pointer.post_gesture(
+        true,
+        &events,
+        &|| true,
+        &mut None,
+        |at| {
+            checks.push(at);
+            let hit = if at == start { pin } else { other };
+            verify_hit(
+                &mut pointer.hit.borrow_mut(),
+                at,
+                pin.0,
+                Some(&pin),
+                Some(hit),
+                || pin.0,
+            )
+            .map(drop)
+        },
+        |tap, event| posts.push((tap, position(event.0))),
+    );
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "unsupported_covered_window"
+    );
+    assert_eq!(checks, [start, blocked, start]);
+    assert_eq!(posts, [(0, start), (0, start)]);
+    let record = pointer.take().unwrap();
+    assert_eq!(record["tap"], "kCGHIDEventTap");
     assert_eq!(record["point"], json!(blocked));
     assert_eq!(record["accepted"], false);
     assert_eq!(record["pid"], 751);
@@ -632,7 +798,8 @@ fn drive_hit_cancelled_click_releases_only_on_the_verified_pin() {
     let events = Drive::mouse_events(ptr::null(), 12345, pin.1, [396, 249], None).unwrap();
     for covered in [false, true] {
         let posts = Cell::new(0);
-        let result = post_gesture(
+        let result = PointerDispatch::default().post_gesture(
+            true,
             &events,
             &|| posts.get() == 0,
             &mut None,
@@ -643,7 +810,7 @@ fn drive_hit_cancelled_click_releases_only_on_the_verified_pin() {
                     Ok(())
                 }
             },
-            |_| posts.set(posts.get() + 1),
+            |_, _| posts.set(posts.get() + 1),
         );
         assert_eq!(result.unwrap_err().to_string(), "cancelled");
         assert_eq!(posts.get(), if covered { 1 } else { 2 });
@@ -667,7 +834,8 @@ fn covered_pointer_checks_click_release_and_drag_cleanup() {
         let mut sent = None;
         let down = Cell::new(false);
         let mut posts = vec![];
-        let result = post_gesture(
+        let result = PointerDispatch::default().post_gesture(
+            true,
             &events,
             &|| end.is_none() || !down.get(),
             &mut sent,
@@ -678,7 +846,7 @@ fn covered_pointer_checks_click_release_and_drag_cleanup() {
                     Err(err!("unsupported_covered_window"))
                 }
             },
-            |event| {
+            |_, event| {
                 down.set(true);
                 posts.push(unsafe { CGEventGetType(event.0) });
             },
@@ -703,7 +871,8 @@ fn covered_pointer_stops_even_after_a_verified_down() {
         let mut sent = None;
         let mut posts = vec![];
         let mut checks = 0;
-        let result = post_gesture(
+        let result = PointerDispatch::default().post_gesture(
+            true,
             &events,
             &|| true,
             &mut sent,
@@ -715,7 +884,7 @@ fn covered_pointer_stops_even_after_a_verified_down() {
                 checks += 1;
                 Ok(())
             },
-            |event| posts.push(position(event.0)),
+            |_, event| posts.push(position(event.0)),
         );
         assert_eq!(posts.len(), blocked);
         assert!(matches!(sent, Some(Input::Events(_))));
@@ -880,6 +1049,7 @@ fn canvas_drag_native_fields() {
     assert_eq!(click.len(), 2);
     let events = Drive::mouse_events(source, nonce, window, [396, 249], Some([538, 357])).unwrap();
     assert_eq!(events.len(), DRAG_MOVES + 2);
+    let _appkit = APPKIT_MOUSE.lock().unwrap();
     for gesture in [&events, &click] {
         let number = unsafe { CGEventGetIntegerValueField(gesture[0].0, 0) };
         for event in gesture {

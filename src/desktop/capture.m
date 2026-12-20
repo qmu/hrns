@@ -33,7 +33,7 @@ CGWindowID desktop_mouse_window(CGEventRef event) {
     }
 }
 
-// PID posting skips session hit testing. The two Quartz "under pointer"
+// Preserve the pinned window in each drive event. The Quartz "under pointer"
 // fields alone leave NSEvent.windowNumber at zero. Use AppKit to encode
 // the retained destination, then set the actual global Quartz point.
 CGEventRef desktop_create_mouse_event(CGEventSourceRef source, CGWindowID window,
