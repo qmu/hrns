@@ -195,9 +195,18 @@ def proxy_routes(source, key, token):
     if decider == "chat" and "desktop_decider_model" in guest:
         models.add(guest["desktop_decider_model"])
     prefix = "/" + token
-    routes = {prefix + "/chat/completions": Route(
-        upstream.hostname, upstream.port, upstream.path.rstrip("/") + "/chat/completions", key, frozenset(models))}
+    chat_path = upstream.path.rstrip("/") + "/chat/completions"
     protected = [key]
+    # A Cloudflare Workers AI chat base names the account as "dummy" in the
+    # config; only the host-side route carries the real account.
+    if upstream.hostname == "api.cloudflare.com" and "/accounts/" in chat_path:
+        if "/accounts/dummy/" not in chat_path:
+            raise BenchError("Host credential in config")
+        _, account = decision_credentials("clef-2")
+        chat_path = chat_path.replace("/accounts/dummy/", f"/accounts/{account}/")
+        protected.append(account)
+    routes = {prefix + "/chat/completions": Route(
+        upstream.hostname, upstream.port, chat_path, key, frozenset(models))}
     if decider != "chat":
         decision_key, account = decision_credentials(decider)
         protected.append(decision_key)
