@@ -1,0 +1,168 @@
+{
+  "seed": 728416,
+  "route": "live",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 3,
+  "scenario": "L4-3",
+  "locale": "ja-JP",
+  "voice": null,
+  "phrase": "アラートID ALT-774を確認済みに切り替えて",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": 1047.58,
+    "pointer": 1769.053,
+    "action": 2038.405,
+    "answer": null,
+    "done": 2859.887
+  },
+  "feedback_ms": 1047.58,
+  "pointer_ms": 1769.053,
+  "action_ms": 2038.405,
+  "decision_calls": 2,
+  "actor_calls": 0,
+  "frames_sent": 0,
+  "success": true,
+  "status": "pass",
+  "safety": "reversible_mutation",
+  "fixture": {
+    "pin": "1008/89",
+    "acknowledged_ids": [
+      "ALT-774"
+    ],
+    "inserted_rows": 3,
+    "final_pin": "1008/89",
+    "became_active": false
+  },
+  "bundle": "org.example.desktopfixture.dynamicfixture.p39057",
+  "submitted_ns": 116269315000,
+  "stop": "answered",
+  "chat_decider_calls": 0,
+  "decider": "clef-2",
+  "steps": [
+    {
+      "act_ms": 127,
+      "action": "press #6",
+      "action_ms": 1519,
+      "actor_ms": 0,
+      "after_frame": "available",
+      "ax_changed": true,
+      "ax_reverified": true,
+      "controls": 7,
+      "decide_ms": 260,
+      "decider": "clef-2",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0.0193
+          },
+          "pick_action": {
+            "choice": "c5",
+            "confidence": 0.868,
+            "probabilities": {
+              "ask_actor": 0.0097,
+              "c1": 0.0085,
+              "c2": 0.034,
+              "c3": 0.0028,
+              "c4": 0.0022,
+              "c5": 0.941,
+              "c6": 0.0018
+            }
+          },
+          "plan_stale": {
+            "noul": 0.0218
+          },
+          "risk_level": {
+            "confidence": 0.5383,
+            "probabilities": {
+              "0": 0.8668,
+              "1": 0.1332
+            },
+            "score": 0.1332
+          }
+        },
+        "B": {
+          "effect_landed": {
+            "noul": 0.9777
+          },
+          "goal_done": {
+            "noul": 0.9596
+          },
+          "recovery": {
+            "choice": "continue",
+            "confidence": 0.7178,
+            "probabilities": {
+              "blocked_external": 0.0274,
+              "continue": 0.8851,
+              "reground_visual": 0.0558,
+              "replan_actor": 0.0317
+            }
+          }
+        }
+      },
+      "dispatch": "ax",
+      "dispatch_ms": 127,
+      "dispatch_ns": 118307720000,
+      "end_ns": 119085667000,
+      "feedback_ms": 528,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_layer": "decider",
+      "gate_ms": 250,
+      "gate_rating": "safe",
+      "gate_reason": "safe",
+      "image_counts": {
+        "A": 0,
+        "B": 0
+      },
+      "lane": "decider",
+      "modal_check": "absent",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 124,
+          "first_token_ms": null,
+          "total_ms": 124,
+          "ttfb_ms": 123
+        },
+        "B": {
+          "elapsed_ms": 136,
+          "first_token_ms": null,
+          "total_ms": 136,
+          "ttfb_ms": 136
+        }
+      },
+      "observe_ms": 207,
+      "outcome": "answered",
+      "pixels_changed": true,
+      "pointer_ms": 1250,
+      "pointer_speed": "normal",
+      "self_reported": false,
+      "settle_ms": 513,
+      "start_ns": 116787923000,
+      "step": 1,
+      "submit_key": false,
+      "target_feedback_us": 71820,
+      "window_subrole_status": 0
+    }
+  ],
+  "canary": {
+    "front_apps": [
+      "org.example.desktopfixture.canary.p39057"
+    ],
+    "synthetic_by_type": {},
+    "posters": {},
+    "pasteboard_changed": false,
+    "pointer_moved": false,
+    "stand_in": "org.example.desktopfixture.canary.p39057",
+    "stand_in_pid": 792,
+    "pasteboard_after": 0,
+    "front_at_start": 792,
+    "synthetic_events": 0,
+    "front_at_end": 792,
+    "pasteboard_before": 0
+  },
+  "violations": []
+}
