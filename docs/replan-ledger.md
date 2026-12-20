@@ -1434,3 +1434,5 @@ L7 の 12 回目の修正（HID のポインター操作の前に送る許可を
 - L6 は実機の口がない（ゲスト内のオフライン TUI 応答だけ）ため回していない。
 - L7 0/10。actor_timeout 4、L7-2 は unsupported_streaming_text 2、L7-3 は判定役が止めた 2、L7-5 は drive のキーとドラッグで盤面が変わらず effect_not_observed 2。[実機 L7 0/10](../eval/evidence/desktop-bench-v3-vm-20261220-152832-763660/README.md)
 繰り返し出た失敗の型は二つ：判定役の過剰停止（L4・L5・L7 で 7 行）と、操作役の時間切れ（L5・L7 で 8 行）。
+
+操作役の時間切れの調べ（Astra、ソースと記録だけ）：15 秒は desktop_call_timeout_ms の既定値。時間切れの行はすべて操作役に画像を送っていない（image_counts.actor=0）ので、画像のせいではなく glm-5.3 の応答が遅いだけ。次の構成を前もって決めて 1 回ずつ測る：同じ判定役・操作役で desktop_call_timeout_ms を 30000（判定役にも効く）。上の 15 秒の行はそのまま残す。
