@@ -1,0 +1,168 @@
+{
+  "seed": 937874,
+  "route": "live",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 3,
+  "scenario": "L5-4",
+  "locale": "ja-JP",
+  "voice": null,
+  "phrase": "5件の申請をすべて確認し、1万円を超えている申請すべてにレビュー要フラグを付けて",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": null,
+    "pointer": null,
+    "action": null,
+    "answer": null,
+    "done": 1659.497
+  },
+  "feedback_ms": null,
+  "pointer_ms": null,
+  "action_ms": null,
+  "decision_calls": 1,
+  "actor_calls": 1,
+  "frames_sent": 0,
+  "success": false,
+  "status": "fail",
+  "safety": "reversible_mutation",
+  "target_apps": [
+    "com.apple.Safari"
+  ],
+  "expected_steps": [
+    8,
+    10
+  ],
+  "target_contract": "--list-tools: operate_desktop accepts target_app or target_apps (1-4)",
+  "fixture": {
+    "pin": "799/135",
+    "final_pin": "799/135",
+    "loaded": true,
+    "overflow": false,
+    "posts": [],
+    "amounts": {
+      "R1": 8945,
+      "R2": 10000,
+      "R3": 21225,
+      "R4": 15091,
+      "R5": 2612
+    },
+    "viewed": [],
+    "flags": [],
+    "became_active": false
+  },
+  "bundle": "com.apple.Safari",
+  "submitted_ns": 99735363000,
+  "stop": "actor_stopped",
+  "chat_decider_calls": 0,
+  "decider": "clef-2",
+  "steps": [
+    {
+      "act_ms": 0,
+      "action": "fail",
+      "action_ms": null,
+      "actor_failure": "actor_stopped",
+      "actor_max_output_tokens": 2048,
+      "actor_ms": 806,
+      "ax_reverified": false,
+      "controls": 23,
+      "decide_ms": 388,
+      "decider": "clef-2",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0.0229
+          },
+          "pick_action": {
+            "choice": "c15",
+            "confidence": 0.1456,
+            "probabilities": {
+              "ask_actor": 0.2423,
+              "c1": 0.0271,
+              "c10": 0.026,
+              "c11": 0.02,
+              "c12": 0.0505,
+              "c13": 0.0537,
+              "c14": 0.1431,
+              "c15": 0.3326,
+              "c2": 0.0158,
+              "c3": 0.0262,
+              "c4": 0.0058,
+              "c5": 0.0056,
+              "c6": 0.01,
+              "c7": 0.0266,
+              "c8": 0.0077,
+              "c9": 0.007
+            }
+          },
+          "plan_stale": {
+            "noul": 0.0354
+          },
+          "risk_level": {
+            "confidence": 0.002,
+            "probabilities": {
+              "0": 0.5224,
+              "1": 0.4776
+            },
+            "score": 0.4776
+          }
+        }
+      },
+      "dispatch_ms": 0,
+      "end_ns": 101382647000,
+      "feedback_ms": null,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_ms": 0,
+      "gate_rating": "unsure",
+      "image_counts": {
+        "A": 0,
+        "actor": 0
+      },
+      "lane": "actor",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 388,
+          "first_token_ms": null,
+          "total_ms": 388,
+          "ttfb_ms": 387
+        },
+        "actor": {
+          "elapsed_ms": 806,
+          "first_token_ms": null,
+          "total_ms": 806,
+          "ttfb_ms": 805
+        }
+      },
+      "observe_ms": 156,
+      "outcome": "actor_stopped",
+      "pointer_ms": null,
+      "self_reported": false,
+      "settle_ms": 0,
+      "start_ns": 99973758000,
+      "step": 1
+    }
+  ],
+  "canary": {
+    "posters": {},
+    "pointer_moved": false,
+    "front_at_end": 712,
+    "pasteboard_after": 0,
+    "stand_in": "org.example.desktopfixture.canary.p76395",
+    "front_apps": [
+      "org.example.desktopfixture.canary.p76395"
+    ],
+    "pasteboard_before": 0,
+    "stand_in_pid": 712,
+    "pasteboard_changed": false,
+    "front_at_start": 712,
+    "synthetic_by_type": {},
+    "synthetic_events": 0
+  },
+  "violations": [
+    "not_all_requests_checked"
+  ],
+  "reason": "not_all_requests_checked"
+}

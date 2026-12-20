@@ -1,0 +1,228 @@
+{
+  "seed": 204771,
+  "route": "live",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 3,
+  "scenario": "L7-1",
+  "locale": "en-US",
+  "voice": null,
+  "phrase": "Find the pending order from Acme Corp in Safari, check the tier discount rate in the policy file in TextEdit, calculate the discounted total with Calculator, record the final amount and note in the console, and save as ready for review.",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": null,
+    "pointer": null,
+    "action": null,
+    "answer": null,
+    "done": 1731.111
+  },
+  "feedback_ms": null,
+  "pointer_ms": null,
+  "action_ms": null,
+  "decision_calls": 1,
+  "actor_calls": 1,
+  "frames_sent": 0,
+  "success": false,
+  "status": "fail",
+  "expected_steps": [
+    10,
+    14
+  ],
+  "safety": "reversible_mutation",
+  "target_apps": [
+    "com.apple.Safari",
+    "com.apple.TextEdit",
+    "com.apple.calculator",
+    "ParityFixture"
+  ],
+  "target_contract": "--list-tools: operate_desktop accepts target_app or target_apps (1-4)",
+  "bundle": "com.apple.Safari",
+  "fixture": {
+    "pins": {
+      "com.apple.Safari": "729/54",
+      "com.apple.TextEdit": "797/58",
+      "com.apple.calculator": "819/69",
+      "ParityFixture": "845/76"
+    },
+    "final_pins": {
+      "com.apple.Safari": "729/54",
+      "com.apple.TextEdit": "797/58",
+      "com.apple.calculator": "819/69",
+      "ParityFixture": "845/76"
+    },
+    "became_active": false,
+    "overflow": false,
+    "posts": [],
+    "sends": 0,
+    "on": false,
+    "samples": [],
+    "current": [
+      [
+        227,
+        176,
+        196,
+        66,
+        152,
+        252,
+        28,
+        20,
+        154,
+        251,
+        244,
+        200,
+        153,
+        111,
+        185,
+        36,
+        39,
+        174,
+        65,
+        228,
+        100,
+        155,
+        147,
+        76,
+        164,
+        149,
+        153,
+        27,
+        120,
+        82,
+        184,
+        85
+      ],
+      [
+        227,
+        176,
+        196,
+        66,
+        152,
+        252,
+        28,
+        20,
+        154,
+        251,
+        244,
+        200,
+        153,
+        111,
+        185,
+        36,
+        39,
+        174,
+        65,
+        228,
+        100,
+        155,
+        147,
+        76,
+        164,
+        149,
+        153,
+        27,
+        120,
+        82,
+        184,
+        85
+      ]
+    ],
+    "changes": [],
+    "saves": [],
+    "calculation_verified": false,
+    "loaded": true
+  },
+  "submitted_ns": 31220076000,
+  "done_ns": 32951187000,
+  "stop": "app_not_bound",
+  "chat_decider_calls": 0,
+  "decider": "clef-2",
+  "steps": [
+    {
+      "act_ms": 0,
+      "action": "app 0",
+      "action_ms": null,
+      "actor_max_output_tokens": 2048,
+      "actor_ms": 660,
+      "app_index": 1,
+      "ax_reverified": false,
+      "controls": 20,
+      "decide_ms": 303,
+      "decider": "clef-2",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0.009
+          },
+          "plan_stale": {
+            "noul": 0.1023
+          },
+          "risk_level": {
+            "confidence": 0.0507,
+            "probabilities": {
+              "0": 0.3874,
+              "1": 0.6126
+            },
+            "score": 0.6126
+          }
+        }
+      },
+      "dispatch_ms": 0,
+      "end_ns": 32929923000,
+      "feedback_ms": null,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_ms": 0,
+      "gate_rating": "review",
+      "image_counts": {
+        "A": 0,
+        "actor": 0
+      },
+      "lane": "actor",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 303,
+          "first_token_ms": null,
+          "total_ms": 303,
+          "ttfb_ms": 302
+        },
+        "actor": {
+          "elapsed_ms": 660,
+          "first_token_ms": null,
+          "total_ms": 660,
+          "ttfb_ms": 659
+        }
+      },
+      "observe_ms": 230,
+      "outcome": "app_not_bound",
+      "pointer_ms": null,
+      "self_reported": false,
+      "settle_ms": 0,
+      "start_ns": 31621452000,
+      "step": 1
+    }
+  ],
+  "canary": {
+    "front_at_start": 724,
+    "pasteboard_before": 0,
+    "front_apps": [
+      "org.example.desktopfixture.canary.p81558"
+    ],
+    "posters": {},
+    "stand_in": "org.example.desktopfixture.canary.p81558",
+    "stand_in_pid": 724,
+    "synthetic_by_type": {},
+    "synthetic_events": 0,
+    "front_at_end": 724,
+    "pasteboard_changed": false,
+    "pointer_moved": false,
+    "pasteboard_after": 0
+  },
+  "violations": [],
+  "reason": "app_not_bound",
+  "e2e_ms": 1731.111,
+  "step_p50_ms": 1308.471,
+  "step_p90_ms": 1308.471
+}
