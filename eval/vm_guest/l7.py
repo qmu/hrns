@@ -276,6 +276,12 @@ def calculated(seed, lines, history):
 def execute(base, row, turn, listener, await_file, stop_process):
     task, seed = row["scenario"], row["seed"]
     apps = row["target_apps"]
+    if row.get("mode") != mode(task) or apps != APPS[task]:
+        raise l3.Unsupported("trial mode or target mismatch")
+    if row["mode"] == "drive":
+        if row.get("host") != "vm":
+            raise l3.Unsupported("disposable guest required")
+        require_guest(EXE.parents[3])
     row["bundle"] = apps[0]
     f = row["fixture"] = dict(pins={}, final_pins={}, became_active=False, overflow=False, posts=[])
     documents = {}
@@ -329,10 +335,10 @@ def execute(base, row, turn, listener, await_file, stop_process):
                 if app == BROWSER:
                     if not listener.loaded:
                         raise l3.Unsupported("local page not received")
-                    if mode(task) == "drive":
-                        require_guest(EXE.parents[3])
+                    if row["mode"] == "drive":
                         subprocess.run(["/usr/bin/open", "-a", "Safari"], check=True, timeout=5)
                         f["canvas"] = probe("foreground", app)["canvas"]
+                        f["became_active"] = True
                 if app == CALC:
                     if l3.calculator_display(snapshot["display_nodes"], setup=True)[0] != "0":
                         raise l3.Unsupported("calculator did not clear")

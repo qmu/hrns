@@ -959,14 +959,30 @@ impl Mac {
         if binding != cmd.approval(expected, &jpeg) {
             bail!("target_changed")
         }
-        self.recheck(element, cmd, expected)
-            .ok()
-            .context("target_changed")
+        self.recheck_dispatch(element, cmd, expected)
+    }
+
+    fn recheck_dispatch(&self, element: &Owned, cmd: &Command, expected: &Element) -> Result<()> {
+        self.recheck(element, cmd, expected).map_err(|e| {
+            if e.is::<TargetChanged>()
+                || matches!(
+                    e.to_string().as_str(),
+                    "unsupported_covered_window" | "unsupported_pointer_target"
+                )
+            {
+                e
+            } else {
+                err!("target_changed")
+            }
+        })
     }
 
     fn drive_target(&self, cmd: &Command, expected: Option<&Element>) -> Result<Owned> {
         let window = self.window()?;
         if !self.app.flag("AXFrontmost") {
+            if let Command::Drag(p, _) | Command::Click(p) | Command::Scroll(p, ..) = cmd {
+                drive::check_point(&self.target, p.map(f64::from))?;
+            }
             bail!("target_changed")
         }
         let target = match cmd {
@@ -986,6 +1002,7 @@ impl Mac {
                 let system = Owned::new(unsafe { AXUIElementCreateSystemWide() })
                     .context("target_changed")?;
                 let hit = |[x, y]: [f64; 2]| -> Result<Owned> {
+                    drive::check_point(&self.target, [x, y])?;
                     let mut item = ptr::null();
                     if unsafe {
                         AXUIElementCopyElementAtPosition(system.0, x as f32, y as f32, &mut item)
@@ -1469,7 +1486,7 @@ impl Backend for Mac {
         animate(speed.duration(from, to), &live, |t| {
             let point = pointer::interpolate(from, to, t);
             if let Some(drive) = &self.drive {
-                drive.move_to(point, &live)?;
+                drive.move_to(&self.apps[self.active].target, point, &live)?;
             }
             if !live() {
                 bail!("cancelled")
@@ -1930,13 +1947,7 @@ impl Backend for Mac {
             if !live() {
                 bail!("cancelled")
             }
-            self.recheck(&element, cmd, expected).map_err(|e| {
-                if e.is::<TargetChanged>() {
-                    e
-                } else {
-                    err!("target_changed")
-                }
-            })?;
+            self.recheck_dispatch(&element, cmd, expected)?;
             if saving {
                 let window = self.window()?;
                 if !self.save_clear() {

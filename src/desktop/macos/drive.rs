@@ -1,5 +1,5 @@
 //! Only cursor motion goes to the session. Send button, wheel and key
-//! events directly to the pinned PID, even if focus changes during posting.
+//! events directly to the pinned PID. Drive never activates an application.
 use super::*;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -20,6 +20,7 @@ unsafe extern "C" {
     fn CGEventCreateMouseEvent(source: Ref, kind: u32, point: Location, button: u32) -> Ref;
     fn CGEventCreateKeyboardEvent(source: Ref, key: u16, down: bool) -> Ref;
     fn CGEventKeyboardSetUnicodeString(event: Ref, len: usize, chars: *const u16);
+    fn desktop_window_at_point(point: Location) -> u32;
     fn desktop_create_mouse_event(
         source: Ref,
         window: u32,
@@ -46,6 +47,29 @@ unsafe extern "C" {
 pub(super) fn position(event: Ref) -> [f64; 2] {
     let p = unsafe { CGEventGetLocation(event) };
     [p.x, p.y]
+}
+
+fn pointer_hit([x, y]: [f64; 2]) -> (i32, u32) {
+    unsafe {
+        (
+            desktop_frontmost_pid(),
+            desktop_window_at_point(Location { x, y }),
+        )
+    }
+}
+
+fn require_hit(pin: (i32, u32), hit: (i32, u32)) -> Result<()> {
+    if hit.1 != 0 && hit.1 != pin.1 {
+        bail!("unsupported_covered_window")
+    }
+    if hit.0 <= 1 || hit.1 == 0 || hit.0 != pin.0 {
+        bail!("unsupported_pointer_target")
+    }
+    Ok(())
+}
+
+pub(super) fn check_point(target: &Target, point: [f64; 2]) -> Result<()> {
+    require_hit((target.pid, target.window), pointer_hit(point))
 }
 
 pub(super) struct Drive {
@@ -108,7 +132,12 @@ impl Drive {
         Ok(position(current.0))
     }
 
-    pub fn move_to(&self, [x, y]: [f64; 2], active: &dyn Fn() -> bool) -> Result<()> {
+    pub fn move_to(
+        &self,
+        target: &Target,
+        [x, y]: [f64; 2],
+        active: &dyn Fn() -> bool,
+    ) -> Result<()> {
         let e = Self::event(
             self.nonce,
             unsafe { CGEventCreateMouseEvent(self.source.0, 5, Location { x, y }, 0) },
@@ -117,6 +146,7 @@ impl Drive {
         if !active() {
             bail!("cancelled")
         }
+        check_point(target, position(e.0))?;
         unsafe { CGEventPost(0, e.0) }
         Ok(())
     }
@@ -215,25 +245,27 @@ impl Drive {
         // posting so preallocation does not collapse the gesture in AppKit.
         let events =
             Self::mouse_events(self.source.0, self.nonce, target.window, start, Some(end))?;
-        let post = |event: &Owned| unsafe {
-            CGEventSetTimestamp(event.0, clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW));
-            CGEventPostToPid(target.pid, event.0);
-        };
         validate()?;
-        post(&events[0]);
-        first_input.get_or_insert_with(|| Input::Events(crate::desktop::run::clock_ns()));
-        let up = &events[DRAG_MOVES + 1];
-        for i in 1..events.len() {
-            std::thread::sleep(DRAG_INTERVAL);
-            if !live() {
-                // Never finish moving after takeover or leave a button down.
-                unsafe { CGEventSetLocation(up.0, CGEventGetLocation(events[i - 1].0)) }
-                post(up);
-                bail!("cancelled")
-            }
-            post(&events[i]);
-        }
-        Ok(())
+        Self::post_mouse(target, &events, live, first_input)
+    }
+
+    fn post_mouse(
+        target: &Target,
+        events: &[Owned],
+        live: &dyn Fn() -> bool,
+        first_input: &mut Option<Input>,
+    ) -> Result<()> {
+        post_gesture(
+            (target.pid, target.window),
+            events,
+            live,
+            first_input,
+            pointer_hit,
+            |event| unsafe {
+                CGEventSetTimestamp(event.0, clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW));
+                CGEventPostToPid(target.pid, event.0);
+            },
+        )
     }
 
     pub fn send(
@@ -243,8 +275,7 @@ impl Drive {
         validate: &dyn Fn() -> Result<()>,
         first_input: &mut Option<Input>,
     ) -> Result<()> {
-        // Allocate the whole chord before validation. No fallible work or
-        // cancellation between a down and its matching release.
+        // Keep keyboard chords together after validation.
         let mut post = |events: &[Owned]| -> Result<()> {
             validate()?;
             for e in events {
@@ -259,13 +290,11 @@ impl Drive {
             y: p[1] as f64,
         };
         match cmd {
-            Command::Click(p) => post(&Self::mouse_events(
-                source,
-                self.nonce,
-                target.window,
-                *p,
-                None,
-            )?),
+            Command::Click(p) => {
+                let events = Self::mouse_events(source, self.nonce, target.window, *p, None)?;
+                validate()?;
+                Self::post_mouse(target, &events, &|| true, first_input)
+            }
             Command::Scroll(p, dx, dy) => {
                 let e = Self::event(
                     self.nonce,
@@ -273,7 +302,8 @@ impl Drive {
                     0,
                 )?;
                 unsafe { CGEventSetLocation(e.0, point(*p)) }
-                post(&[e])
+                validate()?;
+                Self::post_mouse(target, &[e], &|| true, first_input)
             }
             Command::Key(name) => {
                 let (code, flags) = key_code(name).context("invalid_target")?;
@@ -286,6 +316,159 @@ impl Drive {
                 Ok(())
             }
             _ => bail!("invalid_target"),
+        }
+    }
+}
+
+// A wheel event, a click pair, or a complete drag. Check the actual
+// event location immediately before every post, including a cleanup release.
+fn post_gesture(
+    pin: (i32, u32),
+    events: &[Owned],
+    live: &dyn Fn() -> bool,
+    first_input: &mut Option<Input>,
+    mut hit: impl FnMut([f64; 2]) -> (i32, u32),
+    mut post: impl FnMut(&Owned),
+) -> Result<()> {
+    let drag = events.len() == DRAG_MOVES + 2;
+    for (i, event) in events.iter().enumerate() {
+        if drag && i > 0 {
+            std::thread::sleep(DRAG_INTERVAL);
+        }
+        let cancelled = !live();
+        let at = hit(position(event.0));
+        let check = if cancelled {
+            Err(err!("cancelled"))
+        } else {
+            require_hit(pin, at)
+        };
+        if let Err(reason) = check {
+            if drag && i > 0 && (i <= DRAG_MOVES || cancelled) {
+                // Only release at the last posted point if it still belongs
+                // to the pin. Never send the next move or a global mouse-up.
+                let last = events[i - 1].0;
+                let up = &events[DRAG_MOVES + 1];
+                unsafe { CGEventSetLocation(up.0, CGEventGetLocation(last)) }
+                if require_hit(pin, hit(position(up.0))).is_ok() {
+                    post(up);
+                }
+            }
+            return Err(reason);
+        }
+        post(event);
+        first_input.get_or_insert_with(|| Input::Events(crate::desktop::run::clock_ns()));
+    }
+    Ok(())
+}
+
+#[test]
+fn covered_pointer_never_posts_to_another_window() {
+    let pin = (740, 113);
+    let events =
+        Drive::mouse_events(ptr::null(), 12345, pin.1, [396, 249], Some([538, 357])).unwrap();
+    for (other, reason) in [
+        ((740, 119), "unsupported_covered_window"),
+        ((731, 112), "unsupported_covered_window"),
+        ((731, 113), "unsupported_pointer_target"),
+        ((740, 0), "unsupported_pointer_target"),
+    ] {
+        let mut sent = None;
+        let mut posts = vec![];
+        let result = post_gesture(
+            pin,
+            &events,
+            &|| true,
+            &mut sent,
+            |_| other,
+            |event| posts.push(position(event.0)),
+        );
+        assert!(
+            posts.is_empty() && sent.is_none(),
+            "unexpected posts: {posts:?}"
+        );
+        assert_eq!(result.unwrap_err().to_string(), reason);
+    }
+}
+
+#[test]
+fn covered_pointer_checks_click_release_and_drag_cleanup() {
+    use std::cell::Cell;
+    unsafe extern "C" {
+        fn CGEventGetType(event: Ref) -> u32;
+    }
+    let pin = (740, 113);
+    let start = [396, 249];
+    for (end, can_release) in [
+        (None, false),
+        (Some([538, 357]), false),
+        (Some([538, 357]), true),
+    ] {
+        let events = Drive::mouse_events(ptr::null(), 12345, pin.1, start, end).unwrap();
+        let mut sent = None;
+        let down = Cell::new(false);
+        let mut posts = vec![];
+        let result = post_gesture(
+            pin,
+            &events,
+            &|| end.is_none() || !down.get(),
+            &mut sent,
+            |point| {
+                if !down.get() || (can_release && point == start.map(f64::from)) {
+                    pin
+                } else {
+                    (740, 119)
+                }
+            },
+            |event| {
+                down.set(true);
+                posts.push(unsafe { CGEventGetType(event.0) });
+            },
+        );
+        let reason = if end.is_some() {
+            "cancelled"
+        } else {
+            "unsupported_covered_window"
+        };
+        assert_eq!(result.unwrap_err().to_string(), reason);
+        assert_eq!(posts, if can_release { vec![1, 2] } else { vec![1] });
+        assert!(matches!(sent, Some(Input::Events(_))));
+    }
+}
+
+#[test]
+fn covered_pointer_stops_even_after_a_verified_down() {
+    let pin = (740, 113);
+    let events =
+        Drive::mouse_events(ptr::null(), 12345, pin.1, [396, 249], Some([538, 357])).unwrap();
+    for blocked in [1, 4, DRAG_MOVES + 1, events.len()] {
+        let mut sent = None;
+        let mut posts = vec![];
+        let mut checks = 0;
+        let result = post_gesture(
+            pin,
+            &events,
+            &|| true,
+            &mut sent,
+            |point| {
+                if checks >= blocked {
+                    return (740, 119);
+                }
+                assert_eq!(point, position(events[checks].0));
+                checks += 1;
+                pin
+            },
+            |event| posts.push(position(event.0)),
+        );
+        assert_eq!(posts.len(), blocked);
+        assert!(matches!(sent, Some(Input::Events(_))));
+        if blocked == events.len() {
+            result.unwrap();
+            assert_eq!(checks, events.len());
+        } else {
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                "unsupported_covered_window"
+            );
         }
     }
 }

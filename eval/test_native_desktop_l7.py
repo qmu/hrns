@@ -89,6 +89,35 @@ def trial(task, lang=0):
 
 
 class Parity(unittest.TestCase):
+    def test_activation_requires_explicit_guest_drive_and_records_the_pin(self):
+        listener = SimpleNamespace(loaded=True, posts=[], overflow=False, server_port=1234)
+        snapshot = dict(pin="100/4", canvas=[10, 20, 440, 440])
+        for task in ("L7-4", "L7-5"):
+            for change in (dict(mode="background"), dict(mode=None), dict(host="local"),
+                           dict(target_apps=[m.EDITOR]), {}):
+                r = dict(trial(task), **change)
+                listener.posts = r["fixture"]["posts"]
+                with self.subTest(task=task, change=change), patch.object(m.l3, "page_server"), \
+                        patch.object(m.l3, "probe", return_value=snapshot) as probe, \
+                        patch.object(m.time, "sleep"), patch.object(m, "require_guest") as guest, \
+                        patch.object(m.subprocess, "run") as activate:
+                    turn = MagicMock()
+                    if change:
+                        with self.assertRaises(m.l3.Unsupported):
+                            m.execute(None, r, turn, listener, None, None)
+                        activate.assert_not_called()
+                        turn.assert_not_called()
+                        continue
+                    m.execute(None, r, turn, listener, None, None)
+                    guest.assert_called_once()
+                    activate.assert_called_once_with(["/usr/bin/open", "-a", "Safari"], check=True, timeout=5)
+                    self.assertTrue(r["fixture"]["became_active"])
+                    self.assertEqual([call.args[3] for call in probe.call_args_list
+                                      if call.args[0] == "foreground"], ["100/4"])
+                    self.assertTrue(bench.success(r))
+                    r["canary"]["front_apps"] = [r["canary"]["stand_in"]]
+                    self.assertFalse(bench.success(r))
+
     def test_mixed_run_routes_and_isolation(self):
         for offline in (True, False):
             with tempfile.TemporaryDirectory() as tmp, patch.object(bench, "ROOT", Path(tmp)), \
@@ -136,6 +165,7 @@ class Parity(unittest.TestCase):
                     self.assertFalse(bench.success(dict(r, **change)), task)
                 if r["mode"] == "background":
                     self.assertFalse(bench.success(dict(r, canary=dict(r["canary"], pointer_moved=True))))
+                    self.assertFalse(bench.success(dict(r, canary=dict(r["canary"], front_apps=[m.BROWSER]))))
 
     def test_order_exact_save_without_submission_or_raw_copy(self):
         r = trial("L7-1")
@@ -159,8 +189,10 @@ class Parity(unittest.TestCase):
                                        ["AXButton", "Invoice A"]])
             return m.due(r["seed"])
         with patch.object(m.l3, "page_server"), patch.object(m.l3, "probe", return_value={"pin": "100/4"}), \
-                patch.object(m.time, "sleep"):
+                patch.object(m.time, "sleep"), patch.object(m.subprocess, "run") as activate:
             m.execute(None, r, turn, listener, None, None)
+            activate.assert_not_called()
+            self.assertFalse(r["fixture"]["became_active"])
 
     def test_partial_text_requires_real_early_action_and_exact_final_answer(self):
         r = trial("L7-2")
