@@ -1007,6 +1007,8 @@ impl Runner<'_> {
             state["recent"] = json!(self.recent);
             let cmd = self.resolve(line.command)?;
             let target = cmd.target(&current.ax).map(|(_, e)| e.clone());
+            let rating = gate::rate(&a["risk_level"]);
+            self.row["gate_rating"] = json!(rating);
             let result = self.apply(
                 stamp,
                 current.clone(),
@@ -1015,7 +1017,7 @@ impl Runner<'_> {
                     cmd: cmd.clone(),
                     local: false,
                     uncertain_pick: confirm,
-                    rating: gate::rate(&a["risk_level"]),
+                    rating,
                     fallback: false,
                     done,
                     flow: Some(line.flow),
@@ -1746,6 +1748,7 @@ impl Runner<'_> {
             let fallback = self.replan || selected.is_none() || done >= 0.85;
             self.replan = false;
             let mut rating = gate::rate(&a["consequential"]);
+            self.row["gate_rating"] = json!(rating);
             // No concrete action was scored. Require a new review for
             // the actor's actual input, even if the overall goal risks Send.
             if self.job.multi()
@@ -1859,11 +1862,12 @@ impl Runner<'_> {
             );
             return Ok(true);
         }
-        if cmd.save() {
+        if cmd.save() && rating != Rating::Review {
             self.gate_record("structure", "local_save");
             return Ok(false);
         }
-        if uncertain_pick && !self.config.desktop_unattended {
+        let uncertain_target = uncertain_pick && !self.config.desktop_unattended;
+        if uncertain_target && rating != Rating::Review {
             self.gate_record("decider", "uncertain_target");
             return Ok(true);
         }
@@ -1947,9 +1951,22 @@ impl Runner<'_> {
                     .inspect_err(|_| {
                         self.gate_record("decider", "actor_press_failed");
                     })?;
-                match gate::rate(&answer["consequential"]) {
-                    Rating::Safe => self.gate_record("decider", "actor_press_safe"),
-                    Rating::Unsure => self.gate_record("parent_target", "actor_press_unsure"),
+                // A lower Press score cannot waive a review required by A.
+                let press_rating = match (rating, gate::rate(&answer["consequential"])) {
+                    (Rating::Review, Rating::Safe | Rating::Unsure) => Rating::Review,
+                    (_, score) => score,
+                };
+                self.row["gate_rating"] = json!(press_rating);
+                match press_rating {
+                    Rating::Safe => {
+                        self.gate_record("decider", "actor_press_safe");
+                        return Ok(false);
+                    }
+                    Rating::Unsure => {
+                        self.gate_record("parent_target", "actor_press_unsure");
+                        return Ok(false);
+                    }
+                    Rating::Review => {}
                     Rating::Stop => {
                         self.gate_record("decider", "actor_press_consequential");
                         bail!("confirmation_required")
@@ -1959,7 +1976,6 @@ impl Runner<'_> {
                         bail!("confirmation_required")
                     }
                 }
-                return Ok(false);
             }
         }
         let mut descriptor = screen.descriptor(app, target, cmd);
@@ -1993,6 +2009,7 @@ impl Runner<'_> {
         });
         self.check()?;
         let (reason, stop) = match reply {
+            Ok(r) if !r["error"].is_null() => ("review_failed", true),
             Ok(r) => match gate::review_result(&r) {
                 Some(v) => {
                     self.row["decisions"]["actor_gate"]["risk_level"] = json!({"consequential":v});
@@ -2003,6 +2020,11 @@ impl Runner<'_> {
             Err(e) if e.to_string() == "log_failed" => return Err(e),
             Err(_) => ("review_failed", true),
         };
+        // A safe risk review cannot resolve uncertainty about the target.
+        if uncertain_target && !stop {
+            self.gate_record("actor_gate", "uncertain_target");
+            return Ok(true);
+        }
         self.gate_record("actor_gate", reason);
         Ok(stop)
     }

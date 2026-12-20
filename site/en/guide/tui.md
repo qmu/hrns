@@ -102,7 +102,7 @@ hrns --preset full --access full --config /operator/hrns.json --extensions +desk
 
 Set `desktop_call_timeout_ms` in the config file to limit each model call. The default is 15000 ms. An expired call stops without retry and reports `actor_timeout` for actions or screen answers, or `decision_timeout` for judgments. Inspect individual steps in `.hrns/desktop-use/<run>/steps.jsonl`.
 
-If a button moves before a model-selected background press, hrns can inspect the window and ask the model to choose again up to twice per step. The new selection must uniquely match the original role and label and pass the safety checks again. The step records discarded attempts in `recoveries`. When a sheet opens, hrns can inspect its controls while input remains blocked.
+If a button moves before a model-selected background press, hrns can inspect the window and ask the model to choose again up to twice per step. The new selection must uniquely match the original role and label and pass the safety checks again. The step records discarded attempts in `recoveries`.
 
 Add `--voice` or type `/voice` in the TUI. Allow Microphone and Speech Recognition. Press Ctrl+T to start recording and again to finish. Type `/voice` to disable it. Recognition runs on the Mac. By default, final transcripts go to the parent model. The Mac speaks short replies. Say “stop stop” or press Esc twice to stop.
 
@@ -120,7 +120,11 @@ When adding amounts in Calculator for an expense draft in Safari, hrns checks fo
 
 Set `"desktop_ax_targets": []` in the parent config to allow answers only. The model may receive window text, an image and the selection state of radio buttons and checkboxes. Use `"desktop_ax_targets": [["AXButton", "Next"]]` to restrict background input to controls with that exact role and label. Open the desired System Settings pane first. You can ask a screen question about it or use the answer-only setting. If Accessibility leaves the selection unclear, the model also receives the target window image when available. All input to System Settings stays blocked. Other protected apps remain unavailable.
 
-In background mode, radio buttons, checkboxes and pop-ups on an attached sheet go through the usual safety checks. The covered window, default button and actions that confirm export or save stay protected. In a single-app run, if a scope mismatch stops a step with `target_denied`, compare the role and label in `denied_target` with the pairs in `desktop_ax_targets` in the step log. Typed values stay out of the log.
+When requested, hrns can apply app settings, mark items read or resolved, toggle features, set flags or bookmarks and export to a new local file without separate approval. The request alone never authorizes external sending or sharing, deletion, file replacement, payment, purchases, subscriptions, credential use, permission grants or approval of money or access.
+
+In background mode, radio buttons, checkboxes and pop-ups on an attached sheet go through the usual safety checks. A local export or app settings sheet can also use its default confirmation button. The covered window and destructive controls stay protected. Printing, sharing, replacement and Save As or new-file sheets outside export remain blocked.
+
+In a single-app run, if a scope mismatch stops a step with `target_denied`, compare the role and label in `denied_target` with the pairs in `desktop_ax_targets` in the step log. Typed values stay out of the log.
 
 With `"desktop_unattended": true`, background mode can attempt to save an existing local file. The worker checks the document and requires a single File → Save item with the plain Cmd+S shortcut and support for the Accessibility press action. It presses an enabled item.
 

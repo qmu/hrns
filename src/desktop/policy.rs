@@ -547,15 +547,20 @@ pub(super) fn consequential(label: &str) -> bool {
     [
         "send",
         "post message",
+        "postmessage",
+        "reply",
         "approve",
         "upload",
         "subscribe",
+        "subscription",
         "sign up",
         "place order",
         "withdraw",
         "discard",
         "delete",
         "remove",
+        "overwrite",
+        "replace",
         "erase",
         "trash",
         "pay",
@@ -577,17 +582,23 @@ pub(super) fn consequential(label: &str) -> bool {
         "allow",
         "grant",
         "install",
-        "confirm",
         "unlock",
         "送信",
+        "返信",
         "提出",
         "送る",
         "登録",
         "アップロード",
         "破棄",
         "削除",
+        "取り除",
+        "上書き",
+        "置き換",
+        "置換",
         "消去",
         "購入",
+        "購読",
+        "サブスクリプション",
         "支払",
         "決済",
         "注文",
@@ -599,10 +610,12 @@ pub(super) fn consequential(label: &str) -> bool {
         "共有",
         "承認",
         "ゴミ箱",
-        "確定",
     ]
     .iter()
     .any(|word| lower.contains(word))
+        || lower
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| word == "post")
 }
 
 pub(super) fn candidates(ax: &[Element], mode: Mode) -> (Value, Vec<Command>) {

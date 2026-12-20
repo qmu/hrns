@@ -644,58 +644,52 @@ fn sheet_press_allowed(
     if mode != Mode::Background
         || !matches!(cmd, Command::Press(_))
         || screen.modal_role.as_deref() != Some("AXSheet")
-        || screen.default_or_destructive
+        || screen.destructive
         || !target.enabled
         || !target.press
     {
         return false;
     }
     match target.role.as_str() {
-        "AXRadioButton" | "AXCheckBox" | "AXPopUpButton" => true,
-        "AXButton" if !screen.incomplete && !target.label.trim().is_empty() => ![
-            &target.label,
-            &screen.title,
-            &screen.label,
-            &screen.description,
-            &screen.identifier,
-        ]
-        .iter()
-        .any(|name| {
-            let name = spoken::normalized(name);
-            consequential(&name)
-                || name.split(|c: char| !c.is_alphanumeric()).any(|word| {
-                    matches!(
-                        word,
-                        "ok" | "confirm"
-                            | "export"
-                            | "save"
-                            | "yes"
-                            | "apply"
-                            | "continue"
-                            | "proceed"
-                            | "done"
-                    )
-                })
-                || [
-                    "確認",
-                    "確定",
-                    "書き出",
-                    "エクスポート",
-                    "保存",
-                    "はい",
-                    "適用",
-                    "続ける",
-                    "完了",
-                ]
-                .iter()
-                .any(|word| name.contains(word))
-        }),
+        "AXRadioButton" | "AXCheckBox" | "AXPopUpButton" => !screen.default_button,
+        "AXButton" if !screen.incomplete && !target.label.trim().is_empty() => {
+            if !screen.modal_commit(target) {
+                return !screen.risky_label(target);
+            }
+            if screen.protected_panel(target) {
+                return false;
+            }
+            // A titled sheet can identify a generic confirmation. An untitled
+            // export panel can instead name the operation on the button itself.
+            let name = spoken::normalized(&target.label);
+            let name = name.trim_end_matches(['.', '…', '!']).trim();
+            let mut context = std::iter::once(&screen.modal_title)
+                .chain(&screen.modal_static_text)
+                .map(|s| spoken::normalized(s));
+            let export = context.clone().any(|s| {
+                s.contains("export") || s.contains("書き出") || s.contains("エクスポート")
+            });
+            let settings = context
+                .any(|s| s.contains("settings") || s.contains("preferences") || s.contains("設定"));
+            match name {
+                "export" | "confirm export" | "書き出す" | "書き出しを確定" | "エクスポート" => {
+                    export || screen.modal_title.trim().is_empty()
+                }
+                "ok" | "confirm" | "save" | "確認" | "確定" | "保存" => export || settings,
+                "yes" | "はい" | "done" | "完了" => export,
+                "apply" | "適用" => settings,
+                "save settings" | "設定を保存" => {
+                    settings || screen.modal_title.trim().is_empty()
+                }
+                _ => false,
+            }
+        }
         _ => false,
     }
 }
 
 #[test]
-fn l4_sheet_choices_are_not_commits() {
+fn gate_policy_sheet_choices_and_local_commits() {
     let mut screen = super::gate::Screen {
         modal_role: Some("AXSheet".into()),
         ..Default::default()
@@ -732,13 +726,13 @@ fn l4_sheet_choices_are_not_commits() {
     ));
     target.role = "AXButton".into();
     for name in [
-        "Confirm Export",
         "Confirm",
-        "Export",
         "OK",
         "Save",
         "保存",
-        "書き出す",
+        "Confirm Delete",
+        "Replace",
+        "Pay",
     ] {
         target.label = name.into();
         assert!(
@@ -747,10 +741,106 @@ fn l4_sheet_choices_are_not_commits() {
         );
     }
     target.label = "Next".into();
-    screen.default_or_destructive = true;
+    screen.default_button = true;
     assert!(!sheet_press_allowed(
         Mode::Background,
         &press,
+        &target,
+        &screen
+    ));
+    for (title, button) in [
+        ("", "Confirm Export"),
+        ("", "Export"),
+        ("", "書き出す"),
+        ("Export Report", "Confirm"),
+        ("書き出し", "保存"),
+        ("Export", "OK"),
+        ("Settings", "OK"),
+        ("", "Save Settings"),
+        ("Preferences", "Apply"),
+        ("設定", "適用"),
+    ] {
+        target.label = button.into();
+        screen.modal_title = title.into();
+        for default in [false, true] {
+            screen.default_button = default;
+            assert!(
+                sheet_press_allowed(Mode::Background, &press, &target, &screen),
+                "{title} {button}"
+            );
+            assert_eq!(screen.guard("Fixture", &target, &press), None);
+        }
+    }
+}
+
+#[test]
+fn gate_policy_export_cannot_override_protected_sheet_evidence() {
+    let target = Element {
+        id: "#1".into(),
+        role: "AXButton".into(),
+        label: "Confirm Export".into(),
+        enabled: true,
+        press: true,
+        focused: false,
+        selected: None,
+        rect: [0.; 4],
+        focus: false,
+        set: false,
+    };
+    for warning in [
+        "Replace file?",
+        "File already exists",
+        "Overwrite",
+        "Delete",
+        "上書き",
+        "置き換え",
+        "Print",
+        "Share",
+        "Send",
+        "Pay",
+        "Save As",
+        "New File",
+    ] {
+        for source in ["title", "text", "sibling", "description"] {
+            let mut screen = super::gate::Screen {
+                modal_role: Some("AXSheet".into()),
+                modal_title: "Export".into(),
+                default_button: true,
+                ..Default::default()
+            };
+            match source {
+                "title" => screen.modal_title = warning.into(),
+                "text" => screen.modal_static_text.push(warning.into()),
+                "sibling" => screen.sibling_buttons.push(warning.into()),
+                _ => screen.description = warning.into(),
+            }
+            assert!(
+                !sheet_press_allowed(Mode::Background, &Command::Press(1), &target, &screen),
+                "{source} {warning}"
+            );
+        }
+    }
+    let mut screen = super::gate::Screen {
+        modal_role: Some("AXSheet".into()),
+        modal_title: "Export".into(),
+        incomplete: true,
+        ..Default::default()
+    };
+    assert!(!sheet_press_allowed(
+        Mode::Background,
+        &Command::Press(1),
+        &target,
+        &screen
+    ));
+    screen.incomplete = false;
+    screen.destructive = true;
+    assert_eq!(
+        screen.guard("Fixture", &target, &Command::Press(1)),
+        Some(("structure", "destructive_action"))
+    );
+    assert!(!sheet_press_allowed(
+        Mode::Background,
+        &Command::Press(1),
         &target,
         &screen
     ));

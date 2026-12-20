@@ -60,7 +60,18 @@ impl Owned {
 
 impl Mac {
     fn modal_text(&self, modal: &Owned, screen: &mut Screen, start: Instant) {
-        let mut queue = std::collections::VecDeque::from(modal.children(128));
+        let Some(title) = modal.optional_text("AXTitle") else {
+            screen.incomplete = true;
+            return;
+        };
+        screen.modal_title = title;
+        // A limited or failed read must not hide a replacement warning
+        // behind an otherwise ordinary export confirmation.
+        let Some(children) = modal.bounded_list("AXChildren", 128) else {
+            screen.incomplete = true;
+            return;
+        };
+        let mut queue = std::collections::VecDeque::from(children);
         for visited in 1..=128 {
             let Some(node) = queue.pop_front() else {
                 return;
@@ -69,9 +80,12 @@ impl Mac {
                 break;
             }
             if !node.belongs(self.target.pid) || node.modal_role().is_some() || node.secure() {
-                continue;
+                break;
             }
-            if node.text("AXRole").as_deref() == Some("AXStaticText") {
+            let Some(role) = node.text("AXRole") else {
+                break;
+            };
+            if role == "AXStaticText" {
                 let Some(line) = node.text("AXValue").or_else(|| node.text("AXTitle")) else {
                     screen.incomplete = true;
                     continue;
@@ -81,7 +95,11 @@ impl Mac {
                 }
                 screen.modal_static_text.push(line);
             } else {
-                queue.extend(node.children(128 - visited - queue.len()));
+                let Some(children) = node.bounded_list("AXChildren", 128 - visited - queue.len())
+                else {
+                    break;
+                };
+                queue.extend(children);
             }
         }
         screen.incomplete = true;
@@ -102,14 +120,13 @@ impl Mac {
             identifier: handle.text("AXIdentifier").unwrap_or_default(),
             placeholder: handle.text("AXPlaceholderValue").unwrap_or_default(),
             subrole: handle.text("AXSubrole").unwrap_or_default(),
-            default_or_destructive: handle.flag("AXDefaultButton")
-                || handle.flag("AXDestructiveAction")
+            default_button: handle.flag("AXDefaultButton"),
+            destructive: handle.flag("AXDestructiveAction")
                 || handle.supports("AXDestructiveAction"),
             ..Default::default()
         };
-        if screen.subrole == "AXDefaultButton" || screen.subrole == "AXDestructiveAction" {
-            screen.default_or_destructive = true;
-        }
+        screen.default_button |= screen.subrole == "AXDefaultButton";
+        screen.destructive |= screen.subrole == "AXDestructiveAction";
         if target.role == "AXWindow" || !target.id.starts_with('#') {
             return Ok(screen);
         }
@@ -146,18 +163,17 @@ impl Mac {
                     screen.sibling_buttons.push(name);
                 }
             }
-            screen.default_or_destructive |= node
+            screen.default_button |= node
                 .attr("AXDefaultButton")
                 .is_some_and(|b| unsafe { CFEqual(b.0, handle.0) != 0 });
             if let Some(role) = node.modal_role() {
                 // AppKit can publish the sheet's default on its parent window.
                 if role == "AXSheet" {
-                    screen.default_or_destructive |= w
+                    screen.default_button |= w
                         .attr("AXDefaultButton")
                         .is_some_and(|button| button.same(handle));
                 }
                 screen.modal_role = Some(role);
-                screen.modal_title = node.text("AXTitle").unwrap_or_default();
                 self.modal_text(&node, &mut screen, start);
                 return Ok(screen);
             }
@@ -169,7 +185,6 @@ impl Mac {
         // Some controls have no AXParent. A modal window still owns them.
         if let Some(role) = w.modal_role() {
             screen.modal_role = Some(role);
-            screen.modal_title = screen.window_title.clone();
             self.modal_text(w, &mut screen, start);
         }
         Ok(screen)

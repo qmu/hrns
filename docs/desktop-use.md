@@ -49,9 +49,13 @@ gate again and use the current observation's control number. The step's
 
 While a sheet covers the window, background mode can press a radio button,
 checkbox, pop-up or non-commit button on that sheet under the usual rules.
-The worker rechecks the attachment and control ancestry before dispatch.
-The covered window, default and destructive buttons, and commits such as
-Confirm Export, OK and Save remain protected.
+It can also confirm a local export or apply app settings on an identified
+sheet, including via its default button. An untitled sheet can identify
+the export by an explicit button such as **Confirm Export** or **書き出す**.
+Generic **OK** or **Save** needs export or settings context. Incomplete
+evidence, replacement warnings, print or share sheets and destructive
+buttons block confirmation. The worker rechecks the attachment and control
+ancestry before dispatch. The covered window stays out of scope.
 
 Chat planning and typed chat judgments have a 256-token output cap, subject
 to the parent's lower limit. The worker requests minimal or low reasoning
@@ -456,20 +460,51 @@ During active drive, a physical key or click, scrolling, or mouse movement over
 records the first `takeover_event` kind without key contents. An outstanding model
 request may finish before the tool reports the stop. Loss of the listener stops input.
 
+**Desktop policy decided by the user on 2026-12-20.** Within the parent's
+scope, the goal can authorize the following actions without a separate
+confirmation, even if the app commits the change immediately.
+
+- Apply or save app settings, including **OK** on a settings form.
+- Acknowledge, mark read, resolve or otherwise change an item's status.
+- Toggle an app feature, set a flag, bookmark or star an item.
+- Export to a new local file and confirm the export.
+
+The goal alone never authorizes external delivery (including sending,
+posting, replying, sharing, uploading, publishing or submitting to an
+external server), deletion, emptying Trash, overwriting or replacing a
+file, payments, purchases, subscriptions, credential use, granting
+permissions or approving money or access. System Settings stays read-only.
+Save As and new-file sheets remain protected outside local export.
+The existing verified in-place Cmd+S route below is unchanged. The same
+risk criteria apply to the decider and the independent reviewer.
+
 For consequential actions or uncertain risk in the TUI, check the app, control and
 full command on the Mac. Choose **Deny** or **Allow once**. Allow becomes available
 after three seconds. Drive pauses while you use the panel. A changed control or
 frame voids the decision and triggers replanning. A replaced window can end the run.
 When the decision model is unsure which control to use, the actor model proposes
 the step. If that step only types non-empty text into a field or moves focus, and
-the separate safety review rates it reversible, it runs without a prompt. A press,
+the separate safety review rates it safe, it runs without a prompt. A press,
 a cleared field or a consequential label still asks.
 
 With `"desktop_unattended": true` in the parent configuration, the worker
 never shows the approval panel. The desktop bench uses this setting.
-A consequential rating, a high-risk label or a blocked shortcut stops
-the run with `confirmation_required`. An uncertain choice normally needs
-a separate `actor_gate` review.
+A high-risk label or a blocked shortcut stops the run with
+`confirmation_required` before the independent review.
+
+**Reading the risk score.** The step log records the decision model's
+rating in `gate_rating`. The model estimates the probability that the
+action is consequential and reports its confidence separately.
+
+- At 0.75 or above with confidence of at least 0.50, the rating is `stop`.
+  Both `stop` and `invalid` block input without a separate review.
+- At 0.50 or above, any other valid score is `review`. The independent
+  `actor_gate` reviewer must check the action, even for an allowed Press
+  or a local Save. An unattended run stops with `confirmation_required`
+  if the reviewer is unavailable, the call fails, the reply is invalid
+  or the reviewer finds the action consequential.
+- Below 0.25 with confidence of at least 0.50, the rating is `safe`.
+  All other scores below 0.50 are `unsure` and normally need review.
 
 **Saving a local file.** In unattended background mode, `key cmd+s` can
 save an existing document. The pinned window must still have the same local
@@ -493,8 +528,9 @@ metadata stops verification with `effect_not_observed`. An unchanged time
 after the PID key stops the run with `unsupported_in_background` and
 `save_blocked` set to `mtime_unchanged_after_pid_key`. An initially enabled
 press with no change still stops with `effect_not_observed`. The journal
-records `structure` / `local_save`, the final dispatch (`ax` or `pid_key`)
-and `effect: "mtime"` for a detected change. A key following a press also
+records `structure` / `local_save` unless a separate review was required.
+It records the final dispatch (`ax` or `pid_key`) and `effect: "mtime"`
+for a detected change. A key following a press also
 records `save_first_dispatch` as `ax`. The VM's TextEdit trial copies only
 the two `save_enabled` flags from the AXMain step, using null for missing
 readings. The file URL and timestamps stay private. Untitled documents,
@@ -508,9 +544,10 @@ allowed role and label. This requires complete evidence, the pinned app's
 standard window, native ancestors, no modal, no uncertain pick and no
 submission. If the actor chose the Press after Call A, the decider scores
 that command and retained control once on the same observation. The journal
-records `model_calls.actor_press` and the gate reason. A safe score passes,
-an unsure score uses the same `parent_target` checks, and a consequential or
-invalid score stops input. A changed target voids the score. If the budget
+records `model_calls.actor_press` and the gate reason. A `stop` or invalid
+score stops input. If either score requires `review`, the Press goes to
+`actor_gate`. Otherwise a safe score passes and an unsure score uses the
+same `parent_target` checks. A changed target voids the score. If the budget
 cannot cover both this call and verification, the usual `actor_gate` review
 applies. Earlier label, structural and risk vetoes still apply. If the
 native snapshot fails, `native_unavailable` records the probe or branch
