@@ -1419,3 +1419,7 @@ L7 の 9 回目の修正（drive のポインター操作を HID の経路で送
 L7 の 10 回目（ベンチ：モデルの前に、ゲストの中で本物の HID クリックを 1 回押して canvas の記録を較正）。オフライン L7 は 8/10。較正は 4 試行すべて recorded（ベンチは本物の入力を拾える）。それでも hrns の drive のドラッグは canvas に届かない（effect_not_observed）。原因は製品のドラッグのイベントの作り方の側にある。[オフライン L7 8/10](../eval/evidence/desktop-bench-v3-vm-20261220-131943-149841/README.md)
 
 L7 の 11 回目の修正（drive のドラッグの送り元を HID のシステム状態に、修飾なし、移動量つき、押してから 60 ms 待つ）。Cargo は 3 構成とも合格。オフラインは L7 8/10、L6 10/10、L5 10/10、L4 8/10、L3 10/12、L1+L2 24/24。L7-4 は較正のクリック（ゲストの別プロセス）が pointerdown/mousedown/pointerup として記録されるのに、hrns のドラッグでは pointer_events が 0 件のまま。[オフライン L7 8/10](../eval/evidence/desktop-bench-v3-vm-20261220-134853-502133/README.md)
+
+L7 の 12 回目の修正（HID のポインター操作の前に送る許可を確かめる、送ったイベントの数を記録、ゲストの hrns に Post Event の許可）。Cargo は 3 構成とも合格。オフラインは L7 8/10、L6 10/10、L5 10/10、L4 8/10、L3 10/12、L1+L2 24/24。L7-4 は 10 個のイベントを作って 10 個とも送り、送る許可もあり、押した直後のカーソルも正しい位置なのに、canvas の記録は 0 件。12 回直して届かないので、drive の canvas ドラッグは既知の限界として記録し、ここで追うのをやめる。[オフライン L7 8/10](../eval/evidence/desktop-bench-v3-vm-20261220-144035-156324/README.md)
+
+2026-12-20 利用者の判断：OpenRouter のクレジットは追加しない。Jev はやめ、実機は Clef-2 だけで測る。Clef-2 は判定専用で文を作れないので、操作役も Cloudflare の同じアカウントのモデル（@cf/openai/gpt-oss-120b）に替え、OpenRouter を一切使わない構成で回す。
