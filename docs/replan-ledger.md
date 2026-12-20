@@ -1445,3 +1445,5 @@ L7 の 12 回目の修正（HID のポインター操作の前に送る許可を
 設定に考える量の許可（elastic.efforts）がなく、glm-5.3 に reasoning_effort が送られていなかった。同じ 1 行の問いで、指定なしは出力 197 トークン、low は 8 トークン。次の構成を前もって決める：同じモデルで elastic.efforts ["low"]、desktop_decider_effort "low"。上の行はそのまま残す。
 
 実機（同じ構成に考える量 low を許可）を 1 回ずつ。漏れ 0。L4 4/10（L4-1 は両言語で書き出しまで通った）、L5 1/10、L7 0/10。length は 15 行から 0 行に消えた。新しく、操作役が存在しない `app 0` に切り替えようとする失敗が 6 行（L5・L7 の別々の課題）。デスクトップ操作の追加機能（lua/desktop_use.lua）の指示に「K は app_index、最初のアプリが 1、app 0 はない」と 1 文で明記した（中心のリクエストには足していない）。[L4 4/10](../eval/evidence/desktop-bench-v3-vm-20261220-182446-782832/README.md) [L5 1/10](../eval/evidence/desktop-bench-v3-vm-20261220-182941-534102/README.md) [L7 0/10](../eval/evidence/desktop-bench-v3-vm-20261220-183439-938240/README.md)
+
+実機（app の番号の 1 文を足した後、同じ構成）を 1 回ずつ。漏れ 0。L5 2/10（L5-2 en、L5-5 ja は送信の手前で止まった）、L7 0/10。`app 0` は 6 行から 1 行に減った。残る型：structure の target_denied 3 行（L5-1、L5-3）、Flag を押しても変化が見えない effect_not_observed 2 行（L5-4）、書式の誤り 4 行、L7-2 の流れる文字は未対応、L7-4 の canvas ドラッグは既知の限界。[L5 2/10](../eval/evidence/desktop-bench-v3-vm-20261220-190448-643031/README.md) [L7 0/10](../eval/evidence/desktop-bench-v3-vm-20261220-191014-181073/README.md)
