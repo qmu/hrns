@@ -521,7 +521,7 @@ action is consequential and reports its confidence separately.
   `actor_gate` reviewer must check the action, even for an allowed Press
   or a local Save. An unattended run stops with `confirmation_required`
   if the reviewer is unavailable, the call fails, the reply is invalid
-  or the reviewer finds the action consequential.
+  or the reviewer finds the action consequential, with one exception below.
 - Below 0.25 with confidence of at least 0.50, the rating is `safe`.
   All other scores below 0.50 are `unsure` and normally need review.
 
@@ -529,6 +529,11 @@ For a valid review, the step log records a fixed category in
 `decisions.actor_gate.risk_level.category` and discards the reviewer's free-text reason.
 The gate reports `invalid_review` if the category is missing, unknown or inconsistent
 with the verdict (`none` applies only to non-consequential actions).
+For a press in the pinned app window, `unclear_effect` alone can pass when
+the label, secure-field and risk checks pass, `modal_check` is `absent`,
+`submit_key` is false and the press cannot submit a web form populated
+from another app. The log keeps the original verdict and category and
+records `unclear_effect_allowed` in `gate_reason`.
 
 When the actor model ID's last path segment starts with `claude-`, the
 independent reviewer omits `temperature` and logs `review_sampling` as

@@ -465,7 +465,8 @@ struct Proposal {
     cmd: Command,
     local: bool,
     uncertain_pick: bool,
-    rating: Rating,
+    // None when a multi-app stop score did not refer to a concrete command.
+    rating: Option<Rating>,
     fallback: bool,
     done: f64,
     flow: Option<plan::Flow>,
@@ -1105,7 +1106,7 @@ impl Runner<'_> {
                     cmd: cmd.clone(),
                     local: false,
                     uncertain_pick: confirm,
-                    rating,
+                    rating: Some(rating),
                     fallback: false,
                     done,
                     flow: Some(line.flow),
@@ -1861,7 +1862,7 @@ impl Runner<'_> {
             if let Some(text) = cmd.text() {
                 self.clean(text)?;
             }
-            (cmd, false, Rating::Safe, false, 0.)
+            (cmd, false, Some(Rating::Safe), false, 0.)
         } else {
             self.ui.direct = false; // Never pick up an exact label midway through a model plan.
             self.row["lane"] = json!("decider");
@@ -1937,18 +1938,15 @@ impl Runner<'_> {
                 && !(picker["choice"] == "ask_actor" && confident(picker));
             let fallback = self.replan || selected.is_none() || done >= 0.85;
             self.replan = false;
-            let mut rating = gate::rate(&a["consequential"]);
+            let rating = gate::rate(&a["consequential"]);
             self.row["gate_rating"] = json!(rating);
             // No concrete action was scored. Require a new review for
             // the actor's actual input, even if the overall goal risks Send.
-            if self.job.multi()
+            let unscored_stop = self.job.multi()
                 && selected.is_none()
                 && rating == Rating::Stop
-                && (actions.is_empty() || picker["choice"] == "ask_actor")
-            {
-                rating = Rating::Unsure;
-            }
-            if fallback && matches!(rating, Rating::Stop | Rating::Invalid) {
+                && (actions.is_empty() || picker["choice"] == "ask_actor");
+            if fallback && !unscored_stop && matches!(rating, Rating::Stop | Rating::Invalid) {
                 self.gate_record(
                     "decider",
                     if rating == Rating::Stop {
@@ -1975,7 +1973,7 @@ impl Runner<'_> {
             (
                 cmd,
                 self.job.mode != Mode::DryRun && (uncertain && !reviewed_edit || done >= 0.85),
-                rating,
+                (!unscored_stop).then_some(rating),
                 fallback,
                 done,
             )
@@ -2027,6 +2025,7 @@ impl Runner<'_> {
             fallback,
             ..
         } = *proposal;
+        let rating = rating.unwrap_or(Rating::Unsure);
         let app = &self.job.apps[self.slot];
         if let Some((layer, reason)) = screen.guard(app, target, cmd) {
             self.gate_record(layer, reason);
@@ -2218,10 +2217,28 @@ impl Runner<'_> {
         let (reason, stop) = match reply {
             Ok(r) if !r["error"].is_null() => ("review_failed", true),
             Ok(r) => match gate::review_result(&r) {
-                Some((stop, category)) => {
+                Some((consequential, category)) => {
                     self.row["decisions"]["actor_gate"]["risk_level"] =
-                        json!({"consequential":stop,"category":category});
-                    (if stop { "consequential" } else { "safe" }, stop)
+                        json!({"consequential":consequential,"category":category});
+                    // The label, secure-field and score vetoes have already run.
+                    // A web area breaks native ancestry, but native_press still
+                    // verifies the handle's PID and pinned AXWindow.
+                    if !consequential {
+                        ("safe", false)
+                    } else if category == "unclear_effect"
+                        && proposal.rating.is_some()
+                        && checks.press
+                        && !checks.submit_key
+                        && checks.no_modals
+                        && checks.same_app
+                        && checks.standard_window
+                        && (checks.native_ancestors || screen.in_web_area)
+                        && !(screen.in_web_area && self.written[self.slot])
+                    {
+                        ("unclear_effect_allowed", false)
+                    } else {
+                        ("consequential", true)
+                    }
                 }
                 None => ("invalid_review", true),
             },

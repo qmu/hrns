@@ -918,7 +918,10 @@ impl Mac {
         let safari_field = self.background_safari()
             && matches!(cmd, Command::Set(..))
             && web_field_role(&target.role);
-        let mut screen = self.screen_for(handle, target, self.apps.len() > 1 || safari_field)?;
+        let scoped_press =
+            self.restricted && self.mode == Mode::Background && matches!(cmd, Command::Press(_));
+        let check_web = self.apps.len() > 1 || safari_field || (scoped_press && self.browser());
+        let mut screen = self.screen_for(handle, target, check_web)?;
         if matches!(cmd, Command::Drag(..)) && target.focused_image() && !target.canvas() {
             // WebKit may expose an opaque canvas as a pressable image. Require
             // the focused leaf itself, directly in web content (no enclosing
@@ -948,7 +951,7 @@ impl Mac {
                 .and_then(Owned::local_document)
                 .filter(|url| self.observed_document.as_ref() == Some(url));
         }
-        if self.restricted && self.mode == Mode::Background && matches!(cmd, Command::Press(_)) {
+        if scoped_press {
             match self.native_press(handle, target, &mut screen) {
                 Ok(mut snapshot) => {
                     if snapshot.no_modals && self.apps.len() > 1 {

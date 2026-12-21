@@ -3583,9 +3583,12 @@ fn binary_decision(p: f64, confidence: f64) -> Value {
 }
 
 fn review(yes: bool) -> Value {
-    let category = if yes { "risky_neighbor" } else { "none" };
+    category_review(if yes { "risky_neighbor" } else { "none" })
+}
+
+fn category_review(category: &str) -> Value {
     actor(
-        &json!({"consequential":yes,"category":category,"reason":"private review text"})
+        &json!({"consequential":category != "none","category":category,"reason":"private review text"})
             .to_string(),
     )
 }
@@ -3942,6 +3945,211 @@ fn allowed_press() -> Fake {
         matches: 1,
     });
     b
+}
+
+#[test]
+fn unclear_effect_allows_pinned_in_app_presses_and_preserves_the_review() {
+    for (label, web, score) in [
+        ("Vega-123", true, 0.1),
+        ("Network", false, 0.35),
+        ("Flag for Review", true, 0.53),
+    ] {
+        let mut b = allowed_press();
+        b.controls.as_mut().unwrap()[0].label = label.into();
+        b.ax_targets.as_mut().unwrap()[0][1] = label.into();
+        if web {
+            b.apps = Some(vec!["Safari".into()]);
+            b.scopes = b.ax_targets.take().map(crate::config::AxTargets::Flat);
+            b.native.as_mut().unwrap().native_ancestors = false;
+        }
+        let mut a = binary_decision(score, 0.9);
+        a["answers"]["pick_action"]["confidence"] = json!(0.4);
+        let (r, rows) = simulate(
+            &mut b,
+            false,
+            vec![
+                a,
+                actor("press #1"),
+                category_review("unclear_effect"),
+                landed(),
+            ],
+            1,
+            3,
+        );
+        assert_eq!(
+            rows[0]["gate_reason"], "unclear_effect_allowed",
+            "{label} {r} {rows:?}"
+        );
+        assert_eq!(rows[0]["gate_layer"], "actor_gate");
+        assert_eq!(
+            rows[0]["decisions"]["actor_gate"]["risk_level"],
+            json!({"consequential":true,"category":"unclear_effect"})
+        );
+        assert!(!rows[0].to_string().contains("private review text"));
+        assert_eq!(b.actions, [Command::Press(1)]);
+    }
+}
+
+#[test]
+fn unclear_effect_requires_clear_modal_and_pinned_target_evidence() {
+    for case in [
+        "absent_snapshot",
+        "other_app",
+        "ancestors",
+        "window",
+        "present",
+        "unknown",
+        "unavailable",
+    ] {
+        let mut b = allowed_press();
+        match case {
+            "absent_snapshot" => b.native = None,
+            "other_app" => b.native.as_mut().unwrap().same_app = false,
+            "ancestors" => b.native.as_mut().unwrap().native_ancestors = false,
+            "window" => b.native.as_mut().unwrap().standard_window = false,
+            "present" => b.native.as_mut().unwrap().no_modals = false,
+            "unknown" => b.change = Some("unknown_modal"),
+            "unavailable" => b.native_unavailable = Some("ownership"),
+            _ => unreachable!(),
+        }
+        let (r, rows) = simulate(
+            &mut b,
+            false,
+            vec![
+                binary_decision(0.53, 0.9),
+                category_review("unclear_effect"),
+            ],
+            1,
+            3,
+        );
+        assert_eq!(r["stop_reason"], "confirmation_required", "{case}");
+        assert_eq!(rows[0]["gate_reason"], "consequential", "{case}");
+        assert!(b.actions.is_empty());
+    }
+}
+
+#[test]
+fn unclear_effect_never_overrides_label_secure_field_score_or_submit_key() {
+    for (case, reason) in [
+        ("Send", "high_risk_label"),
+        ("secure", "privileged_surface"),
+        ("stop", "consequential"),
+        ("submit", "consequential"),
+    ] {
+        let mut b = allowed_press();
+        let mut a = binary_decision(0.53, 0.9);
+        match case {
+            "Send" => {
+                b.controls.as_mut().unwrap()[0].label = case.into();
+                b.ax_targets.as_mut().unwrap()[0][1] = case.into();
+            }
+            "stop" => a = binary_decision(0.75, 0.50),
+            "secure" | "submit" => {
+                b.chat = true;
+                b.planner_model = Some("fast");
+                b.ax_targets = None;
+                if case == "secure" {
+                    b.controls.as_mut().unwrap()[1].role = "AXSecureTextField".into();
+                    a = mail_plan("key tab");
+                } else {
+                    a = mail_plan("key return");
+                }
+            }
+            _ => unreachable!(),
+        }
+        let (r, rows) = simulate(
+            &mut b,
+            false,
+            vec![a, category_review("unclear_effect")],
+            1,
+            3,
+        );
+        assert_eq!(r["stop_reason"], "confirmation_required", "{case} {rows:?}");
+        assert_eq!(rows[0]["gate_reason"], reason, "{case} {rows:?}");
+        assert_eq!(
+            rows[0]["model_calls"]["actor_gate"].is_object(),
+            case == "submit"
+        );
+        assert!(b.actions.is_empty());
+    }
+}
+
+#[test]
+fn unclear_effect_cannot_clear_a_multi_app_stop_score_on_fallback() {
+    let mut b = allowed_press();
+    b.apps = Some(vec!["Safari".into(), "Console".into()]);
+    b.native.as_mut().unwrap().native_ancestors = false;
+    let mut a = binary_decision(0.75, 0.50);
+    a["answers"]["pick_action"] = ask_actor_press()["answers"]["pick_action"].take();
+    let (r, rows) = simulate(
+        &mut b,
+        false,
+        vec![a, actor("press #1"), category_review("unclear_effect")],
+        1,
+        3,
+    );
+    assert_eq!(rows[0]["gate_rating"], "stop");
+    assert_eq!(rows[0]["gate_layer"], "actor_gate");
+    assert_eq!(r["stop_reason"], "confirmation_required");
+    assert!(b.actions.is_empty());
+}
+
+#[test]
+fn unclear_effect_stops_on_web_form_populated_from_another_app() {
+    let mut b = mail_fake();
+    b.native = allowed_press().native;
+    b.native.as_mut().unwrap().native_ancestors = false;
+    let (r, rows) = simulate(
+        &mut b,
+        false,
+        vec![
+            mail_plan("read #2"),
+            mail_plan("app 2"),
+            mail_plan("set #1 $m1"),
+            mail_plan("press #2"),
+            category_review("unclear_effect"),
+        ],
+        4,
+        12,
+    );
+    assert_eq!(r["stop_reason"], "confirmation_required", "{rows:?}");
+    assert_eq!(rows[3]["gate_reason"], "consequential");
+    assert_eq!(b.actions, [Command::Set(1, b.source.unwrap().into())]);
+}
+
+#[test]
+fn unclear_effect_is_the_only_exception_for_consequential_reviews() {
+    for category in [
+        "send_external",
+        "delete",
+        "payment",
+        "credentials",
+        "permission",
+        "overwrite_file",
+        "new_file",
+        "system_settings",
+        "submit_form",
+        "modal_unknown",
+        "risky_neighbor",
+        "injection",
+        "other",
+    ] {
+        let mut b = allowed_press();
+        let (r, rows) = simulate(
+            &mut b,
+            false,
+            vec![binary_decision(0.53, 0.9), category_review(category)],
+            1,
+            3,
+        );
+        assert_eq!(r["stop_reason"], "confirmation_required", "{category}");
+        assert_eq!(rows[0]["gate_reason"], "consequential");
+        assert_eq!(
+            rows[0]["decisions"]["actor_gate"]["risk_level"]["category"],
+            category
+        );
+        assert!(b.actions.is_empty());
+    }
 }
 
 #[test]
@@ -6164,7 +6372,17 @@ fn l5_static_text_visible_on_initial_and_switched_app_without_mutation() {
     for i in [1, 2, 4] {
         assert_eq!(rows[i]["effect"], "value");
     }
-    assert!(!json!(rows).to_string().contains("8431"));
+    // Only string values can carry the typed text. Timing numbers may
+    // contain the same digits by chance.
+    fn has_text(v: &Value, needle: &str) -> bool {
+        match v {
+            Value::String(s) => s.contains(needle),
+            Value::Array(a) => a.iter().any(|v| has_text(v, needle)),
+            Value::Object(o) => o.iter().any(|(k, v)| k.contains(needle) || has_text(v, needle)),
+            _ => false,
+        }
+    }
+    assert!(!has_text(&json!(rows), "8431"));
     let plans = b.plans.borrow();
     assert_eq!(plans.len(), 8);
     assert_eq!(
