@@ -1496,3 +1496,5 @@ unknown_verb では次の手が決められないので、形のコードを細�
 - 残る：L4-4 en は見直しがまだ consequential（1 行）。L4-2 ja が見直しで consequential。L7-1 は先の手で他アプリのモーダル確認が不明（unknown）になり、見直しが consequential。L5-1 en は Safari の欄に書いたとき前面に出て coexistence_violation。L4-5 は書式の誤りと固定アプリの状態の食い違いで 2 行。L7-2・L7-4・L7-5 は前回と同じ型。
 - 経路の失敗（1 回目）：L5 の残り 9 行は 1 手目で判定役（Clef-2、Cloudflare）の呼び出しが 18 秒で時間切れ、その後は即時に失敗して decision_unavailable などで止まり、ベンチ自体も TimeoutExpired で終わった。点数として扱わない。同じ構成で L5 だけをもう 1 回回すと前もって決める。2 回目も経路で失敗したら測定をやめる。
 [L4 6/10](../eval/evidence/desktop-bench-v3-vm-20261221-112046-607427/README.md) [L5 0/10 経路の失敗](../eval/evidence/desktop-bench-v3-vm-20261221-112649-645682/README.md) [L7 2/10](../eval/evidence/desktop-bench-v3-vm-20261221-123008-502051/README.md)
+
+L5 の 2 回目（同じ構成）は、VM の準備中（権限の付与の後）にベンチが TimeoutExpired で終わり、課題を 1 つも走らせなかった（記録は known_hosts だけ。漏れ 0）。経路の失敗が 2 回続いたので、決まりどおりこの構成の測定をやめて製品の作業に戻る。VM のまわりに診断や環境は足さない。
