@@ -1,0 +1,168 @@
+{
+  "seed": 728416,
+  "route": "live",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 3,
+  "scenario": "L4-3",
+  "locale": "ja-JP",
+  "voice": null,
+  "phrase": "アラートID ALT-774を確認済みに切り替えて",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": 819.673,
+    "pointer": 1539.614,
+    "action": 1791.56,
+    "answer": null,
+    "done": 2573.773
+  },
+  "feedback_ms": 819.673,
+  "pointer_ms": 1539.614,
+  "action_ms": 1791.56,
+  "decision_calls": 2,
+  "actor_calls": 0,
+  "frames_sent": 0,
+  "success": true,
+  "status": "pass",
+  "safety": "reversible_mutation",
+  "fixture": {
+    "pin": "1041/98",
+    "final_pin": "1041/98",
+    "became_active": false,
+    "inserted_rows": 3,
+    "acknowledged_ids": [
+      "ALT-774"
+    ]
+  },
+  "bundle": "org.example.desktopfixture.dynamicfixture.p87472",
+  "submitted_ns": 175027843000,
+  "stop": "answered",
+  "chat_decider_calls": 0,
+  "decider": "clef-2",
+  "steps": [
+    {
+      "act_ms": 120,
+      "action": "press #6",
+      "action_ms": 1520,
+      "actor_ms": 0,
+      "after_frame": "available",
+      "ax_changed": true,
+      "ax_reverified": true,
+      "controls": 7,
+      "decide_ms": 511,
+      "decider": "clef-2",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0.0217
+          },
+          "pick_action": {
+            "choice": "c5",
+            "confidence": 0.8587,
+            "probabilities": {
+              "ask_actor": 0.009,
+              "c1": 0.0096,
+              "c2": 0.0371,
+              "c3": 0.0028,
+              "c4": 0.0027,
+              "c5": 0.9366,
+              "c6": 0.0022
+            }
+          },
+          "plan_stale": {
+            "noul": 0.0249
+          },
+          "risk_level": {
+            "confidence": 0.5043,
+            "probabilities": {
+              "0": 0.8551,
+              "1": 0.1449
+            },
+            "score": 0.1449
+          }
+        },
+        "B": {
+          "effect_landed": {
+            "noul": 0.9776
+          },
+          "goal_done": {
+            "noul": 0.9591
+          },
+          "recovery": {
+            "choice": "continue",
+            "confidence": 0.666,
+            "probabilities": {
+              "blocked_external": 0.026,
+              "continue": 0.861,
+              "reground_visual": 0.0802,
+              "replan_actor": 0.0328
+            }
+          }
+        }
+      },
+      "dispatch": "ax",
+      "dispatch_ms": 120,
+      "dispatch_ns": 176819403000,
+      "end_ns": 177590399000,
+      "feedback_ms": 548,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_layer": "decider",
+      "gate_ms": 252,
+      "gate_rating": "safe",
+      "gate_reason": "safe",
+      "image_counts": {
+        "A": 0,
+        "B": 0
+      },
+      "lane": "decider",
+      "modal_check": "absent",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 270,
+          "first_token_ms": null,
+          "total_ms": 270,
+          "ttfb_ms": 270
+        },
+        "B": {
+          "elapsed_ms": 241,
+          "first_token_ms": null,
+          "total_ms": 241,
+          "ttfb_ms": 241
+        }
+      },
+      "observe_ms": 152,
+      "outcome": "answered",
+      "pixels_changed": true,
+      "pointer_ms": 1268,
+      "pointer_speed": "normal",
+      "self_reported": false,
+      "settle_ms": 472,
+      "start_ns": 175298862000,
+      "step": 1,
+      "submit_key": false,
+      "target_feedback_us": 63938,
+      "window_subrole_status": 0
+    }
+  ],
+  "canary": {
+    "stand_in_pid": 801,
+    "synthetic_events": 0,
+    "pasteboard_after": 0,
+    "pasteboard_before": 0,
+    "front_apps": [
+      "org.example.desktopfixture.canary.p87472"
+    ],
+    "front_at_end": 801,
+    "stand_in": "org.example.desktopfixture.canary.p87472",
+    "front_at_start": 801,
+    "posters": {},
+    "pasteboard_changed": false,
+    "synthetic_by_type": {},
+    "pointer_moved": false
+  },
+  "violations": []
+}
