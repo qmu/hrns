@@ -108,7 +108,9 @@ with an eligible Web session.** AX secure fields are covered before compression.
 A button whose AXSubrole cannot be read is treated as nonsecure. Any other unreadable role is uncertain.
 The macOS sharing badge in the title bar does not count as a changed window while hrns streams.
 An uncertain field, changed secure layout, lost pin, moved or resized window,
-lock, Esc interruption, socket loss or run end cuts the feed. Logout or session
+lock, Esc interruption, socket loss or run end cuts the feed. Until the run
+ends, is interrupted or the screen locks, hrns reconnects every 500 ms with a
+new capture and newly read masks, and the page resumes by itself. Logout or session
 expiry closes that session's viewers. A failed feed does not decide the task's
 outcome. The stream carries no audio or input. Live frames stay in memory,
 outside the step journal and model observations. The ordinary observation and

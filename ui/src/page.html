@@ -1362,6 +1362,7 @@ function updateDesktop(run) {
    : result.status === "timeout" ? "操作が時間切れになりました。"
    : result.status === "cancelled" || result.status === "interrupted_by_user" ? "操作を停止しました。"
    : result.status === "failed" ? "操作に失敗しました。"
+   : result.stop_reason === "completion_unconfirmed" ? "操作を終えました。完了は自動で確認できていません。会話で結果を確認してください。"
    : result.status === "blocked" ? "操作を中断しました。会話で理由を確認してください。"
    : "操作が終了しました。";
   window.hrns?.desktop("end");

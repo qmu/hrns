@@ -104,8 +104,9 @@ viewers share the two slots.
 
 ### What viewers can see
 
-**Private documents may be visible.** Secure fields are masked. Uncertain
-inspection or screen lock ends the feed. Live frames stay in memory.
+**Private documents may be visible.** Secure fields are masked. Screen
+lock ends the feed. When the window cannot be checked safely, the picture
+stops and comes back by itself once it can. Live frames stay in memory.
 The viewer has no recording or remote controls. **視聴を停止** clears the
 view while the task continues. Logout or run end stops viewing. Each terminal
 run requires a separate click.
