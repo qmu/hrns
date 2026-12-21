@@ -3035,6 +3035,19 @@ impl Runner<'_> {
         self.verify()
     }
 
+    // The actor already read this text. Return it so that the parent can check the
+    // screen itself, whether or not the completion check was sure.
+    fn final_text(&self, reason: &str) -> Option<Vec<String>> {
+        let lines = self.backend.static_text();
+        (self.job.mode == Mode::Background
+            && !self.job.multi()
+            && matches!(reason, "answered" | "completion_unconfirmed")
+            && !lines.is_empty()
+            && serde_json::to_vec(lines).is_ok_and(|v| v.len() <= 4096)
+            && lines.iter().all(|line| self.clean(line).is_ok()))
+        .then(|| lines.to_vec())
+    }
+
     fn unconfirmed<T>(&mut self, reason: &'static str) -> Result<T> {
         self.row["completion_check"] = json!(reason);
         bail!("completion_unconfirmed")
@@ -3438,6 +3451,7 @@ fn execute_inner(
         | "observation_failed" | "action_failed" => "failed",
         _ => "blocked",
     };
+    let screen_text = r.final_text(&reason);
     let model = &*r.model;
     let (requests, decisions) = model.request_counts();
     let after = model.budget_status();
@@ -3445,6 +3459,7 @@ fn execute_inner(
     let usage = model.usage();
     Ok(
         json!({"status":status,"reason":reason,"answer":r.answer,"verified":false,"steps":steps,"stop_reason":reason,
+        "screen_text":screen_text,
         "decider":config.desktop_decider(),"self_reported":config.desktop_decider()=="chat",
         "frames_sent":r.frames,
         "clocks_ns":{"feedback":r.feedback_ns,"pointer":r.pointer_ns,"action":r.action_ns,

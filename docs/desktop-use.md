@@ -304,6 +304,10 @@ its `completion_check` field records a fixed reason code without screen or model
 text. For example, `no_evidence` means the fresh observation offered no evidence
 of an effect. `reground_visual` means the verifier requested a fresh visual
 check, even if the effect score was also low.
+A single-app background run that ends with `answered` or `completion_unconfirmed`
+also returns `screen_text`, up to 4 KiB of the text on screen at the end, so that
+the conversation can read the result itself. It is untrusted, is left out when it
+contains protected data, and does not change the status.
 
 ## Speak in the Full TUI
 

@@ -5982,6 +5982,9 @@ fn l3fix13_actor_done_requires_b_on_the_draft_receipt() {
         assert_eq!(result["stop_reason"], expected);
         assert_eq!(b.actions, [Command::Press(1)]);
         assert!(!json!(rows).to_string().contains("Recorded"));
+        // The parent may read the final screen itself. It is never a claim of success.
+        assert_eq!(result["screen_text"], json!(b.lines));
+        assert_eq!(result["verified"], false);
         if expected != "answered" {
             let reason = if effect < 0.60 {
                 "effect_unconfirmed"
