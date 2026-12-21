@@ -1,7 +1,50 @@
 //! Account recovery UI; models are configuration, never a fabricated inventory.
 use super::*;
 #[derive(Clone)]
-pub(super) enum ConnectionChoice {Account(crate::controller::connections::Account),Claude,NewChatGpt,NewApi,ClaudeLogin,Reconnect,Back}
+pub(super) enum ConnectionChoice {Account(crate::controller::connections::Account),Claude,Add,NewChatGpt,NewApi,ClaudeLogin,Reconnect}
+/// Which connection window is open: the saved accounts, or the separate window for adding one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum ConnectionPage {Accounts,Add,Login}
+impl ConnectionPage {
+    pub(super) fn title(self)->&'static str {match self {
+        ConnectionPage::Accounts=>"◆ hrns Full · 接続アカウント",
+        ConnectionPage::Add=>"◆ hrns Full · 接続アカウント › アカウントを追加",
+        ConnectionPage::Login=>"◆ hrns Full · ログイン方法を選ぶ",
+    }}
+    pub(super) fn hint(self)->&'static str {match self {
+        ConnectionPage::Accounts=>"↑/↓ 選択  ·  Enter 切替・実行  ·  Esc セッションに戻る  ·  exit 終了",
+        ConnectionPage::Add=>"↑/↓ 選択  ·  Enter ログイン  ·  Esc 接続アカウントに戻る  ·  exit 終了",
+        ConnectionPage::Login=>"↑/↓ 選択  ·  Enter ログイン  ·  Esc セッションに戻る  ·  exit 終了",
+    }}
+}
+/// The sign-in methods shared by `/login` and the add window of `/accounts`.
+const SIGN_IN_METHODS:[(&str,ConnectionChoice);3]=[
+    ("OpenAI · ChatGPT アカウントでログイン", ConnectionChoice::NewChatGpt),
+    ("Anthropic · Claude アカウントでログイン（Claude Code と共有）", ConnectionChoice::ClaudeLogin),
+    ("Anthropic · API キーを入力", ConnectionChoice::NewApi),
+];
+/// One saved account as the picker shows it: provider, account name and state.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct AccountRow {pub(super) provider:&'static str,pub(super) name:String,pub(super) current:bool,pub(super) relogin:bool}
+const PROVIDER_ORDER:[&str;3]=["ChatGPT","Claude Code","Anthropic API"];
+/// Accounts grouped by provider, then by name; the order never depends on the registry's insertion order.
+pub(super) fn sort_account_rows<T>(rows:&mut [(AccountRow,T)]) {
+    rows.sort_by_cached_key(|(row,_)|(PROVIDER_ORDER.iter().position(|p|*p==row.provider).unwrap_or(PROVIDER_ORDER.len()),row.name.to_lowercase()));
+}
+fn pad(text:&str,width:usize)->String {format!("{text}{}"," ".repeat(width.saturating_sub(UnicodeWidthStr::width(text))))}
+/// Provider, account and state in columns aligned by display width (CJK-safe), sized to the rows present.
+pub(super) fn aligned_account_rows(rows:&[AccountRow])->Vec<String> {
+    let provider=rows.iter().map(|r|UnicodeWidthStr::width(r.provider)).max().unwrap_or(0);
+    let name=rows.iter().map(|r|UnicodeWidthStr::width(r.name.as_str())).max().unwrap_or(0);
+    rows.iter().map(|r|{
+        let state=match (r.current,r.relogin) {(true,true)=>"● 現在 · 再ログインが必要",(true,false)=>"● 現在",(false,true)=>"再ログインが必要",(false,false)=>""};
+        format!("{} · {}  {state}",pad(r.provider,provider),pad(&r.name,name)).trim_end().to_owned()
+    }).collect()
+}
+fn anthropic_name(id:&str)->String {
+    if id=="legacy-api" {return "API キー · legacy-api".into();}
+    format!("API キー · {}",id.get(..8).map_or(id.to_owned(),|head|format!("{head}…")))
+}
 use crate::interactive::connections::{claude_identity, home, login_command};
 #[derive(PartialEq, Eq)]
 pub(super) struct StatusRoute {
@@ -53,29 +96,28 @@ impl Tui {
         if self.conversation.config.broker_socket.is_some() || self.conversation.config.base_url_explicit || self.conversation.config.fixed_native_broker_policy() {
             push(&mut self.log,"この実行の接続は親または設定で固定されています。接続元の認証を変更してください。");return Ok(());
         }
-        if login {
-            let methods = [
-                ("OpenAI · ChatGPT アカウントでログイン", ConnectionChoice::NewChatGpt),
-                ("Anthropic · Claude アカウントでログイン（Claude Code）", ConnectionChoice::ClaudeLogin),
-                ("Anthropic · API キーを入力", ConnectionChoice::NewApi),
-                ("セッションに戻る", ConnectionChoice::Back),
-            ];
-            let (names, choices) = methods.into_iter().map(|(label, choice)| (label.to_owned(), choice)).unzip();
-            self.connection_view = Some(SessionView { names, selected: 0 });
-            self.connection_choices = choices;
-            self.connection_resume = resume;
-            self.dirty = true;
-            return Ok(());
-        }
+        if login {self.show_sign_in_methods(ConnectionPage::Login,resume);return Ok(());}
         let home=home()?;let selected=connection_id(&self.conversation.config,&home)?;
-        let mut names=Vec::new();let mut choices=Vec::new();
+        let mut rows=Vec::new();
         for account in crate::controller::connections::accounts(&home)? {
-            let active=if selected=="legacy" {(account.id=="legacy" && self.conversation.config.model.starts_with("gpt-")) || (account.id=="legacy-api" && self.conversation.config.model.starts_with("claude-"))}else{account.id==selected};
-            names.push(format!("{}{}{}{}",account.label,if account.reauthentication_required {"（再ログインが必要）"}else{""},if account.provider=="anthropic" {format!(" · {}",account.id)}else{String::new()},if active {"（現在）"}else{""}));choices.push(ConnectionChoice::Account(account));
+            let current=if selected=="legacy" {(account.id=="legacy" && self.conversation.config.model.starts_with("gpt-")) || (account.id=="legacy-api" && self.conversation.config.model.starts_with("claude-"))}else{account.id==selected};
+            let (provider,name)=if account.provider=="anthropic" {("Anthropic API",anthropic_name(&account.id))}
+                else {("ChatGPT",account.label.trim_start_matches("ChatGPT · ").to_owned())};
+            rows.push((AccountRow{provider,name,current,relogin:account.reauthentication_required},ConnectionChoice::Account(account)));
         }
-        if let Some(identity)=claude_identity() {names.push(format!("Claude Code · {identity}{}",if selected=="claude-code" {"（現在）"}else{""}));choices.push(ConnectionChoice::Claude);}
-        for (name,choice) in [("ChatGPT · 別のアカウントを追加",ConnectionChoice::NewChatGpt),("Claude Code · 接続し直す（同クライアントと共有）",ConnectionChoice::ClaudeLogin),("Anthropic API · 接続を追加",ConnectionChoice::NewApi),("現在の接続を認証し直す",ConnectionChoice::Reconnect),("セッションに戻る",ConnectionChoice::Back)] {names.push(name.into());choices.push(choice);}
-        self.connection_choices=choices;self.connection_resume=resume;self.connection_view=Some(SessionView{names,selected:0});self.dirty=true;Ok(())
+        if let Some(identity)=claude_identity() {rows.push((AccountRow{provider:"Claude Code",name:identity,current:selected=="claude-code",relogin:false},ConnectionChoice::Claude));}
+        sort_account_rows(&mut rows);
+        let cursor=rows.iter().position(|(row,_)|row.current).unwrap_or(0);
+        let (rows,mut choices):(Vec<_>,Vec<_>)=rows.into_iter().unzip();
+        let mut names=aligned_account_rows(&rows);
+        for (name,choice) in [("+ アカウントを追加…",ConnectionChoice::Add),("↻ 現在の接続を認証し直す",ConnectionChoice::Reconnect)] {names.push(name.into());choices.push(choice);}
+        self.connection_choices=choices;self.connection_resume=resume;self.connection_page=ConnectionPage::Accounts;
+        self.connection_view=Some(SessionView{names,selected:cursor});self.dirty=true;Ok(())
+    }
+    fn show_sign_in_methods(&mut self,page:ConnectionPage,resume:bool) {
+        let (names,choices)=SIGN_IN_METHODS.into_iter().map(|(label,choice)|(label.to_owned(),choice)).unzip();
+        self.connection_view=Some(SessionView{names,selected:0});
+        self.connection_choices=choices;self.connection_resume=resume;self.connection_page=page;self.dirty=true;
     }
     fn stop_connection_broker(&mut self) {drop(self.conversation.controller.take());self.conversation.worker_config=None;}
     fn login_connection(&mut self,command:&str,path:Option<&Path>)->Result<bool> {
@@ -129,13 +171,18 @@ impl Tui {
         if key.code==KeyCode::Enter && self.input.text.eq_ignore_ascii_case("exit") {return Ok(Flow::Quit);}
         if key.code==KeyCode::Enter && !self.input.text.is_empty() {return Ok(Flow::Next);}
         let choice=match key.code {
-            KeyCode::Esc=>{self.input=Input::default();self.connection_view=None;if self.connection_resume {self.show_usage_pause();}self.dirty=true;return Ok(Flow::Next);},
+            KeyCode::Esc=>{
+                self.input=Input::default();self.connection_view=None;
+                if self.connection_page==ConnectionPage::Add {let resume=self.connection_resume;return self.show_connections(resume,false).map(|()|Flow::Next);}
+                if self.connection_resume {self.show_usage_pause();}self.dirty=true;return Ok(Flow::Next);
+            },
             KeyCode::Up=>{view.selected=view.selected.saturating_sub(1);self.dirty=true;return Ok(Flow::Next);},
             KeyCode::Down=>{view.selected=(view.selected+1).min(view.names.len()-1);self.dirty=true;return Ok(Flow::Next);},
             KeyCode::Enter=>self.connection_choices[view.selected].clone(),_=>return Ok(Flow::Next),
         };
         self.connection_view=None;
         let resume=self.connection_resume;
+        if matches!(choice,ConnectionChoice::Add) {self.show_sign_in_methods(ConnectionPage::Add,resume);return Ok(Flow::Next);}
         let result=(||->Result<bool>{match choice {
             ConnectionChoice::NewChatGpt|ConnectionChoice::NewApi=>{
                 let api=matches!(choice,ConnectionChoice::NewApi);let home=home()?;let (id,path)=crate::controller::connections::create(&home)?;
@@ -158,7 +205,7 @@ impl Tui {
                 account.reauthentication_required=true;
                 self.use_connection(ConnectionChoice::Account(account))
             },
-            ConnectionChoice::Back=>Ok(false),other=>self.use_connection(other),
+            other=>self.use_connection(other),
         }})();
         match result {Ok(true) if resume=>self.start_prompt("","選択した接続アカウントで現在のセッションを続けてください。保存済みの結果を確認し、不明な操作を繰り返さないでください。"),Ok(_)=>(),Err(error)=>push(&mut self.log,format!("接続アカウントを変更できませんでした: {}",safe(&error.to_string())))}
         self.dirty=true;Ok(Flow::Next)
@@ -175,4 +222,54 @@ fn a_gemini_model_is_shown_as_google_with_its_api_key_not_the_chatgpt_account() 
     let route = status_route(&args, &config);
     assert_eq!(route.provider, "Google");
     assert_eq!(route.account_label(), "Gemini APIキー");
+}
+
+#[cfg(test)]
+fn row(provider:&'static str,name:&str,current:bool,relogin:bool)->AccountRow {AccountRow{provider,name:name.into(),current,relogin}}
+
+#[cfg(test)]
+#[test]
+fn saved_accounts_are_grouped_by_provider_then_name_regardless_of_registry_order() {
+    let mut rows=vec![
+        (row("Anthropic API","API キー · legacy-api",false,false),0),
+        (row("ChatGPT","zoe@example.invalid",false,false),1),
+        (row("Claude Code","carol@example.invalid",false,false),2),
+        (row("ChatGPT","Bob@example.invalid",true,false),3),
+        (row("ChatGPT","alice@example.invalid",false,false),4),
+    ];
+    sort_account_rows(&mut rows);
+    assert_eq!(rows.iter().map(|(_,i)|*i).collect::<Vec<_>>(),[4,3,1,2,0]);
+}
+
+#[cfg(test)]
+#[test]
+fn account_columns_line_up_by_display_width_and_show_state_last() {
+    let lines=aligned_account_rows(&[
+        row("ChatGPT","alice@example.invalid",false,false),
+        row("ChatGPT","bob@example.invalid",true,false),
+        row("Claude Code","carol@example.invalid",false,false),
+        row("Anthropic API","API キー · legacy-api",false,true),
+    ]);
+    assert_eq!(lines,[
+        "ChatGPT       · alice@example.invalid",
+        "ChatGPT       · bob@example.invalid    ● 現在",
+        "Claude Code   · carol@example.invalid",
+        "Anthropic API · API キー · legacy-api  再ログインが必要",
+    ]);
+    let separator=|line:&str|UnicodeWidthStr::width(&line[..line.find('·').unwrap()]);
+    assert!(lines.iter().all(|line|separator(line)==14));
+    let state=|line:&str|line.find(['●','再']).map(|at|UnicodeWidthStr::width(&line[..at]));
+    assert_eq!(state(&lines[1]),state(&lines[3]));
+    // Only the providers present size the column, so a single provider is not padded.
+    assert_eq!(aligned_account_rows(&[row("Claude Code","connected@example.invalid",false,false)]),["Claude Code · connected@example.invalid"]);
+}
+
+#[cfg(test)]
+#[test]
+fn adding_an_account_is_a_separate_window_with_its_own_title_and_return_path() {
+    assert_eq!(SIGN_IN_METHODS.map(|(label,_)|label.split(" · ").next().unwrap()),["OpenAI","Anthropic","Anthropic"]);
+    assert!(ConnectionPage::Add.title().contains("アカウントを追加"));
+    assert!(ConnectionPage::Add.hint().contains("Esc 接続アカウントに戻る"));
+    assert!(ConnectionPage::Accounts.hint().contains("Esc セッションに戻る"));
+    assert_eq!(anthropic_name("0123456789abcdef0123456789abcdef"),"API キー · 01234567…");
 }
