@@ -3018,7 +3018,7 @@ fn visual_or_missing_ax_gets_a_frame_and_text_questions_can_omit_it() {
 // while the worker still has no reply, then require it to close the socket.
 fn stalled_call(phase: &str) -> (Value, Vec<Value>, Vec<Value>) {
     use std::{
-        io::{Read, Write},
+        io::{ErrorKind, Read, Write},
         sync::mpsc,
         time::Duration,
     };
@@ -3107,7 +3107,11 @@ fn stalled_call(phase: &str) -> (Value, Vec<Value>, Vec<Value>) {
                             stop_ns.store(run::clock_ns(), std::sync::atomic::Ordering::SeqCst);
                             crate::steer::append(root, "test", "Stop!").unwrap();
                         }
-                        assert_eq!(peer.read(&mut [0]).unwrap(),0,"worker must cancel");
+                        let read = peer.read(&mut [0]).map_err(|error| error.kind());
+                        assert!(
+                            matches!(read, Ok(0) | Err(ErrorKind::ConnectionReset | ErrorKind::BrokenPipe)),
+                            "worker must cancel, got {read:?}"
+                        );
                         return snapshot;
                     }
                 }

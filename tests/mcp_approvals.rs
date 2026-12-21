@@ -1,5 +1,8 @@
 #![cfg(feature = "full")]
 
+#[path = "support/workspace_mcp.rs"]
+mod workspace_mcp;
+
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -11,6 +14,7 @@ use std::{
 struct Fixture {
     home: PathBuf,
     root: PathBuf,
+    hrns: PathBuf,
 }
 
 impl Fixture {
@@ -22,10 +26,12 @@ impl Fixture {
             u128::from_ne_bytes(nonce)
         ));
         let root = home.join("repo");
-        fs::create_dir_all(&root).unwrap();
+        workspace_mcp::create_home(&home);
+        fs::create_dir(&root).unwrap();
         Self {
             home: home.canonicalize().unwrap(),
             root: root.canonicalize().unwrap(),
+            hrns: env!("CARGO_BIN_EXE_hrns").into(),
         }
     }
 
@@ -38,7 +44,7 @@ impl Fixture {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_hrns"));
+        let mut command = Command::new(&self.hrns);
         command
             .args(args)
             .arg("--root")
@@ -203,7 +209,8 @@ fn workspace_approval_rejects_unverifiable_launches_and_interpolation() {
 
 #[test]
 fn workspace_approval_allows_pinned_self_stdio_and_disables_it_after_change() {
-    let fixture = Fixture::new();
+    let mut fixture = Fixture::new();
+    fixture.hrns = workspace_mcp::copy_hrns(&fixture.home);
     let spec = json!({"command":"hrns","args":["mcp","--root",".","--read-only"],"tools":["read"]});
     fixture.write(spec.clone());
     let list = [
