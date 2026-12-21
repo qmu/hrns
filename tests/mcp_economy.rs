@@ -1,5 +1,8 @@
 #![cfg(feature = "full")]
 
+#[path = "support/workspace_mcp.rs"]
+mod workspace_mcp;
+
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs, path::PathBuf, process::Command};
@@ -7,6 +10,7 @@ use std::{fs, path::PathBuf, process::Command};
 struct Workspace {
     home: PathBuf,
     root: PathBuf,
+    hrns: PathBuf,
 }
 
 impl Workspace {
@@ -16,7 +20,8 @@ impl Workspace {
         let home =
             std::env::temp_dir().join(format!("hrns-mcp-economy-{}", u64::from_ne_bytes(nonce)));
         let root = home.join("work");
-        fs::create_dir_all(&root).unwrap();
+        workspace_mcp::create_home(&home);
+        fs::create_dir(&root).unwrap();
         fs::create_dir_all(home.join(".hrns")).unwrap();
         let script =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("eval/fixtures/mcp_economy_server.py");
@@ -34,7 +39,11 @@ impl Workspace {
             json!({"mcpServers":definitions}).to_string(),
         )
         .unwrap();
-        Self { home, root }
+        Self {
+            home,
+            root,
+            hrns: env!("CARGO_BIN_EXE_hrns").into(),
+        }
     }
 
     fn spelling(&self, mode: &str) {
@@ -81,7 +90,7 @@ impl Workspace {
         fs::write(&capture, format!(
             "-- hrns-plugin: adds\n{extra_hook}\nhrns.on('request_ready',function(r) print('MCP-SHAPE:' .. hrns.encode({{tools=r.tools,system=r.messages[1].content}})) end)\n"
         )).unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_hrns"));
+        let mut command = Command::new(&self.hrns);
         command
             .args(["--preset", "full", "--access", "full", "--root"])
             .arg(&self.root)
@@ -538,7 +547,8 @@ fn eager_budget_and_workspace_launch_limits_apply() {
 
 #[test]
 fn approved_workspace_servers_keep_the_eight_server_launch_bound() {
-    let workspace = Workspace::new(0, 0);
+    let mut workspace = Workspace::new(0, 0);
+    workspace.hrns = workspace_mcp::copy_hrns(&workspace.home);
     let definitions = (1..=9)
         .map(|i| {
             (
@@ -556,7 +566,7 @@ fn approved_workspace_servers_keep_the_eight_server_launch_bound() {
     .unwrap();
     for name in definitions.keys() {
         let approval = |action, options: &[&str]| {
-            Command::new(env!("CARGO_BIN_EXE_hrns"))
+            Command::new(&workspace.hrns)
                 .args(["approvals", action, "mcp", name, "--root"])
                 .arg(&workspace.root)
                 .args(options)
