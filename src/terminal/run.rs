@@ -101,6 +101,7 @@ struct Tui {
     connection_view: Option<SessionView>,
     connection_choices: Vec<ConnectionChoice>,
     connection_resume: bool,
+    connection_page: ConnectionPage,
     pending_connection: Option<String>,
     history_limit: usize,
     scroll: usize,
@@ -287,7 +288,7 @@ impl Tui {
             queue_recovery: QueueParentRecovery::new(), pending_queue_parent_start: false,
             watched_jobs: BTreeSet::new(), job_detail_checked: now, jobs_checked: now,
             jobs_view: None, model_view: None, effort_view: None, session_view: None,
-            usage_view: None, connection_view:None,connection_choices:Vec::new(),connection_resume:false,
+            usage_view: None, connection_view:None,connection_choices:Vec::new(),connection_resume:false,connection_page:ConnectionPage::Accounts,
             pending_connection:None,
             history_limit: 0, scroll: 0, worker: None, ask:None, mcp_refresh: McpRefresh::Idle,
             status, preview:String::new(), turn_stats:String::new(), turn_started:Instant::now(), activity:None, input, initial_submit, send_now:false, quiet_echo:false, dropped_text:None, notes_waiting:0, log, screen, recall, conversation,
@@ -790,7 +791,7 @@ impl Tui {
             let (route, label) = self.status_connection.as_ref().expect("status connection resolved");
             draw((route.provider, label), (&self.turn_stats, activity), (&self.log, &self.input), (&self.status, &self.preview), (&self.conversation.args, &self.conversation.config), (self.scroll, self.frame), &self.conversation, Overlays {
                 ask:self.ask.as_ref(),
-                usage: self.usage_view.as_ref(), connections:self.connection_view.as_ref(), sessions: self.session_view.as_ref(), models: self.model_view.as_ref(), effort:self.effort_view.as_ref(), jobs: self.jobs_view.as_ref(),
+                usage: self.usage_view.as_ref(), connections:self.connection_view.as_ref(), connection_text:(self.connection_page.title(),self.connection_page.hint()), sessions: self.session_view.as_ref(), models: self.model_view.as_ref(), effort:self.effort_view.as_ref(), jobs: self.jobs_view.as_ref(),
                 detail: self.detail_view.as_ref(), tools: self.tools_view.as_ref(),
             })?;
             self.dirty = false;

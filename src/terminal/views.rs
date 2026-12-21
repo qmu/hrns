@@ -666,6 +666,8 @@ pub(super) struct ToolHistoryView {
 pub(super) struct Overlays<'a> {
     pub(super) ask: Option<&'a AskView>,
     pub(super) connections: Option<&'a SessionView>,
+    /// Title and key hint of the open connection window.
+    pub(super) connection_text: (&'a str, &'a str),
     pub(super) usage: Option<&'a SessionView>,
     pub(super) sessions: Option<&'a SessionView>,
     pub(super) models: Option<&'a SessionView>,
