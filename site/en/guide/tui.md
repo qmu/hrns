@@ -100,6 +100,8 @@ For [VM trials with Clef-2 or Jev](https://github.com/qmu/hrns/blob/main/docs/de
 hrns --preset full --access full --config /operator/hrns.json --extensions +desktop_use
 ```
 
+To watch the current window in the [local Web UI](../ops/web), enable `"desktop_live_view": true` in both configurations and start Web first in the same workspace. Grant Input Monitoring for the Esc listener. During a run, choose **画面操作の記録 → ライブを見る**. Documents and personal information may be visible. Pressing Esc twice within one second interrupts the operation and ends the feed.
+
 Set `desktop_call_timeout_ms` in the config file to limit each model call. The default is 15000 ms. An expired call stops without retry and reports `actor_timeout` for actions or screen answers, or `decision_timeout` for judgments. Inspect individual steps in `.hrns/desktop-use/<run>/steps.jsonl`.
 For an independent review, check `decisions.actor_gate.risk_level.category` for a fixed label such as `delete` or `none`. The log omits the reviewer's free-text reason.
 When a button in the pinned window passes the other safety checks and only its effect is unclear, hrns can press it. The log keeps `unclear_effect` as the category and records `unclear_effect_allowed` in `gate_reason`.

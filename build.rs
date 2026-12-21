@@ -27,7 +27,7 @@ fn desktop_capture() {
         "x86_64" => "x86_64",
         _ => panic!("unsupported macOS architecture"),
     };
-    for name in ["capture", "overlay", "voice"] {
+    for name in ["capture", "overlay", "voice", "live"] {
         let obj = out.join(format!("{name}.o"));
         let source = format!("src/desktop/{name}.m");
         assert!(Command::new("xcrun")
@@ -39,6 +39,7 @@ fn desktop_capture() {
     println!("cargo:rerun-if-changed=src/desktop/voice.plist");
     println!("cargo:rustc-link-arg-bin=hrns=-Wl,-sectcreate,__TEXT,__info_plist,src/desktop/voice.plist");
     println!("cargo:rustc-link-arg-bin=hrns=-Wl,-framework,Speech,-framework,AVFoundation");
+    println!("cargo:rustc-link-arg-bin=hrns=-Wl,-framework,CoreMedia,-framework,CoreVideo,-framework,ImageIO");
     // @available uses Clang's platform check. Rust's optimized link does
     // not necessarily pull in the compiler runtime that provides it.
     let runtime = Command::new("xcrun")

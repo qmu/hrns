@@ -173,6 +173,7 @@ const hrnsAuth = (() => {
 <span class="invocation-identity"><span id="status-connection" hidden></span><span id="sidebar-model">未設定</span><span id="status-effort" hidden></span><span id="sidebar-access">未設定</span><span id="status-approval">未設定</span><span id="status-context" hidden></span><span id="status-queue" hidden></span></span><span class="invocation-work"><span id="sidebar-root">未設定</span><span id="status" role="status">実行中の仕事なし</span></span></footer>
 </div>
 <div id="trail-storage" hidden>
+<section id="desktop-live" hidden><p></p><canvas style="width:100%" hidden></canvas><button class="pm-btn">ライブを見る</button><small role="status"></small></section>
 <div id="session-conditions" class="pm-stage-top" hidden></div>
 <main id="view-session" class="pm-stage">
 <div class="session-toolbar pm-statusline pm-stage-busy"><div id="gauge" class="pm-statusline-meter"></div><button type="button" id="session-menu-open-narrow" class="pm-btn pm-narrow-only" aria-label="このセッションのメニュー" aria-haspopup="menu" aria-controls="session-menu">…</button>
@@ -635,7 +636,7 @@ function paintAbout() {
  }
  const loaded = new Set(about?.selected_extensions ?? []);
  const tools = {"tab-fleet": about?.queue && about.queue !== "none", "tab-flow": loaded.has("flow"), "tab-pipelines": loaded.has("pipeline"),
-  "tab-browser": loaded.has("browser") || !!about?.plugins || !!about?.custom_tools, "tab-computer": !!about?.computer_use};
+  "tab-browser": loaded.has("browser") || !!about?.plugins || !!about?.custom_tools, "tab-computer": !!about?.computer_use || !!desktopId};
  for (const [id, on] of Object.entries(tools)) $(id).toggleAttribute("data-off", !on);
  $("composer-root").textContent = about?.root_display ?? root ?? "";
  $("home-banner").textContent = `>_ hrns (v${about?.version ?? ""})\n   ${about?.root_display ?? root ?? ""}` + (about?.update ? `\n\n${about.update}` : "");
@@ -1285,11 +1286,88 @@ function paintLive() {
  if (newQuestion && dialog.dataset.digest) dialog.querySelector('[data-choice="deny"]').focus();
  if (!ask && dialog.open) dialog.close();
 }
+const desktopBox = $("desktop-live"), [desktopInfo, canvas, watch, warning] = desktopBox.children;
+let desktopId, desktopGeneration, watching;
+function stopDesktop() {
+ watching?.abort();
+ watching = undefined;
+ canvas.width = 0;
+ canvas.hidden = true;
+ watch.textContent = "ライブを見る";
+}
+for (const name of ["pagehide","hrns-auth-ended","desktop-close"]) addEventListener(name, stopDesktop);
+addEventListener("keydown", e => { if (e.key === "Escape" && watching) stopDesktop(); });
+function updateDesktop(run) {
+ if (desktopId !== run?.id) {
+  stopDesktop();
+  desktopId = run?.id;
+  warning.textContent = "";
+  desktopBox.hidden = !desktopId;
+  $("tab-computer").toggleAttribute("data-off", !desktopId && !about?.computer_use);
+ }
+ if (desktopGeneration !== run?.generation) {
+  desktopGeneration = run?.generation;
+  canvas.hidden = true;
+  canvas.width = 0;
+ }
+ if (desktopId) {
+  const text = `デスクトップ操作 · 対象 ${run.target}/${run.count} · 上限 ${run.fps} fps · 個人情報が映る場合があります`;
+  if (desktopInfo.textContent !== text) desktopInfo.textContent = text;
+ }
+}
+watch.onclick = async () => {
+ if (watching) return stopDesktop();
+ const controller = watching = new AbortController(), signal = controller.signal;
+ watch.textContent = "視聴を停止";
+ warning.textContent = "";
+ try {
+  const response = await hrnsAuth.request("/api/desktop/stream?id=" + desktopId, {signal});
+  if (!response.ok) throw Error();
+  const reader = response.body.getReader(), frame = new Uint8Array(262144);
+  let header = "", size = 0, used = 0;
+  while (!signal.aborted) {
+   const {value, done} = await reader.read();
+   if (done) break;
+   for (let i = 0; i < value.length && !signal.aborted;) {
+    if (!size) {
+     header += String.fromCharCode(value[i++]);
+     if (header.length > 160) throw Error();
+     if (header.endsWith("\r\n\r\n")) {
+      size = Number(header.match(/Content-Length: (\d+)\r/)[1]);
+      if (!size || size > frame.length) throw Error();
+     }
+     continue;
+    }
+    const n = Math.min(size - used, value.length - i);
+    frame.set(value.subarray(i,i+n), used);
+    used += n;
+    i += n;
+    if (used === size) {
+     const image = await createImageBitmap(new Blob([frame.subarray(0,size)], {type:"image/jpeg"}));
+     if (!signal.aborted && Number(header.match(/X-Generation: (\d+)\r/)[1]) === desktopGeneration) {
+      canvas.width = image.width;
+      canvas.height = image.height;
+      canvas.getContext("2d").drawImage(image,0,0);
+      canvas.hidden = false;
+     }
+     image.close();
+     header = "";
+     size = used = 0;
+    }
+   }
+  }
+ } catch {
+  if (!signal.aborted) warning.textContent = "視聴できません";
+ } finally {
+  if (watching === controller) stopDesktop();
+ }
+};
 async function pollLive() {
  if (sessionPollingEnded) return;
  try {
   const result = await api("/api/live?after=" + liveCursor);
   if (sessionPollingEnded || result.error) return;
+  updateDesktop(result.desktop);
   const runningChanged = !!runStatus.active !== !!result.status.active;
   if (!runStatus.active && result.status.active) liveStarted = Date.now();
   const changed = result.items.length || runStatus.active !== result.status.active ||

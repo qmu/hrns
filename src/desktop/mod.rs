@@ -10,6 +10,8 @@ use std::path::Path;
 #[cfg(all(feature = "full", target_os = "macos"))]
 mod macos;
 #[cfg(target_os = "macos")]
+pub(crate) mod live;
+#[cfg(target_os = "macos")]
 pub(crate) use macos::receive_frame;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod voice;

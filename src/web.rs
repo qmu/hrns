@@ -1,5 +1,7 @@
 //! Embedded Full UI. Browser input selects tasks, never executables or policy paths.
 mod auth;
+#[cfg(target_os = "macos")]
+mod desktop_live;
 use auth::{Audience, Exchange, WebAuth};
 
 use crate::mcp_security::turn_handoff::{DeferredInput, DeferredTurn};
@@ -1989,6 +1991,11 @@ pub fn run(mut args: Args, config: Config) -> Result<()> {
     let config = &conversation.config;
     let root = Confined::open(&args.root)?;
     let state = Confined::private_state(&args.root)?;
+    #[cfg(target_os = "macos")]
+    let desktop = if config.desktop_live_view {
+        eprintln!("hrns: デスクトップのライブ視聴を有効にします。対象の文書や個人情報が映る場合があります。");
+        Some(desktop_live::Server::open(&args.root, &state)?)
+    } else { None };
     prepare_daemon_flow(args)?;
     let flow = FlowFile::open(args)?;
     if flow.read()?.is_some() && args.selected_extensions().contains(&"flow") {
@@ -2167,6 +2174,16 @@ pub fn run(mut args: Args, config: Config) -> Result<()> {
                     let Some(web_session) = session(&request, &auth, audience, Instant::now()) else {
                         return forbidden(&mut stream);
                     };
+                    #[cfg(target_os = "macos")]
+                    if matches!(request.path.as_str(), "/api/desktop/live" | "/api/desktop/stream") {
+                        let Some(lease) = auth.live_lease(audience, web_session, Instant::now()) else {
+                            return forbidden(&mut stream);
+                        };
+                        if let Some(server) = &desktop {
+                            return server.get(&request, &mut stream, lease);
+                        }
+                        return respond(&mut stream, 404, "application/json", b"{}");
+                    }
                     if let Some((kind, body)) = computer_get(&request, &state)? {
                         return respond(&mut stream, 200, kind, &body);
                     }
@@ -2176,6 +2193,10 @@ pub fn run(mut args: Args, config: Config) -> Result<()> {
                         .then(|| request.query.get("id").cloned().zip(request.query.get("session").cloned()))
                         .flatten();
                     let (code, mut value) = route(request, &mut runner, &flow, &state, &root, via_proxy)?;
+                    #[cfg(target_os = "macos")]
+                    if live && code == 200 && audience == Audience::Local && let Some(server) = &desktop {
+                        value["desktop"] = server.status();
+                    }
                     if code == 200 && let Some((id, session)) = app_view {
                         value["view_ticket"] = json!(auth.issue_app_view(audience, web_session, id, session, Instant::now())?);
                     }

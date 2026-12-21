@@ -131,7 +131,7 @@ pub(in crate::desktop) struct Tap {
     kind: Arc<AtomicU32>,
     pub delay_ns: Arc<AtomicU64>,
     pub prompting: Arc<AtomicBool>,
-    stop: Arc<AtomicBool>,
+    pub(super) stop: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
 }
 

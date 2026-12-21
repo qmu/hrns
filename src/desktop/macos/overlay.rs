@@ -79,6 +79,7 @@ pub(super) struct Overlay {
     child: Child,
     ready_deadline: Option<Instant>,
     pub cursor: Option<[f64; 2]>,
+    pub(super) markers: Option<crate::desktop::live::Markers>,
 }
 
 #[cfg(test)]
@@ -92,6 +93,7 @@ fn scripted_overlay() -> (Overlay, UnixStream) {
             child,
             ready_deadline: None,
             cursor: None,
+            markers: None,
         },
         peer,
     )
@@ -237,6 +239,7 @@ impl Overlay {
             child,
             ready_deadline: None,
             cursor: None,
+            markers: None,
         };
         let actor = actor
             .chars()
@@ -295,6 +298,9 @@ impl Overlay {
             live,
         )?;
         self.cursor = Some(point);
+        if let Some(markers) = &self.markers {
+            markers.cursor(point, ripple);
+        }
         if arrived && ripple >= 1. {
             self.ready_deadline = None;
         }

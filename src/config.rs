@@ -901,6 +901,8 @@ impl Config {
         self.desktop_target_apps = None;
         self.desktop_ax_targets = None;
         self.desktop_allow_drive = false;
+        #[cfg(all(feature = "full", target_os = "macos"))]
+        { self.desktop_live_view = false; }
         self.voice_target_app = None;
         self.voice_target_apps = None;
     }
@@ -967,6 +969,8 @@ pub struct Config {
     pub lua_instructions: u64,
     #[cfg(feature = "full")]
     pub desktop_allow_drive: bool,
+    #[cfg(all(feature = "full", target_os = "macos"))]
+    pub desktop_live_view: bool,
     /// Never show the approval panel: doubt is settled by the actor_gate review, risk stops the run.
     #[cfg(feature = "full")]
     pub desktop_unattended: bool,
@@ -1098,6 +1102,8 @@ impl Default for Config {
             computer_model: "gpt-6.2-sol".into(),
             #[cfg(feature = "full")]
             desktop_allow_drive: false,
+            #[cfg(all(feature = "full", target_os = "macos"))]
+            desktop_live_view: false,
             #[cfg(feature = "full")]
             desktop_unattended: false,
             #[cfg(feature = "full")]
@@ -1497,6 +1503,8 @@ impl Config {
                     "computer_model" => c.computer_model = value.as_str().context("computer_model must be a string")?.into(),
                     #[cfg(feature = "full")]
                     "desktop_allow_drive" => c.desktop_allow_drive = value.as_bool().context("desktop_allow_drive must be boolean")?,
+                    #[cfg(all(feature = "full", target_os = "macos"))]
+                    "desktop_live_view" => c.desktop_live_view = value.as_bool().context("desktop_live_view must be boolean")?,
                     #[cfg(feature = "full")]
                     "desktop_unattended" => c.desktop_unattended = value.as_bool().context("desktop_unattended must be boolean")?,
                     #[cfg(feature = "full")]
@@ -1709,6 +1717,8 @@ impl Config {
         if self.computer_timeout_secs != 300 {value["computer_timeout_secs"]=json!(self.computer_timeout_secs);}
         #[cfg(feature = "full")]
         if self.desktop_allow_drive { value["desktop_allow_drive"] = json!(true); }
+        #[cfg(all(feature = "full", target_os = "macos"))]
+        if self.desktop_live_view { value["desktop_live_view"] = json!(true); }
         #[cfg(feature = "full")]
         if self.desktop_unattended { value["desktop_unattended"] = json!(true); }
         #[cfg(feature = "full")]
@@ -2198,6 +2208,15 @@ mod elastic_tests {
         let settings = json!({"desktop_target_apps":["TextEdit","Safari"],
             "voice_target_apps":["Safari"], "desktop_ax_targets":{"TextEdit":[],"Safari":[["AXButton","Save Draft"]]}});
         let default = load(json!({})).unwrap().to_json();
+        #[cfg(target_os = "macos")]
+        {
+            assert!(default.get("desktop_live_view").is_none());
+            assert!(load(json!({"desktop_live_view":1})).is_err());
+            let mut enabled = load(json!({"desktop_live_view":true})).unwrap();
+            assert_eq!(enabled.to_json()["desktop_live_view"], true);
+            enabled.clear_desktop_authority();
+            assert_eq!(enabled.to_json(), default);
+        }
         let cfg = load(settings.clone()).unwrap();
         assert_eq!(cfg.narrow_desktop_apps(&["Safari".into()]).unwrap(), ["Safari"]);
         assert!(cfg.narrow_desktop_apps(&["Safari".into(), "Finder".into()]).is_err());

@@ -21,6 +21,23 @@ end. Its `local` and optional `external` fields are private links. Pass the link
 directly to the client. Keep them out of logs, terminal recordings and test traces.
 Ctrl-C stops the server, its active worker and its automatic broker.
 
+### Watch a desktop window on this Mac
+
+On Full for macOS 14.2+, set `"desktop_live_view": true` in both configs
+(default off). Run Web first, then a [desktop session](../docs/desktop-use.md#watch-a-local-run)
+with the same executable and workspace. Use the local link and select
+**画面操作の記録 → ライブを見る** during the run. This works without
+`computer_use`. The view can show private documents. **視聴を停止** clears
+the image without stopping the operation. No recording or remote input
+is provided. The last viewer leaving stops capture.
+
+Local Bearer sessions can use `GET /api/desktop/live` for the current state
+and `GET /api/desktop/stream?id=RUN_ID` for no-store multipart JPEG.
+Keep the bearer in the Authorization header. Two viewers can watch at once
+(429 when full, 404 for an inactive ID). Logout and expiry close live
+connections. A lock, unsafe AX inspection, lost window or run end stops
+the feed. Proxy and tailnet sessions cannot view it.
+
 ### Opening it from another device
 
 The server never listens beyond loopback. On a machine in a tailnet, the short way is:

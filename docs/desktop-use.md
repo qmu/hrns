@@ -7,6 +7,40 @@ launching program Accessibility and Screen Recording access. For background and 
 it also needs Input Monitoring and a working Esc listener. The tool never requests
 permissions or launches the target. Other operating systems return `unavailable`.
 
+## Watch a local run
+
+On macOS 14.2 or later, merge `"desktop_live_view": true` into the top level of
+the Full configuration for **both** processes. It defaults to false. Use the
+same executable, user and workspace. Start Web first, then start the TUI in
+another terminal. The publisher needs Input Monitoring for the Esc listener
+as well as Accessibility and Screen Recording.
+
+```sh
+hrns --web --root /path/to/project --config /operator/hrns.json
+hrns --preset full --access full --extensions +desktop_use --root /path/to/project --config /operator/hrns.json
+```
+
+Open the local private link. During a TUI or `--desktop-text` run, choose
+**画面操作の記録 → ライブを見る**. The view follows one pinned window at a time.
+**視聴を停止** closes your view and leaves the task running. You must choose
+to watch each new run. Web workers cannot start desktop operations.
+External origins, including tailnet links, cannot subscribe.
+
+**Documents and personal information in the window can be visible to anyone
+with a local Web session.** AX secure fields are covered before compression.
+An uncertain field, changed secure layout, lost pin, moved or resized window,
+lock, Esc interruption, socket loss or run end cuts the feed. Logout or session
+expiry closes that session's viewers. A failed feed does not decide the task's
+outcome. The stream carries no audio or input. Live frames stay in memory,
+outside the step journal and model observations. The ordinary observation and
+input rules, including pointer movement in drive mode, still apply.
+
+A private `.hrns/desktop-live.sock` (0600 inside 0700) connects the processes.
+With no subscribers, ScreenCaptureKit stops. Up to two viewers share the
+newest JPEG, at most 1024 × 576 and 256 KiB. The 12 fps ceiling drops to 6
+then 3 under sustained load. Frames above the size limit are dropped. A
+viewer unable to accept a frame within 500 ms is disconnected.
+
 ## Choose a decider
 
 Without a Clef-2 grant, start with a vision-capable chat model on the session's

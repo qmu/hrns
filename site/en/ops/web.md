@@ -28,6 +28,27 @@ Selecting an item opens its details in the next column. Use the browser's Back a
 | `/skills [PAGE]` | Open the [Agent Skills](../extend/skills) list and diagnostics. You can also open スキル (Skills) from the session menu. |
 | `/skill NAME [REQUEST]` | Activate a skill. Complete its name after typing `/skill `. |
 
+## Watch a desktop run on this Mac
+
+In Full on macOS 14.2 or later, add `"desktop_live_view": true` to both the
+Web and [terminal](../guide/tui) configurations. The default is off. Start
+Web first with the same executable and workspace as the terminal.
+
+```sh
+hrns --web --root /path/to/project --config /operator/hrns.json
+```
+
+During a terminal `desktop_use` run, open the local link and choose
+**画面操作の記録 → ライブを見る**. Up to two viewers can follow the current
+window. No `computer_use` setup is required. Proxy and tailnet links cannot
+open the feed.
+
+**Private documents may be visible.** Secure fields are masked. Uncertain
+inspection or screen lock ends the feed. Live frames stay in memory.
+The viewer has no recording or remote controls. **視聴を停止** clears the
+view while the task continues. Logout or run end stops viewing. Each new
+run requires a separate click.
+
 ## Worker and queue lifetimes
 
 The server runs one conversation worker at a time. Closing the page leaves it running. Use Stop in the interface to cancel the worker, or Ctrl+C in the terminal to stop the server and its active worker.

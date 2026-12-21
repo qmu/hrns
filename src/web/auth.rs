@@ -28,6 +28,18 @@ struct Session {
     audience: Audience,
     fingerprint: Fingerprint,
     expires: Instant,
+    #[cfg(target_os = "macos")]
+    live: std::sync::Arc<()>,
+}
+
+#[cfg(target_os = "macos")]
+pub(super) struct Lease(Instant, std::sync::Weak<()>);
+
+#[cfg(target_os = "macos")]
+impl Lease {
+    pub(super) fn valid(&self, now: Instant) -> bool {
+        now < self.0 && self.1.strong_count() != 0
+    }
 }
 
 pub(super) enum Exchange {
@@ -123,6 +135,8 @@ impl WebAuth {
             audience,
             fingerprint: Sha256::digest(bearer.as_bytes()).into(),
             expires: now + SESSION_LIFETIME,
+            #[cfg(target_os = "macos")]
+            live: std::sync::Arc::new(()),
         });
         if self.entries[index].expires.is_some() {
             self.entries.swap_remove(index);
@@ -145,6 +159,15 @@ impl WebAuth {
                     && session.fingerprint == fingerprint
             })
             .then_some(fingerprint)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn live_lease(
+        &self, audience: Audience, session: Fingerprint, now: Instant,
+    ) -> Option<Lease> {
+        self.sessions.iter().find(|s| audience == Audience::Local && s.audience == audience
+            && s.fingerprint == session && now < s.expires)
+            .map(|s| Lease(s.expires, std::sync::Arc::downgrade(&s.live)))
     }
 
     pub(super) fn issue_app_view(&mut self, audience: Audience, session: Fingerprint, app: String,

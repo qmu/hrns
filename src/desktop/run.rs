@@ -172,6 +172,10 @@ pub(super) type RefreshPress =
     Box<dyn Fn(&mut dyn Backend, &Command, &mut Element, bool) -> Result<()>>;
 
 pub(super) trait Backend: std::any::Any {
+    #[cfg(target_os = "macos")]
+    fn start_live(&mut self, _root: &Path, _id: &str) -> Option<super::live::Run> {
+        None
+    }
     fn switch_app(&mut self, index: usize) -> Result<()>;
     fn read_value(&self, n: usize, view: &View) -> Result<String>;
     fn verify_all_pins(&self) -> Result<()>;
@@ -3272,6 +3276,12 @@ fn execute_inner(
     let dir = parent.private_subdirectory(&id, true)?;
     dir.write_private("steps.jsonl", b"")?;
 
+    #[cfg(target_os = "macos")]
+    let _live = if config.desktop_live_view {
+        backend.start_live(root, &id)
+    } else {
+        None
+    };
     let counts = provider.request_counts();
     let before = provider.budget_status();
     let mut r = Runner {

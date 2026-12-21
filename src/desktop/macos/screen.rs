@@ -592,7 +592,7 @@ impl Owned {
         }
     }
 
-    fn structural_subrole(&self, role: &str) -> Probe<String> {
+    pub(super) fn structural_subrole(&self, role: &str) -> Probe<String> {
         structural_subrole(
             self.attr_status("AXSubrole"),
             || Some(self.attribute_names()?.lists_name("AXSubrole")),

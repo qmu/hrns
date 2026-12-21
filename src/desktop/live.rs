@@ -1,0 +1,457 @@
+//! One publisher per desktop-use lock. Only the viewer-presence bit travels
+//! back to the publisher. Never pass image bytes to the runner or journal.
+use crate::error::{Context, Result};
+use std::{
+    ffi::c_void,
+    fs,
+    io::{Read, Write},
+    net::Shutdown,
+    os::{
+        fd::AsRawFd,
+        unix::{
+            fs::{FileTypeExt, MetadataExt},
+            net::UnixStream,
+        },
+    },
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+pub(crate) const CAP: usize = 256 * 1024;
+pub(crate) const DEADLINE: Duration = Duration::from_millis(500);
+
+pub(crate) fn socket_path(root: &Path) -> Result<PathBuf> {
+    let dir = root.join(".hrns");
+    let m = dir.symlink_metadata()?;
+    if !m.is_dir() || m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o7777 != 0o700 {
+        bail!("invalid live directory")
+    }
+    Ok(dir.join("desktop-live.sock"))
+}
+
+pub(crate) fn socket_identity(path: &Path) -> Result<(u64, u64)> {
+    let m = path.symlink_metadata()?;
+    if !m.file_type().is_socket()
+        || m.nlink() != 1
+        || m.uid() != unsafe { libc::geteuid() }
+        || m.mode() & 0o7777 != 0o600
+    {
+        bail!("invalid live socket")
+    }
+    Ok((m.dev(), m.ino()))
+}
+
+pub(crate) fn check_peer(io: &UnixStream) -> Result<()> {
+    let fd = io.as_raw_fd();
+    let (mut uid, mut gid, mut pid) = (0, 0, 0i32);
+    let mut len = size_of::<i32>() as libc::socklen_t;
+    let mut path = [0u8; 4096];
+    let n = unsafe {
+        if libc::getpeereid(fd, &mut uid, &mut gid) != 0
+            || uid != libc::geteuid()
+            || libc::getsockopt(
+                fd,
+                libc::SOL_LOCAL,
+                libc::LOCAL_PEERPID,
+                (&mut pid as *mut i32).cast(),
+                &mut len,
+            ) != 0
+            || pid <= 1
+        {
+            bail!("unknown live peer")
+        }
+        libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32)
+    };
+    if n <= 0 {
+        bail!("missing live executable")
+    }
+    let peer = fs::metadata(std::str::from_utf8(&path[..n as usize])?.trim_end_matches('\0'))?;
+    let own = fs::metadata(std::env::current_exe()?)?;
+    if (own.dev(), own.ino()) != (peer.dev(), peer.ino()) {
+        bail!("different live executable")
+    }
+    Ok(())
+}
+
+// Short writes must not restart a frame's deadline. Both transports use
+// nonblocking writes so a revoked viewer never holds the hub mutex.
+pub(crate) fn send(mut io: impl Write, parts: &[&[u8]], valid: impl Fn() -> bool) -> Result<()> {
+    let end = Instant::now() + DEADLINE;
+    for mut bytes in parts.iter().copied() {
+        while !bytes.is_empty() {
+            if Instant::now() >= end || !valid() {
+                bail!("live write cancelled")
+            }
+            match io.write(bytes) {
+                Ok(0) => bail!("live disconnected"),
+                Ok(n) => bytes = &bytes[n..],
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5))
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default, Clone)]
+pub(super) struct Markers(Arc<Mutex<Scene>>);
+#[derive(Clone, Default)]
+struct Scene {
+    target: u8,
+    generation: u32,
+    ring: Option<(Instant, [f64; 4])>,
+    cursor: Option<(Instant, [f64; 3])>,
+}
+impl Markers {
+    pub fn select(&self, target: usize) {
+        let mut s = self.0.lock().unwrap();
+        *s = Scene {
+            target: target as u8,
+            generation: s.generation + 1,
+            ..Default::default()
+        };
+    }
+    pub fn preview(&self, rect: [f64; 4]) {
+        self.0.lock().unwrap().ring = Some((Instant::now(), rect));
+    }
+    pub fn cursor(&self, [x, y]: [f64; 2], ripple: f64) {
+        self.0.lock().unwrap().cursor = Some((Instant::now(), [x, y, ripple]));
+    }
+}
+impl Scene {
+    fn glyphs(&self) -> [f64; 7] {
+        let mut out = [0.; 7];
+        if let Some((t, rect)) = self.ring
+            && t.elapsed() < Duration::from_millis(1200)
+        {
+            out[..4].copy_from_slice(&rect);
+        }
+        out[6] = -1.;
+        if let Some((t, mut point)) = self.cursor
+            && t.elapsed() < Duration::from_secs(2)
+        {
+            if t.elapsed() > Duration::from_millis(160) {
+                point[2] = 0.;
+            }
+            out[4..].copy_from_slice(&point);
+        }
+        out
+    }
+}
+
+pub(super) struct Run(UnixStream);
+impl Drop for Run {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(Shutdown::Both);
+    }
+}
+
+type Rect = [f64; 4];
+pub(super) struct Privacy {
+    pub bounds: Rect,
+    pub masks: Vec<Rect>,
+}
+pub(super) trait FrameSource {
+    fn valid(&self) -> bool;
+    fn start(&mut self) -> Option<()>;
+    fn stop(&mut self);
+    fn privacy(&self) -> Option<Privacy>;
+    fn encode(&self, privacy: &Privacy, glyphs: &[f64; 7], dst: &mut [u8]) -> Option<usize>;
+}
+
+unsafe extern "C" {
+    fn hrns_live_watch(fd: i32) -> *mut c_void;
+    fn hrns_live_unwatch(watch: *mut c_void);
+}
+
+pub(super) fn publish(
+    root: &Path,
+    id: &str,
+    pins: Vec<super::macos::LivePin>,
+    escape: Arc<AtomicBool>,
+    markers: Markers,
+) -> Result<Run> {
+    let path = socket_path(root)?;
+    let node = socket_identity(&path)?;
+    let io = crate::unix_transport::connect(&path)?;
+    if socket_identity(&path)? != node {
+        bail!("live socket changed")
+    }
+    check_peer(&io)?;
+    io.set_read_timeout(Some(DEADLINE))?;
+    let guard = Run(io.try_clone()?);
+    let monitor = Run(io.try_clone()?);
+    let id = id.to_owned();
+    // The observer owns a duplicated descriptor. Even a blocked AX read
+    // cannot keep a viewer connected after lock, Esc-Esc or run teardown.
+    let done = Arc::new(AtomicBool::new(false));
+    let finished = done.clone();
+    let cancelled = done.clone();
+    thread::Builder::new()
+        .name("live-lock".into())
+        .spawn(move || {
+            let watch = unsafe { hrns_live_watch(monitor.0.as_raw_fd()) };
+            if watch.is_null() {
+                return;
+            }
+            while !finished.load(Ordering::Acquire)
+                && !escape.load(Ordering::Acquire)
+                && !crate::CANCELLED.load(Ordering::Relaxed)
+                && !super::macos::locked()
+            {
+                let mut poll = libc::pollfd {
+                    fd: monitor.0.as_raw_fd(),
+                    events: 0,
+                    revents: 0,
+                };
+                if unsafe { libc::poll(&mut poll, 1, 25) } != 0 {
+                    break;
+                }
+            }
+            finished.store(true, Ordering::Release);
+            drop(monitor);
+            unsafe { hrns_live_unwatch(watch) };
+        })?;
+    thread::Builder::new()
+        .name("live-window".into())
+        .spawn(move || {
+            let _ = pump(
+                io,
+                &id,
+                pins.into_iter().map(|pin| pin.source()).collect(),
+                markers,
+                || cancelled.load(Ordering::Acquire) || super::macos::locked(),
+            );
+            done.store(true, Ordering::Release);
+        })?;
+    Ok(guard)
+}
+
+fn pump(
+    mut io: UnixStream,
+    id: &str,
+    mut sources: Vec<impl FrameSource>,
+    markers: Markers,
+    locked: impl Fn() -> bool,
+) -> Result<()> {
+    io.set_nonblocking(true)?;
+    send(&io, &[id.as_bytes()], || !locked())?;
+    let mut jpeg = Vec::new();
+    let mut watching = false;
+    let mut current = None;
+    let mut last_masks = None;
+    let mut fps = 12u8;
+    let mut slow = 0;
+    loop {
+        let begin = Instant::now();
+        let scene = markers.0.lock().unwrap().clone();
+        let count = sources.len() as u8;
+        if locked() {
+            bail!("locked")
+        }
+        if let Some((index, generation)) = current
+            && scene.generation != generation
+        {
+            sources[index as usize].stop();
+            current = None;
+            last_masks = None;
+            jpeg.fill(0);
+        }
+        let source = &mut sources[scene.target as usize];
+        if !source.valid() {
+            bail!("live pin lost")
+        }
+        let mut size = 0;
+        if watching {
+            if current.is_none() {
+                jpeg.resize(CAP, 0);
+                source.start().context("stream unavailable")?;
+                current = Some((scene.target, scene.generation));
+            }
+            let privacy = source.privacy().context("uncertain secure fields")?;
+            if locked() {
+                bail!("locked")
+            }
+            // Never remove a mask from a retained static sample. A changing
+            // secure layout cannot be aligned reliably across AX and SCStream.
+            if last_masks.as_ref().is_some_and(|old| old != &privacy.masks) {
+                bail!("secure layout changed")
+            }
+            last_masks = Some(privacy.masks.clone());
+            size = source
+                .encode(&privacy, &scene.glyphs(), &mut jpeg)
+                .context("capture stopped")?;
+            if size > CAP {
+                size = 0
+            }
+            if !source.valid() || locked() {
+                bail!("live pin lost")
+            }
+            if begin.elapsed() > Duration::from_secs_f64(1. / fps as f64) {
+                slow += 1;
+                if slow >= 3 {
+                    fps = (fps / 2).max(3);
+                    slow = 0;
+                }
+            } else {
+                slow = 0;
+            }
+        }
+        if markers.0.lock().unwrap().generation != scene.generation {
+            continue;
+        }
+        let metadata = [scene.target + 1, count, fps];
+        send(
+            &io,
+            &[
+                &metadata,
+                &scene.generation.to_be_bytes(),
+                &(size as u32).to_be_bytes(),
+                &jpeg[..size],
+            ],
+            || !locked(),
+        )?;
+        io.set_nonblocking(false)?;
+        let mut ack = [0];
+        io.read_exact(&mut ack)?;
+        io.set_nonblocking(true)?;
+        watching = match ack[0] {
+            0 => false,
+            1 => true,
+            _ => bail!("invalid live response"),
+        };
+        if !watching && let Some((index, _)) = current.take() {
+            sources[index as usize].stop();
+            last_masks = None;
+            jpeg = Vec::new();
+        }
+        thread::sleep(Duration::from_secs_f64(1. / fps as f64).saturating_sub(begin.elapsed()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    struct Fake {
+        pixel: u8,
+        running: Arc<AtomicUsize>,
+        safe: bool,
+    }
+    impl FrameSource for Fake {
+        fn valid(&self) -> bool {
+            true
+        }
+        fn start(&mut self) -> Option<()> {
+            assert_eq!(self.running.swap(self.pixel as usize, Ordering::SeqCst), 0);
+            Some(())
+        }
+        fn stop(&mut self) {
+            self.running.store(0, Ordering::SeqCst);
+        }
+        fn privacy(&self) -> Option<Privacy> {
+            self.safe.then_some(Privacy {
+                bounds: [0., 0., 2., 1.],
+                masks: vec![[1., 0., 1., 1.]],
+            })
+        }
+        fn encode(&self, privacy: &Privacy, glyphs: &[f64; 7], dst: &mut [u8]) -> Option<usize> {
+            assert!(self.safe);
+            dst[..2].fill(self.pixel);
+            for rect in &privacy.masks {
+                dst[rect[0] as usize] = 0;
+            }
+            dst[2] = glyphs[2] as u8;
+            Some(if self.pixel == 255 { CAP + 1 } else { 3 })
+        }
+    }
+    const ID: &str = "0123456789abcdef0123456789abcdef";
+    fn packet(io: &mut UnixStream) -> (u8, Vec<u8>) {
+        let mut header = [0; 11];
+        io.read_exact(&mut header).unwrap();
+        let mut data = vec![0; u32::from_be_bytes(header[7..].try_into().unwrap()) as usize];
+        io.read_exact(&mut data).unwrap();
+        (header[0], data)
+    }
+    #[test]
+    fn slow_writer_cannot_extend_frame_deadline() {
+        let (io, _peer) = UnixStream::pair().unwrap();
+        io.set_nonblocking(true).unwrap();
+        let begin = Instant::now();
+        let block = [0; 16384];
+        let chunks = vec![&block[..]; 512];
+        assert!(send(&io, &chunks, || true).is_err());
+        assert!(begin.elapsed() >= DEADLINE);
+        assert!(begin.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn presence_masks_static_markers_switch_and_lock() {
+        let (io, mut peer) = UnixStream::pair().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let running = Arc::new(AtomicUsize::new(0));
+        let markers = Markers::default();
+        let locked = AtomicBool::new(false);
+        let sources = [1, 2, 255].map(|pixel| Fake {
+            pixel,
+            running: running.clone(),
+            safe: true,
+        });
+        thread::scope(|s| {
+            let task = s.spawn(|| {
+                pump(io, ID, sources.into(), markers.clone(), || {
+                    locked.load(Ordering::Acquire)
+                })
+            });
+            peer.read_exact(&mut [0; 32]).unwrap();
+            assert_eq!(packet(&mut peer), (1, vec![]));
+            assert_eq!(running.load(Ordering::SeqCst), 0);
+            markers.preview([0., 0., 8., 8.]);
+            peer.write_all(&[1]).unwrap();
+            assert_eq!(packet(&mut peer), (1, vec![1, 0, 8]));
+            markers.select(1);
+            peer.write_all(&[1]).unwrap();
+            assert_eq!(packet(&mut peer), (2, vec![2, 0, 0]));
+            peer.write_all(&[0]).unwrap();
+            assert_eq!(packet(&mut peer), (2, vec![]));
+            assert_eq!(running.load(Ordering::SeqCst), 0);
+            markers.select(2);
+            peer.write_all(&[1]).unwrap();
+            assert_eq!(packet(&mut peer), (3, vec![]));
+            locked.store(true, Ordering::Release);
+            peer.write_all(&[1]).unwrap();
+            assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+            assert_eq!(task.join().unwrap().unwrap_err().to_string(), "locked");
+        });
+    }
+
+    #[test]
+    fn uncertain_mask_or_peer_disconnect_stops_publisher() {
+        for disconnect in [false, true] {
+            let (io, mut peer) = UnixStream::pair().unwrap();
+            let source = Fake {
+                pixel: 1,
+                running: Default::default(),
+                safe: false,
+            };
+            let task =
+                thread::spawn(move || pump(io, ID, vec![source], Markers::default(), || false));
+            peer.read_exact(&mut [0; 32]).unwrap();
+            assert_eq!(packet(&mut peer), (1, vec![]));
+            if !disconnect {
+                peer.write_all(&[1]).unwrap();
+                assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+            }
+            drop(peer);
+            assert!(task.join().unwrap().is_err());
+        }
+    }
+}

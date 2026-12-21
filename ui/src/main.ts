@@ -1774,6 +1774,7 @@ async function navigate(next: Trail, mode: "push" | "replace", refresh = false, 
       if (active) menu[item].setAttribute("aria-current", "page");
       else menu[item].removeAttribute("aria-current");
     }
+    if (selectedRoot !== "computer") dispatchEvent(new Event("desktop-close"));
     if (selectedRoot === "queue") void page.openQueue();
   }
   if (root(trail[0]) !== selectedRoot || switched || refresh) {
@@ -2225,7 +2226,7 @@ function reportView(step: ReportStep): Html<Message>[] {
 }
 
 const mounted: Record<Root, string[]> = {
-  computer: [], sessions: ["view-session", "session-conditions"],
+  computer: ["desktop-live"], sessions: ["view-session", "session-conditions"],
   queue: ["queue-list-content", "queue-job-content", "queue-result-content", "queue-form", "harness-queue-panel"],
   pipelines: ["pipeline-library", "pipeline-graph", "pipeline-fields"],
   browser: ["browser-library", "browser-graph", "browser-fields"],
@@ -2730,7 +2731,7 @@ function paint(): void {
       case "runs":
         title = "画面操作の記録";
         width = "list";
-        body = runList();
+        body = [slot("desktop-live"), ...runList()];
         break;
       case "run": {
         title = column.run.id;

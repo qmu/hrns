@@ -22,13 +22,15 @@ pub(crate) use warm::{prefetch, receive_frame};
 #[cfg(test)]
 mod native;
 mod overlay;
+mod live;
+pub(super) use live::LivePin;
 pub(crate) use overlay::overlay_main;
 use serde_json::json;
 use std::sync::atomic::Ordering;
 
 type Ref = *const c_void;
 #[repr(C)]
-#[derive(PartialEq)]
+#[derive(PartialEq, Clone)]
 struct Target {
     pid: i32,
     window: u32,
@@ -875,6 +877,7 @@ pub(super) struct Mac {
     drive: Option<drive::Drive>,
     mode: Mode,
     overlay: Option<overlay::Overlay>,
+    live_markers: Option<super::live::Markers>,
     restricted: bool,
     unattended_background: bool,
     prepared: Option<Owned>,
@@ -1026,6 +1029,7 @@ impl Mac {
             tap,
             mode: job.mode,
             overlay,
+            live_markers: None,
             restricted: config.desktop_ax_targets.is_some(),
             unattended_background: config.desktop_unattended && job.mode == Mode::Background,
             prepared: None,
@@ -1371,6 +1375,21 @@ fn animate(
 }
 
 impl Backend for Mac {
+    fn start_live(&mut self, root: &std::path::Path, id: &str) -> Option<super::live::Run> {
+        if locked() {
+            return None;
+        }
+        let stop = self.tap.as_ref()?.stop.clone();
+        let markers = super::live::Markers::default();
+        let pins = self.apps.iter().map(LivePin::from).collect();
+        let run = super::live::publish(root, id, pins, stop, markers.clone()).ok()?;
+        if let Some(overlay) = &mut self.overlay {
+            overlay.markers = Some(markers.clone());
+        }
+        self.live_markers = Some(markers);
+        Some(run)
+    }
+
     fn take_pointer_hit(&self) -> Option<serde_json::Value> {
         self.drive.as_ref()?.take_pointer_hit()
     }
@@ -1394,6 +1413,9 @@ impl Backend for Mac {
                 json!({"window":slot.target.bounds, "number":slot.target.window,
                 "pid":slot.target.pid, "app":slot.name.to_str()?}),
             )?;
+        }
+        if let Some(markers) = &self.live_markers {
+            markers.select(index);
         }
         self.active = index;
         Ok(())
@@ -1540,7 +1562,11 @@ impl Backend for Mac {
         if let Command::Key(key) = cmd {
             msg["key"] = json!(key);
         }
-        overlay.draw(msg)
+        overlay.draw(msg)?;
+        if let Some(markers) = &overlay.markers {
+            markers.preview(rect);
+        }
+        Ok(())
     }
 
     fn glide(
