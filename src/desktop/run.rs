@@ -1081,10 +1081,9 @@ impl Runner<'_> {
         match outcome {
             "verify" => self.verify(),
             "confirm_previous" => {
-                let before = self
-                    .before_action
-                    .take()
-                    .context("completion_unconfirmed")?;
+                let Some(before) = self.before_action.take() else {
+                    return self.unconfirmed("planner_no_before");
+                };
                 self.confirm_previous(before)?;
                 Ok("answered")
             }
@@ -1545,7 +1544,7 @@ impl Runner<'_> {
                 || !clauses::grounded(&self.goal, self.backend.static_text(), &answer)
             {
                 self.row["actor_failure"] = json!("ungrounded_answer");
-                bail!("completion_unconfirmed")
+                return self.unconfirmed("detail_ungrounded");
             }
         }
         if state["tab_read"] == true
@@ -1556,7 +1555,7 @@ impl Runner<'_> {
                 .any(|line| line.trim() == answer.trim())
         {
             self.row["actor_failure"] = json!("ungrounded_answer");
-            bail!("completion_unconfirmed")
+            return self.unconfirmed("tab_ungrounded");
         }
         self.check()?;
         // Written feedback uses the same acknowledged overlay path as guide.
@@ -1722,7 +1721,7 @@ impl Runner<'_> {
                     || view.surface.sheet
                     || self.backend.static_text().is_empty()
                 {
-                    bail!("completion_unconfirmed")
+                    return self.unconfirmed("detail_unavailable");
                 }
                 state["detail_read"] = json!(true);
             }
@@ -1862,17 +1861,16 @@ impl Runner<'_> {
                     || tabs.next().is_some()
                     || self.backend.static_text().is_empty()
                 {
-                    bail!("completion_unconfirmed")
+                    return self.unconfirmed("tab_unconfirmed");
                 }
                 state["tab_read"] = json!(true);
                 return self.read(&view, &mut state);
             }
             if done >= 0.85 && self.landed {
                 if self.job.multi() {
-                    let before = self
-                        .before_action
-                        .take()
-                        .context("completion_unconfirmed")?;
+                    let Some(before) = self.before_action.take() else {
+                        return self.unconfirmed("decider_no_before");
+                    };
                     self.confirm_previous(before)?;
                 }
                 return Ok("answered");
@@ -2277,7 +2275,7 @@ impl Runner<'_> {
                     return Ok("answered");
                 }
                 if self.job.multi() {
-                    bail!("completion_unconfirmed")
+                    return self.unconfirmed("actor_no_before");
                 }
                 if done >= 0.85 && (self.landed || step == 1 || self.done_recheck) {
                     self.answer = Some(answer.clone());
@@ -2288,7 +2286,7 @@ impl Runner<'_> {
                     self.replan = true;
                     return Ok("continue");
                 }
-                bail!("completion_unconfirmed")
+                return self.unconfirmed("done_unconfirmed");
             }
             Command::Fail(reason) => {
                 self.answer = Some(reason.clone());
@@ -2889,6 +2887,11 @@ impl Runner<'_> {
         self.verify()
     }
 
+    fn unconfirmed<T>(&mut self, reason: &'static str) -> Result<T> {
+        self.row["completion_check"] = json!(reason);
+        bail!("completion_unconfirmed")
+    }
+
     fn confirm_previous(&mut self, before: BeforeAction) -> Result<()> {
         // A scored the observation before the actor replied. B compares
         // the last actual input with a fresh observation, never with
@@ -2898,9 +2901,11 @@ impl Runner<'_> {
         }
         let after = self.observe()?;
         if !before.has_evidence(&after, self.backend.static_text()) {
-            bail!("completion_unconfirmed")
+            return self.unconfirmed("no_evidence");
         }
-        let last = self.recent.0.back().context("completion_unconfirmed")?;
+        let Some(last) = self.recent.0.back() else {
+            return self.unconfirmed("no_recent");
+        };
         let evidence = json!({
             "step":self.steps, "goal":self.goal, "target_app":self.job.apps[self.slot],
             "mode":self.job.mode, "window":before.view.window, "ax":before.view.ax,
@@ -2909,7 +2914,7 @@ impl Runner<'_> {
         });
         self.prepare_verification(evidence, &before, after)?;
         if self.verify()? != "answered" {
-            bail!("completion_unconfirmed")
+            return self.unconfirmed("verify_not_answered");
         }
         Ok(())
     }
@@ -3035,13 +3040,17 @@ impl Runner<'_> {
             _ => bail!("invalid_recovery"),
         }
         if self.job.multi() && state["effect_evidence"] != true {
-            bail!("completion_unconfirmed")
+            return self.unconfirmed("no_effect_evidence");
         }
         if probability(&b["effect_landed"]["noul"]).context("invalid_effect_score")? < 0.60
             || recovery == "reground_visual"
         {
             if state["completion_check"] == true {
-                bail!("completion_unconfirmed")
+                return self.unconfirmed(if recovery == "reground_visual" {
+                    "reground_visual"
+                } else {
+                    "effect_unconfirmed"
+                });
             }
             self.recent.effect("model_miss");
             return self.miss();
@@ -3049,7 +3058,7 @@ impl Runner<'_> {
         let done = probability(&b["goal_done"]["noul"]).context("invalid_goal_score")? >= 0.85;
         if self.job.multi() {
             if state["completion_check"] == true && !done {
-                bail!("completion_unconfirmed")
+                return self.unconfirmed("goal_unconfirmed");
             }
             if state["local_effect"] != true && state["completion_check"] != true {
                 self.observations[self.slot]

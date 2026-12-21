@@ -171,9 +171,12 @@ the Calculator display change after a keypad press, it stops with
 `effect_not_observed` before transferring the total. The completion check receives per-app read
 and verified action counts, the last effect, and digests of up to four static
 text lines. A local match on the last field alone cannot finish the task.
-An unconfirmed final action stops with `completion_unconfirmed`. Before
-reporting completion hrns checks that every pinned window is still present
-and in the background.
+Before reporting completion hrns checks that every pinned window is still
+present and in the background. When a step stops with `completion_unconfirmed`,
+its `completion_check` field records a fixed reason code without screen or model
+text. For example, `no_evidence` means the fresh observation offered no evidence
+of an effect. `reground_visual` means the verifier requested a fresh visual
+check, even if the effect score was also low.
 
 ## Speak in the Full TUI
 
@@ -566,9 +569,11 @@ the same role and label in that pinned window records `gate_reason`
 not prove completion. A new input in that window resets the guard.
 
 The target app still gets a full native Press walk. For other pinned apps
-hrns checks all windows, their direct children and the focused and main
-window references for app-modal dialogs or sheets. Nested document content
-does not consume this budget. Incomplete checks still block automatic input.
+hrns checks every AXWindows entry and the focused and main window references.
+App-modal dialogs and alerts appear as separate entries. Only AXWindow roots
+can host attached sheets, so only those roots require a direct child scan.
+A non-window entry such as a desktop still needs clear modal metadata, but
+its icons consume no scan budget. Incomplete checks still block automatic input.
 Only when another pinned app leaves `modal_check` at `unknown` does the
 Press row include `modal_unknown`, with the first failing app's one-based
 `app_index` and a fixed `reason` code without AX text.

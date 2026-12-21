@@ -643,13 +643,23 @@ enum Walk {
 }
 
 impl Walk {
-    fn children(&self, root: bool, read: impl FnOnce() -> Option<Vec<Owned>>) -> Probe<Vec<Owned>> {
-        // App-modal dialogs/alerts are windows. Attached sheets can also
-        // appear as direct window children even without AXSheets. Inspect
-        // both levels completely, but rows inside a list cannot own an
-        // app-modal window. Only the target needs a full uniqueness walk.
-        if matches!(self, Self::OtherApp) && !root {
-            return Ok(vec![]);
+    fn children(
+        &self,
+        root: bool,
+        role: &str,
+        read: impl FnOnce() -> Option<Vec<Owned>>,
+    ) -> Probe<Vec<Owned>> {
+        if matches!(self, Self::OtherApp) {
+            // The visitor checks each AXWindows entry for modal metadata,
+            // including separate dialogs and alerts. Only AXWindow can own
+            // a sheet exposed as a direct child when AXSheets is absent.
+            // Finder's desktop icons therefore need no AXChildren read.
+            if role.is_empty() || role == "AXUnknown" || (!root && role == "AXWindow") {
+                return Err("tree.AXRole");
+            }
+            if role != "AXWindow" {
+                return Ok(vec![]);
+            }
         }
         read().ok_or("tree.AXChildren")
     }
@@ -695,20 +705,51 @@ fn other_app_window_links_require_a_known_window_and_no_failed_reads() {
 }
 
 #[test]
+fn other_app_finder_desktop_skips_icons_but_checks_windows_and_dialogs() {
+    let mut reads = vec![];
+    for role in ["AXScrollArea", "AXWindow", "AXDialog"] {
+        let clear = modal_metadata(role, Ok(String::new()), |_| Some(None)).unwrap();
+        assert_eq!(clear, role != "AXDialog");
+        if !clear {
+            break;
+        }
+        Walk::OtherApp
+            .children(true, role, || {
+                reads.push(role);
+                let count = if role == "AXScrollArea" { 513 } else { 1 };
+                list_size(Ok(count), 509).map(|_| vec![])
+            })
+            .unwrap();
+    }
+    assert_eq!(reads, ["AXWindow"]);
+    for (root, role) in [
+        (true, ""),
+        (true, "AXUnknown"),
+        (false, ""),
+        (false, "AXWindow"),
+    ] {
+        assert_eq!(
+            Walk::OtherApp.children(root, role, || panic!()).err(),
+            Some("tree.AXRole")
+        );
+    }
+}
+
+#[test]
 fn other_app_content_does_not_consume_the_modal_budget() {
     // A window contains a list with more rows than the remaining node budget.
     let rows = || list_size(Ok(513), 510).map(|_| vec![]);
-    assert!(Walk::OtherApp.children(false, rows).is_ok());
+    assert!(Walk::OtherApp.children(false, "AXList", rows).is_ok());
     assert_eq!(
-        Walk::Full.children(false, rows).err(),
+        Walk::Full.children(false, "AXList", rows).err(),
         Some("tree.AXChildren")
     );
     assert_eq!(
-        Walk::OtherApp.children(true, rows).err(),
+        Walk::OtherApp.children(true, "AXWindow", rows).err(),
         Some("tree.AXChildren")
     );
     assert_eq!(
-        Walk::OtherApp.children(true, || None).err(),
+        Walk::OtherApp.children(true, "AXWindow", || None).err(),
         Some("tree.AXChildren")
     );
 }
@@ -745,16 +786,15 @@ impl Mac {
             if !node.belongs(pid) {
                 return Err("tree.ownership");
             }
-            if !visit(
-                &node,
-                &node.text("AXRole").ok_or("tree.AXRole")?,
-                roots_left > 0,
-            )? {
+            let role = node.text("AXRole").ok_or("tree.AXRole")?;
+            if !visit(&node, &role, roots_left > 0)? {
                 return Ok(false);
             }
             remaining -= 1;
             let limit = remaining.checked_sub(queue.len()).ok_or("tree.limit")?;
-            queue.extend(walk.children(roots_left > 0, || node.bounded_list("AXChildren", limit))?);
+            queue.extend(walk.children(roots_left > 0, &role, || {
+                node.bounded_list("AXChildren", limit)
+            })?);
             roots_left = roots_left.saturating_sub(1);
         }
         (start.elapsed() <= Duration::from_secs(2))
@@ -774,15 +814,7 @@ impl Mac {
         }
         check_window_links(&windows, |key| slot.app.optional(key))?;
         self.inspect_pid_tree(pid, windows, Walk::OtherApp, |node, role, root| {
-            if !node.press_modal_free(role, root, None)? {
-                return Ok(false);
-            }
-            // A non-window root or an unlisted child window invalidates
-            // the attachment boundary used by the shallow walk.
-            if role.is_empty() || root != (role == "AXWindow") {
-                return Err("tree.AXRole");
-            }
-            Ok(true)
+            node.press_modal_free(role, root, None)
         })
     }
 

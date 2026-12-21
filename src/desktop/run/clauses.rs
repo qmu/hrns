@@ -50,7 +50,7 @@ impl Runner<'_> {
         }
         self.answer = None;
         if !self.landed && self.row["lane"] != "answer" && self.row["dispatch"].is_null() {
-            bail!("completion_unconfirmed")
+            return self.unconfirmed("clause_no_input");
         }
         // A trailing ellipsis reserves the next clause. Don't spend model
         // requests or repeat an already landed action while the speaker pauses.

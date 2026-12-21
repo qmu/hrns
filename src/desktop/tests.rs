@@ -5139,18 +5139,32 @@ fn l3fix9_logs_the_conflicting_field_even_without_app_focus() {
 
 #[test]
 fn repeat_commit_reobserves_and_checks_the_original_press() {
-    for label in ["Save Draft", "レビュー待ちとして保存"] {
+    for (label, missed) in [
+        ("Save Draft", false),
+        ("レビュー待ちとして保存", false),
+        ("レビュー待ちとして保存", true),
+    ] {
         let mut b = Fake {
             apps: Some(vec!["Editor".into(), "Notes".into()]),
             scopes: Some(
                 serde_json::from_value(json!({"Editor":[["AXButton",label]],"Notes":[]})).unwrap(),
             ),
             native: allowed_press().native,
-            change: Some("notification"),
+            // Initial view, settling, repeat, done, then the fresh completion read.
+            samples: vec![
+                "Draft", "Pending", "Pending", "Pending", "Repeat", "Done", "Receipt",
+            ],
             ..gate_fixture(label, "AXTextField", "Title")
         };
         let mut pending = landed();
         pending["answers"]["goal_done"]["noul"] = json!(0.1);
+        let mut check = landed();
+        if missed {
+            pending["answers"]["effect_landed"]["noul"] = json!(0.243);
+            check["answers"]["effect_landed"]["noul"] = json!(0.0642);
+            check["answers"]["goal_done"]["noul"] = json!(0.0498);
+            check["answers"]["recovery"]["choice"] = json!("reground_visual");
+        }
         let (result, rows) = simulate(
             &mut b,
             false,
@@ -5161,18 +5175,43 @@ fn repeat_commit_reobserves_and_checks_the_original_press() {
                 actor("press #1"),
                 ask_actor_press(),
                 actor(r#"done "Saved""#),
-                landed(),
+                check,
             ],
             3,
             8,
         );
         assert_eq!(b.actions, [Command::Press(1)], "{rows:?}");
         assert_eq!(rows[0]["ax_changed"], true);
+        assert_eq!(rows[0]["pixels_changed"], true);
         assert_eq!(rows[1]["gate_reason"], "repeat_commit");
         assert!(rows[1]["dispatch"].is_null());
         assert!(!rows[1].to_string().contains(label));
-        assert_eq!(rows[2]["decisions"]["B"]["goal_done"]["noul"], 0.85);
-        assert_eq!(result["stop_reason"], "answered");
+        let checks = b.checks.borrow();
+        assert_eq!(checks.len(), 2);
+        let final_check = &checks[1];
+        assert_eq!(final_check["completion_check"], true);
+        assert_eq!(checks[0]["after_static_text"], json!(["Pending"]));
+        assert_eq!(final_check["static_text"], json!(["Draft"]));
+        assert_eq!(final_check["after_static_text"], json!(["Receipt"]));
+        assert_eq!(final_check["ax"], checks[0]["ax"]);
+        assert_ne!(final_check["ax"], final_check["after_ax"]);
+        assert_eq!(final_check["target"]["label"], label);
+        assert_eq!(final_check["proposed_action"], "press #1");
+        let recent = final_check["recent"].as_array().unwrap();
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0]["step"], rows[0]["step"]);
+        assert_eq!(recent[0]["action"], rows[0]["action"]);
+        assert_eq!(
+            recent[0]["effect"],
+            if missed { "model_miss" } else { "model_landed" }
+        );
+        if missed {
+            assert_eq!(result["stop_reason"], "completion_unconfirmed");
+            assert_eq!(rows[2]["completion_check"], "reground_visual");
+        } else {
+            assert_eq!(result["stop_reason"], "answered");
+            assert!(rows[2].get("completion_check").is_none());
+        }
         let requests = b.actor_requests.borrow();
         let state: Value =
             serde_json::from_str(requests[1]["messages"][1]["content"].as_str().unwrap()).unwrap();
@@ -5560,6 +5599,12 @@ fn l3fix13_actor_done_requires_b_on_the_draft_receipt() {
         assert_eq!(b.actions, [Command::Press(1)]);
         assert!(!json!(rows).to_string().contains("Recorded"));
         if expected != "answered" {
+            let reason = if effect < 0.60 {
+                "effect_unconfirmed"
+            } else {
+                "verify_not_answered"
+            };
+            assert_eq!(row["completion_check"], reason);
             assert!(result["answer"].is_null());
         }
     }
@@ -5571,7 +5616,7 @@ fn l3fix13_actor_done_cannot_confirm_an_unchanged_screen() {
         unchanged: true,
         ..Default::default()
     };
-    let (result, _) = simulate(
+    let (result, rows) = simulate(
         &mut b,
         false,
         vec![
@@ -5584,6 +5629,7 @@ fn l3fix13_actor_done_cannot_confirm_an_unchanged_screen() {
         3,
     );
     assert_eq!(result["stop_reason"], "completion_unconfirmed");
+    assert_eq!(rows[1]["completion_check"], "no_evidence");
     assert!(result["answer"].is_null());
     assert_eq!(b.actions, [Command::Press(1)]);
 }
@@ -6367,6 +6413,7 @@ fn l5_flow_last_cannot_skip_call_b_in_multi_app_run() {
         9,
     );
     assert_eq!(result["stop_reason"], "completion_unconfirmed", "{rows:?}");
+    assert_eq!(rows[2]["completion_check"], "goal_unconfirmed");
     let checks = b.checks.borrow();
     assert_eq!(checks.len(), 1);
     assert_eq!(checks[0]["app_evidence"][1]["verified_actions"], 0);
@@ -6983,8 +7030,9 @@ fn unfinished_clause_cannot_be_satisfied_by_done_without_input() {
     };
     let mut a = ask_actor_press();
     a["answers"]["goal_done"]["noul"] = json!(1);
-    let (r, _) = simulate(&mut b, false, vec![a, actor(r#"done "ok""#)], 1, 3);
+    let (r, rows) = simulate(&mut b, false, vec![a, actor(r#"done "ok""#)], 1, 3);
     assert_eq!(r["stop_reason"], "completion_unconfirmed");
+    assert_eq!(rows[0]["completion_check"], "clause_no_input");
     assert!(b.actions.is_empty());
 }
 
