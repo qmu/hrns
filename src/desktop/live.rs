@@ -24,6 +24,9 @@ use std::{
 
 pub(crate) const CAP: usize = 256 * 1024;
 pub(crate) const DEADLINE: Duration = Duration::from_millis(500);
+// One failed window or AX read must not end the feed for the whole run. No
+// pixels leave while a read is failing.
+const UNREADABLE: Duration = Duration::from_secs(2);
 
 pub(crate) fn socket_path(root: &Path) -> Result<PathBuf> {
     let dir = root.join(".hrns");
@@ -249,6 +252,7 @@ fn pump(
     let mut last_masks = None;
     let mut fps = 12u8;
     let mut slow = 0;
+    let mut unreadable: Option<(Instant, &str)> = None;
     loop {
         let begin = Instant::now();
         let scene = markers.0.lock().unwrap().clone();
@@ -265,34 +269,39 @@ fn pump(
             jpeg.fill(0);
         }
         let source = &mut sources[scene.target as usize];
-        if !source.valid() {
-            bail!("live pin lost")
-        }
         let mut size = 0;
-        if watching {
+        let mut miss = (!source.valid()).then_some("live pin lost");
+        if watching && miss.is_none() {
             if current.is_none() {
                 jpeg.resize(CAP, 0);
                 source.start().context("stream unavailable")?;
                 current = Some((scene.target, scene.generation));
             }
-            let privacy = source.privacy().context("uncertain secure fields")?;
-            if locked() {
-                bail!("locked")
-            }
-            // Never remove a mask from a retained static sample. A changing
-            // secure layout cannot be aligned reliably across AX and SCStream.
-            if last_masks.as_ref().is_some_and(|old| old != &privacy.masks) {
-                bail!("secure layout changed")
-            }
-            last_masks = Some(privacy.masks.clone());
-            size = source
-                .encode(&privacy, &scene.glyphs(), &mut jpeg)
-                .context("capture stopped")?;
-            if size > CAP {
-                size = 0
-            }
-            if !source.valid() || locked() {
-                bail!("live pin lost")
+            if let Some(privacy) = source.privacy() {
+                if locked() {
+                    bail!("locked")
+                }
+                // Never remove a mask from a retained static sample. A changing
+                // secure layout cannot be aligned reliably across AX and SCStream.
+                if last_masks.as_ref().is_some_and(|old| old != &privacy.masks) {
+                    bail!("secure layout changed")
+                }
+                last_masks = Some(privacy.masks.clone());
+                size = source
+                    .encode(&privacy, &scene.glyphs(), &mut jpeg)
+                    .context("capture stopped")?;
+                if size > CAP {
+                    size = 0
+                }
+                if locked() {
+                    bail!("locked")
+                }
+                if !source.valid() {
+                    size = 0;
+                    miss = Some("live pin lost");
+                }
+            } else {
+                miss = Some("uncertain secure fields");
             }
             if begin.elapsed() > Duration::from_secs_f64(1. / fps as f64) {
                 slow += 1;
@@ -302,6 +311,12 @@ fn pump(
                 }
             } else {
                 slow = 0;
+            }
+        }
+        unreadable = miss.map(|why| (unreadable.map_or(begin, |(since, _)| since), why));
+        if let Some((since, why)) = unreadable {
+            if since.elapsed() > UNREADABLE {
+                bail!("{why}")
             }
         }
         if markers.0.lock().unwrap().generation != scene.generation {
@@ -342,6 +357,8 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     struct Fake {
+        // Reads of `privacy` that fail before it succeeds.
+        misses: Arc<AtomicUsize>,
         pixel: u8,
         running: Arc<AtomicUsize>,
         safe: bool,
@@ -358,7 +375,11 @@ mod tests {
             self.running.store(0, Ordering::SeqCst);
         }
         fn privacy(&self) -> Option<Privacy> {
-            self.safe.then_some(Privacy {
+            let missed = self
+                .misses
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok();
+            (self.safe && !missed).then_some(Privacy {
                 bounds: [0., 0., 2., 1.],
                 masks: vec![[1., 0., 1., 1.]],
             })
@@ -403,6 +424,7 @@ mod tests {
         let sources = [1, 2, 255].map(|pixel| Fake {
             pixel,
             running: running.clone(),
+            misses: Default::default(),
             safe: true,
         });
         thread::scope(|s| {
@@ -440,6 +462,7 @@ mod tests {
             let source = Fake {
                 pixel: 1,
                 running: Default::default(),
+                misses: Default::default(),
                 safe: false,
             };
             let task =
@@ -447,11 +470,40 @@ mod tests {
             peer.read_exact(&mut [0; 32]).unwrap();
             assert_eq!(packet(&mut peer), (1, vec![]));
             if !disconnect {
-                peer.write_all(&[1]).unwrap();
-                assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+                // No pixels while uncertain, and the feed ends if it stays so.
+                let begin = Instant::now();
+                while peer.write_all(&[1]).is_ok() {
+                    let mut header = [0; 11];
+                    if peer.read_exact(&mut header).is_err() {
+                        break;
+                    }
+                    assert_eq!(header[7..], [0; 4]);
+                    assert!(begin.elapsed() < Duration::from_secs(5));
+                }
             }
             drop(peer);
             assert!(task.join().unwrap().is_err());
         }
+    }
+
+    #[test]
+    fn a_brief_unreadable_window_skips_frames_but_keeps_the_feed() {
+        let (io, mut peer) = UnixStream::pair().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let source = Fake {
+            pixel: 1,
+            running: Default::default(),
+            misses: Arc::new(AtomicUsize::new(2)),
+            safe: true,
+        };
+        let task = thread::spawn(move || pump(io, ID, vec![source], Markers::default(), || false));
+        peer.read_exact(&mut [0; 32]).unwrap();
+        assert_eq!(packet(&mut peer), (1, vec![]));
+        for expected in [vec![], vec![], vec![1, 0, 0]] {
+            peer.write_all(&[1]).unwrap();
+            assert_eq!(packet(&mut peer), (1, expected));
+        }
+        drop(peer);
+        assert!(task.join().unwrap().is_err());
     }
 }
