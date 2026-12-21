@@ -669,6 +669,9 @@ pub(super) struct Overlays<'a> {
     pub(super) usage: Option<&'a SessionView>,
     pub(super) sessions: Option<&'a SessionView>,
     pub(super) models: Option<&'a SessionView>,
+    /// First `/model` step (connections) and the connection chosen in it.
+    pub(super) model_routes: Option<&'a SessionView>,
+    pub(super) model_route: Option<&'a str>,
     pub(super) effort: Option<&'a (String,SessionView,bool)>,
     pub(super) jobs: Option<&'a JobsView>,
     pub(super) detail: Option<&'a DetailView>,

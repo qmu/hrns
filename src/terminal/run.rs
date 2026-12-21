@@ -95,6 +95,8 @@ struct Tui {
     jobs_checked: Instant,
     jobs_view: Option<JobsView>,
     model_view: Option<SessionView>,
+    model_routes: Option<(SessionView, Vec<models::ModelRoute>)>,
+    model_route: Option<models::ModelRoute>,
     effort_view: Option<(String, SessionView, bool)>,
     session_view: Option<SessionView>,
     usage_view: Option<SessionView>,
@@ -286,7 +288,7 @@ impl Tui {
             auto_jobs: BTreeMap::new(), running_notified: BTreeSet::new(),
             queue_recovery: QueueParentRecovery::new(), pending_queue_parent_start: false,
             watched_jobs: BTreeSet::new(), job_detail_checked: now, jobs_checked: now,
-            jobs_view: None, model_view: None, effort_view: None, session_view: None,
+            jobs_view: None, model_view: None, model_routes: None, model_route: None, effort_view: None, session_view: None,
             usage_view: None, connection_view:None,connection_choices:Vec::new(),connection_resume:false,
             pending_connection:None,
             history_limit: 0, scroll: 0, worker: None, ask:None, mcp_refresh: McpRefresh::Idle,
@@ -790,7 +792,7 @@ impl Tui {
             let (route, label) = self.status_connection.as_ref().expect("status connection resolved");
             draw((route.provider, label), (&self.turn_stats, activity), (&self.log, &self.input), (&self.status, &self.preview), (&self.conversation.args, &self.conversation.config), (self.scroll, self.frame), &self.conversation, Overlays {
                 ask:self.ask.as_ref(),
-                usage: self.usage_view.as_ref(), connections:self.connection_view.as_ref(), sessions: self.session_view.as_ref(), models: self.model_view.as_ref(), effort:self.effort_view.as_ref(), jobs: self.jobs_view.as_ref(),
+                usage: self.usage_view.as_ref(), connections:self.connection_view.as_ref(), sessions: self.session_view.as_ref(), models: self.model_view.as_ref(), model_routes: self.model_routes.as_ref().map(|(view, _)| view), model_route: self.model_route.as_ref().map(|route| route.label.as_str()), effort:self.effort_view.as_ref(), jobs: self.jobs_view.as_ref(),
                 detail: self.detail_view.as_ref(), tools: self.tools_view.as_ref(),
             })?;
             self.dirty = false;
@@ -804,9 +806,9 @@ impl Tui {
         if let Event::Key(key)=&next_event && self.voice_key(key) {return Ok(Flow::Next);}
         if self.ask.is_some() {self.ask_event(next_event)?;return Ok(Flow::Next);}
         let overlay=self.detail_view.is_some()||self.connection_view.is_some()
-            ||self.usage_view.is_some()||self.effort_view.is_some()||self.model_view.is_some()
+            ||self.usage_view.is_some()||self.effort_view.is_some()||self.model_view.is_some()||self.model_routes.is_some()
             ||self.session_view.is_some()||self.jobs_view.is_some()||self.tools_view.is_some();
-        let picker=self.connection_view.is_some()||self.effort_view.is_some()||self.model_view.is_some()
+        let picker=self.connection_view.is_some()||self.effort_view.is_some()||self.model_view.is_some()||self.model_routes.is_some()
             ||self.session_view.is_some()||self.jobs_view.is_some()||self.tools_view.is_some();
         let next_event=picker_key(next_event,overlay,picker);
         if let Event::Key(key) = &next_event
@@ -829,6 +831,7 @@ impl Tui {
         if self.usage_view.is_some() { return self.usage_event(next_event); }
         if self.effort_view.is_some() { self.effort_event(next_event)?; return Ok(Flow::Next); }
         if self.model_view.is_some() { self.model_event(next_event)?; return Ok(Flow::Next); }
+        if self.model_routes.is_some() { self.model_routes_event(next_event)?; return Ok(Flow::Next); }
         if self.session_view.is_some() { self.session_event(next_event)?; return Ok(Flow::Next); }
         if self.jobs_view.is_some() { self.jobs_event(next_event)?; return Ok(Flow::Next); }
         if self.tools_view.is_some() { self.tools_event(next_event)?; return Ok(Flow::Next); }
@@ -1550,6 +1553,13 @@ impl Tui {
             return Ok(Flow::Next);
         }
         if command == "/model" {
+            if !self.model_connection_fixed() {
+                match self.open_model_routes() {
+                    Ok(true) => return Ok(Flow::Next),
+                    Ok(false) => {}
+                    Err(error) => push(&mut self.log, format!("接続の一覧を取得できませんでした: {}", safe(&error.to_string()))),
+                }
+            }
             let mut names = self.conversation.model_names(true);
             let current = self.conversation.args.model.clone().unwrap_or_else(|| self.conversation.broker_model.clone());
             let selected = self.conversation.allowed_models.iter().position(|model| *model == current).unwrap_or(0);
@@ -2033,4 +2043,54 @@ fn unknown_skill_keeps_tui_input_without_starting_a_worker() {
     assert!(tui.worker.is_none());
     assert_eq!(tui.input.text, "/skill unknown");
     assert!(tui.log.back().unwrap().text.contains("見つかりません"));
+}
+
+#[cfg(test)]
+#[test]
+fn model_picker_asks_connection_then_model_then_effort() {
+    let root = crate::supervisor::scoped::Directory::new().unwrap();
+    let args = Args::parse_from([
+        "--preset", "full", "--root", &root.0.to_string_lossy(), "--fixture", "offline.json",
+    ].map(str::to_owned).into_iter()).unwrap().unwrap();
+    let mut tui = Tui::new(Conversation::for_test(args), Input::default(), String::new(),
+        VecDeque::new(), None, PromptRecall::default(), false);
+    // A fixture has no connection to pick, so `/model` keeps opening the model list directly.
+    assert!(tui.model_connection_fixed());
+    let key = |code| Event::Key(crossterm::event::KeyEvent::new(code, KeyModifiers::NONE));
+    let chatgpt = crate::controller::connections::Account {id: "legacy".into(), label: "ChatGPT · a@example.com".into(),
+        provider: "chatgpt".into(), reauthentication_required: false};
+    tui.show_model_routes(vec![
+        models::ModelRoute {choice: ConnectionChoice::Account(chatgpt), label: "ChatGPT · a@example.com".into(), current: false},
+        models::ModelRoute {choice: ConnectionChoice::Claude, label: "Claude Code · b@example.com".into(), current: true},
+    ]);
+    let (view, _) = tui.model_routes.as_ref().unwrap();
+    assert_eq!(view.names, ["ChatGPT · a@example.com", "Claude Code · b@example.com（現在）"]);
+    assert_eq!(view.selected, 1, "the current connection is preselected");
+
+    tui.handle_event(key(KeyCode::Up)).unwrap();
+    tui.handle_event(key(KeyCode::Enter)).unwrap();
+    let names = &tui.model_view.as_ref().unwrap().names;
+    assert!(names.iter().all(|name| name.is_empty() || !name.starts_with("claude-")), "{names:?}");
+    assert_eq!(names.last().map(String::as_str), Some(""), "a typed name stays possible");
+    assert_eq!(tui.model_route.as_ref().unwrap().label, "ChatGPT · a@example.com");
+
+    // Esc on the model step returns to the connection step.
+    tui.handle_event(key(KeyCode::Esc)).unwrap();
+    assert!(tui.model_view.is_none() && tui.model_route.is_none() && tui.model_routes.is_some());
+
+    tui.handle_event(key(KeyCode::Down)).unwrap();
+    tui.handle_event(key(KeyCode::Enter)).unwrap();
+    let names = &tui.model_view.as_ref().unwrap().names;
+    assert_eq!(names[0], "claude-default");
+    assert!(names.iter().all(|name| name.starts_with("claude-")), "{names:?}");
+
+    // Enter on a model opens the effort step for it; Esc there returns to the models.
+    tui.handle_event(key(KeyCode::Enter)).unwrap();
+    assert_eq!(tui.effort_view.as_ref().unwrap().0, "claude-default");
+    tui.handle_event(key(KeyCode::Esc)).unwrap();
+    assert!(tui.effort_view.is_none() && tui.model_view.is_some());
+    assert!(tui.input.text.is_empty());
+    tui.handle_event(key(KeyCode::Esc)).unwrap();
+    tui.handle_event(key(KeyCode::Esc)).unwrap();
+    assert!(tui.model_routes.is_none() && tui.model_view.is_none() && tui.effort_view.is_none());
 }

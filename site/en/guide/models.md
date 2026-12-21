@@ -20,7 +20,7 @@ HRNS_BASE_URL=http://127.0.0.1:8080/v1 HRNS_MODEL=my-local-model \
 
 ## Select a model and reasoning effort
 
-Enter `/model` to choose a model followed by a reasoning effort. You can also type both directly, as in `/model NAME:high`. On the command line, use `--model NAME --effort high`. Available models and effort levels depend on your provider and account. The provider checks access to a suggested model when you send a request.
+Enter `/model` to choose a connection first, then a model that connection offers, then a reasoning effort. Esc goes back one step. When a parent or the configuration fixes the connection, the picker starts at the model. You can also type both directly, as in `/model NAME:high`. On the command line, use `--model NAME --effort high`. Available models and effort levels depend on your provider and account. The provider checks access to a suggested model when you send a request.
 
 ## Switch accounts
 

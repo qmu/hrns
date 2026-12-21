@@ -589,6 +589,42 @@ impl Conversation {
         }
     }
 
+    /// Models offered after `/model` picked a connection: only names that connection can run.
+    /// `provider` is the account provider (`chatgpt`, `anthropic`) or `claude-code`.
+    pub(crate) fn route_model_names(&self, provider: &str, id: &str) -> Vec<String> {
+        let claude = provider != "chatgpt";
+        let listed: Vec<String> = match provider {
+            "claude-code" => vec!["claude-default".into()],
+            "anthropic" => {
+                let mut config = self.config.clone();
+                config.interactive_connection =
+                    Some(if id == "legacy-api" { "legacy" } else { id }.into());
+                if !config.model.starts_with("claude-") {
+                    config.model = "claude-default".into();
+                }
+                let names = anthropic_model_names(&config).unwrap_or_default();
+                if names.is_empty() { bundled_model_names("anthropic") } else { names }
+            }
+            _ => {
+                let names = codex_catalog_names();
+                let names = if names.is_empty() { bundled_model_names("chatgpt") } else { names };
+                let gemini = gemini_key_stored().then(|| bundled_model_names("gemini")).unwrap_or_default();
+                names.into_iter().chain(gemini).collect()
+            }
+        };
+        let history = self.allowed_models.iter().filter(|name| {
+            name.starts_with("claude-") == claude
+                && (provider == "claude-code" || *name != "claude-default")
+        });
+        let mut names: Vec<String> = Vec::new();
+        for name in listed.iter().chain(history) {
+            if valid_model_id(name) && !names.contains(name) && names.len() < 100 {
+                names.push(name.clone());
+            }
+        }
+        names
+    }
+
     pub(crate) fn model_info(&mut self) -> Value {
         let models = self.model_names(false);
         let (names, verified) = self.efforts(&self.config.model);
