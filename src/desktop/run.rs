@@ -584,6 +584,9 @@ impl AppEvidence {
 #[derive(Default)]
 struct AppObservation {
     evidence: AppEvidence,
+    // Each slot is pinned to one window. AX numbers can change after a press.
+    changed_commit: Option<(String, String)>,
+    repeat_commit: bool,
     last_image: Vec<u8>,
     last_sent: Vec<u8>,
     lines: Vec<String>,
@@ -876,6 +879,9 @@ impl Runner<'_> {
     // consequential-action review inherits these untrusted source strings.
     fn actor_state(&self, state: &Value, ax: &[Element]) -> Value {
         let mut input = state.clone();
+        if self.observations[self.slot].repeat_commit {
+            input["repeat_commit"] = json!(true);
+        }
         if self.job.multi() {
             for (i, app) in self.job.apps.iter().enumerate() {
                 let listed = self.config.ax_pairs(app).is_some_and(|p| !p.is_empty());
@@ -2440,6 +2446,19 @@ impl Runner<'_> {
             }
         }
         self.clean(&target.label)?;
+        let press = matches!(cmd, Command::Press(_) | Command::Click(_));
+        if press
+            && self.observations[self.slot]
+                .changed_commit
+                .as_ref()
+                .is_some_and(|(role, label)| role == &target.role && label == &target.label)
+        {
+            // Keep the original before_action for the normal completion check.
+            self.gate_record("structure", "repeat_commit");
+            self.observations[self.slot].repeat_commit = true;
+            self.replan = true;
+            return Ok("continue");
+        }
         if self.job.multi()
             && let Command::Set(_, value) | Command::Type(value) = cmd
         {
@@ -2713,7 +2732,13 @@ impl Runner<'_> {
         let pixels = view.pixels_changed(&after);
         self.row["after_frame"] = json!(after.frame);
         self.row["pixels_changed"] = json!(pixels);
-        self.row["ax_changed"] = json!(view.ax != after.ax || view.surface != after.surface);
+        let ax_changed = view.ax != after.ax || view.surface != after.surface;
+        self.row["ax_changed"] = json!(ax_changed);
+        let observation = &mut self.observations[self.slot];
+        observation.repeat_commit = false;
+        observation.changed_commit =
+            (press && (ax_changed || pixels) && screen.modal_commit(&target))
+                .then(|| (target.role.clone(), target.label.clone()));
         if let Some(before) = canvas_before {
             // Window chrome may change even when the canvas receives no input.
             // A changed crop permits review, never establishes success by itself.

@@ -559,6 +559,16 @@ cannot cover both this call and verification, the usual `actor_gate` review
 applies. Earlier label, structural and risk vetoes still apply. If the
 native snapshot fails, `native_unavailable` records the probe or branch
 that failed, capped at 64 characters and without AX values.
+
+If a save or commit press changes the AX state or pixels, another press on
+the same role and label in that pinned window records `gate_reason`
+`repeat_commit` and triggers a fresh observation. The change alone does
+not prove completion. A new input in that window resets the guard.
+
+The target app still gets a full native Press walk. For other pinned apps
+hrns checks all windows, their direct children and the focused and main
+window references for app-modal dialogs or sheets. Nested document content
+does not consume this budget. Incomplete checks still block automatic input.
 Only when another pinned app leaves `modal_check` at `unknown` does the
 Press row include `modal_unknown`, with the first failing app's one-based
 `app_index` and a fixed `reason` code without AX text.

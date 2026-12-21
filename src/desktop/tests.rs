@@ -5138,6 +5138,111 @@ fn l3fix9_logs_the_conflicting_field_even_without_app_focus() {
 }
 
 #[test]
+fn repeat_commit_reobserves_and_checks_the_original_press() {
+    for label in ["Save Draft", "レビュー待ちとして保存"] {
+        let mut b = Fake {
+            apps: Some(vec!["Editor".into(), "Notes".into()]),
+            scopes: Some(
+                serde_json::from_value(json!({"Editor":[["AXButton",label]],"Notes":[]})).unwrap(),
+            ),
+            native: allowed_press().native,
+            change: Some("notification"),
+            ..gate_fixture(label, "AXTextField", "Title")
+        };
+        let mut pending = landed();
+        pending["answers"]["goal_done"]["noul"] = json!(0.1);
+        let (result, rows) = simulate(
+            &mut b,
+            false,
+            vec![
+                decision(),
+                pending,
+                ask_actor_press(),
+                actor("press #1"),
+                ask_actor_press(),
+                actor(r#"done "Saved""#),
+                landed(),
+            ],
+            3,
+            8,
+        );
+        assert_eq!(b.actions, [Command::Press(1)], "{rows:?}");
+        assert_eq!(rows[0]["ax_changed"], true);
+        assert_eq!(rows[1]["gate_reason"], "repeat_commit");
+        assert!(rows[1]["dispatch"].is_null());
+        assert!(!rows[1].to_string().contains(label));
+        assert_eq!(rows[2]["decisions"]["B"]["goal_done"]["noul"], 0.85);
+        assert_eq!(result["stop_reason"], "answered");
+        let requests = b.actor_requests.borrow();
+        let state: Value =
+            serde_json::from_str(requests[1]["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(state["repeat_commit"], true);
+    }
+}
+
+#[test]
+fn repeat_commit_is_per_window_until_another_input() {
+    let mut b = Fake {
+        apps: Some(vec!["Editor".into(), "Notes".into()]),
+        chat: true,
+        effects: true,
+        ..gate_fixture("Save", "AXTextField", "Title")
+    };
+    let save = mail_plan("press #1");
+    let (_, rows) = simulate(
+        &mut b,
+        false,
+        vec![
+            save.clone(),
+            multi_check_reply(0),
+            mail_plan("app 2"),
+            save.clone(),
+            multi_check_reply(0),
+            mail_plan("app 1"),
+            save.clone(),
+            mail_plan(r#"set #2 "new""#),
+            save,
+            multi_check_reply(1),
+        ],
+        7,
+        14,
+    );
+    assert_eq!(rows[2]["dispatch"], "ax", "{rows:?}");
+    assert_eq!(rows[4]["gate_reason"], "repeat_commit");
+    assert_eq!(rows[5]["effect"], "value");
+    assert_eq!(rows[6]["dispatch"], "ax");
+    assert_eq!(b.actions.len(), 4);
+}
+
+#[test]
+fn repeat_commit_allows_unchanged_saves_and_ordinary_buttons() {
+    for (label, unchanged) in [("Save Draft", true), ("Next", false)] {
+        let mut b = Fake {
+            unchanged,
+            ..gate_fixture(label, "AXTextField", "Title")
+        };
+        let mut replies = vec![decision()];
+        if !unchanged {
+            let mut pending = landed();
+            pending["answers"]["goal_done"]["noul"] = json!(0.1);
+            replies.push(pending);
+        }
+        replies.extend([
+            ask_actor_press(),
+            actor("press #1"),
+            review(false),
+            landed(),
+        ]);
+        let (_, rows) = simulate(&mut b, false, replies, 2, 6);
+        assert_eq!(
+            b.actions,
+            [Command::Press(1), Command::Press(1)],
+            "{rows:?}"
+        );
+    }
+}
+
+#[test]
 fn l3fix10_receipt_text_reaches_b_but_does_not_prove_success() {
     let mut b = Fake {
         change: Some("receipt"),

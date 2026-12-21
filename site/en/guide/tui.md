@@ -106,7 +106,9 @@ If a button moves before a model-selected background press, hrns can inspect the
 
 If some child control metadata is unreadable, a background press can still go to independent review once hrns has checked all targeted apps for modals. The reviewer distinguishes the selected button from nearby controls when judging navigation or applying requested app settings. If the modal check fails, even a favorable review cannot authorize an automatic press.
 
-If another pinned app leaves `modal_check` at `unknown`, look for `modal_unknown` in the step log. It gives the first app whose check failed (`app_index`, starting at 1) and the reason code (`reason`).
+For other pinned apps, hrns checks each window and its direct children, plus the focused and main window references. If another pinned app leaves `modal_check` at `unknown`, look for `modal_unknown` in the step log. It gives the first app whose check failed (`app_index`, starting at 1) and the reason code (`reason`).
+
+If pressing a save or commit button changes the screen, hrns skips a second press of the same button until another input occurs in that window. It records `repeat_commit` in `gate_reason` and checks the screen again.
 
 Add `--voice` or type `/voice` in the TUI. Allow Microphone and Speech Recognition. Press Ctrl+T to start recording and again to finish. Type `/voice` to disable it. Recognition runs on the Mac. By default, final transcripts go to the parent model. The Mac speaks short replies. Say “stop stop” or press Esc twice to stop.
 

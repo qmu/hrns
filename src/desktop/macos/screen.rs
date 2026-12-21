@@ -428,8 +428,8 @@ fn press_modal_metadata(
     optional: impl Fn(&str) -> Option<Option<Owned>>,
 ) -> Probe<bool> {
     // A known non-window, non-modal role plus an independently clear AXModal
-    // check is evidence for this child. Both Press walks still inspect every
-    // remaining node. Only the target app needs a subrole for native proof.
+    // check is evidence for this child. Only the target app needs a
+    // subrole for native proof.
     if let Err(reason) = subrole
         && reason == subrole_read_error(-25200)
         && !role.is_empty()
@@ -637,6 +637,82 @@ impl Owned {
     }
 }
 
+enum Walk {
+    Full,
+    OtherApp,
+}
+
+impl Walk {
+    fn children(&self, root: bool, read: impl FnOnce() -> Option<Vec<Owned>>) -> Probe<Vec<Owned>> {
+        // App-modal dialogs/alerts are windows. Attached sheets can also
+        // appear as direct window children even without AXSheets. Inspect
+        // both levels completely, but rows inside a list cannot own an
+        // app-modal window. Only the target needs a full uniqueness walk.
+        if matches!(self, Self::OtherApp) && !root {
+            return Ok(vec![]);
+        }
+        read().ok_or("tree.AXChildren")
+    }
+}
+
+fn check_window_links(
+    windows: &[Owned],
+    read: impl Fn(&str) -> Option<Option<Owned>>,
+) -> Probe<()> {
+    let mut linked = false;
+    for key in ["AXFocusedWindow", "AXMainWindow"] {
+        if let Some(window) = read(key).ok_or(key)? {
+            if !windows.iter().any(|item| item.same(&window)) {
+                return Err(key);
+            }
+            linked = true;
+        }
+    }
+    linked.then_some(()).ok_or("window_links")
+}
+
+#[test]
+fn other_app_window_links_require_a_known_window_and_no_failed_reads() {
+    let windows = [Owned::string("main"), Owned::string("second")];
+    assert_eq!(
+        check_window_links(&windows, |_| Some(Some(Owned::string("second")))),
+        Ok(())
+    );
+    assert_eq!(
+        check_window_links(&windows, |_| Some(None)),
+        Err("window_links")
+    );
+    for missing in [None, Some("unlisted")] {
+        let result = check_window_links(&windows, |key| {
+            if key == "AXFocusedWindow" {
+                Some(Some(Owned::string("main")))
+            } else {
+                missing.map(|name| Some(Owned::string(name)))
+            }
+        });
+        assert_eq!(result, Err("AXMainWindow"));
+    }
+}
+
+#[test]
+fn other_app_content_does_not_consume_the_modal_budget() {
+    // A window contains a list with more rows than the remaining node budget.
+    let rows = || list_size(Ok(513), 510).map(|_| vec![]);
+    assert!(Walk::OtherApp.children(false, rows).is_ok());
+    assert_eq!(
+        Walk::Full.children(false, rows).err(),
+        Some("tree.AXChildren")
+    );
+    assert_eq!(
+        Walk::OtherApp.children(true, rows).err(),
+        Some("tree.AXChildren")
+    );
+    assert_eq!(
+        Walk::OtherApp.children(true, || None).err(),
+        Some("tree.AXChildren")
+    );
+}
+
 impl Mac {
     // Share a bounded, complete walk between native Press and the focus fallback.
     // No field value is read. A false visitor result stops the walk immediately.
@@ -645,13 +721,16 @@ impl Mac {
         roots: Vec<Owned>,
         mut visit: impl FnMut(&Owned, &str) -> Probe<bool>,
     ) -> Probe<bool> {
-        self.inspect_pid_tree(self.target.pid, roots, |node, role, _| visit(node, role))
+        self.inspect_pid_tree(self.target.pid, roots, Walk::Full, |node, role, _| {
+            visit(node, role)
+        })
     }
 
     fn inspect_pid_tree(
         &self,
         pid: i32,
         roots: Vec<Owned>,
+        walk: Walk,
         mut visit: impl FnMut(&Owned, &str, bool) -> Probe<bool>,
     ) -> Probe<bool> {
         let start = Instant::now();
@@ -673,13 +752,10 @@ impl Mac {
             )? {
                 return Ok(false);
             }
-            roots_left = roots_left.saturating_sub(1);
             remaining -= 1;
             let limit = remaining.checked_sub(queue.len()).ok_or("tree.limit")?;
-            queue.extend(
-                node.bounded_list("AXChildren", limit)
-                    .ok_or("tree.AXChildren")?,
-            );
+            queue.extend(walk.children(roots_left > 0, || node.bounded_list("AXChildren", limit))?);
+            roots_left = roots_left.saturating_sub(1);
         }
         (start.elapsed() <= Duration::from_secs(2))
             .then_some(true)
@@ -687,13 +763,26 @@ impl Mac {
     }
 
     fn other_app_modal_free(&self, slot: &PinnedApp) -> Probe<bool> {
+        let pid = slot.target.pid;
+        if !slot.app.belongs(pid) {
+            return Err("tree.ownership");
+        }
         let windows = slot.app.bounded_list("AXWindows", 32).ok_or("AXWindows")?;
         let pinned = slot.window.as_ref().ok_or("pinned_window")?;
         if !windows.iter().any(|item| item.same(pinned)) {
             return Err("pinned_window");
         }
-        self.inspect_pid_tree(slot.target.pid, windows, |node, role, root| {
-            node.press_modal_free(role, root, None)
+        check_window_links(&windows, |key| slot.app.optional(key))?;
+        self.inspect_pid_tree(pid, windows, Walk::OtherApp, |node, role, root| {
+            if !node.press_modal_free(role, root, None)? {
+                return Ok(false);
+            }
+            // A non-window root or an unlisted child window invalidates
+            // the attachment boundary used by the shallow walk.
+            if role.is_empty() || root != (role == "AXWindow") {
+                return Err("tree.AXRole");
+            }
+            Ok(true)
         })
     }
 
@@ -727,7 +816,7 @@ impl Mac {
         let mut found = false;
         let mut matches = 0;
         let mut standard = false;
-        let no_modals = self.inspect_pid_tree(pid, windows, |node, role, root| {
+        let no_modals = self.inspect_pid_tree(pid, windows, Walk::Full, |node, role, root| {
             if node.same(w) {
                 // Use the same read for the modal and standard-window checks.
                 // Record the numeric AX status even if the fallback succeeds.
