@@ -27,6 +27,8 @@ pub(crate) const DEADLINE: Duration = Duration::from_millis(500);
 // One failed window or AX read must not end the feed for the whole run. No
 // pixels leave while a read is failing.
 const UNREADABLE: Duration = Duration::from_secs(2);
+// A feed that ended early is published again with a new capture and new masks.
+const RETRY: Duration = Duration::from_millis(500);
 
 pub(crate) fn socket_path(root: &Path) -> Result<PathBuf> {
     let dir = root.join(".hrns");
@@ -149,11 +151,28 @@ impl Scene {
     }
 }
 
-pub(super) struct Run(UnixStream);
-impl Drop for Run {
+struct Shut(UnixStream);
+impl Drop for Shut {
     fn drop(&mut self) {
         let _ = self.0.shutdown(Shutdown::Both);
     }
+}
+
+#[derive(Default)]
+struct Link {
+    ended: AtomicBool,
+    io: Mutex<Option<Shut>>,
+}
+pub(super) struct Run(Arc<Link>);
+impl Drop for Run {
+    fn drop(&mut self) {
+        self.0.ended.store(true, Ordering::Release);
+        self.0.io.lock().unwrap().take();
+    }
+}
+struct Connection {
+    io: UnixStream,
+    done: Arc<AtomicBool>,
 }
 
 type Rect = [f64; 4];
@@ -182,26 +201,57 @@ pub(super) fn publish(
     markers: Markers,
 ) -> Result<Run> {
     let path = socket_path(root)?;
-    let node = socket_identity(&path)?;
-    let io = crate::unix_transport::connect(&path)?;
-    if socket_identity(&path)? != node {
+    let link = Arc::new(Link::default());
+    let first = connect(&path, &link, &escape)?;
+    let run = Run(link.clone());
+    let id = id.to_owned();
+    thread::Builder::new()
+        .name("live-window".into())
+        .spawn(move || {
+            let mut sources: Vec<_> = pins.into_iter().map(|pin| pin.source()).collect();
+            serve(
+                first,
+                &id,
+                &mut sources,
+                &markers,
+                || {
+                    link.ended.load(Ordering::Acquire)
+                        || escape.load(Ordering::Acquire)
+                        || crate::CANCELLED.load(Ordering::Relaxed)
+                        || super::macos::locked()
+                },
+                || connect(&path, &link, &escape).ok(),
+            );
+        })?;
+    Ok(run)
+}
+
+fn connect(path: &Path, link: &Arc<Link>, escape: &Arc<AtomicBool>) -> Result<Connection> {
+    let node = socket_identity(path)?;
+    let io = crate::unix_transport::connect(path)?;
+    if socket_identity(path)? != node {
         bail!("live socket changed")
     }
     check_peer(&io)?;
     io.set_read_timeout(Some(DEADLINE))?;
-    let guard = Run(io.try_clone()?);
-    let monitor = Run(io.try_clone()?);
-    let id = id.to_owned();
+    let monitor = Shut(io.try_clone()?);
+    let mut slot = link.io.lock().unwrap();
+    if link.ended.load(Ordering::Acquire) {
+        bail!("desktop run ended")
+    }
+    *slot = Some(Shut(io.try_clone()?));
+    drop(slot);
     // The observer owns a duplicated descriptor. Even a blocked AX read
     // cannot keep a viewer connected after lock, Esc-Esc or run teardown.
     let done = Arc::new(AtomicBool::new(false));
     let finished = done.clone();
-    let cancelled = done.clone();
+    let escape = escape.clone();
     thread::Builder::new()
         .name("live-lock".into())
         .spawn(move || {
             let watch = unsafe { hrns_live_watch(monitor.0.as_raw_fd()) };
             if watch.is_null() {
+                finished.store(true, Ordering::Release);
                 return;
             }
             while !finished.load(Ordering::Acquire)
@@ -222,26 +272,44 @@ pub(super) fn publish(
             drop(monitor);
             unsafe { hrns_live_unwatch(watch) };
         })?;
-    thread::Builder::new()
-        .name("live-window".into())
-        .spawn(move || {
-            let _ = pump(
-                io,
-                &id,
-                pins.into_iter().map(|pin| pin.source()).collect(),
-                markers,
-                || cancelled.load(Ordering::Acquire) || super::macos::locked(),
-            );
+    Ok(Connection { io, done })
+}
+
+/// Publish until the run ends. One stalled read or stopped capture costs a
+/// moment of picture, not the rest of the run.
+fn serve(
+    first: Connection,
+    id: &str,
+    sources: &mut [impl FrameSource],
+    markers: &Markers,
+    ended: impl Fn() -> bool,
+    mut connect: impl FnMut() -> Option<Connection>,
+) {
+    let mut next = Some(first);
+    loop {
+        if let Some(Connection { io, done }) = next.take() {
+            let _ = pump(io, id, sources, markers, || {
+                done.load(Ordering::Acquire) || ended()
+            });
             done.store(true, Ordering::Release);
-        })?;
-    Ok(guard)
+            sources.iter_mut().for_each(FrameSource::stop);
+        }
+        if ended() {
+            return;
+        }
+        thread::sleep(RETRY);
+        if ended() {
+            return;
+        }
+        next = connect();
+    }
 }
 
 fn pump(
     mut io: UnixStream,
     id: &str,
-    mut sources: Vec<impl FrameSource>,
-    markers: Markers,
+    sources: &mut [impl FrameSource],
+    markers: &Markers,
     locked: impl Fn() -> bool,
 ) -> Result<()> {
     io.set_nonblocking(true)?;
@@ -421,7 +489,7 @@ mod tests {
         let running = Arc::new(AtomicUsize::new(0));
         let markers = Markers::default();
         let locked = AtomicBool::new(false);
-        let sources = [1, 2, 255].map(|pixel| Fake {
+        let mut sources = [1, 2, 255].map(|pixel| Fake {
             pixel,
             running: running.clone(),
             misses: Default::default(),
@@ -429,7 +497,7 @@ mod tests {
         });
         thread::scope(|s| {
             let task = s.spawn(|| {
-                pump(io, ID, sources.into(), markers.clone(), || {
+                pump(io, ID, &mut sources, &markers, || {
                     locked.load(Ordering::Acquire)
                 })
             });
@@ -466,7 +534,7 @@ mod tests {
                 safe: false,
             };
             let task =
-                thread::spawn(move || pump(io, ID, vec![source], Markers::default(), || false));
+                thread::spawn(move || pump(io, ID, &mut [source], &Markers::default(), || false));
             peer.read_exact(&mut [0; 32]).unwrap();
             assert_eq!(packet(&mut peer), (1, vec![]));
             if !disconnect {
@@ -487,6 +555,45 @@ mod tests {
     }
 
     #[test]
+    fn a_dropped_feed_is_published_again_until_the_run_ends() {
+        let connection = || {
+            let (io, peer) = UnixStream::pair().unwrap();
+            io.set_read_timeout(Some(DEADLINE)).unwrap();
+            peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            (Connection { io, done: Default::default() }, peer)
+        };
+        let (first, mut peer) = connection();
+        let (second, mut later) = connection();
+        let running = Arc::new(AtomicUsize::new(0));
+        let ended = AtomicBool::new(false);
+        let mut sources = [Fake {
+            pixel: 1,
+            running: running.clone(),
+            misses: Default::default(),
+            safe: true,
+        }];
+        let mut second = Some(second);
+        thread::scope(|s| {
+            let task = s.spawn(|| {
+                serve(first, ID, &mut sources, &Markers::default(),
+                    || ended.load(Ordering::Acquire), || second.take())
+            });
+            for io in [&mut peer, &mut later] {
+                let mut name = [0; 32];
+                io.read_exact(&mut name).unwrap();
+                assert_eq!(name, ID.as_bytes());
+                assert_eq!(packet(io), (1, vec![]));
+                io.write_all(&[1]).unwrap();
+                assert_eq!(packet(io), (1, vec![1, 0, 0]));
+                io.shutdown(Shutdown::Both).unwrap();
+            }
+            ended.store(true, Ordering::Release);
+            task.join().unwrap();
+        });
+        assert_eq!(running.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
     fn a_brief_unreadable_window_skips_frames_but_keeps_the_feed() {
         let (io, mut peer) = UnixStream::pair().unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
@@ -496,7 +603,7 @@ mod tests {
             misses: Arc::new(AtomicUsize::new(2)),
             safe: true,
         };
-        let task = thread::spawn(move || pump(io, ID, vec![source], Markers::default(), || false));
+        let task = thread::spawn(move || pump(io, ID, &mut [source], &Markers::default(), || false));
         peer.read_exact(&mut [0; 32]).unwrap();
         assert_eq!(packet(&mut peer), (1, vec![]));
         for expected in [vec![], vec![], vec![1, 0, 0]] {

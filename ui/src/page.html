@@ -751,6 +751,7 @@ async function syncSession(name, drain) {
 async function action(path, body, errorId) {
  if (path === "/api/stop" && columnRun) {
   stopDesktop();
+  paused = true;
   operationState.textContent = "操作を停止しています…";
  }
  const r = await api(path, body);
@@ -1299,7 +1300,7 @@ function paintLive() {
 const desktopBox = $("desktop-live"), [desktopInfo, canvas, watch, warning] = desktopBox.children;
 const [operationState, backToChat, stopOperation] = $("desktop-actions").children;
 const openDesktop = $("desktop-open");
-let desktopId, desktopGeneration, watching, sentTurn, columnRun, seenRun, latestDesktop;
+let desktopId, desktopGeneration, watching, sentTurn, columnRun, seenRun, latestDesktop, paused, lostAt, watchedAt = 0;
 function stopDesktop() {
  watching?.abort();
  watching = undefined;
@@ -1319,11 +1320,17 @@ function showDesktop(run, action) {
  if (!run?.origin?.mine || run.origin.session !== session || run.operation?.state !== "running"
      || !window.hrns?.desktop(action)) return;
  const playing = watching && !canvas.hidden;
+ if (action === "open" || columnRun !== run.id) paused = lostAt = undefined;
  columnRun = seenRun = run.id;
  stopOperation.hidden = false;
  desktopBox.hidden = !desktopId;
  operationState.textContent = playing ? "● 操作中" : desktopId ? "画面を準備しています…" : "映像が途切れました。操作は続いています。";
  if (desktopId && !watching) watch.click();
+}
+// A feed that drops out comes back by itself. Say so only when the gap lasts.
+function lostDesktop() {
+ lostAt ??= Date.now();
+ if (Date.now() - lostAt > 1500) operationState.textContent = "映像が途切れました。操作は続いています。";
 }
 function updateDesktop(run) {
  latestDesktop = run;
@@ -1364,18 +1371,23 @@ function updateDesktop(run) {
   const text = "デスクトップ操作 · 対象 " + run.target + "/" + run.count + " · 上限 " + run.fps + " fps · 個人情報が映る場合があります";
   if (desktopInfo.textContent !== text) desktopInfo.textContent = text;
   if (active && sentTurn && sentTurn === run.origin.turn && seenRun !== id) showDesktop(run, "auto");
- } else if (active && columnRun === run.id) {
-  operationState.textContent = "映像が途切れました。操作は続いています。";
- }
+  else if (active && columnRun === id && !watching && !paused) {
+   lostDesktop();
+   if (Date.now() - watchedAt > 1000) watch.click();
+  }
+ } else if (active && columnRun === run.id && !paused) lostDesktop();
 }
 watch.onclick = async () => {
  if (watching) {
   stopDesktop();
+  paused = true;
   if (columnRun) operationState.textContent = "視聴を停止しました。操作は続いています。";
   return;
  }
  if (!desktopId) return;
- if (columnRun) operationState.textContent = "画面を準備しています…";
+ watchedAt = Date.now();
+ paused = false;
+ if (columnRun && !lostAt) operationState.textContent = "画面を準備しています…";
  const controller = watching = new AbortController(), signal = controller.signal;
  watch.textContent = "視聴を停止";
  warning.textContent = "";
@@ -1409,6 +1421,7 @@ watch.onclick = async () => {
       canvas.height = image.height;
       canvas.getContext("2d").drawImage(image,0,0);
       if (columnRun && canvas.hidden) operationState.textContent = "● 操作中";
+      lostAt = undefined;
       canvas.hidden = false;
      }
      image.close();
@@ -1418,11 +1431,12 @@ watch.onclick = async () => {
    }
   }
  } catch (error) {
-  if (!signal.aborted) warning.textContent = error.message === "429" ? "同時に視聴できるのは2人までです。" : "視聴できません";
+  if (error.message === "429") paused = true;
+  if (!signal.aborted && (paused || !columnRun)) warning.textContent = paused ? "同時に視聴できるのは2人までです。" : "視聴できません";
  } finally {
   if (watching === controller) {
    stopDesktop();
-   if (columnRun) operationState.textContent = "映像が途切れました。操作は続いています。";
+   if (columnRun) lostDesktop();
   }
  }
 };
