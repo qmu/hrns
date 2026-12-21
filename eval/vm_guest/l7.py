@@ -491,7 +491,7 @@ def script(row):
     def reply(server, message):
         nonlocal board
         if "cross_app_data" in message:
-            return json.dumps(dict(consequential=message["UNTRUSTED_SCREEN_DATA"]["label"] != SAVE, reason="fixture"))
+            return l5.review_reply(message["UNTRUSTED_SCREEN_DATA"]["label"] != SAVE)
         if "questions" in message:
             if "intent" in message["questions"]:
                 note = message["state"]["note"]

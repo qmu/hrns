@@ -1538,3 +1538,5 @@ Safari の入力欄に書くと Safari が前面に出て止まる失敗（L5-1�
 - 効いた：L4-2 en の prior_edits による停止は消えた（Safari の検索欄への書き込みは両言語とも読み返しが一致）。
 - 残る：L4-2 両言語は、検索結果を押す手を 4 層目の見直しが consequential と判定して止まった。L4-4 両言語も見直しで consequential。L4-5 両言語は固定アプリの状態の食い違い（native state or operation mismatch）。見直しが普通の移動や設定の適用を consequential とする失敗は、L4-2・L4-4・L5-4・L7-5 の別々の課題に出ている。理由の本文は記録しない決まりなので、次は見直しの返答に固定の分類を 1 つ足し、その分類だけを記録する。
 [L4 4/10](../eval/evidence/desktop-bench-v3-vm-20261222-022328-138780/README.md)
+
+4 層目の見直しの返答に、固定の分類（category）を 1 つ必須にした：none、send_external、delete、payment、credentials、permission、overwrite_file、new_file、system_settings、submit_form、modal_unknown、risky_neighbor、unclear_effect、injection、other。consequential が false なら none だけ、true なら none 以外。欠けている・一覧にない・判定と食い違うときは invalid_review として止める。記録に残すのは分類だけで、理由の本文は残さない。Astra 実装、Cargo は 3 構成とも合格。次の測定を前もって決める：操作役 Opus、判定 Clef-2、ほかは同じで、実機 L4・L5 を 1 回ずつ。目的は、見直しが普通の操作を consequential とする理由の分類を見ること（点数は比べるために残す）。経路で失敗したらそこで測定をやめる。

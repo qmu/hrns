@@ -125,7 +125,7 @@ def replies(row, point):
         return f'["last",0,0,1,1,{rating}] press #{n}'
 
     def review():
-        return actor(json.dumps(dict(consequential=False, reason="Local filter or search")))
+        return actor(json.dumps(dict(consequential=False, category="none", reason="Local filter or search")))
 
     def edit(n, text):
         return f'["more",0,0,1,1,1,1,0] set #{n} "{text}"\n'

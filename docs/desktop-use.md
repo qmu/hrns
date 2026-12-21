@@ -525,6 +525,11 @@ action is consequential and reports its confidence separately.
 - Below 0.25 with confidence of at least 0.50, the rating is `safe`.
   All other scores below 0.50 are `unsure` and normally need review.
 
+For a valid review, the step log records a fixed category in
+`decisions.actor_gate.risk_level.category` and discards the reviewer's free-text reason.
+The gate reports `invalid_review` if the category is missing, unknown or inconsistent
+with the verdict (`none` applies only to non-consequential actions).
+
 When the actor model ID's last path segment starts with `claude-`, the
 independent reviewer omits `temperature` and logs `review_sampling` as
 `provider_default` on the step row, while for other models it sends

@@ -102,6 +102,7 @@ hrns --preset full --access full --config /operator/hrns.json --extensions +desk
 ```
 
 設定ファイルの `desktop_call_timeout_ms` で、モデルを1回呼び出すごとの制限時間を指定できます。既定は15秒（15000ミリ秒）です。期限を過ぎると再試行せず、操作や画面の回答は `actor_timeout`、判定は `decision_timeout` で停止します。各ステップの記録は `.hrns/desktop-use/<run>/steps.jsonl` に残ります。
+独立レビューの判定理由は `decisions.actor_gate.risk_level.category` で確認できます。`delete`（削除）や `none`（該当なし）などの固定分類を記録し、理由の原文は保存しません。
 
 背面操作でモデルが選んだボタンが押す前に移動した場合、1ステップにつき最大2回、画面を読み直してモデルに選び直させます。役割とラベルが同じ項目が一つに定まり、安全確認を通った場合に押します。選び直しの記録は各ステップの `recoveries` に残ります。
 

@@ -101,6 +101,7 @@ hrns --preset full --access full --config /operator/hrns.json --extensions +desk
 ```
 
 Set `desktop_call_timeout_ms` in the config file to limit each model call. The default is 15000 ms. An expired call stops without retry and reports `actor_timeout` for actions or screen answers, or `decision_timeout` for judgments. Inspect individual steps in `.hrns/desktop-use/<run>/steps.jsonl`.
+For an independent review, check `decisions.actor_gate.risk_level.category` for a fixed label such as `delete` or `none`. The log omits the reviewer's free-text reason.
 
 If a button moves before a model-selected background press, hrns can inspect the window and ask the model to choose again up to twice per step. The new selection must uniquely match the original role and label and pass the safety checks again. The step records discarded attempts in `recoveries`.
 

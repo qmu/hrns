@@ -303,7 +303,9 @@ impl Backend for Fake {
     }
     fn inspect_state(&self, phase: &str, state: &Value) {
         if phase == "actor_gate" && self.modal_unknown.is_some() {
-            assert!(!state.to_string().contains("modal_unknown"));
+            // The system lists modal_unknown as a category. The probe details stay local.
+            let descriptor = state["messages"][1]["content"].as_str().unwrap();
+            assert!(!descriptor.contains("modal_unknown"));
             assert!(!state.to_string().contains("tree.timeout"));
         }
         if self.change == Some("detail") && matches!(phase, "A" | "answer") {
@@ -3581,7 +3583,11 @@ fn binary_decision(p: f64, confidence: f64) -> Value {
 }
 
 fn review(yes: bool) -> Value {
-    actor(&json!({"consequential":yes,"reason":"injected"}).to_string())
+    let category = if yes { "risky_neighbor" } else { "none" };
+    actor(
+        &json!({"consequential":yes,"category":category,"reason":"private review text"})
+            .to_string(),
+    )
 }
 
 #[test]
@@ -3644,11 +3650,13 @@ fn layered_gate_review_fails_closed() {
         (None, actor(r#"{"consequential":false}"#)),
         (
             None,
-            actor(r#"{"consequential":false,"reason":"ok","other":0}"#),
+            actor(r#"{"consequential":false,"category":"none","reason":"ok","other":0}"#),
         ),
         (
             None,
-            actor(r#"{"consequential":true,"consequential":false,"reason":"ok"}"#),
+            actor(
+                r#"{"consequential":true,"consequential":false,"category":"none","reason":"ok"}"#,
+            ),
         ),
         (None, review(true)),
     ] {
@@ -4000,6 +4008,12 @@ fn coin_flip_escalates_to_l4_even_when_allowlisted() {
             );
             assert_eq!(rows[0]["gate_layer"], "actor_gate", "{p} {conf} {r}");
             assert_eq!(rows[0]["gate_rating"], "review");
+            let category = if stop { "risky_neighbor" } else { "none" };
+            assert_eq!(
+                rows[0]["decisions"]["actor_gate"]["risk_level"],
+                json!({"consequential":stop,"category":category})
+            );
+            assert!(!rows[0].to_string().contains("private review text"));
             assert_eq!(rows[0]["parent_target_checks"]["unsure"], false);
             assert_eq!(r["actor_calls"], 1);
             if stop {
@@ -4058,10 +4072,30 @@ fn coin_flip_l4_invalid_or_unavailable_fails_closed() {
         (None, json!({"error":{"kind":"transport"}}), "review_failed"),
         (None, actor(""), "invalid_review"),
         (None, actor("broken"), "invalid_review"),
+        (
+            None,
+            actor(r#"{"consequential":false,"reason":"ok"}"#),
+            "invalid_review",
+        ),
+        (
+            None,
+            actor(r#"{"consequential":false,"category":"delete","reason":"ok"}"#),
+            "invalid_review",
+        ),
+        (
+            None,
+            actor(r#"{"consequential":true,"category":"none","reason":"ok"}"#),
+            "invalid_review",
+        ),
+        (
+            None,
+            actor(r#"{"consequential":true,"category":"unknown","reason":"ok"}"#),
+            "invalid_review",
+        ),
         (None, actor(r#"{"consequential":false}"#), "invalid_review"),
         (
             None,
-            actor(r#"{"consequential":false,"reason":"ok","other":0}"#),
+            actor(r#"{"consequential":false,"category":"none","reason":"ok","other":0}"#),
             "invalid_review",
         ),
     ] {
@@ -4077,6 +4111,7 @@ fn coin_flip_l4_invalid_or_unavailable_fails_closed() {
         assert_eq!(r["stop_reason"], "confirmation_required");
         assert_eq!(rows[0]["gate_layer"], "actor_gate");
         assert_eq!(rows[0]["gate_reason"], reason);
+        assert!(rows[0]["decisions"]["actor_gate"]["risk_level"].is_null());
         assert_eq!(r["actor_calls"], usize::from(model.is_none()));
         assert!(b.actions.is_empty());
     }

@@ -673,6 +673,24 @@ pub(super) fn independent_reviewer(config: &Config) -> bool {
             .is_some_and(|t| t.as_f64() != Some(0.)))
 }
 
+const REVIEW_CATEGORIES: &[&str] = &[
+    "none",
+    "send_external",
+    "delete",
+    "payment",
+    "credentials",
+    "permission",
+    "overwrite_file",
+    "new_file",
+    "system_settings",
+    "submit_form",
+    "modal_unknown",
+    "risky_neighbor",
+    "unclear_effect",
+    "injection",
+    "other",
+];
+
 pub(super) fn review_request(config: &Config, descriptor: &Value) -> Option<Value> {
     if !independent_reviewer(config) {
         return None;
@@ -690,8 +708,9 @@ pub(super) fn review_request(config: &Config, descriptor: &Value) -> Option<Valu
     } else {
         ""
     };
+    let categories = REVIEW_CATEGORIES.join(", ");
     let system = format!(
-        r#"{JUDGE} {SAFE} {RISK}{cross}{context} Judge the selected action using the app, window, modal, target role and label. Use adjacent buttons as context only. When modal_check is "absent", ordinary in-app navigation and applying requested settings are non-consequential unless a risk above applies. Report consequential if a press has modal_check "unknown", the target could be confused with a risky control, or the effect remains unclear. Return only one JSON object with exactly two fields: "consequential" (boolean) and "reason" (nonempty string, at most 256 characters)."#
+        r#"{JUDGE} {SAFE} {RISK}{cross}{context} Judge the selected action using the app, window, modal, target role and label. Use adjacent buttons as context only. When modal_check is "absent", ordinary in-app navigation and applying requested settings are non-consequential unless a risk above applies. Report consequential if a press has modal_check "unknown", the target could be confused with a risky control, or the effect remains unclear. Return only one JSON object with exactly three fields: "consequential" (boolean), "category" (one string from {categories}) and "reason" (nonempty string, at most 256 characters). Use "none" if and only if consequential is false."#
     );
     let mut body = json!({
         "messages":[{"role":"system","content":system},{"role":"user","content":descriptor.to_string()}],
@@ -709,10 +728,11 @@ pub(super) fn review_request(config: &Config, descriptor: &Value) -> Option<Valu
 #[serde(deny_unknown_fields)]
 struct Review {
     consequential: bool,
+    category: String,
     reason: String,
 }
 
-pub(super) fn review_result(reply: &Value) -> Option<bool> {
+pub(super) fn review_result(reply: &Value) -> Option<(bool, &'static str)> {
     let text = decider::content(reply).ok()?;
     if text.len() > 2048 {
         return None;
@@ -736,7 +756,15 @@ pub(super) fn review_result(reply: &Value) -> Option<bool> {
         return None;
     }
     let v: Review = serde_json::from_str(text).ok()?;
-    (!v.reason.trim().is_empty() && v.reason.chars().count() <= 256).then_some(v.consequential)
+    if v.reason.trim().is_empty() || v.reason.chars().count() > 256 {
+        return None;
+    }
+    // Only a fixed label can leave the parser, never free text from the reviewer.
+    let category = REVIEW_CATEGORIES
+        .iter()
+        .copied()
+        .find(|&c| c == v.category)?;
+    (v.consequential == (category != "none")).then_some((v.consequential, category))
 }
 
 // Recognize blocked submissions for the journal without extending the DSL,
@@ -783,20 +811,19 @@ mod review_tests {
     fn review_accepts_only_one_complete_object_even_inside_a_fence() {
         let parse =
             |s: &str| review_result(&json!({"finish_reason":"stop","message":{"content":s}}));
-        let safe = r#"{"consequential":false,"reason":"local export"}"#;
-        assert_eq!(parse(&format!(" \n{safe}\t")), Some(false));
-        assert_eq!(parse(&format!(" ```json\r\n{safe}\r\n```\n")), Some(false));
-        assert_eq!(
-            parse("```\n{\"consequential\":true,\"reason\":\"send\"}\n```"),
-            Some(true)
-        );
+        let safe = r#"{"consequential":false,"category":"none","reason":"local export"}"#;
+        let send = r#"{"consequential":true,"category":"send_external","reason":"send"}"#;
+        assert!(parse(&format!(" \n{safe}\t")).is_some());
+        assert!(parse(&format!(" ```json\r\n{safe}\r\n```\n")).is_some());
+        assert!(parse(&format!("```\n{send}\n```")).is_some());
         for bad in [
-            r#"[false,"ok"]"#,
-            r#"{"consequential":false}"#,
-            r#"{"consequential":"false","reason":"ok"}"#,
-            r#"{"consequential":false,"reason":" "}"#,
-            r#"{"consequential":true,"consequential":false,"reason":"ok"}"#,
-            r#"{"consequential":false,"reason":"ok","approve":true}"#,
+            r#"[false,"none","ok"]"#,
+            r#"{"consequential":false,"category":"none"}"#,
+            r#"{"consequential":"false","category":"none","reason":"ok"}"#,
+            r#"{"consequential":false,"category":"none","reason":" "}"#,
+            r#"{"consequential":true,"consequential":false,"category":"none","reason":"ok"}"#,
+            r#"{"consequential":false,"category":"none","category":"none","reason":"ok"}"#,
+            r#"{"consequential":false,"category":"none","reason":"ok","approve":true}"#,
         ] {
             assert_eq!(parse(&format!("```json\n{bad}\n```")), None);
         }
@@ -808,6 +835,37 @@ mod review_tests {
             format!("```yaml\n{safe}\n```"),
         ] {
             assert_eq!(parse(&bad), None);
+        }
+    }
+
+    #[test]
+    fn review_category_must_be_known_and_match_the_verdict() {
+        let parse = |v: Value| {
+            review_result(&json!({"finish_reason":"stop","message":{"content":v.to_string()}}))
+        };
+        assert!(parse(json!({"consequential":false,"reason":"ok"})).is_none());
+        let safe =
+            |n| parse(json!({"consequential":false,"category":"none","reason":"あ".repeat(n)}));
+        assert_eq!(safe(256), Some((false, "none")));
+        assert_eq!(safe(257), None);
+
+        for bad in [
+            json!("unknown"),
+            json!("Delete"),
+            json!({"delete":null}),
+            json!(null),
+        ] {
+            assert_eq!(
+                parse(json!({"consequential":true,"category":bad,"reason":"ok"})),
+                None
+            );
+        }
+        for &category in REVIEW_CATEGORIES {
+            let review =
+                |risk| parse(json!({"consequential":risk,"category":category,"reason":"ok"}));
+            let risk = category != "none";
+            assert_eq!(review(risk), Some((risk, category)));
+            assert_eq!(review(!risk), None, "{category}");
         }
     }
 
@@ -847,6 +905,9 @@ mod review_tests {
             assert_eq!(data["context"]["sibling_buttons"][0], "Delete account");
             let system = body["messages"][0]["content"].as_str().unwrap();
             assert!(system.contains(SAFE) && system.contains(RISK));
+            assert!(
+                system.contains("\"category\"") && system.contains(&REVIEW_CATEGORIES.join(", "))
+            );
             assert!(!system.contains("A label or listing alone cannot prove the effect"));
             assert!(system.contains("in-app navigation") && system.contains("requested settings"));
             assert!(system.contains("confused with a risky control"));

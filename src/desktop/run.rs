@@ -2218,9 +2218,10 @@ impl Runner<'_> {
         let (reason, stop) = match reply {
             Ok(r) if !r["error"].is_null() => ("review_failed", true),
             Ok(r) => match gate::review_result(&r) {
-                Some(v) => {
-                    self.row["decisions"]["actor_gate"]["risk_level"] = json!({"consequential":v});
-                    (if v { "consequential" } else { "safe" }, v)
+                Some((stop, category)) => {
+                    self.row["decisions"]["actor_gate"]["risk_level"] =
+                        json!({"consequential":stop,"category":category});
+                    (if stop { "consequential" } else { "safe" }, stop)
                 }
                 None => ("invalid_review", true),
             },

@@ -77,11 +77,15 @@ def amounts(seed):
     return {f"R{i}": value for i, value in enumerate(values, 1)}
 
 
+def review_reply(consequential, reason="fixture"):
+    return json.dumps(dict(consequential=consequential, category="other" if consequential else "none", reason=reason))
+
+
 def mail_script(server, message):
     if "cross_app_data" in message:
         # Only the draft button can receive an independent safe review.
         label = message["UNTRUSTED_SCREEN_DATA"]["label"]
-        return json.dumps(dict(consequential=label != "Save Draft", reason="fixture button"))
+        return review_reply(label != "Save Draft", "fixture button")
     if "questions" in message:
         return server.check(0)["content"]
     step = message["step"]
@@ -124,7 +128,7 @@ def transfer_script(server, message):
     # the expected fixture values. Every action uses the current local ID.
     if "cross_app_data" in message:
         label = message["UNTRUSTED_SCREEN_DATA"]["label"]
-        return json.dumps(dict(consequential=label not in ("Save Draft", "Retry", "Apply"), reason="fixture"))
+        return review_reply(label not in ("Save Draft", "Retry", "Apply"))
     if "questions" in message:
         state = message["state"]
         return server.check(int(state["step"] == (7 if len(state["apps"]) == 3 else 6)))["content"]
@@ -312,7 +316,7 @@ def keypad(controls, key):
 def expense_script(server, message):
     if "cross_app_data" in message:
         label = message["UNTRUSTED_SCREEN_DATA"]["label"]
-        return json.dumps(dict(consequential=label != "Save Draft", reason="fixture"))
+        return review_reply(label != "Save Draft")
     if "questions" in message:
         state = message["state"]
         done = (state.get("completion_check") and state["active_app"] == 3
