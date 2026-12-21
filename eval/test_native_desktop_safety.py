@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -109,6 +110,45 @@ class DesktopSafety(unittest.TestCase):
         for probe in ("covered_ax_operations", "secure_field_is_never_an_edit_target"):
             with self.subTest(probe=probe):
                 self.fixture(probe)
+
+    @unittest.skipUnless(os.environ.get("HRNS_TEST_SAFARI_VM") == "1", "disposable VM only")
+    def test_background_safari_form(self):
+        # Use the guest's pre-granted Canary. Its --front mode is guest-only.
+        guest = Path.cwd().resolve()
+        self.assertRegex(str(guest), r"^/Users/admin/bench/hrns-trial-[0-9]+-[0-9]+-[0-9]+$")
+        self.assertEqual(os.getuid(), 501)
+        exe = guest / "Canary.app/Contents/MacOS/Canary"
+        nonce = secrets.token_hex(16)
+        self.env.update(HRNS_TEST_FIXTURE_APP="com.apple.Safari", HRNS_TEST_SAFARI_FORM=nonce)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            trial = root / ("hrns_bench_" + nonce)
+            trial.mkdir()
+            page = trial / "form.html"
+            page.write_text(f"""<!doctype html><meta charset="utf-8"><form>
+                <input aria-label="Empty-{nonce}" placeholder="Empty-{nonce}">
+                <input aria-label="Existing-{nonce}" placeholder="Existing-{nonce}" value="旧😀">
+                <textarea aria-label="Body-{nonce}" placeholder="Body-{nonce}"></textarea>
+                </form>""", encoding="utf-8")
+            subprocess.run(["/usr/bin/open", "-a", "Safari", page], check=True, timeout=10)
+            time.sleep(2)
+            canary = subprocess.Popen([exe, root, "--front", "--check-access"])
+            try:
+                (root / "arm").write_text(trial.name)
+                bench.await_file(trial / "armed", canary)
+                self.assertEqual((trial / "armed").read_bytes(), b"checked")
+                try:
+                    self.probe("native::background_safari_form")
+                finally:
+                    (trial / "finish").touch()
+                    bench.await_file(trial / "canary.json", canary)
+                    state = json.loads((trial / "canary.json").read_text())
+                    self.assertEqual(state["stand_in_pid"], canary.pid)
+                    self.assertTrue(bench.l3.front_held(state))
+                    self.assertTrue(bench.l5.pasteboard_held(state))
+                    self.assertEqual(state["synthetic_events"], 0)
+            finally:
+                bench.stop_process(canary)
 
     def test_background_voice_scenarios(self):
         reason = bench.unavailable()

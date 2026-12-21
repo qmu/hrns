@@ -881,7 +881,7 @@ impl Mac {
                 e.set_attr("AXValue", new.0)
             }
             Command::Set(..) if e.writable("AXValue") => {
-                self.replace_field(e, cmd, target, live, first)
+                self.replace_field(e, cmd, target, live, first, None)
             }
             // Some native editors expose only range replacement. This route
             // never posts keys and is unavailable to the foreground driver.

@@ -16,6 +16,11 @@ struct Field {
     moved_after: Option<usize>,
     dropped: Option<usize>,
     unselectable: bool,
+    activate_on: Option<&'static str>,
+    no_focus: bool,
+    changed_on_select: bool,
+    readonly: Option<&'static str>,
+    stop_after_range: Option<&'static str>,
     selection: Option<isize>,
     sent: Vec<String>,
     actions: Vec<&'static str>,
@@ -42,6 +47,11 @@ fn target() -> Element {
 
 impl SetBackend for Field {
     fn recheck(&self) -> Result<()> {
+        if let Some(reason) = self.stop_after_range
+            && self.selection.is_some()
+        {
+            bail!("{reason}")
+        }
         let mut expected = target();
         if self.memo {
             expected.id = "#6".into();
@@ -59,12 +69,20 @@ impl SetBackend for Field {
         }
         Ok(())
     }
+    fn background(&self) -> bool {
+        !self
+            .activate_on
+            .is_some_and(|action| self.actions.contains(&action))
+    }
+    fn writable(&self, attr: &str) -> bool {
+        self.readonly != Some(attr)
+    }
     fn value(&self) -> Result<Owned> {
-        if let Some(value) = self.delayed
-            && !self.actions.is_empty()
-        {
+        if self.actions.contains(&"value") {
             self.reads.set(self.reads.get() + 1);
-            if self.reads.get() == 3 {
+            if let Some(value) = self.delayed
+                && self.reads.get() == 3
+            {
                 return Ok(Owned::string(value));
             }
         }
@@ -74,8 +92,7 @@ impl SetBackend for Field {
         self.actions.push("value");
         self.focused = true;
         if self.direct {
-            assert!(value.same(&Owned::string("Draft")));
-            self.value = "Draft".into();
+            self.value = value.as_text().unwrap();
         }
         Ok(())
     }
@@ -87,15 +104,15 @@ impl SetBackend for Field {
     fn focused(&self) -> bool {
         self.focused
     }
-    fn app_focus_matches(&self) -> Result<Option<bool>> {
-        if self.web_area {
-            return Ok(if web_focus_proxy("AXWebArea", true, || true) {
-                None
-            } else {
-                Some(false)
-            });
+    fn app_focus(&self) -> Result<FocusBinding> {
+        if self.web_area && web_focus_proxy("AXWebArea", true, || true) {
+            return Ok(FocusBinding::WebAreaScan);
         }
-        Ok(self.app_focus)
+        match self.app_focus {
+            Some(true) => Ok(FocusBinding::Direct),
+            Some(false) => bail!("focus_mismatch"),
+            None => Ok(FocusBinding::WindowScan),
+        }
     }
     fn other_focused_input(&self) -> Result<bool> {
         Ok(self.other)
@@ -103,6 +120,11 @@ impl SetBackend for Field {
     fn select_all(&mut self, length: isize) -> Result<()> {
         self.actions.push("select");
         assert_eq!(length as usize, self.value.encode_utf16().count());
+        self.focused = !self.no_focus;
+        if self.changed_on_select {
+            self.value.push('!');
+        }
+
         if !self.unselectable {
             self.selection = Some(length);
         }
@@ -469,5 +491,182 @@ fn l3fix10_nstextview_description_is_not_set_identity() {
     for description in [None, Some(""), Some("Status: Approved")] {
         let after = read(description).expect("advertised description can become unreadable");
         assert_eq!(before.difference(&after), None);
+    }
+}
+
+fn safari(b: &mut Field, text: &str) -> Result<()> {
+    replace_web_field(b, text, &mut WebSet::default())
+}
+
+#[test]
+fn safari_selects_even_empty_then_writes_once_without_focus_or_keys() {
+    for old in ["", "旧😀e\u{301}", "Draft"] {
+        let mut b = Field {
+            value: old.into(),
+            web_area: true,
+            direct: true,
+            ..Default::default()
+        };
+        let mut web = WebSet::default();
+        replace_web_field(&mut b, "Draft", &mut web).unwrap();
+        let readback = if old == "Draft" {
+            "already_matched"
+        } else {
+            "match"
+        };
+        assert_eq!(
+            json!(web),
+            json!({
+                "method":"selected_range_then_value", "range_writable":true, "value_writable":true,
+                "range_sent":true, "range_verified":true, "field_focused":true, "focus_binding":"web_area_scan",
+                "background_before":true, "background_after_range":true, "value_sent":true,
+                "background_after_value":true, "readback":readback, "failed_phase":null, "prior_edits":null
+            })
+        );
+        assert_eq!(b.actions, ["select", "value"]);
+        assert_eq!(b.selection, Some(old.encode_utf16().count() as isize));
+        assert_eq!(b.value, "Draft");
+        assert!(b.sent.is_empty());
+    }
+}
+
+#[test]
+fn safari_stops_on_activation_or_unverified_selection_before_value() {
+    for (mut b, reason) in [
+        (
+            Field {
+                activate_on: Some("select"),
+                ..Default::default()
+            },
+            UNSUPPORTED,
+        ),
+        (
+            Field {
+                no_focus: true,
+                ..Default::default()
+            },
+            "focus_mismatch",
+        ),
+        (
+            Field {
+                app_focus: Some(false),
+                ..Default::default()
+            },
+            "focus_mismatch",
+        ),
+        (
+            Field {
+                web_area: true,
+                other: true,
+                ..Default::default()
+            },
+            "focus_mismatch",
+        ),
+        (
+            Field {
+                unselectable: true,
+                ..Default::default()
+            },
+            "nonempty_unselectable",
+        ),
+        (
+            Field {
+                changed_on_select: true,
+                ..Default::default()
+            },
+            "target_changed",
+        ),
+    ] {
+        b.direct = true;
+        assert_eq!(safari(&mut b, "Draft").unwrap_err().to_string(), reason);
+        assert_eq!(b.actions, ["select"]);
+    }
+}
+
+#[test]
+fn safari_preflights_both_attributes_before_any_input() {
+    for key in ["AXValue", "AXSelectedTextRange"] {
+        let mut b = Field {
+            readonly: Some(key),
+            direct: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            safari(&mut b, "Draft").unwrap_err().to_string(),
+            UNSUPPORTED
+        );
+        assert!(b.actions.is_empty());
+    }
+}
+
+#[test]
+fn safari_bounded_readback_never_repeats_or_falls_back() {
+    let text = "新😀e\u{301}";
+    for (delayed, reads) in [(Some(text), 3), (Some("other"), 3), (None, 4)] {
+        let mut b = Field {
+            delayed,
+            app_focus: Some(true),
+            ..Default::default()
+        };
+        let mut web = WebSet::default();
+        let result = replace_web_field(&mut b, text, &mut web);
+        assert_eq!(web.focus_binding, Some("direct"));
+        if delayed == Some(text) {
+            result.unwrap();
+            assert_eq!(web.readback, Some("match"));
+        } else {
+            assert_eq!(web.failed_phase, Some("value_readback"));
+            assert_eq!(
+                web.readback,
+                Some(if delayed.is_some() {
+                    "mismatch"
+                } else {
+                    "unchanged"
+                })
+            );
+            assert_eq!(result.unwrap_err().to_string(), "effect_not_observed");
+        }
+        assert_eq!(b.actions, ["select", "value"]);
+        assert!(b.sent.is_empty());
+        assert_eq!(b.reads.get(), reads);
+    }
+}
+
+#[test]
+fn safari_activation_receipt_records_only_the_stages_observed() {
+    for action in ["select", "value"] {
+        let mut b = Field {
+            activate_on: Some(action),
+            direct: true,
+            ..Default::default()
+        };
+        let mut web = WebSet::default();
+        let err = replace_web_field(&mut b, "first\nsecond", &mut web).unwrap_err();
+        assert_eq!(err.to_string(), UNSUPPORTED);
+        assert_eq!(web.range_sent, Some(true));
+        if action == "select" {
+            assert_eq!(web.failed_phase, Some("background_after_range"));
+            assert_eq!(web.background_after_range, Some(false));
+            assert!(web.value_sent.is_none() && web.background_after_value.is_none());
+            assert_eq!(b.actions, ["select"]);
+        } else {
+            assert_eq!(web.failed_phase, Some("background_after_value"));
+            assert_eq!(web.background_after_value, Some(false));
+            assert_eq!(web.value_sent, Some(true));
+            assert_eq!(b.actions, ["select", "value"]);
+        }
+        assert!(web.readback.is_none());
+    }
+}
+
+#[test]
+fn safari_rechecks_liveness_and_identity_after_range() {
+    for reason in ["cancelled", "timeout", "screen_locked", "target_changed"] {
+        let mut b = Field {
+            stop_after_range: Some(reason),
+            ..Default::default()
+        };
+        assert_eq!(safari(&mut b, "Draft").unwrap_err().to_string(), reason);
+        assert_eq!(b.actions, ["select"]);
     }
 }

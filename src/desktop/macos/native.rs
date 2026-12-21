@@ -194,11 +194,11 @@ fn covered_ax_operations() {
         Command::Key("cmd+f".into()),
     ] {
         let target = mac.prepare(&cmd, &view).unwrap();
-        let mut input = None;
+        let mut input = Dispatch::default();
         assert!(!consequential(&target.label));
         mac.dispatch(&cmd, &target, None, &|| true, &mut input)
             .unwrap();
-        assert!(matches!(input, Some(Input::Ax(_))));
+        assert!(matches!(input.first_input, Some(Input::Ax(_))));
         mac.tick();
         let after = mac.observe().unwrap();
         assert!(!after.surface.frontmost);
@@ -303,4 +303,59 @@ fn l3fix9_native_document_prepare_rechecks_handle_and_metadata() {
     assert!(target.label.is_empty());
     mac.recheck(mac.prepared.as_ref().unwrap(), &cmd, &target)
         .unwrap();
+}
+
+#[test]
+#[ignore = "requires the disposable Safari form and foreground Canary"]
+fn background_safari_form() {
+    let nonce = std::env::var("HRNS_TEST_SAFARI_FORM").unwrap();
+    assert!(nonce.len() == 32 && nonce.bytes().all(|b| b.is_ascii_hexdigit()));
+    let mut mac = background_fixture().unwrap();
+    assert!(mac.background_safari());
+    let mut view = mac.observe().unwrap();
+    let fields = [
+        ("Empty", "日本語😀"),
+        ("Existing", "New"),
+        ("Body", "one\ntwo"),
+    ];
+    for (i, (name, text)) in fields.iter().enumerate() {
+        assert!(!view.surface.frontmost);
+        let label = format!("{name}-{nonce}");
+        let mut hits = view
+            .ax
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.set && e.label == label);
+        let n = hits.next().unwrap().0 + 1;
+        assert!(hits.next().is_none());
+        let cmd = Command::Set(n, text.to_string());
+        let target = mac.prepare(&cmd, &view).unwrap();
+        assert!(mac.gate_screen(&target).unwrap().in_web_area);
+        let mut receipt = Dispatch::default();
+        mac.dispatch(&cmd, &target, None, &|| true, &mut receipt)
+            .unwrap();
+        assert!(matches!(receipt.first_input, Some(Input::Ax(_))));
+        assert_eq!(receipt.web_set.unwrap().readback, Some("match"));
+        mac.tick();
+        let after = mac.observe().unwrap();
+        assert!(!after.surface.frontmost);
+        assert_eq!(view.surface.generation, after.surface.generation);
+        for (j, (name, value)) in fields.iter().enumerate() {
+            let label = format!("{name}-{nonce}");
+            let index = after
+                .ax
+                .iter()
+                .position(|e| e.set && e.label == label)
+                .unwrap();
+            let expected = if j <= i {
+                *value
+            } else if j == 1 {
+                "旧😀"
+            } else {
+                ""
+            };
+            assert!(mac.value_matches(&Command::Set(index + 1, expected.into()), &after.ax[index]));
+        }
+        view = after;
+    }
 }

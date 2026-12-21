@@ -163,6 +163,15 @@ back every edited field in that app. A changed value or lost field stops the run
 Multiline copies require a writable `AXValue` on an `AXTextArea`. They never
 fall back to typing Return or replacing a selection.
 
+For a background Safari web text field or text area, `set` selects the full
+UTF-16 range (including an empty range) and checks focus, the unchanged field
+and Safari's background state before writing `AXValue` once. If Safari comes
+forward after selection, hrns stops before writing. If bounded reads cannot
+confirm the value, it stops with `effect_not_observed`. It never sets
+`AXFocused` or retries by typing. The step's `web_set` records checks and
+failure phases without field contents. `already_matched` means the value was
+already present. An AX match cannot prove a DOM input event or a React update.
+
 For example, a parent can bind TextEdit, Calculator and Safari for an expense
 draft. Allow reading in TextEdit, the required keypad buttons in Calculator,
 and the total field and draft button in Safari. The actor can use Calculator's

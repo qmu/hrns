@@ -274,6 +274,9 @@ impl Backend for Fake {
             .as_ref()
             .map_or(self.slot == 1, |a| a[self.slot] == "Safari")
     }
+    fn background_safari(&self) -> bool {
+        self.incident_form() && self.browser() && self.mode != Some(Mode::Drive)
+    }
     fn calculator(&self) -> bool {
         self.apps
             .as_ref()
@@ -749,6 +752,7 @@ impl Backend for Fake {
             ax[4].id = "#5".into();
         }
         if self.incident_form() && self.browser() {
+            surface.frontmost = false;
             ax = (1..=24).map(element).collect();
             ax[19].label = "Save Draft".into();
             for (field, label) in ax[21..]
@@ -768,7 +772,6 @@ impl Backend for Fake {
                     field.id = format!("#{}", i + 1);
                 }
                 surface.generation = removed as u64;
-                surface.frontmost = false;
                 ax[19 - removed].enabled = self.actions.len() < 4;
             }
         }
@@ -879,7 +882,7 @@ impl Backend for Fake {
         e: &Element,
         approval: Option<[u8; 32]>,
         active: &dyn Fn() -> bool,
-        first_input: &mut Option<run::Input>,
+        receipt: &mut run::Dispatch,
     ) -> Result<()> {
         assert!(active());
         assert_eq!(self.previews.last(), Some(action));
@@ -901,7 +904,13 @@ impl Backend for Fake {
             bail!("target_changed")
         }
         self.sequence.push("act");
-        *first_input = Some(if self.mode == Some(Mode::Drive) {
+        if self.background_safari()
+            && self.gate_screen(e)?.in_web_area
+            && matches!(action, Command::Set(..))
+        {
+            receipt.web_set = Some(run::WebSet::default());
+        }
+        receipt.first_input = Some(if self.mode == Some(Mode::Drive) {
             run::Input::Events(run::clock_ns())
         } else if self.locked && action.locked_scroll().is_some() {
             run::Input::PidKey(run::clock_ns())
@@ -6344,6 +6353,18 @@ fn l5_incident_recheck_all_fields_across_replans_before_draft() {
         assert_eq!(r["stop_reason"], reason, "{rows:?}");
         assert_eq!(b.actions.len(), count);
         assert!(!b.actions.contains(&Command::Press(20)));
+        let edit = &rows[4]["web_set"];
+        if change == "incident_overwrite" {
+            assert_eq!(edit["prior_edits"], "mismatch");
+            assert_eq!(edit["failed_phase"], "prior_edits");
+        } else {
+            assert_eq!(edit["prior_edits"], "match");
+            assert!(edit["failed_phase"].is_null());
+        }
+        if change == "incident_late" {
+            assert_eq!(rows[6]["web_set"]["failed_phase"], "prior_edits");
+            assert!(rows[6]["dispatch"].is_null());
+        }
         assert!(!json!(rows).to_string().contains("E-12893"));
     }
 }

@@ -1,13 +1,22 @@
 use super::*;
-use crate::desktop::run::FocusMismatch;
+use crate::desktop::run::{FocusMismatch, WebSet};
+
+#[derive(PartialEq)]
+enum FocusBinding {
+    Direct,
+    WebAreaScan,
+    WindowScan,
+}
 
 trait SetBackend {
     fn recheck(&self) -> Result<()>;
+    fn background(&self) -> bool;
+    fn writable(&self, attr: &str) -> bool;
     fn value(&self) -> Result<Owned>;
     fn set_ax_value(&mut self, value: &Owned) -> Result<()>;
     fn focus(&mut self) -> Result<()>;
     fn focused(&self) -> bool;
-    fn app_focus_matches(&self) -> Result<Option<bool>>;
+    fn app_focus(&self) -> Result<FocusBinding>;
     fn other_focused_input(&self) -> Result<bool>;
     fn select_all(&mut self, length: isize) -> Result<()>;
     fn selected_all(&self, length: isize) -> bool;
@@ -92,26 +101,122 @@ fn web_focus_proxy(role: &str, background: bool, ancestor: impl FnOnce() -> bool
     background && role == "AXWebArea" && ancestor()
 }
 
-fn check_focus(b: &impl SetBackend) -> Result<()> {
+fn check_focus(b: &impl SetBackend) -> Result<FocusBinding> {
     b.recheck()?;
     if !b.focused() {
         bail!("focus_mismatch")
     }
-    match b.app_focus_matches()? {
-        Some(true) => Ok(()),
-        Some(false) => bail!("focus_mismatch"),
-        None => {
-            if b.other_focused_input()? {
-                bail!("focus_mismatch")
-            }
-            // A complete window scan may take longer than a single AX query.
-            b.recheck()?;
-            if !b.focused() || b.app_focus_matches()? == Some(false) {
-                bail!("focus_mismatch")
-            }
-            Ok(())
+    let binding = b.app_focus()?;
+    if binding != FocusBinding::Direct {
+        if b.other_focused_input()? {
+            bail!("focus_mismatch")
+        }
+        // A complete window scan may take longer than a single AX query.
+        b.recheck()?;
+        if !b.focused() {
+            bail!("focus_mismatch")
+        }
+        b.app_focus()?;
+    }
+    Ok(binding)
+}
+
+fn verify_background(b: &impl SetBackend, observed: &mut Option<bool>) -> Result<()> {
+    let background = b.background();
+    *observed = Some(background);
+    if !background {
+        bail!("unsupported_in_background")
+    }
+    Ok(())
+}
+
+// WebKit can apply AX setters asynchronously. Poll only the retained field.
+// A selection can move the DOM editing session even when AXValue never lands.
+fn replace_web_field(b: &mut impl SetBackend, text: &str, web: &mut WebSet) -> Result<()> {
+    web.failed_phase = Some("preflight");
+    b.recheck()?;
+    let old = b.value()?;
+    let value = Owned::string(text);
+    let length = unsafe { CFStringGetLength(old.0) };
+    web.value_writable = Some(b.writable("AXValue"));
+    web.range_writable = Some(b.writable("AXSelectedTextRange"));
+    if web.value_writable != Some(true) || web.range_writable != Some(true) {
+        bail!("unsupported_in_background")
+    }
+    verify_background(b, &mut web.background_before)?;
+
+    web.failed_phase = Some("range_dispatch");
+    b.select_all(length)?;
+    web.range_sent = Some(true);
+    for attempt in 0..=3 {
+        if attempt != 0 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        web.failed_phase = Some("background_after_range");
+        verify_background(b, &mut web.background_after_range)?;
+        web.failed_phase = Some("range_readback");
+        b.recheck()?;
+        if !b.value()?.same(&old) {
+            return Err(Box::new(TargetChanged("value_before_typing")));
+        }
+        web.range_verified = Some(b.selected_all(length));
+        web.field_focused = Some(b.focused());
+        if web.range_verified == Some(true) && web.field_focused == Some(true) {
+            break;
         }
     }
+    if web.range_verified != Some(true) {
+        bail!("nonempty_unselectable")
+    }
+    web.failed_phase = Some("focus_binding");
+    if web.field_focused != Some(true) {
+        bail!("focus_mismatch")
+    }
+    web.focus_binding = Some(match check_focus(b)? {
+        FocusBinding::Direct => "direct",
+        FocusBinding::WebAreaScan => "web_area_scan",
+        FocusBinding::WindowScan => "window_scan",
+    });
+    web.failed_phase = Some("range_readback");
+    web.range_verified = Some(b.selected_all(length));
+    if web.range_verified != Some(true) || !b.value()?.same(&old) {
+        return Err(Box::new(TargetChanged("selection_or_value")));
+    }
+    web.failed_phase = Some("background_after_range");
+    verify_background(b, &mut web.background_after_range)?;
+    web.failed_phase = Some("value_dispatch");
+    b.set_ax_value(&value)?;
+    web.value_sent = Some(true);
+
+    let visible = replacement_visible(
+        &old,
+        &value,
+        || {
+            web.failed_phase = Some("background_after_value");
+            verify_background(b, &mut web.background_after_value)?;
+            web.failed_phase = Some("value_readback");
+            b.recheck()?;
+            let actual = b.value()?;
+            web.readback = Some(if actual.same(&value) {
+                if old.same(&value) {
+                    "already_matched"
+                } else {
+                    "match"
+                }
+            } else if actual.same(&old) {
+                "unchanged"
+            } else {
+                "mismatch"
+            });
+            Ok(actual)
+        },
+        || Ok(()),
+    )?;
+    if !visible {
+        bail!("effect_not_observed")
+    }
+    web.failed_phase = None;
+    Ok(())
 }
 
 fn verify_delivery(b: &impl SetBackend, expected: &Owned, old: Option<&Owned>) -> Result<()> {
@@ -284,6 +389,14 @@ impl SetBackend for NativeSet<'_> {
         self.active()
     }
 
+    fn background(&self) -> bool {
+        self.mac.check_background_pin().is_ok() && self.mac.require_background().is_ok()
+    }
+
+    fn writable(&self, attr: &str) -> bool {
+        self.field.writable(attr)
+    }
+
     fn value(&self) -> Result<Owned> {
         self.field.field_value().context("effect_not_observed")
     }
@@ -311,12 +424,12 @@ impl SetBackend for NativeSet<'_> {
         self.field.flag("AXFocused")
     }
 
-    fn app_focus_matches(&self) -> Result<Option<bool>> {
+    fn app_focus(&self) -> Result<FocusBinding> {
         let background = self.mac.drive.is_none();
         match self.mac.app.attr_status("AXFocusedUIElement") {
-            Ok(e) if e.same(self.field) => Ok(Some(true)),
+            Ok(e) if e.same(self.field) => Ok(FocusBinding::Direct),
             // WebKit may expose the containing web area as first responder.
-            // This still requires a full scan, target focus and the canary.
+            // This still requires a full scan and target focus.
             Ok(e)
                 if e.belongs(self.mac.target.pid)
                     && web_focus_proxy(
@@ -325,10 +438,10 @@ impl SetBackend for NativeSet<'_> {
                         || self.web_ancestor(&e),
                     ) =>
             {
-                Ok(None)
+                Ok(FocusBinding::WebAreaScan)
             }
             Ok(e) => Err(Box::new(self.mismatch(Some(&e)))),
-            Err(code) if scan_on_focus_error(code, background) => Ok(None),
+            Err(code) if scan_on_focus_error(code, background) => Ok(FocusBinding::WindowScan),
             _ => bail!("focus_mismatch"),
         }
     }
@@ -397,6 +510,8 @@ impl SetBackend for NativeSet<'_> {
             .set_attr("AXSelectedTextRange", all.0)
             .ok()
             .context("nonempty_unselectable")?;
+        self.first
+            .get_or_insert_with(|| Input::Ax(crate::desktop::run::clock_ns()));
         Ok(())
     }
 
@@ -415,13 +530,14 @@ impl SetBackend for NativeSet<'_> {
 }
 
 impl Mac {
-    pub(super) fn replace_field(
+    pub(in crate::desktop::macos) fn replace_field(
         &self,
         field: &Owned,
         cmd: &Command,
         target: &Element,
         live: &dyn Fn() -> bool,
         first: &mut Option<Input>,
+        web: Option<&mut WebSet>,
     ) -> Result<()> {
         let Command::Set(_, text) = cmd else {
             bail!("invalid_target")
@@ -435,6 +551,9 @@ impl Mac {
             first,
             source: None,
         };
+        if let Some(web) = web {
+            return replace_web_field(&mut backend, text, web);
+        }
         replace(&mut backend, text).map_err(|err| {
             if !err.is::<FocusMismatch>() && err.to_string() == "focus_mismatch" {
                 // Other focus stops (e.g. target never focused) have no

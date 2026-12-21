@@ -85,6 +85,32 @@ pub(super) enum Input {
     PidKey(u64),
 }
 
+// Keep partial receipts on errors, including an AX selection that never led
+// to a value write. No field contents or AX diagnostics belong in web_set.
+#[derive(Default)]
+pub(super) struct Dispatch {
+    pub first_input: Option<Input>,
+    pub web_set: Option<WebSet>,
+}
+
+#[derive(Default, serde::Serialize)]
+#[serde(tag = "method", rename = "selected_range_then_value")]
+pub(super) struct WebSet {
+    pub range_writable: Option<bool>,
+    pub value_writable: Option<bool>,
+    pub range_sent: Option<bool>,
+    pub range_verified: Option<bool>,
+    pub field_focused: Option<bool>,
+    pub focus_binding: Option<&'static str>,
+    pub background_before: Option<bool>,
+    pub background_after_range: Option<bool>,
+    pub value_sent: Option<bool>,
+    pub background_after_value: Option<bool>,
+    pub readback: Option<&'static str>,
+    pub prior_edits: Option<&'static str>,
+    pub failed_phase: Option<&'static str>,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum SaveRoute {
     Press,
@@ -168,6 +194,9 @@ pub(super) trait Backend: std::any::Any {
         None
     }
     fn browser(&self) -> bool {
+        false
+    }
+    fn background_safari(&self) -> bool {
         false
     }
     fn calculator(&self) -> bool {
@@ -259,7 +288,7 @@ pub(super) trait Backend: std::any::Any {
         expected: &Element,
         approval: Option<[u8; 32]>,
         active: &dyn Fn() -> bool,
-        first_input: &mut Option<Input>,
+        receipt: &mut Dispatch,
     ) -> Result<()>;
     fn tick(&self) {
         let end = Instant::now() + Duration::from_millis(100);
@@ -591,28 +620,54 @@ struct AppObservation {
     last_sent: Vec<u8>,
     lines: Vec<String>,
     // Across replans and app switches. Never serialize field contents.
-    web_edits: Vec<(Element, String)>,
+    // Multi-app forms follow pinned handles across renumbering. Single-app
+    // edits require the entire observed identity vector to stay unchanged.
+    web_edits: Vec<WebEdit>,
+}
+
+struct WebEdit {
+    field: Element,
+    value: String,
+    generation: Option<u64>,
+}
+
+impl WebEdit {
+    fn matches(&self, e: &Element) -> bool {
+        e.role == self.field.role
+            && e.label == self.field.label
+            && (self.generation.is_none() || e.id == self.field.id)
+    }
+
+    fn check(&self, view: &View, backend: &dyn Backend) -> Result<()> {
+        if self
+            .generation
+            .is_some_and(|g| g != view.surface.generation)
+        {
+            bail!("effect_not_observed")
+        }
+        let mut matches = view
+            .ax
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.set && self.matches(e));
+        let (index, current) = matches.next().context("effect_not_observed")?;
+        let mut pinned = self.field.clone();
+        pinned.id.clone_from(&current.id);
+        if matches.next().is_some()
+            || view.surface.sheet
+            || !backend.value_matches(&Command::Set(index + 1, self.value.clone()), &pinned)
+        {
+            bail!("effect_not_observed")
+        }
+        Ok(())
+    }
 }
 
 impl AppObservation {
     fn check_web_edits(&self, view: &View, backend: &dyn Backend) -> Result<()> {
-        for (field, value) in &self.web_edits {
-            let mut matches = view
-                .ax
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| e.role == field.role && e.label == field.label && e.set);
-            let (index, current) = matches.next().context("effect_not_observed")?;
-            let mut pinned = field.clone();
-            pinned.id.clone_from(&current.id);
-            if matches.next().is_some()
-                || view.surface.sheet
-                || !backend.value_matches(&Command::Set(index + 1, value.clone()), &pinned)
-            {
-                bail!("effect_not_observed")
-            }
-        }
-        Ok(())
+        self.web_edits
+            .iter()
+            .try_for_each(|edit| edit.check(view, backend))
     }
 }
 
@@ -2566,6 +2621,7 @@ impl Runner<'_> {
         let mut canvas_before = None;
         let mut save_before = None;
         let mut pressed_save = false;
+        let mut receipt = Dispatch::default();
         let result = if result.is_ok() {
             let now = clock_ns();
             self.pointer_ns.get_or_insert(now);
@@ -2583,15 +2639,30 @@ impl Runner<'_> {
                 );
                 self.check()?;
             }
-            let mut first_input = None;
             if self.watch_save {
                 self.check_save(false)?;
             }
             if saving {
                 save_before = save_time(self.backend);
             }
-            if self.job.multi() && self.backend.browser() {
-                self.observations[self.slot].check_web_edits(&view, self.backend)?;
+            let slot = &self.observations[self.slot];
+            let prior = !slot.web_edits.is_empty();
+            let check_prior = self.job.multi() && self.backend.browser()
+                || prior
+                    && (cmd.save()
+                        || press
+                        || screen.in_web_area && matches!(cmd, Command::Set(..)));
+            if check_prior {
+                if let Err(err) = slot.check_web_edits(&view, self.backend) {
+                    if self.backend.background_safari() {
+                        self.row["web_set"] = json!(WebSet {
+                            prior_edits: Some("mismatch"),
+                            failed_phase: Some("prior_edits"),
+                            ..Default::default()
+                        });
+                    }
+                    return Err(err);
+                }
                 self.check()?;
             }
             if let Some(condition) = &condition {
@@ -2601,27 +2672,31 @@ impl Runner<'_> {
             }
             #[cfg(target_os = "macos")]
             if let Some(refresh) = refresh
-                && gate::can_refresh_press(cmd, approval.is_some(), first_input.is_some())
+                && gate::can_refresh_press(cmd, approval.is_some(), receipt.first_input.is_some())
             {
                 refresh(self.backend, cmd, &mut target, true)?;
             }
             let start = Instant::now();
             let result = if inactive_save {
                 self.start_inactive_save(&target, save_before, &live)
-                    .map(|input| first_input = Some(input))
+                    .map(|input| receipt.first_input = Some(input))
             } else {
                 self.backend
-                    .dispatch(cmd, &target, approval, &live, &mut first_input)
+                    .dispatch(cmd, &target, approval, &live, &mut receipt)
             };
+            if let Some(web) = &mut receipt.web_set {
+                web.prior_edits = prior.then_some("match");
+                self.row["web_set"] = json!(web);
+            }
             self.row["act_ms"] = json!(start.elapsed().as_millis());
             if let Err(err) = &result
                 && let Some(info) = err.downcast_ref::<FocusMismatch>()
             {
-                if !self.job.multi() {
+                if !self.job.multi() && receipt.web_set.is_none() {
                     self.row["focus_mismatch"] = self.focus_record(info);
                 }
             }
-            if let Some(input) = first_input {
+            if let Some(input) = receipt.first_input {
                 pressed_save = inactive_save && matches!(input, Input::Ax(_));
                 let (kind, now) = match input {
                     Input::Ax(t) => ("ax", t),
@@ -2680,7 +2755,17 @@ impl Runner<'_> {
         let before_text = self.backend.static_text().to_vec();
         let after = self.settle(&view);
         self.row["settle_ms"] = json!(start.elapsed().as_millis());
-        let mut after = after?;
+        let safari_set = receipt.web_set.is_some();
+        let mut after = after.inspect_err(|_| {
+            if safari_set {
+                self.row["web_set"]["failed_phase"] = json!("value_readback");
+            }
+        })?;
+        if safari_set && after.surface.frontmost {
+            self.row["web_set"]["background_after_value"] = json!(false);
+            self.row["web_set"]["failed_phase"] = json!("background_after_value");
+            bail!("unsupported_in_background")
+        }
         if condition.is_some() {
             let mut expected = target.clone();
             expected.selected = Some(true);
@@ -2794,7 +2879,7 @@ impl Runner<'_> {
                 return Ok("answered");
             }
         }
-        if local {
+        if local && !safari_set {
             if self.job.mode == Mode::Background && matches!(cmd, Command::Set(..)) {
                 if view.surface.generation != after.surface.generation
                     || !self.backend.value_matches(cmd, &target)
@@ -2813,18 +2898,46 @@ impl Runner<'_> {
             return Ok("answered");
         }
         let proof = plan::effect(cmd, &target, &view, &after, self.backend);
-        if self.job.multi() && matches!(cmd, Command::Set(..)) && proof != Some("value") {
+        if (self.job.multi() || safari_set)
+            && matches!(cmd, Command::Set(..))
+            && (proof != Some("value")
+                || (safari_set
+                    && !self.job.multi()
+                    && view.surface.generation != after.surface.generation))
+        {
+            if safari_set {
+                self.row["web_set"]["failed_phase"] = json!("value_readback");
+            }
             bail!("effect_not_observed")
         }
-        if self.job.multi()
+        if (self.job.multi() || safari_set)
             && self.backend.browser()
             && let Command::Set(_, value) = cmd
         {
             let slot = &mut self.observations[self.slot];
-            slot.web_edits
-                .retain(|(e, _)| e.role != target.role || e.label != target.label);
-            slot.web_edits.push((target.clone(), value.clone()));
-            slot.check_web_edits(&after, self.backend)?;
+            slot.web_edits.retain(|edit| !edit.matches(&target));
+            slot.check_web_edits(&after, self.backend)
+                .inspect_err(|_| {
+                    if safari_set {
+                        self.row["web_set"]["prior_edits"] = json!("mismatch");
+                        self.row["web_set"]["failed_phase"] = json!("prior_edits");
+                    }
+                })?;
+            let edit = WebEdit {
+                field: target.clone(),
+                value: value.clone(),
+                generation: (!self.job.multi()).then_some(after.surface.generation),
+            };
+            edit.check(&after, self.backend).inspect_err(|_| {
+                if safari_set {
+                    self.row["web_set"]["failed_phase"] = json!("value_readback");
+                }
+            })?;
+            slot.web_edits.push(edit);
+            if local {
+                self.row["effect"] = json!("value");
+                return Ok("answered");
+            }
         }
         if let Some(proof) = proof {
             self.row["effect"] = json!(proof);

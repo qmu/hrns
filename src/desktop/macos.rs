@@ -2,7 +2,7 @@
 use super::{
     pointer::{self, PointerSpeed},
     policy::*,
-    run::{Backend, Input, ReadChoice, SaveRoute, Surface, TargetChanged, View},
+    run::{Backend, Dispatch, Input, ReadChoice, SaveRoute, Surface, TargetChanged, View},
     spoken,
 };
 use crate::error::{Context, Result};
@@ -1447,6 +1447,10 @@ impl Backend for Mac {
         let bundle = unsafe { CStr::from_ptr(self.target.bundle.as_ptr()) };
         bundle.to_str().is_ok_and(spoken::browser)
     }
+    fn background_safari(&self) -> bool {
+        self.mode == Mode::Background
+            && unsafe { CStr::from_ptr(self.target.bundle.as_ptr()) } == c"com.apple.Safari"
+    }
     fn calculator(&self) -> bool {
         let bundle = unsafe { CStr::from_ptr(self.target.bundle.as_ptr()) };
         bundle == c"com.apple.calculator"
@@ -2003,8 +2007,9 @@ impl Backend for Mac {
         expected: &Element,
         approval: Option<[u8; 32]>,
         active: &dyn Fn() -> bool,
-        first_input: &mut Option<Input>,
+        receipt: &mut Dispatch,
     ) -> Result<()> {
+        let first_input = &mut receipt.first_input;
         if self.settings_read {
             bail!("target_denied")
         }
@@ -2117,12 +2122,35 @@ impl Backend for Mac {
             {
                 bail!("target_changed")
             }
-            if expected.role == "AXTextField" && self.web_fields.len() > 1 {
+        }
+        // validate() has just checked the original handle, FieldId, enabled
+        // state and window. Never let a failed WebKit edit enter send_ax.
+        let safari_set = self.background_safari()
+            && prepared.in_web_area
+            && matches!(cmd, Command::Set(..))
+            && web_field_role(&expected.role);
+        if safari_set {
+            if !expected.enabled || element.secure() {
+                bail!("target_changed")
+            }
+            let web = receipt.web_set.get_or_insert_default();
+            if super::gate::submit(cmd)
+                && (expected.role != "AXTextArea" || !prepared.writable_value)
+            {
+                web.failed_phase = Some("preflight");
+                bail!("confirmation_required")
+            }
+            self.replace_field(&element, cmd, expected, &live, first_input, Some(web))?;
+        } else {
+            if matches!(cmd, Command::Set(..))
+                && expected.role == "AXTextField"
+                && self.web_fields.len() > 1
+            {
                 self.focus_web_field(&element, cmd, expected, &live, first_input)?;
             }
+            self.send_ax(&element, cmd, expected, &live, first_input)?;
         }
-        self.send_ax(&element, cmd, expected, &live, first_input)?;
-        if self.apps.len() > 1
+        if (self.apps.len() > 1 || safari_set)
             && let Command::Set(n, _) = cmd
             && web_field_role(&expected.role)
             && prepared.in_web_area

@@ -125,7 +125,12 @@ impl Mac {
         screen.incomplete = true;
     }
 
-    pub(super) fn screen_for(&self, handle: &Owned, target: &Element) -> Result<Screen> {
+    pub(super) fn screen_for(
+        &self,
+        handle: &Owned,
+        target: &Element,
+        check_web: bool,
+    ) -> Result<Screen> {
         let w = self.window.as_ref().context("target_changed")?;
         if !handle.belongs(self.target.pid) || !w.belongs(self.target.pid) {
             bail!("target_changed")
@@ -159,7 +164,7 @@ impl Mac {
             {
                 bail!("target_changed")
             }
-            if self.apps.len() > 1 && node.text("AXRole").as_deref() == Some("AXWebArea") {
+            if check_web && node.text("AXRole").as_deref() == Some("AXWebArea") {
                 screen.in_web_area = true;
             }
             if depth == 0 {
@@ -910,7 +915,10 @@ impl Mac {
         target: &Element,
         cmd: &Command,
     ) -> Result<Screen> {
-        let mut screen = self.screen_for(handle, target)?;
+        let safari_field = self.background_safari()
+            && matches!(cmd, Command::Set(..))
+            && web_field_role(&target.role);
+        let mut screen = self.screen_for(handle, target, self.apps.len() > 1 || safari_field)?;
         if matches!(cmd, Command::Drag(..)) && target.focused_image() && !target.canvas() {
             // WebKit may expose an opaque canvas as a pressable image. Require
             // the focused leaf itself, directly in web content (no enclosing
@@ -926,7 +934,9 @@ impl Mac {
                         && parent.text("AXRole").as_deref() == Some("AXWebArea")
                 });
         }
-        if self.apps.len() > 1 && matches!(cmd, Command::Set(..)) && super::super::gate::submit(cmd)
+        if (self.apps.len() > 1 || (safari_field && screen.in_web_area))
+            && matches!(cmd, Command::Set(..))
+            && super::super::gate::submit(cmd)
         {
             screen.writable_value = handle.writable("AXValue");
         }
@@ -1242,7 +1252,7 @@ impl dyn Backend {
             {
                 continue;
             }
-            let Ok(screen) = mac.screen_for(handle, target) else {
+            let Ok(screen) = mac.screen_for(handle, target, mac.apps.len() > 1) else {
                 continue;
             };
             if screen.identifier.trim().is_empty()
