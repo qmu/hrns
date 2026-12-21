@@ -82,12 +82,39 @@ CGEventRef desktop_create_mouse_event(CGEventSourceRef source, CGWindowID window
     }
 }
 
+bool hrns_live_sharing(void);
+
+// While hrns streams a window, macOS puts its own "sharing" badge in that
+// window's title bar, as a front layer-0 window of the same app. It is not a
+// replaced target. Only a badge-sized window inside the title bar qualifies, so
+// a sheet, dialog or popover still counts as a changed window.
+bool desktop_sharing_badge(const double *badge, const double *window) {
+    CGRect b = CGRectMake(badge[0],badge[1],badge[2],badge[3]);
+    CGRect w = CGRectMake(window[0],window[1],window[2],window[3]);
+    CGRect title = CGRectMake(w.origin.x, w.origin.y, w.size.width, MIN(40, w.size.height/2));
+    return !CGRectIsEmpty(b) && b.size.width <= 80 && b.size.height <= 24 && CGRectContainsRect(title, b);
+}
+
+static bool skip_badge(NSArray *windows, NSUInteger index, pid_t pid, CGRect b) {
+    for (NSUInteger i = index + 1; i < windows.count; i++) {
+        NSDictionary *next = windows[i];
+        CGRect w;
+        if ([next[(id)kCGWindowLayer] intValue] != 0 || [next[(id)kCGWindowOwnerPID] intValue] != pid) continue;
+        return CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)next[(id)kCGWindowBounds], &w)
+            && desktop_sharing_badge((double[]){b.origin.x,b.origin.y,b.size.width,b.size.height},
+                                     (double[]){w.origin.x,w.origin.y,w.size.width,w.size.height});
+    }
+    return false;
+}
+
 bool desktop_window(const char *target, Target *out, CGWindowID pinned) {
     @autoreleasepool {
         NSString *wanted = [NSString stringWithUTF8String:target];
         NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
             kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+        NSUInteger index = 0;
         for (NSDictionary *entry in windows) {
+            NSUInteger at = index++;
             if ([entry[(id)kCGWindowLayer] intValue] != 0) continue;
             pid_t pid = [entry[(id)kCGWindowOwnerPID] intValue];
             NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
@@ -100,6 +127,9 @@ bool desktop_window(const char *target, Target *out, CGWindowID pinned) {
             // Only observation of an attached sheet may request the already
             // pinned parent. Dispatch still requires the frontmost window.
             if (out->window || (pinned && [entry[(id)kCGWindowNumber] unsignedIntValue] != pinned)) continue;
+            CGRect frame;
+            if (hrns_live_sharing() && CGRectMakeWithDictionaryRepresentation(
+                    (__bridge CFDictionaryRef)entry[(id)kCGWindowBounds], &frame) && skip_badge(windows, at, pid, frame)) continue;
             out->window = [entry[(id)kCGWindowNumber] unsignedIntValue];
             if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)entry[(id)kCGWindowBounds], &out->bounds)
                 || ![name getCString:out->name maxLength:sizeof(out->name) encoding:NSUTF8StringEncoding]

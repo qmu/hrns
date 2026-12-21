@@ -32,6 +32,14 @@ void hrns_live_unwatch(void *p) {
     @autoreleasepool { (void)CFBridgingRelease(p); }
 }
 
+// Streams open in this process, and when the last one closed. The macOS badge
+// can outlast the stream by about a second.
+static _Atomic int streams;
+static _Atomic double closed_at = -INFINITY;
+bool hrns_live_sharing(void) {
+    return streams > 0 || NSProcessInfo.processInfo.systemUptime - closed_at < 3;
+}
+
 API_AVAILABLE(macos(14.2))
 @interface LiveWindow : NSObject <SCStreamOutput, SCStreamDelegate>
 @property(strong) SCStream *stream;
@@ -114,6 +122,7 @@ void *hrns_live_open(pid_t pid, CGWindowID number, const double *rect) {
                     }
                     weak.stopped = YES;
                 }];
+            streams++;
             return (__bridge_retained void *)live;
         }
         return NULL;
@@ -131,6 +140,8 @@ void hrns_live_close(void *p) {
                 [live.stream stopCaptureWithCompletionHandler:nil];
                 live.stream = nil;
             }
+            closed_at = NSProcessInfo.processInfo.systemUptime;
+            streams--;
         }
     }
 }

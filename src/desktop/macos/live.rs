@@ -116,11 +116,7 @@ impl FrameSource for Capture {
             if role.is_empty() || role == "AXUnknown" {
                 return None;
             }
-            let subrole = node.structural_subrole(&role).ok()?;
-            if role.contains("Secure")
-                || subrole.contains("Secure")
-                || (role == "AXTextField" && subrole.is_empty())
-            {
+            if secure(&role, node.structural_subrole(&role).ok().as_deref())? {
                 let rect = node.rect()?;
                 if !contains(bounds, rect) {
                     return None;
@@ -154,4 +150,45 @@ impl FrameSource for Capture {
 }
 fn contains([x, y, w, h]: [f64; 4], [a, b, c, d]: [f64; 4]) -> bool {
     a >= x && b >= y && a + c <= x + w && b + d <= y + h
+}
+
+/// Whether to mask this node. `None` when that is unknown, which ends the stream.
+/// Calculator's keypad buttons can fail the subrole read (-25200). A button never
+/// holds typed text, so only that role is accepted without its subrole.
+fn secure(role: &str, subrole: Option<&str>) -> Option<bool> {
+    if role.contains("Secure") {
+        return Some(true);
+    }
+    match subrole {
+        Some(s) => Some(s.contains("Secure") || (role == "AXTextField" && s.is_empty())),
+        None => (role == "AXButton").then_some(false),
+    }
+}
+
+#[test]
+fn unreadable_subrole_is_accepted_only_for_a_button() {
+    assert_eq!(secure("AXButton", None), Some(false));
+    for role in ["AXTextField", "AXTextArea", "AXComboBox", "AXGroup", "AXWebArea", "AXWindow"] {
+        assert_eq!(secure(role, None), None, "{role}");
+    }
+    assert_eq!(secure("AXTextField", Some("AXSecureTextField")), Some(true));
+    assert_eq!(secure("AXTextField", Some("")), Some(true));
+    assert_eq!(secure("AXTextField", Some("AXSearchField")), Some(false));
+    assert_eq!(secure("AXSecureTextField", None), Some(true));
+    assert_eq!(secure("AXButton", Some("")), Some(false));
+}
+
+#[test]
+fn sharing_badge_is_small_and_inside_the_title_bar() {
+    unsafe extern "C" {
+        fn desktop_sharing_badge(badge: *const f64, window: *const f64) -> bool;
+    }
+    let window = [270., 409., 230., 408.];
+    let badge = |b: [f64; 4]| unsafe { desktop_sharing_badge(b.as_ptr(), window.as_ptr()) };
+    assert!(badge([286., 425., 66., 20.])); // measured on Calculator, 2026-12-22
+    assert!(!badge([286., 480., 66., 20.])); // below the title bar
+    assert!(!badge([260., 425., 66., 20.])); // sticks out
+    assert!(!badge([280., 415., 200., 120.])); // sheet or dialog
+    assert!(!badge([286., 415., 100., 24.]));
+    assert!(!badge([286., 425., 0., 0.]));
 }
