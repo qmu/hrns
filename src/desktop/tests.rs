@@ -403,7 +403,7 @@ impl Backend for Fake {
     }
 
     fn gate_screen(&self, target: &Element) -> Result<gate::Screen> {
-        Ok(gate::Screen {
+        let mut screen = gate::Screen {
             in_web_area: self.browser() && self.change != Some("chrome"),
             writable_value: self.change != Some("range_only"),
             window_title: if self.change == Some("incident") {
@@ -414,7 +414,6 @@ impl Backend for Fake {
             window_role: "AXWindow".into(),
             modal_role: self.modal.map(str::to_owned),
             modal_check_unknown: self.change == Some("unknown_modal"),
-            native: self.native.clone(),
             native_unavailable: self.native_unavailable,
             save_document: self.document.map(str::to_owned),
             inactive_save: self.change == Some("inactive_save"),
@@ -436,7 +435,11 @@ impl Backend for Fake {
                 .map(|e| e.label.clone())
                 .collect(),
             ..Default::default()
-        })
+        };
+        if let Some(snapshot) = self.native.clone() {
+            screen.record_press(snapshot);
+        }
+        Ok(screen)
     }
     fn prepare(&mut self, cmd: &Command, view: &View) -> Result<Element> {
         if self.change == Some("insert_row") && self.observations == 1 {
@@ -4316,6 +4319,25 @@ fn require_review(mut b: Fake) {
     assert_eq!(rows[0]["gate_layer"], "actor_gate", "{rows:?}");
     assert!(rows[0]["model_calls"]["actor_gate"].is_object());
     assert!(b.actions.is_empty());
+}
+
+#[test]
+fn press_child_subrole_failure_requires_review_even_with_a_safe_rating() {
+    let mut b = allowed_press();
+    b.native_unavailable = Some("AXSubrole.read(-25200)");
+    let (result, rows) = simulate(
+        &mut b,
+        false,
+        vec![binary_decision(0.1, 0.9), review(false), landed()],
+        1,
+        3,
+    );
+    assert_eq!(rows[0]["gate_layer"], "actor_gate", "{result}");
+    assert_eq!(rows[0]["modal_check"], "absent");
+    assert_eq!(rows[0]["native_unavailable"], "AXSubrole.read(-25200)");
+    assert_eq!(rows[0]["parent_target_checks"]["native_available"], false);
+    assert_eq!(rows[0]["gate_reason"], "safe");
+    assert_eq!(b.actions, [Command::Press(1)]);
 }
 
 #[test]

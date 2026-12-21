@@ -2017,6 +2017,7 @@ impl Runner<'_> {
         // Never transfer a safe score for another action to it.
         let cross = self.cross_app_data();
         let force_review = screen.modal_check_unknown
+            || screen.native_unavailable.is_some()
             || cross
                 && self.in_plan
                 && screen.in_web_area

@@ -330,6 +330,75 @@ fn l3fix13_keypad_subrole_requires_an_independent_result_after_failure() {
     );
 }
 
+#[test]
+fn press_child_subrole_failure_keeps_checking_for_modals() {
+    let failed = || structural_subrole(Err(-25200), || Some(true), || Err(-25200));
+    let mut screen = Screen::default();
+    let result = press_modal_metadata(&mut screen, "AXGroup", failed(), |_| Some(None));
+    assert_eq!(result, Ok(true));
+    assert_eq!(screen.native_unavailable, Some("AXSubrole.read(-25200)"));
+    screen.record_press(NativePress {
+        no_modals: true,
+        ..Default::default()
+    });
+    assert!(screen.native.is_none());
+    assert!(!screen.modal_check_unknown);
+    assert_eq!(screen.modal_check(), "absent");
+    assert!(!screen.clear_native_press());
+    screen.record_press(NativePress::default());
+    assert_eq!(screen.modal_check(), "present");
+    screen.modal_check_unknown = true;
+    assert_eq!(screen.modal_check(), "unknown");
+    for role in ["AXAlert", "AXSheet", "AXDialog", "AXSystemDialog"] {
+        assert_eq!(
+            press_modal_metadata(&mut screen, role, failed(), |_| panic!()),
+            Ok(false)
+        );
+    }
+    assert_eq!(
+        press_modal_metadata(&mut screen, "AXGroup", failed(), |_| None),
+        Err("AXModal.read")
+    );
+    assert_eq!(
+        press_modal_metadata(&mut screen, "AXWindow", failed(), |_| panic!()),
+        Err("AXSubrole.read(-25200)")
+    );
+    assert_eq!(
+        press_modal_metadata(
+            &mut screen,
+            "AXGroup",
+            Err(subrole_read_error(-25204)),
+            |_| panic!()
+        ),
+        Err("AXSubrole.read(-25204)")
+    );
+    // The independent walk of another pinned app remains strict.
+    assert_eq!(
+        modal_metadata("AXGroup", failed(), |_| panic!()),
+        Err("AXSubrole.read(-25200)")
+    );
+}
+
+fn press_modal_metadata(
+    screen: &mut Screen,
+    role: &str,
+    subrole: Probe<String>,
+    optional: impl Fn(&str) -> Option<Option<Owned>>,
+) -> Probe<bool> {
+    // Only the target app's Press walk can lose the native proof and
+    // continue. Still check AXModal here and visit the remaining nodes.
+    if let Err(reason) = subrole
+        && reason == subrole_read_error(-25200)
+        && !role.is_empty()
+        && role != "AXWindow"
+        && !is_modal(role)
+    {
+        screen.native_unavailable = Some(reason);
+        return modal_flags(role, optional);
+    }
+    modal_metadata(role, subrole, optional)
+}
+
 fn modal_metadata(
     role: &str,
     subrole: Probe<String>,
@@ -568,7 +637,7 @@ impl Mac {
         &self,
         handle: &Owned,
         target: &Element,
-        window_status: &mut Option<i32>,
+        screen: &mut Screen,
     ) -> Probe<NativePress> {
         let w = self.window.as_ref().ok_or("window")?;
         let pid = self.target.pid;
@@ -590,7 +659,7 @@ impl Mac {
                 // Use the same read for the modal and standard-window checks.
                 // Record the numeric AX status even if the fallback succeeds.
                 let raw = node.attr_status("AXSubrole");
-                *window_status = Some(raw.as_ref().err().copied().unwrap_or(0));
+                screen.window_subrole_status = Some(raw.as_ref().err().copied().unwrap_or(0));
                 let (subrole, main, modal) = match raw {
                     Ok(value) => {
                         let name = value.as_text().ok_or("AXSubrole.type_or_size")?;
@@ -611,10 +680,12 @@ impl Mac {
                 }
                 return modal_flags(role, |key| node.optional(key));
             }
-            if !Self::modal_free(node, role)? {
+            if !press_modal_metadata(screen, role, node.structural_subrole(role), |key| {
+                node.optional(key)
+            })? {
                 return Ok(false);
             }
-            if role == target.role {
+            if screen.native_unavailable.is_none() && role == target.role {
                 // Missing metadata for a potential duplicate cannot prove uniqueness.
                 let label = control_label(|key| node.optional_text(key))?;
                 if label.is_empty() && matches!(role, "AXRow" | "AXPopUpButton") {
@@ -636,7 +707,7 @@ impl Mac {
             same_app: found,
             standard_window: standard,
             no_modals,
-            native_ancestors: handle.native_path(w, pid)?,
+            native_ancestors: screen.native_unavailable.is_none() && handle.native_path(w, pid)?,
             matches,
         })
     }
@@ -676,7 +747,7 @@ impl Mac {
                 .filter(|url| self.observed_document.as_ref() == Some(url));
         }
         if self.restricted && self.mode == Mode::Background && matches!(cmd, Command::Press(_)) {
-            match self.native_press(handle, target, &mut screen.window_subrole_status) {
+            match self.native_press(handle, target, &mut screen) {
                 Ok(mut snapshot) => {
                     if snapshot.no_modals && self.apps.len() > 1 {
                         let clear =
@@ -695,7 +766,7 @@ impl Mac {
                         screen.modal_check_unknown = clear.is_none();
                         snapshot.no_modals = clear == Some(true);
                     }
-                    screen.native = Some(snapshot);
+                    screen.record_press(snapshot);
                 }
                 Err(reason) => {
                     screen.modal_check_unknown = true;

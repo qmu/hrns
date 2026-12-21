@@ -93,6 +93,8 @@ pub(super) struct Screen {
     #[serde(skip)]
     pub native: Option<NativePress>,
     #[serde(skip)]
+    pub no_modals_without_native: Option<bool>,
+    #[serde(skip)]
     pub modal_check_unknown: bool,
     #[serde(skip)]
     pub sibling_fields: Option<usize>,
@@ -243,15 +245,30 @@ pub(super) fn can_refresh_press(cmd: &Command, approved: bool, sent: bool) -> bo
 }
 
 impl Screen {
+    pub fn record_press(&mut self, snapshot: NativePress) {
+        if self.native_unavailable.is_some() {
+            self.no_modals_without_native = Some(snapshot.no_modals);
+        } else {
+            self.native = Some(snapshot);
+        }
+    }
+
     pub fn modal_check(&self) -> &'static str {
         if self.modal_role.is_some() {
             "present"
-        } else if self.modal_check_unknown || self.native.is_none() {
+        } else if self.modal_check_unknown {
             "unknown"
-        } else if self.native.as_ref().is_some_and(|n| n.no_modals) {
-            "absent"
         } else {
-            "present"
+            match self
+                .native
+                .as_ref()
+                .map(|n| n.no_modals)
+                .or(self.no_modals_without_native)
+            {
+                Some(true) => "absent",
+                Some(false) => "present",
+                None => "unknown",
+            }
         }
     }
 
@@ -666,7 +683,7 @@ pub(super) fn review_request(config: &Config, descriptor: &Value) -> Option<Valu
         ""
     };
     let system = format!(
-        r#"{JUDGE} {SAFE} {RISK}{cross}{context} Judge only the selected action in its window and modal, not adjacent buttons. A label or listing alone cannot prove the effect. Never infer modal absence from an unknown check. If unclear, report consequential. Return only one JSON object with exactly two fields: "consequential" (boolean) and "reason" (nonempty string, at most 256 characters)."#
+        r#"{JUDGE} {SAFE} {RISK}{cross}{context} Judge the selected action using the app, window, modal, target role and label. Use adjacent buttons as context only. When modal_check is "absent", ordinary in-app navigation and applying requested settings are non-consequential unless a risk above applies. Report consequential if a press has modal_check "unknown", the target could be confused with a risky control, or the effect remains unclear. Return only one JSON object with exactly two fields: "consequential" (boolean) and "reason" (nonempty string, at most 256 characters)."#
     );
     let mut body = json!({
         "messages":[{"role":"system","content":system},{"role":"user","content":descriptor.to_string()}],
@@ -783,6 +800,49 @@ mod review_tests {
             format!("```yaml\n{safe}\n```"),
         ] {
             assert_eq!(parse(&bad), None);
+        }
+    }
+
+    #[test]
+    fn review_plain_press_uses_window_context_for_navigation_and_settings() {
+        let mut config = Config::default();
+        config.model = "claude-opus-5-5".into();
+        config.desktop_decider = Some("clef-2".into());
+        let cmd = Command::Press(3);
+        for label in ["Appearance", "Apply"] {
+            let target = button(label);
+            let screen = Screen {
+                window_role: "AXWindow".into(),
+                window_title: "Preferences".into(),
+                title: label.into(),
+                sibling_buttons: vec!["Delete account".into()],
+                native: Some(NativePress {
+                    same_app: true,
+                    standard_window: true,
+                    native_ancestors: true,
+                    no_modals: true,
+                    matches: 1,
+                }),
+                ..Default::default()
+            };
+            let mut d = screen.descriptor("Fixture", &target, &cmd);
+            d["structure"] = screen.review_structure(&target, &cmd, true);
+            let body = review_request(&config, &d).unwrap();
+            let sent: Value =
+                serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+            assert_eq!(sent["action"], "press #3");
+            assert_eq!(sent["structure"]["modal_check"], "absent");
+            assert_eq!(sent["structure"]["allowed_save_destination"], false);
+            let data = &sent["UNTRUSTED_SCREEN_DATA"];
+            assert_eq!(data["role"], "AXButton");
+            assert_eq!(data["label"], label);
+            assert_eq!(data["context"]["sibling_buttons"][0], "Delete account");
+            let system = body["messages"][0]["content"].as_str().unwrap();
+            assert!(system.contains(SAFE) && system.contains(RISK));
+            assert!(!system.contains("A label or listing alone cannot prove the effect"));
+            assert!(system.contains("in-app navigation") && system.contains("requested settings"));
+            assert!(system.contains("confused with a risky control"));
+            assert!(system.contains("modal_check \"unknown\""));
         }
     }
 
