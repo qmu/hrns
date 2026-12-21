@@ -1992,6 +1992,8 @@ pub fn run(mut args: Args, config: Config) -> Result<()> {
     let root = Confined::open(&args.root)?;
     let state = Confined::private_state(&args.root)?;
     #[cfg(target_os = "macos")]
+    let live_on_tailnet = config.desktop_live_view && config.desktop_live_view_tailnet;
+    #[cfg(target_os = "macos")]
     let desktop = if config.desktop_live_view {
         eprintln!("hrns: デスクトップのライブ視聴を有効にします。対象の文書や個人情報が映る場合があります。");
         Some(desktop_live::Server::open(&args.root, &state)?)
@@ -2032,7 +2034,13 @@ pub fn run(mut args: Args, config: Config) -> Result<()> {
         Some(port) => Some(crate::tailnet::Serve::start(listener.local_addr()?.port(), port)?),
         None => None,
     };
-    if let Some(serve) = &tailnet { args.web_origin = Some(serve.origin.clone()); }
+    if let Some(serve) = &tailnet {
+        args.web_origin = Some(serve.origin.clone());
+        #[cfg(target_os = "macos")]
+        if live_on_tailnet {
+            eprintln!("hrns: tailnet の認証済み Web セッションからも視聴できます。");
+        }
+    }
     // A proxy the person runs (for example `tailscale serve`) may present one more origin.
     let uses_tailnet = args.tailnet.is_some();
     let external = args.web_origin.clone();
@@ -2174,9 +2182,14 @@ pub fn run(mut args: Args, config: Config) -> Result<()> {
                     let Some(web_session) = session(&request, &auth, audience, Instant::now()) else {
                         return forbidden(&mut stream);
                     };
+                    // Only a running Serve child qualifies. A --web-origin proxy can
+                    // have the same hostname. Gate the UI's run ID just like the feed.
+                    #[cfg(target_os = "macos")]
+                    let live_lease = || auth.live_lease(audience, web_session,
+                        live_on_tailnet, tailnet.is_some(), Instant::now());
                     #[cfg(target_os = "macos")]
                     if matches!(request.path.as_str(), "/api/desktop/live" | "/api/desktop/stream") {
-                        let Some(lease) = auth.live_lease(audience, web_session, Instant::now()) else {
+                        let Some(lease) = live_lease() else {
                             return forbidden(&mut stream);
                         };
                         if let Some(server) = &desktop {
@@ -2194,7 +2207,7 @@ pub fn run(mut args: Args, config: Config) -> Result<()> {
                         .flatten();
                     let (code, mut value) = route(request, &mut runner, &flow, &state, &root, via_proxy)?;
                     #[cfg(target_os = "macos")]
-                    if live && code == 200 && audience == Audience::Local && let Some(server) = &desktop {
+                    if live && code == 200 && let Some(server) = &desktop && live_lease().is_some() {
                         value["desktop"] = server.status();
                     }
                     if code == 200 && let Some((id, session)) = app_view {

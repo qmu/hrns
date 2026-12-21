@@ -16,6 +16,7 @@ mod background;
 pub(super) use background::inactive_save_candidate;
 mod drive;
 pub(super) mod escape;
+mod permissions;
 mod screen;
 mod warm;
 pub(crate) use warm::{prefetch, receive_frame};
@@ -961,12 +962,19 @@ impl PinnedApp {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Launch {
+    Probe,
+    Headless,
+    Tui,
+}
+
 impl Mac {
     pub fn open(
         job: &Job,
         config: &crate::config::Config,
         provider: &str,
-        interactive: bool,
+        launch: Launch,
     ) -> Result<Self> {
         if job.mode == Mode::Drive && !config.desktop_allow_drive {
             bail!("drive_disabled")
@@ -974,13 +982,9 @@ impl Mac {
         if matches!(job.mode, Mode::Drive | Mode::Guide) && locked() {
             bail!("screen_locked")
         }
-        if unsafe { AXIsProcessTrusted() } == 0 {
-            bail!("Accessibility permission required")
-        }
-        if !unsafe { CGPreflightScreenCaptureAccess() } {
-            bail!("Screen Recording permission required")
-        }
         config.narrow_desktop_apps(&job.apps)?;
+        permissions::check(launch)?;
+        let interactive = launch == Launch::Tui;
         let mut apps = Vec::<PinnedApp>::new();
         for requested in &job.apps {
             let mut slot = PinnedApp::open(requested, job, config)?;

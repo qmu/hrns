@@ -163,9 +163,13 @@ impl WebAuth {
 
     #[cfg(target_os = "macos")]
     pub(super) fn live_lease(
-        &self, audience: Audience, session: Fingerprint, now: Instant,
+        &self, audience: Audience, session: Fingerprint,
+        tailnet_opt_in: bool, serve_active: bool, now: Instant,
     ) -> Option<Lease> {
-        self.sessions.iter().find(|s| audience == Audience::Local && s.audience == audience
+        if audience == Audience::External && !(tailnet_opt_in && serve_active) {
+            return None;
+        }
+        self.sessions.iter().find(|s| s.audience == audience
             && s.fingerprint == session && now < s.expires)
             .map(|s| Lease(s.expires, std::sync::Arc::downgrade(&s.live)))
     }

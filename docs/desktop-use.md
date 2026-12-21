@@ -2,10 +2,26 @@
 
 **Phase U2 · 2026-12-17**
 
-Full can inspect one visible window per running app on macOS 14.2 or later. Give the
-launching program Accessibility and Screen Recording access. For background and drive actions
-it also needs Input Monitoring and a working Esc listener. The tool never requests
-permissions or launches the target. Other operating systems return `unavailable`.
+Full can inspect one visible window per running app on macOS 14.2 or later.
+Open the target first. Background and drive actions also need Input Monitoring
+and a working Esc listener. Other operating systems return `unavailable`.
+
+## Grant macOS permissions
+
+If Accessibility or Screen Recording is missing, a desktop operation stops.
+hrns uses the macOS [Accessibility](https://developer.apple.com/documentation/applicationservices/1459186-axisprocesstrustedwithoptions)
+and [Screen Recording](https://developer.apple.com/documentation/coregraphics/cgrequestscreencaptureaccess%28%29)
+APIs to request each missing permission once per process. It prints one
+line identifying the permission and the app to check. Only the interactive
+TUI opens the corresponding Privacy & Security panes. A headless run can
+still trigger a macOS prompt. Voice prefetch silently skips the observation.
+hrns never changes the grants. Allow access yourself and retry the operation.
+
+macOS can attribute the request to Terminal, tmux or another launcher.
+Check the entry shown by macOS, especially when hrns can only infer the
+launcher from the parent processes. A grant to a terminal can cover other
+programs it launches. To request an entry for hrns itself, run the executable
+directly as a launchd agent in your logged-in GUI session.
 
 ## Watch a local run
 
@@ -24,10 +40,29 @@ Open the local private link. During a TUI or `--desktop-text` run, choose
 **画面操作の記録 → ライブを見る**. The view follows one pinned window at a time.
 **視聴を停止** closes your view and leaves the task running. You must choose
 to watch each new run. Web workers cannot start desktop operations.
-External origins, including tailnet links, cannot subscribe.
+
+### Watch from another Mac on your tailnet
+
+Keep `desktop_live_view` enabled in both configurations. Add
+`"desktop_live_view_tailnet": true` to the Web configuration (default off)
+and start Web with the following command.
+
+```sh
+hrns --web --tailnet --root /path/to/project --config /operator/hrns.json
+```
+
+Open the private external HTTPS link on the other Mac and use the same
+viewer button. hrns uses Tailscale Serve, never Funnel. Only the managed
+Serve origin qualifies. A proxy configured with `--web-origin` is excluded
+even with the same hostname. Host and Origin checks and the external Web
+session are still required. Tailnet membership alone grants no access.
+The link grants a normal Web session with its other capabilities. Share
+it only with trusted operators. Local and tailnet viewers share two slots.
+
+### What viewers can see
 
 **Documents and personal information in the window can be visible to anyone
-with a local Web session.** AX secure fields are covered before compression.
+with an eligible Web session.** AX secure fields are covered before compression.
 An uncertain field, changed secure layout, lost pin, moved or resized window,
 lock, Esc interruption, socket loss or run end cuts the feed. Logout or session
 expiry closes that session's viewers. A failed feed does not decide the task's

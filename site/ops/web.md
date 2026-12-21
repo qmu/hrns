@@ -86,7 +86,21 @@ macOS 14.2 以降の Full で、Web と[ターミナル UI](../guide/tui) の設
 hrns --web --root /path/to/project --config /operator/hrns.json
 ```
 
-端末で `desktop_use` を開始し、ローカルリンクの「画面操作の記録」で「ライブを見る」を選びます。操作中のウインドウを同時に2人まで視聴できます。`computer_use` は不要です。プロキシや tailnet のリンクでは視聴できません。
+端末で `desktop_use` を開始し、ローカルリンクの「画面操作の記録」で「ライブを見る」を選びます。操作中のウインドウを同時に2人まで視聴できます。`computer_use` は不要です。既定ではこの Mac からだけ視聴できます。
+
+### 同じ tailnet の別の Mac で見る
+
+両方の `desktop_live_view` を有効にしたまま、Web 側の設定に `"desktop_live_view_tailnet": true` を追加します。既定は無効です。
+
+```sh
+hrns --web --tailnet --root /path/to/project --config /operator/hrns.json
+```
+
+別の Mac で、起動時に表示された外部用の非公開 HTTPS リンクを開き、同じ「ライブを見る」を選びます。hrns が起動した Tailscale Serve を使います。Funnel は使いません。`--web-origin` のプロキシは同じホスト名でも視聴できません。
+
+tailnet への参加に加え、Web の認証が必要です。Host と Origin の検査も適用されます。**リンクは通常の Web 操作も許可します。** 信頼できる相手だけに渡してください。同時視聴はローカルと tailnet を合わせて2人までです。
+
+### 映像の取り扱い
 
 **文書や個人情報が映る場合があります。** 保護入力欄は黒く覆い、安全に判別できない場合や画面ロック時は配信を終了します。映像はメモリ内だけで扱います。録画や遠隔操作の機能はありません。「視聴を停止」で映像を消しても、端末の作業は続きます。ログアウトや実行終了で視聴が止まり、次の実行には自動接続しません。
 

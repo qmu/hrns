@@ -1,7 +1,31 @@
 // The Rust caller owns the policy and pins the PID and window number.
 // No display capture, window activation, clipboard or temporary image files.
 #import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
+#include <dlfcn.h>
+
+void desktop_request_accessibility(void) {
+    @autoreleasepool {
+        NSDictionary *options = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES};
+        AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options);
+    }
+}
+
+void desktop_open_privacy(bool accessibility) {
+    @autoreleasepool {
+        NSString *pane = accessibility
+            ? @"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+            : @"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
+        [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:pane]];
+    }
+}
+
+// Optional, for the operator hint only. Never use attribution to authorize access.
+pid_t desktop_responsible_pid(pid_t pid) {
+    pid_t (*responsible)(pid_t) = dlsym(RTLD_DEFAULT, "responsibility_get_pid_responsible_for_pid");
+    return responsible ? responsible(pid) : -1;
+}
 
 // Missing console state cannot authorize foreground input.
 bool hrns_query_session_state(void) {

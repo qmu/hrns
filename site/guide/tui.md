@@ -91,7 +91,11 @@ hrns --preset full --access full --config /operator/hrns.json --extensions +comp
 
 ### macOS アプリの操作をプレビューする
 
-macOS 14.2 以降で、起動中のアプリを名前かバンドル ID で指定します。アクセシビリティと画面収録の権限を付与します。既定では Clef-2 の利用枠がなければ、画像を扱えるセッションのチャットモデルが判定します。Cloudflare のキーは不要です。モデルの切り替えと利用枠は[設定手順](https://github.com/qmu/hrns/blob/main/docs/desktop-use.md)を参照してください。
+macOS 14.2 以降で、起動中のアプリを名前かバンドル ID で指定します。アクセシビリティか画面収録の許可がない場合、hrns は不足した権限をプロセスごとに各1回 macOS に要求し、操作を止めます。対話中のターミナル UI では該当するシステム設定も開きます。`-p` でも macOS の確認が出る場合があります。
+
+ターミナルや tmux から起動すると、起動元に権限が付くことがあります。hrns の案内とシステム設定の表示を確認し、対象のアプリに許可してから操作をやり直してください。起動元への許可は、そこから起動する他のプログラムにも及ぶ場合があります。hrns 自身の項目を使うには、ログイン中のユーザーの launchd エージェントから hrns を直接起動します。
+
+既定では Clef-2 の利用枠がなければ、画像を扱えるセッションのチャットモデルが判定します。Cloudflare のキーは不要です。モデルの切り替えと利用枠は[設定手順](https://github.com/qmu/hrns/blob/main/docs/desktop-use.md)を参照してください。
 
 TypeSafe Jev を使うには、`hrns control login-openrouter` でキーを登録します。親の設定で `"desktop_decider":"jev"` を指定し、`elastic.decision.models` に `{"jev":"openrouter"}`、`elastic.decision.max_calls` に正の呼び出し上限を設定してください。判定に必要な画面画像と質問が OpenRouter に送られます。
 
@@ -101,7 +105,7 @@ TypeSafe Jev を使うには、`hrns control login-openrouter` でキーを登�
 hrns --preset full --access full --config /operator/hrns.json --extensions +desktop_use
 ```
 
-操作中のウインドウを[ローカルの Web UI](../ops/web) で見るには、両方の設定に `"desktop_live_view": true` を追加し、同じ作業場所で先に Web を起動してください。視聴には入力監視の許可も必要です。端末で操作を始めたら「画面操作の記録」から「ライブを見る」を選びます。文書や個人情報が映る場合があります。Esc を1秒以内に2回押して操作を中断すると配信も終了します。
+操作中のウインドウを[Web UI（ローカルまたは許可した tailnet）](../ops/web) で見るには、両方の設定に `"desktop_live_view": true` を追加し、同じ作業場所で先に Web を起動してください。視聴には入力監視の許可も必要です。端末で操作を始めたら「画面操作の記録」から「ライブを見る」を選びます。文書や個人情報が映る場合があります。Esc を1秒以内に2回押して操作を中断すると配信も終了します。
 
 設定ファイルの `desktop_call_timeout_ms` で、モデルを1回呼び出すごとの制限時間を指定できます。既定は15秒（15000ミリ秒）です。期限を過ぎると再試行せず、操作や画面の回答は `actor_timeout`、判定は `decision_timeout` で停止します。各ステップの記録は `.hrns/desktop-use/<run>/steps.jsonl` に残ります。
 独立レビューの判定理由は `decisions.actor_gate.risk_level.category` で確認できます。`delete`（削除）や `none`（該当なし）などの固定分類を記録し、理由の原文は保存しません。

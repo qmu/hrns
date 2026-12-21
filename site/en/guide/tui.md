@@ -90,7 +90,11 @@ Ask the parent to use `operate_browser` with the configured action and start URL
 
 ### Preview a macOS app action
 
-On macOS 14.2 or later, grant Accessibility and Screen Recording access. By default, without a Clef-2 grant, the session chat model handles decisions. Choose a vision-capable model. No Cloudflare key is needed. See [configuration and budgets](https://github.com/qmu/hrns/blob/main/docs/desktop-use.md).
+On macOS 14.2 or later, hrns requests missing Accessibility and Screen Recording permissions once each per process and stops the operation. Only an interactive TUI opens the matching System Settings panes. macOS itself may prompt even with `-p`.
+
+Check the app named by hrns against System Settings, grant access and retry. macOS may attribute access to Terminal or tmux, which can extend the grant to other programs it launches. For a separate hrns entry, start hrns directly from a launchd agent in your logged-in GUI session.
+
+By default, without a Clef-2 grant, the session chat model handles decisions. Choose a vision-capable model. No Cloudflare key is needed. See [configuration and budgets](https://github.com/qmu/hrns/blob/main/docs/desktop-use.md).
 
 To use TypeSafe Jev, store your key with `hrns control login-openrouter`. In the parent config, set `"desktop_decider":"jev"`, grant `{"jev":"openrouter"}` in `elastic.decision.models` and set a positive `elastic.decision.max_calls` limit. OpenRouter receives the questions and any window images needed for the decision.
 
@@ -100,7 +104,7 @@ For [VM trials with Clef-2 or Jev](https://github.com/qmu/hrns/blob/main/docs/de
 hrns --preset full --access full --config /operator/hrns.json --extensions +desktop_use
 ```
 
-To watch the current window in the [local Web UI](../ops/web), enable `"desktop_live_view": true` in both configurations and start Web first in the same workspace. Grant Input Monitoring for the Esc listener. During a run, choose **画面操作の記録 → ライブを見る**. Documents and personal information may be visible. Pressing Esc twice within one second interrupts the operation and ends the feed.
+To watch the current window in the [Web UI locally or on an opted-in tailnet](../ops/web), enable `"desktop_live_view": true` in both configurations and start Web first in the same workspace. Grant Input Monitoring for the Esc listener. During a run, choose **画面操作の記録 → ライブを見る**. Documents and personal information may be visible. Pressing Esc twice within one second interrupts the operation and ends the feed.
 
 Set `desktop_call_timeout_ms` in the config file to limit each model call. The default is 15000 ms. An expired call stops without retry and reports `actor_timeout` for actions or screen answers, or `decision_timeout` for judgments. Inspect individual steps in `.hrns/desktop-use/<run>/steps.jsonl`.
 For an independent review, check `decisions.actor_gate.risk_level.category` for a fixed label such as `delete` or `none`. The log omits the reviewer's free-text reason.

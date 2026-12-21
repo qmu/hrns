@@ -17,6 +17,7 @@ import threading
 import time
 import unittest
 from contextlib import closing
+from urllib.parse import urlsplit
 
 if __package__:
     from . import desktop_bench as bench
@@ -60,6 +61,53 @@ class HoldDecision(http.server.BaseHTTPRequestHandler):
 
 @unittest.skipUnless(sys.platform == "darwin", "macOS only")
 class DesktopLive(unittest.TestCase):
+    def test_viewer_origins(self):
+        # Exercise the real Web routes without publishing a workspace or touching TCC.
+        for tailnet, opt_in in ((True, False), (True, True), (False, True)):
+            with self.subTest(tailnet=tailnet, opt_in=opt_in), tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
+                base = Path(tmp)
+                config = base / "live.json"
+                settings = {"desktop_live_view": True}
+                if opt_in:
+                    settings["desktop_live_view_tailnet"] = True
+                config.write_text(json.dumps(settings))
+                host = "mac.example.ts.net"
+                origin = "https://" + host
+                cli = base / "tailscale"
+                cli.write_text("""#!/bin/sh
+case "$*" in
+  "status --json") echo '{"BackendState":"Running","Self":{"DNSName":"mac.example.ts.net."}}' ;;
+  "serve status --json")
+    if test -f "$TMPDIR/served"; then echo '{"TCP":{"443":{}}}'; else echo '{}'; fi ;;
+  "serve --https=443 http://127.0.0.1:"*) : > "$TMPDIR/served"; exec /bin/sleep 60 ;;
+  *) exit 1 ;;
+esac
+""")
+                cli.chmod(0o700)
+                flags = ["--tailnet"] if tailnet else ["--web-origin", origin]
+                with closing(Server(base, [], extra=["--config", str(config), *flags], path=tmp)) as web:
+                    token = web.exchange(web.entry_key(web.external_link), urlsplit(web.external_link))
+                    headers = {"Host": host, "Origin": origin}
+                    allowed = tailnet and opt_in
+                    self.assertIn("desktop", web.api("/api/live"))
+                    code, value, _ = web.request("/api/live", token=token, headers=headers)
+                    self.assertEqual(code, 200)
+                    self.assertEqual("desktop" in value, allowed)
+                    for path, expected in ((STATUS, 200), (STREAM + "missing", 404)):
+                        self.assertEqual(web.request(path)[0], expected)
+                        status, _, response_headers = web.request(path, token=token, headers=headers)
+                        self.assertEqual(status, expected if allowed else 403)
+                        self.assertEqual(response_headers["Cache-Control"], "no-store")
+                        self.assertIn("frame-ancestors 'none'", response_headers["Content-Security-Policy"])
+                        for invalid in ("", web.token):
+                            self.assertEqual(web.request(path, token=invalid, headers=headers)[0], 403)
+                        self.assertEqual(web.request(path, token=token)[0], 403)
+                        for key in ("Host", "Origin"):
+                            self.assertEqual(web.request(path, token=token, headers={**headers, key: "bad"})[0], 403)
+                        self.assertEqual(web.request(path, {}, token=token, headers=headers)[0], 403)
+                    self.assertEqual(web.request("/api/auth/logout", {}, token=token, headers=headers)[0], 200)
+                    self.assertEqual(web.request(STATUS, token=token, headers=headers)[0], 403)
+
     def test_local_stream(self):
         browser = os.environ.get("HRNS_WEB_BROWSER")
         if not browser or not Path(browser).is_file() or not BIN.is_file():

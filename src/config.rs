@@ -902,7 +902,10 @@ impl Config {
         self.desktop_ax_targets = None;
         self.desktop_allow_drive = false;
         #[cfg(all(feature = "full", target_os = "macos"))]
-        { self.desktop_live_view = false; }
+        {
+            self.desktop_live_view = false;
+            self.desktop_live_view_tailnet = false;
+        }
         self.voice_target_app = None;
         self.voice_target_apps = None;
     }
@@ -971,6 +974,8 @@ pub struct Config {
     pub desktop_allow_drive: bool,
     #[cfg(all(feature = "full", target_os = "macos"))]
     pub desktop_live_view: bool,
+    #[cfg(all(feature = "full", target_os = "macos"))]
+    pub desktop_live_view_tailnet: bool,
     /// Never show the approval panel: doubt is settled by the actor_gate review, risk stops the run.
     #[cfg(feature = "full")]
     pub desktop_unattended: bool,
@@ -1104,6 +1109,8 @@ impl Default for Config {
             desktop_allow_drive: false,
             #[cfg(all(feature = "full", target_os = "macos"))]
             desktop_live_view: false,
+            #[cfg(all(feature = "full", target_os = "macos"))]
+            desktop_live_view_tailnet: false,
             #[cfg(feature = "full")]
             desktop_unattended: false,
             #[cfg(feature = "full")]
@@ -1505,6 +1512,8 @@ impl Config {
                     "desktop_allow_drive" => c.desktop_allow_drive = value.as_bool().context("desktop_allow_drive must be boolean")?,
                     #[cfg(all(feature = "full", target_os = "macos"))]
                     "desktop_live_view" => c.desktop_live_view = value.as_bool().context("desktop_live_view must be boolean")?,
+                    #[cfg(all(feature = "full", target_os = "macos"))]
+                    "desktop_live_view_tailnet" => c.desktop_live_view_tailnet = value.as_bool().context("desktop_live_view_tailnet must be boolean")?,
                     #[cfg(feature = "full")]
                     "desktop_unattended" => c.desktop_unattended = value.as_bool().context("desktop_unattended must be boolean")?,
                     #[cfg(feature = "full")]
@@ -1719,6 +1728,8 @@ impl Config {
         if self.desktop_allow_drive { value["desktop_allow_drive"] = json!(true); }
         #[cfg(all(feature = "full", target_os = "macos"))]
         if self.desktop_live_view { value["desktop_live_view"] = json!(true); }
+        #[cfg(all(feature = "full", target_os = "macos"))]
+        if self.desktop_live_view_tailnet { value["desktop_live_view_tailnet"] = json!(true); }
         #[cfg(feature = "full")]
         if self.desktop_unattended { value["desktop_unattended"] = json!(true); }
         #[cfg(feature = "full")]
@@ -2211,9 +2222,12 @@ mod elastic_tests {
         #[cfg(target_os = "macos")]
         {
             assert!(default.get("desktop_live_view").is_none());
+            assert!(default.get("desktop_live_view_tailnet").is_none());
             assert!(load(json!({"desktop_live_view":1})).is_err());
-            let mut enabled = load(json!({"desktop_live_view":true})).unwrap();
+            assert!(load(json!({"desktop_live_view_tailnet":1})).is_err());
+            let mut enabled = load(json!({"desktop_live_view":true,"desktop_live_view_tailnet":true})).unwrap();
             assert_eq!(enabled.to_json()["desktop_live_view"], true);
+            assert_eq!(enabled.to_json()["desktop_live_view_tailnet"], true);
             enabled.clear_desktop_authority();
             assert_eq!(enabled.to_json(), default);
         }

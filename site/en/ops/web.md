@@ -40,8 +40,28 @@ hrns --web --root /path/to/project --config /operator/hrns.json
 
 During a terminal `desktop_use` run, open the local link and choose
 **画面操作の記録 → ライブを見る**. Up to two viewers can follow the current
-window. No `computer_use` setup is required. Proxy and tailnet links cannot
-open the feed.
+window. No `computer_use` setup is required. By default only local sessions
+can watch.
+
+### Watch from another Mac on your tailnet
+
+Keep `desktop_live_view` enabled on both processes. Add
+`"desktop_live_view_tailnet": true` to the Web config (default off).
+
+```sh
+hrns --web --tailnet --root /path/to/project --config /operator/hrns.json
+```
+
+Open the private external HTTPS link on the other Mac and select the same
+viewer button. hrns starts Tailscale Serve and never uses Funnel. A proxy
+configured with `--web-origin` cannot access the feed, even at the same hostname.
+
+Tailnet membership alone grants no access. Host and Origin checks and Web
+authentication still apply. **The link grants a normal Web session with its
+other capabilities.** Share it only with trusted operators. Local and tailnet
+viewers share the two slots.
+
+### What viewers can see
 
 **Private documents may be visible.** Secure fields are masked. Uncertain
 inspection or screen lock ends the feed. Live frames stay in memory.

@@ -65,7 +65,7 @@ pub(crate) fn prefetch(text: &str, config: &crate::config::Config) -> Option<Vec
         mode: Mode::DryRun,
         max_steps: Some(1),
     };
-    let mut mac = Mac::open(&job, config, "", false).ok()?;
+    let mut mac = Mac::open(&job, config, "", Launch::Probe).ok()?;
     let view = mac.observe().ok()?;
     if view.jpeg.is_empty() {
         return None;

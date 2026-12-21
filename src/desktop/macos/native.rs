@@ -49,7 +49,13 @@ fn modal_invalidates() {
         apps: vec![target_app],
         max_steps: Some(1),
     };
-    let mut mac = Mac::open(&job, &crate::config::Config::default(), "fixture", false).unwrap();
+    let mut mac = Mac::open(
+        &job,
+        &crate::config::Config::default(),
+        "fixture",
+        Launch::Probe,
+    )
+    .unwrap();
     let view = mac.observe().unwrap();
     let cmd = Command::Press(view.ax.iter().position(|e| e.label == "Next").unwrap() + 1);
     let e = mac.prepare(&cmd, &view).unwrap();
@@ -125,7 +131,13 @@ fn benchmark_targets() {
         mode: Mode::DryRun,
         max_steps: Some(1),
     };
-    let mut mac = Mac::open(&job, &crate::config::Config::default(), "fixture", false).unwrap();
+    let mut mac = Mac::open(
+        &job,
+        &crate::config::Config::default(),
+        "fixture",
+        Launch::Probe,
+    )
+    .unwrap();
     let view = mac.observe().unwrap();
     assert!(mac.complete_tree());
     for cmd in [
@@ -167,7 +179,13 @@ fn background_fixture() -> Option<Mac> {
         mode: Mode::Background,
         max_steps: Some(1),
     };
-    let mac = Mac::open(&job, &crate::config::Config::default(), "fixture", false).unwrap();
+    let mac = Mac::open(
+        &job,
+        &crate::config::Config::default(),
+        "fixture",
+        Launch::Probe,
+    )
+    .unwrap();
     assert!(mac.drive.is_none());
     Some(mac)
 }
@@ -260,7 +278,7 @@ fn l3fix9_background_keypad_retains_native_snapshot() {
         "1".into(),
     ]]));
     config.desktop_unattended = true;
-    let mut mac = Mac::open(&job, &config, "fixture", false).unwrap();
+    let mut mac = Mac::open(&job, &config, "fixture", Launch::Probe).unwrap();
     let view = mac.observe().unwrap();
     assert!(!view.surface.frontmost);
     let index = view
@@ -291,7 +309,7 @@ fn l3fix9_native_document_prepare_rechecks_handle_and_metadata() {
         String::new(),
     ]]));
     config.desktop_unattended = true;
-    let mut mac = Mac::open(&job, &config, "fixture", false).unwrap();
+    let mut mac = Mac::open(&job, &config, "fixture", Launch::Probe).unwrap();
     let view = mac.observe().unwrap();
     assert!(!view.surface.frontmost);
     let field = &mac.elements[5];

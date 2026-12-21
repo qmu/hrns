@@ -345,7 +345,7 @@ mod tests {
     }
 
     #[test]
-    fn live_requires_local_bearer_and_revokes_existing_stream() {
+    fn live_requires_scoped_bearer_and_revokes_local_and_tailnet_streams() {
         let now = Instant::now();
         let mut auth = WebAuth::default();
         let mut req = Request {
@@ -364,17 +364,28 @@ mod tests {
             req.headers
                 .insert("authorization".into(), format!("Bearer {token}"));
             let fp = session(&req, &auth, audience, now).unwrap();
-            let lease = auth.live_lease(audience, fp, now);
+            let local_only = auth.live_lease(audience, fp, false, true, now);
             if audience == Audience::External {
-                assert!(lease.is_none());
+                assert!(local_only.is_none()); // Serve without opt-in
+                assert!(auth.live_lease(audience, fp, true, false, now).is_none()); // proxy
                 assert!(session(&req, &auth, Audience::Local, now).is_none());
+                assert!(
+                    auth.live_lease(Audience::Local, fp, true, true, now)
+                        .is_none()
+                );
             } else {
-                let lease = lease.unwrap();
-                assert!(lease.valid(now));
-                assert!(!lease.valid(now + auth::SESSION_LIFETIME));
-                auth.revoke(audience, fp);
-                assert!(!lease.valid(now));
+                assert!(local_only.is_some());
+                assert!(
+                    auth.live_lease(Audience::External, fp, true, true, now)
+                        .is_none()
+                );
             }
+            let lease = auth.live_lease(audience, fp, true, true, now).unwrap();
+            assert!(lease.valid(now));
+            assert!(!lease.valid(now + auth::SESSION_LIFETIME));
+            auth.revoke(audience, fp);
+            assert!(!lease.valid(now));
+            assert!(auth.live_lease(audience, fp, true, true, now).is_none());
         }
     }
 }

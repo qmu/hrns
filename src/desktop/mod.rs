@@ -145,7 +145,11 @@ pub(crate) fn operate(
             &job,
             config,
             &provider.provider_name(),
-            ui.session.is_some(),
+            if ui.session.is_some() {
+                macos::Launch::Tui
+            } else {
+                macos::Launch::Headless
+            },
         ) {
             Ok(mac) => mac,
             Err(e) if e.to_string() == "confirmation_required" => {

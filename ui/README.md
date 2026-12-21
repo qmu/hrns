@@ -36,7 +36,14 @@ and `GET /api/desktop/stream?id=RUN_ID` for no-store multipart JPEG.
 Keep the bearer in the Authorization header. Two viewers can watch at once
 (429 when full, 404 for an inactive ID). Logout and expiry close live
 connections. A lock, unsafe AX inspection, lost window or run end stops
-the feed. Proxy and tailnet sessions cannot view it.
+the feed.
+
+To include authenticated tailnet viewers, also set
+`"desktop_live_view_tailnet": true` in the Web config and use `--web --tailnet`
+as below. By default the feed is local only. The same endpoints, session
+checks and shared two-viewer limit apply. The private link grants a normal
+Web session, so share it only with trusted operators. A `--web-origin` proxy
+cannot view the feed, even with a tailnet hostname.
 
 ### Opening it from another device
 
