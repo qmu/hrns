@@ -66,16 +66,51 @@ mod takeover;
 #[cfg(test)]
 mod tests;
 
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct WebGrant {
+    pub parent: i32,
+    pub deadline_ns: u64,
+    pub tailnet: bool,
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) use run::clock_ns;
+#[cfg(target_os = "macos")]
+pub(crate) fn locked() -> bool { macos::locked() }
+
+#[cfg(target_os = "macos")]
+impl WebGrant {
+    pub fn valid(self) -> bool {
+        self.parent > 1 && self.parent == unsafe { libc::getppid() } && clock_ns() < self.deadline_ns
+    }
+}
+
 pub(crate) fn enabled(args: &Args, config: &Config) -> bool {
+    if args.web_worker {
+        #[cfg(not(target_os = "macos"))]
+        return false;
+        #[cfg(target_os = "macos")]
+        if !args.launched_by_hrns || !args.tui_ask_worker || args.resume || args.compact
+            || args.tui_mcp_refresh || !args.followup_ids.is_empty()
+            || !args.desktop_grant.is_some_and(|grant| grant.valid()
+                && config.desktop_web_use && config.desktop_live_view
+                && (!grant.tailnet || (config.desktop_web_use_tailnet && config.desktop_live_view_tailnet)))
+        {
+            return false;
+        }
+    }
+    !args.web && eligible(args, config)
+}
+
+pub(crate) fn eligible(args: &Args, config: &Config) -> bool {
     args.preset == "full"
         && args.access == Access::Full
         && !args.read_only
         && args.allow_exec
         && args.task.is_none()
         && args.daemon.is_none()
-        && (args.tui_queue_worker.is_none() || args.tui_ask_worker)
-        && !args.web
-        && !args.web_worker
+        && (args.web || args.tui_queue_worker.is_none() || args.tui_ask_worker)
         && !args.parent_pid_marker
         && std::env::var_os("HRNS_IN_COMMAND").is_none()
         && (!args.launched_by_hrns || args.tui_ask_worker)
@@ -94,6 +129,7 @@ fn stopped(status: &str, reason: &str) -> Value {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) struct Interaction<'a> {
     pub direct: bool,
+    pub web: bool,
     pub session: Option<&'a str>,
     pub prompt: &'a str,
 }
@@ -129,11 +165,17 @@ pub(crate) fn operate(
             }
             Err(_) => return stopped("blocked", "invalid_request"),
         };
+        if ui.web && !matches!(job.mode, policy::Mode::DryRun | policy::Mode::Background) {
+            return stopped("blocked", "unsupported_web_mode");
+        }
         if job.apps.iter().any(|app| gate::authorization(app)) {
             return stopped("blocked", "confirmation_required");
         }
         if !job.can_observe(config, &job.goal) {
             return stopped("blocked", "target_denied");
+        }
+        if ui.web && locked() {
+            return stopped("blocked", "screen_locked");
         }
         if !active() {
             return stopped("cancelled", "cancelled");
@@ -141,11 +183,18 @@ pub(crate) fn operate(
         if !decider::available(config, &provider.budget_status()) {
             return stopped("blocked", "desktop decider grant unavailable or exhausted");
         }
+        let _lock = match run::lock(root) {
+            Ok(Some(lock)) => lock,
+            Ok(None) => return stopped("blocked", "desktop_busy"),
+            Err(_) => return stopped("failed", "private_state_unavailable"),
+        };
         let mut backend = match macos::Mac::open(
             &job,
             config,
             &provider.provider_name(),
-            if ui.session.is_some() {
+            if ui.web {
+                macos::Launch::Web
+            } else if ui.session.is_some() {
                 macos::Launch::Tui
             } else {
                 macos::Launch::Headless

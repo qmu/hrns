@@ -33,10 +33,27 @@ struct Session {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) struct Lease(Instant, std::sync::Weak<()>);
+#[derive(Clone)]
+pub(super) struct Lease(Instant, std::sync::Weak<()>, Audience);
+
+#[cfg(not(target_os = "macos"))]
+pub(super) type Lease = ();
 
 #[cfg(target_os = "macos")]
 impl Lease {
+    pub(super) fn same(&self, other: &Self) -> bool {
+        self.1.ptr_eq(&other.1)
+    }
+
+    pub(super) fn grant(&self) -> crate::desktop::WebGrant {
+        let now = crate::desktop::clock_ns();
+        crate::desktop::WebGrant {
+            parent: std::process::id() as i32,
+            deadline_ns: now + self.0.saturating_duration_since(Instant::now()).as_nanos() as u64,
+            tailnet: self.2 == Audience::External,
+        }
+    }
+
     pub(super) fn valid(&self, now: Instant) -> bool {
         now < self.0 && self.1.strong_count() != 0
     }
@@ -171,7 +188,20 @@ impl WebAuth {
         }
         self.sessions.iter().find(|s| s.audience == audience
             && s.fingerprint == session && now < s.expires)
-            .map(|s| Lease(s.expires, std::sync::Arc::downgrade(&s.live)))
+            .map(|s| Lease(s.expires, std::sync::Arc::downgrade(&s.live), audience))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn desktop_lease(&self, audience: Audience, session: Fingerprint,
+        config: &crate::config::Config, serve_active: bool, now: Instant) -> Option<Lease> {
+        if !config.desktop_web_use || !config.desktop_live_view { return None }
+        self.live_lease(audience, session,
+            config.desktop_web_use_tailnet && config.desktop_live_view_tailnet, serve_active, now)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn end_serve(&mut self) {
+        self.sessions.retain(|s| s.audience != Audience::External);
     }
 
     pub(super) fn issue_app_view(&mut self, audience: Audience, session: Fingerprint, app: String,
@@ -210,6 +240,37 @@ mod tests {
         match exchange {
             Exchange::Issued(bearer) => bearer,
             _ => panic!("expected a session"),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn desktop_needs_view_and_separate_operation_grants() {
+        let now = Instant::now();
+        let mut auth = WebAuth::default();
+        for audience in [Audience::Local, Audience::External] {
+            let link = auth.issue_link(audience, now).unwrap();
+            let token = issued(auth.exchange(audience, &link, now).unwrap());
+            let session = auth.authorize(audience, &token, now).unwrap();
+            for mask in 0..32 {
+                let config = crate::config::Config {
+                    desktop_web_use: mask & 1 != 0, desktop_live_view: mask & 2 != 0,
+                    desktop_web_use_tailnet: mask & 4 != 0, desktop_live_view_tailnet: mask & 8 != 0,
+                    ..Default::default()
+                };
+                let lease = auth.desktop_lease(audience, session, &config, mask & 16 != 0, now);
+                assert_eq!(lease.is_some(), mask & 3 == 3 && (audience == Audience::Local || mask == 31));
+                if let Some(lease) = lease {
+                    assert!(lease.valid(now));
+                    assert!(!lease.valid(now + SESSION_LIFETIME));
+                    if mask == 31 {
+                        auth.end_serve();
+                        assert_eq!(lease.valid(now), audience == Audience::Local);
+                        auth.revoke(audience, session);
+                        assert!(!lease.valid(now));
+                    }
+                }
+            }
         }
     }
 

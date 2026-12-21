@@ -152,6 +152,93 @@ def kit_color(page, token):
 
 @unittest.skipUnless(os.environ.get("HRNS_WEB_BROWSER"), "set HRNS_WEB_BROWSER for real browser controls")
 class NativeWebBrowserTests(unittest.TestCase):
+    def test_desktop_column_plays_only_in_the_sending_tab_and_keeps_the_draft(self):
+        from playwright.sync_api import sync_playwright, expect
+
+        with tempfile.TemporaryDirectory() as directory, sync_playwright() as playwright:
+            browser = playwright.chromium.launch(executable_path=os.environ["HRNS_WEB_BROWSER"], headless=True)
+            server = Server(directory, [])
+            try:
+                page, other = [browser.new_page(viewport={"width": 1600, "height": 900}) for _ in range(2)]
+                for tab in (page, other):
+                    # Both tabs see the same owner and turn. Only the sender receives the input response.
+                    tab.add_init_script(r"""
+                    const originalFetch = window.fetch;
+                    window.streams = 0;
+                    window.fetch = async (url, options) => {
+                      const path = new URL(url, location.href).pathname;
+                      if (path === "/api/input")
+                        return Response.json({effects:[{kind:"turn_started",session:"main",turn:77}]});
+                      if (path === "/api/desktop/stream") {
+                        window.streams++;
+                        const image = document.createElement("canvas");
+                        image.width = 12; image.height = 8;
+                        const jpeg = await new Promise(resolve => image.toBlob(resolve, "image/jpeg"));
+                        const bytes = new Uint8Array(await jpeg.arrayBuffer());
+                        return new Response(new ReadableStream({ start(out) {
+                          out.enqueue(new TextEncoder().encode("--hrns\r\nContent-Type: image/jpeg\r\nContent-Length: " +
+                            bytes.length + "\r\nX-Generation: 0\r\n\r\n"));
+                          out.enqueue(bytes);
+                          options.signal.addEventListener("abort", () => out.close());
+                        }}));
+                      }
+                      const response = await originalFetch(url, options);
+                      if (path !== "/api/live" || !window.run) return response;
+                      const data = await response.json();
+                      data.desktop = window.run;
+                      return Response.json(data);
+                    };
+                    """)
+                    server.open_ui(tab, server.url.geturl() + "?x=sessions.main.live")
+                    expect(tab.locator("#prompt")).to_be_visible()
+                    expect(tab).to_have_url(re.compile(r"\?x=sessions\.main$"))
+                prompt = page.locator("#prompt")
+                prompt.fill("電卓で計算して")
+                prompt.press("Enter")
+                expect(prompt).to_have_value("")
+                prompt.fill("変換中の下書き")
+                prompt.evaluate("""p => {
+                    p.setSelectionRange(1, 4);
+                    p.onblur = () => window.blurred = true;
+                    p.dispatchEvent(new CompositionEvent("compositionstart"));
+                }""")
+                run = {"id": "a" * 32, "state": "waiting", "target": 1, "count": 1, "fps": 12, "generation": 0,
+                       "origin": {"kind": "web", "mine": True, "session": "main", "turn": 77},
+                       "operation": {"state": "running"}}
+                for tab in (page, other):
+                    tab.evaluate("run => window.run = run", run)
+                    expect(tab.locator("#desktop-open")).to_be_visible()
+                    self.assertEqual(tab.evaluate("streams"), 0)
+                prompt.evaluate('p => p.dispatchEvent(new CompositionEvent("compositionend"))')
+                canvas = page.locator("#desktop-live canvas")
+                expect(canvas).to_be_visible()
+                expect(canvas).to_have_attribute("width", "12")
+                expect(page.locator(".session-column")).to_be_in_viewport()
+                expect(canvas).to_be_in_viewport()
+                expect(prompt).to_be_focused()
+                page.locator("#desktop-live button").evaluate("b => b.click()")
+                expect(canvas).to_be_hidden()
+                page.wait_for_function("streams === 1 && !document.querySelector('#desktop-open').hidden")
+                page.set_viewport_size({"width": 390, "height": 844})
+                page.evaluate('window.run.id = "b".repeat(32)')
+                expect(canvas).to_be_visible()
+                page.locator("#desktop-open").evaluate("b => b.click()")
+                expect(canvas).to_be_in_viewport()
+                page.evaluate('window.run.state = "idle"; window.run.operation = {state:"ended",status:"answered"}')
+                expect(page.locator("#desktop-actions p")).to_have_text("操作が終了しました。")
+                expect(canvas).to_have_attribute("width", "0")
+                expect(canvas).to_be_hidden()
+                expect(prompt).to_be_in_viewport()
+                expect(prompt).to_be_focused()
+                expect(prompt).to_have_value("変換中の下書き")
+                self.assertEqual(prompt.evaluate("p => [!!window.blurred,p.selectionStart,p.selectionEnd]"), [False, 1, 4])
+                self.assertEqual(page.evaluate("streams"), 2)
+                self.assertEqual(other.evaluate("streams"), 0)
+                expect(other.locator("#desktop-live")).to_be_hidden()
+            finally:
+                server.close()
+                browser.close()
+
     def test_next_workspace_approval_requires_a_new_deliberate_action(self):
         from playwright.sync_api import sync_playwright, expect
 

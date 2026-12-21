@@ -34,7 +34,8 @@ try {
   const pageScript = template.match(/<script>(?:(?!<\/script>)[\s\S])*<\/script>\s*<!-- workspace script -->/)?.[0];
   if (!pageScript) throw new Error("Missing page script");
   const scripts = [pageScript.slice(8, pageScript.indexOf("</script>")),
-    readFileSync(join(temporary, "bundle/main.js"), "utf8")];
+    readFileSync(join(temporary, "bundle/main.js"), "utf8") +
+      "\nrequestAnimationFrame(()=>{" + docChromeInitScript(plggstrapTheme) + "});"];
   const script = () => `if (!await hrnsAuth.ready) { hrnsAuth.invalidate(); } else {
 hrnsAuth.controls();
 const bytes = Uint8Array.from(atob("${payload}"), char => char.charCodeAt(0));
@@ -102,7 +103,7 @@ document.body.append(reveal);
     .replace("<!-- strip start -->", () => stripStart)
     .replace("<!-- sidebar nav -->", () => nav)
     .replace("<!-- scheme toggle -->", () => toggle)
-    .replace("<!-- workspace script -->", () => `<script id="hrns-bootstrap" type="module">\n${script()}</script><script>addEventListener("load",()=>requestAnimationFrame(()=>{${docChromeInitScript(plggstrapTheme)}}))</script>`)
+    .replace("<!-- workspace script -->", () => `<script id="hrns-bootstrap" type="module">\n${script()}</script>`)
     .replace(/<script(?=[\s>])/g, '<script nonce="__HRNS_PAGE_NONCE__"');
   if (page.split('nonce="__HRNS_PAGE_NONCE__" id="hrns-bootstrap"').length !== 2) {
     throw new Error("Embedded Web UI bootstrap script is missing");

@@ -18,12 +18,12 @@ local prompts = {
 
 h.tool {
   name = "operate_desktop",
-  description = "Specify exactly one of target_app or target_apps (1-4 running macOS apps by bundle ID or exact name). Multiple apps support background or dry-run only. The decision model receives controls and, when needed, its window image. The main model may receive control labels. Default dry-run previews one action. Guide draws hints without input. For requested changes use background AX or, with operator opt-in, drive the pointer and keyboard. Results are unverified.",
+  description = host.desktop_web and "Specify exactly one of target_app or target_apps (1-4 running macOS apps by bundle ID or exact name). Use background for requested actions such as calculating in Calculator. Default dry-run previews one action. The decision model receives controls and possibly a window image. You may receive labels. Confirmation stops the operation. Results are unverified." or "Specify exactly one of target_app or target_apps (1-4 running macOS apps by bundle ID or exact name). Multiple apps support background or dry-run only. The decision model receives controls and, when needed, its window image. The main model may receive control labels. Default dry-run previews one action. Guide draws hints without input. For requested changes use background AX or, with operator opt-in, drive the pointer and keyboard. Results are unverified.",
   parameters = h.object({
     goal = {type="string",maxLength=4096},
     target_app = {type="string",maxLength=256},
     target_apps = {type="array",minItems=1,maxItems=4,items={type="string",maxLength=256}},
-    mode = {type="string",enum={"dry-run","guide","background","drive"}},
+    mode = {type="string",enum=host.desktop_web and {"dry-run","background"} or {"dry-run","guide","background","drive"}},
     max_steps = {type="integer",minimum=1,maximum=60},
   }, {"goal"}),
   run = function(a, ctx)

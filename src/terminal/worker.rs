@@ -320,7 +320,8 @@ pub(crate) enum TurnMode {
 }
 
 pub(super) fn start_with_queue_delivery(args:&Args,parent_config:&Config,config:Option<&PathBuf>,prompt:&str,mode:TurnMode,
-    queue_config:Option<&Config>,delivery:Option<&[String]>,deferred:Option<DeferredTurn>) -> Result<(Process,Receiver<WorkerMessage>)> {
+    queue_config:Option<&Config>,delivery:Option<&[String]>,deferred:Option<DeferredTurn>,
+    #[cfg(target_os="macos")] desktop: Option<crate::desktop::WebGrant>) -> Result<(Process,Receiver<WorkerMessage>)> {
     let mut cmd = crate::spawn::agent(args.access,args.access)?;
     cmd.env_remove("HRNS_EXTENSIONS").env_remove("HRNS_BUNDLE").env("HRNS_WORKER_PIPE","1");
     // Every turn is a new process; it keeps the plugins this session started with.
@@ -410,6 +411,8 @@ pub(super) fn start_with_queue_delivery(args:&Args,parent_config:&Config,config:
     let plan=crate::forms::bundle_store::interactive_plan(args,parent_config)?;
     let extensions=plan.plugins.iter().filter(|name|Args::known_extension(name)).cloned().collect();
     let context=crate::mcp_security::turn_handoff::WorkerContext{
+        #[cfg(target_os="macos")]
+        desktop,
         #[cfg(target_os="macos")]
         voice,
         #[cfg(target_os="macos")]
@@ -538,7 +541,8 @@ pub(super) fn ensure_controller(args:&Args, config:&Config, broker_model:&str,
 }
 
 pub(crate) fn start_tui_worker(args:&mut Args,config:&Config,broker_model:&str,controller:&mut Option<Process>,
-    worker_config:&mut Option<PathBuf>,turn:(&str,TurnMode,Option<&[String]>,Option<DeferredTurn>)) -> Result<WorkerStart> {
+    worker_config:&mut Option<PathBuf>,turn:(&str,TurnMode,Option<&[String]>,Option<DeferredTurn>),
+    #[cfg(target_os="macos")] desktop: Option<crate::desktop::WebGrant>) -> Result<WorkerStart> {
     let started=Instant::now();
     let (prompt,mode,delivery,deferred)=turn;
     ensure_controller(args,config,broker_model,controller,worker_config,
@@ -567,7 +571,8 @@ pub(crate) fn start_tui_worker(args:&mut Args,config:&Config,broker_model:&str,c
     }
     let queue_config = (args.tui_queue_worker.is_some() && args.queue_autostart
         && !args.read_only && args.allow_exec).then_some(config);
-    Ok(WorkerStart {started,worker:start_with_queue_delivery(args,config,worker_config.as_ref(),prompt,mode,queue_config,delivery,deferred)?,queue_warning})
+    Ok(WorkerStart {started,worker:start_with_queue_delivery(args,config,worker_config.as_ref(),prompt,mode,queue_config,delivery,deferred,
+        #[cfg(target_os="macos")] desktop)?,queue_warning})
 }
 
 pub(super) fn broker_directory(home: &std::path::Path) -> Result<PathBuf> {

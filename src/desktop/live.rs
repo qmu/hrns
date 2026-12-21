@@ -49,7 +49,7 @@ pub(crate) fn socket_identity(path: &Path) -> Result<(u64, u64)> {
     Ok((m.dev(), m.ino()))
 }
 
-pub(crate) fn check_peer(io: &UnixStream) -> Result<()> {
+pub(crate) fn check_peer(io: &UnixStream) -> Result<u32> {
     let fd = io.as_raw_fd();
     let (mut uid, mut gid, mut pid) = (0, 0, 0i32);
     let mut len = size_of::<i32>() as libc::socklen_t;
@@ -78,7 +78,7 @@ pub(crate) fn check_peer(io: &UnixStream) -> Result<()> {
     if (own.dev(), own.ino()) != (peer.dev(), peer.ino()) {
         bail!("different live executable")
     }
-    Ok(())
+    Ok(pid as u32)
 }
 
 // Short writes must not restart a frame's deadline. Both transports use

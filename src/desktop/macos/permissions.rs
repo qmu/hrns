@@ -21,7 +21,7 @@ struct Request {
 }
 
 fn first_requests(launch: Launch, missing: u8, requested: &AtomicU8) -> Option<Request> {
-    if launch == Launch::Probe {
+    if matches!(launch, Launch::Web | Launch::Probe) {
         return None;
     }
     let permissions = missing & !requested.fetch_or(missing, Ordering::Relaxed);
@@ -29,6 +29,16 @@ fn first_requests(launch: Launch, missing: u8, requested: &AtomicU8) -> Option<R
         permissions,
         open_settings: launch == Launch::Tui,
     })
+}
+
+fn owner() -> &'static str {
+    let pid = std::process::id() as i32;
+    let reported = unsafe { desktop_responsible_pid(pid) };
+    responsible(pid, reported, app, || ancestry(pid).unwrap_or_default())
+}
+
+pub(super) fn input_message() -> String {
+    format!("Mac のシステム設定で{}に入力監視を許可してください。", owner())
 }
 
 pub(super) fn check(launch: Launch) -> Result<()> {
@@ -44,11 +54,11 @@ pub(super) fn check(launch: Launch) -> Result<()> {
         return Ok(());
     }
 
+    if launch == Launch::Web {
+        bail!("{}", web_message(missing, owner()))
+    }
     if let Some(first) = first_requests(launch, missing, &REQUESTED) {
-        let pid = std::process::id() as i32;
-        let reported = unsafe { desktop_responsible_pid(pid) };
-        let owner = responsible(pid, reported, app, || ancestry(pid).unwrap_or_default());
-        eprintln!("hrns: {}", message(missing, owner));
+        eprintln!("hrns: {}", message(missing, owner()));
         for permission in [AX, SCREEN] {
             if first.permissions & permission == 0 {
                 continue;
@@ -122,19 +132,23 @@ fn responsible(
         .unwrap_or("システム設定に表示されたアプリ")
 }
 
-fn message(missing: u8, owner: &'static str) -> String {
+fn web_message(missing: u8, owner: &'static str) -> String {
     let permissions = match missing {
         BOTH => "アクセシビリティと画面収録",
         AX => "アクセシビリティ",
         SCREEN => "画面収録",
         _ => unreachable!(),
     };
+    format!("システム設定で{owner}に{permissions}を許可し、再実行してください。")
+}
+
+fn message(missing: u8, owner: &'static str) -> String {
     let hint = if owner == "hrns" {
         ""
     } else {
         "hrns 自身を登録するには launchd から直接起動してください。"
     };
-    format!("システム設定で{owner}に{permissions}を許可し、再実行してください。{hint}")
+    format!("{}{hint}", web_message(missing, owner))
 }
 
 #[cfg(test)]
@@ -144,6 +158,7 @@ mod tests {
     #[test]
     fn prompts_are_once_per_permission_and_probes_are_silent() {
         let requested = AtomicU8::new(0);
+        assert!(first_requests(Launch::Web, BOTH, &requested).is_none());
         assert!(first_requests(Launch::Probe, BOTH, &requested).is_none());
         let first = first_requests(Launch::Headless, AX, &requested).unwrap();
         assert_eq!(first.permissions, AX);
@@ -178,6 +193,7 @@ mod tests {
 
     #[test]
     fn one_line_names_only_missing_permissions_and_explains_external_attribution() {
+        assert_eq!(web_message(SCREEN, "tmux"), "システム設定でtmuxに画面収録を許可し、再実行してください。");
         let ax = message(AX, "hrns");
         assert!(ax.contains("hrnsにアクセシビリティ"));
         assert!(!ax.contains("画面収録") && !ax.contains("launchd"));

@@ -28,6 +28,47 @@ Selecting an item opens its details in the next column. Use the browser's Back a
 | `/skills [PAGE]` | Open the [Agent Skills](../extend/skills) list and diagnostics. You can also open スキル (Skills) from the session menu. |
 | `/skill NAME [REQUEST]` | Activate a skill. Complete its name after typing `/skill `. |
 
+## Ask for Mac actions in a conversation
+
+Use Full on macOS 14.2 or later with a vision-capable model. Open Calculator,
+then add these top-level settings to your operator configuration. Viewing and
+operating each require permission. Both default to off.
+
+```json
+{
+  "desktop_web_use": true,
+  "desktop_live_view": true,
+  "desktop_target_apps": ["com.apple.calculator"]
+}
+```
+
+```sh
+hrns --web --preset full --access full --extensions +desktop_use --root /path/to/project --config /operator/hrns.json
+```
+
+Open the private link and ask “Use Calculator to compute 123 × 45 + 678.”
+When the model calls `operate_desktop`, the sending tab plays the target window
+beside the conversation. On a phone use **ライブを見る** and **会話に戻る**.
+The picture clears at the end and the conversation comes back into view.
+The column stays available for the next run until you close it.
+
+- Use `background` for actions. The default `dry-run` previews one step.
+  Web excludes `drive` and `guide`.
+- Actions requiring confirmation, such as sending, deleting or paying, stop
+  before input. Web cannot approve them. Explicit `desktop_unattended: true`
+  keeps the existing risk checks.
+- **視聴を停止** and closing the column end viewing only. **操作を停止** stops
+  the conversation worker. On the Mac, press Esc twice within one second
+  to cancel desktop input. Already delivered actions cannot be undone.
+- The initiating Web session logging out or expiring, or the Mac locking,
+  ends the operation and the feed. For missing permissions, check the app
+  named in the conversation in System Settings, grant access and ask again.
+
+For managed Tailscale Serve, also enable `desktop_web_use_tailnet` and
+`desktop_live_view_tailnet` and add `--tailnet`. Serve exit stops actions
+started through it. A `--web-origin` proxy cannot watch or start actions.
+**Full also grants shell access. Share the link only with trusted operators.**
+
 ## Watch a desktop run on this Mac
 
 In Full on macOS 14.2 or later, add `"desktop_live_view": true` to both the
@@ -66,7 +107,7 @@ viewers share the two slots.
 **Private documents may be visible.** Secure fields are masked. Uncertain
 inspection or screen lock ends the feed. Live frames stay in memory.
 The viewer has no recording or remote controls. **視聴を停止** clears the
-view while the task continues. Logout or run end stops viewing. Each new
+view while the task continues. Logout or run end stops viewing. Each terminal
 run requires a separate click.
 
 ## Worker and queue lifetimes

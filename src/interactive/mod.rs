@@ -627,19 +627,20 @@ impl Conversation {
         resume: bool,
         delivery: Option<&[String]>,
     ) -> Result<WorkerStart> {
-        self.start_worker(prompt, if resume { TurnMode::Resume } else { TurnMode::Prompt }, delivery, None)
+        self.start_worker(prompt, if resume { TurnMode::Resume } else { TurnMode::Prompt }, delivery, None, #[cfg(target_os="macos")] None)
     }
 
     pub(crate) fn start_compaction(&mut self) -> Result<WorkerStart> {
-        self.start_worker("", TurnMode::Compact, None, None)
+        self.start_worker("", TurnMode::Compact, None, None, #[cfg(target_os="macos")] None)
     }
 
     pub(crate) fn start_deferred(&mut self, turn: crate::mcp_security::turn_handoff::DeferredTurn) -> Result<WorkerStart> {
-        self.start_worker("", TurnMode::Prompt, None, Some(turn))
+        self.start_worker("", TurnMode::Prompt, None, Some(turn), #[cfg(target_os="macos")] None)
     }
 
-    fn start_worker(&mut self, prompt: &str, mode: TurnMode, delivery: Option<&[String]>,
-        deferred: Option<crate::mcp_security::turn_handoff::DeferredTurn>) -> Result<WorkerStart>
+    pub(crate) fn start_worker(&mut self, prompt: &str, mode: TurnMode, delivery: Option<&[String]>,
+        deferred: Option<crate::mcp_security::turn_handoff::DeferredTurn>,
+        #[cfg(target_os="macos")] desktop: Option<crate::desktop::WebGrant>) -> Result<WorkerStart>
     {
         self.ensure_approval_session()?;
         terminal::start_tui_worker(
@@ -649,6 +650,7 @@ impl Conversation {
             &mut self.controller,
             &mut self.worker_config,
             (prompt, mode, delivery, deferred),
+            #[cfg(target_os="macos")] desktop,
         )
     }
 

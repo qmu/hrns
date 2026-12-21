@@ -2741,3 +2741,31 @@ fn turn_provenance_steering_is_rewound_with_its_request_after_reload() {
     assert!(crate::interactive::views::recall(root, "main", None).unwrap().is_empty());
     println!("steering rewind verified");
 }
+
+#[cfg(all(feature = "full", target_os = "macos"))]
+#[test]
+fn web_desktop_is_registered_only_in_the_granted_parent_runtime() {
+    static STOP: AtomicBool = AtomicBool::new(false);
+    let directory = crate::supervisor::scoped::Directory::new().unwrap();
+    let mut args = Args::parse_from(["--preset","full","--extensions","+desktop_use","--access","full","-p","x"]
+        .map(str::to_owned).into_iter()).unwrap().unwrap();
+    args.root = directory.0.clone();
+    args.web_worker = true;
+    args.launched_by_hrns = true;
+    args.tui_ask_worker = true;
+    args.desktop_grant = Some(crate::desktop::WebGrant {
+        parent: unsafe { libc::getppid() }, tailnet: false, deadline_ns: crate::desktop::clock_ns() + 10_000_000_000,
+    });
+    let config = Config { desktop_live_view:true, desktop_web_use:true, ..Default::default() };
+    let tools = |a: &Args, only, image| {
+        let runtime = Runtime::build(a, config.clone(), &STOP, only, image, RuntimeStartup::default()).unwrap();
+        runtime.tools().unwrap().to_string()
+    };
+    let web = tools(&args, false, None);
+    assert!(web.contains("operate_desktop"));
+    assert!(!web.contains("\"drive\"") && !web.contains("\"guide\""));
+    assert!(!tools(&args, true, None).contains("operate_desktop"));
+    assert!(!tools(&args, false, Some("image".into())).contains("operate_desktop"));
+    args.desktop_grant = None;
+    assert!(!tools(&args, false, None).contains("operate_desktop"));
+}

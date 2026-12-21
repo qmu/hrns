@@ -2600,6 +2600,10 @@ impl Runtime {
             let config = config.clone();
             let root = workspace.root.clone();
             let session = args.tui_ask_worker.then(|| args.session.clone());
+            let web = args.web_worker;
+            if web { host.set("desktop_web", true)?; }
+            #[cfg(target_os="macos")]
+            let grant = args.desktop_grant;
             #[cfg(target_os="macos")]
             let direct = {
                 let target = if args.voice_turn && session.is_some() {
@@ -2617,17 +2621,25 @@ impl Runtime {
             host.set("operate_desktop", lua.create_function(move |lua, (input, prompt): (String, String)| {
                 let secrets = broker.as_ref().map(|b| b.borrow());
                 #[cfg(target_os="macos")]
-                if session.is_some() { println!("{}", json!({"type":"tui_desktop","active":true})); }
+                if !web && session.is_some() { println!("{}", json!({"type":"tui_desktop","active":true})); }
                 #[cfg(target_os="macos")]
                 let is_direct = direct.as_ref().is_some_and(|request| serde_json::from_str::<Value>(&input).as_ref().ok() == Some(request));
                 #[cfg(not(target_os="macos"))]
                 let is_direct = false;
                 let result = crate::desktop::operate(&root, &config, &mut model.borrow_mut(),
-                    &input, crate::desktop::Interaction { direct: is_direct, session: session.as_deref(), prompt: &prompt }, secrets.as_deref(), &|| {
+                    &input, crate::desktop::Interaction { web, direct: is_direct, session: session.as_deref(), prompt: &prompt }, secrets.as_deref(), &|| {
+                        #[cfg(target_os="macos")]
+                        if web && (!grant.is_some_and(|g| g.valid()) || crate::desktop::locked()) {
+                            return false;
+                        }
                         !cancelled.load(Ordering::Relaxed) && claim.check().is_ok() && claim.check_ready().is_ok()
                     });
                 #[cfg(target_os="macos")]
-                if session.is_some() { println!("{}", json!({"type":"tui_desktop","active":false})); }
+                if web {
+                    let id = result["log_path"].as_str().and_then(|p| p.split('/').nth(2));
+                    println!("{}", json!({"type":"tui_desktop","active":false,"id":id,
+                        "status":result["status"],"stop_reason":result["stop_reason"]}));
+                } else if session.is_some() { println!("{}", json!({"type":"tui_desktop","active":false})); }
                 lua.to_value(&result)
             })?)?;
         }

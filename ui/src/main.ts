@@ -1,7 +1,7 @@
 declare const hrnsAuth: {request(path: string | URL, options?: RequestInit): Promise<Response>};
 import { renderMarkdown } from "./markdown";
 import { fromNullable, none, some } from "plgg";
-import { attr, el, id_, onClick, onEvent, text, type Html } from "plgg-view";
+import { attr, el, id_, managedHost, onClick, onEvent, text, type Html } from "plgg-view";
 import { makeRenderer } from "plgg-view/client";
 import {
   decodeTrail, encodeTrail, foldTrail, readPreference, resolveTrail, restep,
@@ -184,6 +184,7 @@ declare global {
       };
     };
     hrns: {
+      desktop(action: "auto" | "open" | "back" | "end"): boolean;
       takeAppContext(session: string): {items: AppContext[]; labels: string[]; clear(id?: string): void};
       openSession(name: string): void;
       openQueueForm(form: "new" | "build"): void;
@@ -217,6 +218,7 @@ let suppliedView: {kind: ConversationView; session: string; data: unknown} | und
 type Column =
   | { kind: "workspace" }
   | { kind: "runs" }
+  | { kind: "live" }
   | { kind: "run"; run: Run }
   | { kind: "step"; step: string }
   | { kind: "shot"; step: string }
@@ -282,6 +284,14 @@ const page = window.hrnsPage;
 let runs: Run[] | undefined;
 let detail: Detail | undefined;
 let trail: Trail = [];
+let liveSession: string | undefined;
+let liveBack = false, composing = false;
+element("prompt").addEventListener("compositionstart", () => { composing = true; });
+element("prompt").addEventListener("compositionend", () => {
+  composing = false;
+  if (liveSession && liveBack) reveal(strips.sessions);
+  document.dispatchEvent(new Event("hrns-sessions-updated"));
+});
 let pending = false;
 let message = "";
 let brokenImage = "";
@@ -395,6 +405,7 @@ function root(code: string | undefined): Root | undefined {
 // The sidebar marks the open trail. plggmatic's chrome marks sidebar links by their address, and every
 // hrns link is "#", so it would clear the mark: the mark is put back whenever something changes it.
 let homeMarked = false;
+let sessionHead = "";
 function markMenu(): void {
   for (const code of Object.keys(menu)) {
     const item = root(code);
@@ -1530,7 +1541,9 @@ const resolve = resolveTrail<Column>({
         return (sessionNames.includes(code) || page.sessionState().current === code) ? some<Column>({ kind: "session", name: code }) : none();
       case "agent":
         return teamAgents(page.sessionState().events).some(agent => agentCode(agent) === code) ? some<Column>({kind: "agent", code}) : none();
+      case "live": return none();
       case "session": {
+        if (code === "live" && previous.name === liveSession) return some<Column>({kind:"live"});
         if (isConversationView(code)) return some<Column>({kind: "conversation-view", view: code});
         if (/^a[0-9]+-[0-9]+$/.test(code) && previous.name === page.sessionState().current)
           return teamAgents(page.sessionState().events).some(agent => agentCode(agent) === code) ? some<Column>({kind: "agent", code}) : none();
@@ -1747,6 +1760,10 @@ async function navigate(next: Trail, mode: "push" | "replace", refresh = false, 
   if (sessionEnded) return;
   const selectedRoot = root(next[0]);
   if (!selectedRoot) return;
+  if (liveSession && (selectedRoot !== "sessions" || next[1] !== liveSession || next[2] !== "live")) {
+    liveSession = undefined;
+    dispatchEvent(new Event("desktop-close"));
+  }
   const current = ++revision;
   message = "";
   jobError = "";
@@ -1764,7 +1781,6 @@ async function navigate(next: Trail, mode: "push" | "replace", refresh = false, 
   if (switched) {
     if (!strips.sessions.hidden) {
       page.saveSessionScroll();
-      element("trail-storage").append(element("view-session"));
     }
     for (const code of Object.keys(menu)) {
       const item = root(code);
@@ -1774,7 +1790,7 @@ async function navigate(next: Trail, mode: "push" | "replace", refresh = false, 
       if (active) menu[item].setAttribute("aria-current", "page");
       else menu[item].removeAttribute("aria-current");
     }
-    if (selectedRoot !== "computer") dispatchEvent(new Event("desktop-close"));
+    if (trail[0] === "computer") dispatchEvent(new Event("desktop-close"));
     if (selectedRoot === "queue") void page.openQueue();
   }
   if (root(trail[0]) !== selectedRoot || switched || refresh) {
@@ -1793,7 +1809,7 @@ async function navigate(next: Trail, mode: "push" | "replace", refresh = false, 
     readSessionState();
     if (name && !newSession && !sessionNames.includes(name)) {
       return navigate(["sessions", state.current], "replace", false, true);
-    } else if (name && (name !== page.sessionState().current || shownEvents !== page.sessionState().events || next.length > 2 && mode === "replace")) {
+    } else if (name && (name !== page.sessionState().current || shownEvents !== page.sessionState().events || next.length > 2 && next[2] !== "live" && mode === "replace")) {
       await page.syncSession(name, true);
       if (current !== revision) return;
       readSessionState();
@@ -1905,13 +1921,15 @@ function reveal(strip: HTMLElement, behavior: "smooth" | "auto" =
   // equal columns, a span-2 column twice as wide, one / two / three by the window width.
   const widths = columns.map(column => column.getBoundingClientRect().width);
   const leading = strip === strips.sessions && trail.length === 2 && keepConversationLeading;
-  const firstIndex = leading ? columns.length - 1 : visibleColumnStart(widths, strip.clientWidth, 0);
+  const start = leading ? columns.length - 1 : visibleColumnStart(widths, strip.clientWidth, 0);
+  const backToChat = strip === strips.sessions && trail[2] === "live" && liveBack && start === columns.length - 1;
+  const firstIndex = backToChat ? start - 1 : start;
   columns.forEach((column, index) => {
     const back = column.querySelector<HTMLButtonElement>(".detail-back");
-    if (back) back.hidden = index !== firstIndex || firstIndex === 0;
+    if (back) back.hidden = index !== start || start === 0;
   });
   const first = columns[firstIndex];
-  syncMobileHead(strip, last);
+  syncMobileHead(strip, backToChat ? first : last);
   if (!(first instanceof HTMLElement)) return;
   // A viewport-wide marker lets revealColumn align the whole visible group.
   // Its trailing space lets the first whole column reach the left edge.
@@ -2226,7 +2244,7 @@ function reportView(step: ReportStep): Html<Message>[] {
 }
 
 const mounted: Record<Root, string[]> = {
-  computer: ["desktop-live"], sessions: ["view-session", "session-conditions"],
+  computer: ["desktop-live"], sessions: ["session-conditions", "desktop-live", "desktop-actions"],
   queue: ["queue-list-content", "queue-job-content", "queue-result-content", "queue-form", "harness-queue-panel"],
   pipelines: ["pipeline-library", "pipeline-graph", "pipeline-fields"],
   browser: ["browser-library", "browser-graph", "browser-fields"],
@@ -2641,7 +2659,20 @@ function paint(): void {
         title = column.name;
         note = sessionNote(page.sessionState());
         width = "conversation";
-        body = [slot("view-session")];
+        // An ordinary empty slot is cleared by the renderer on every paint.
+        body = [managedHost("view-session", [attr("data-slot", "view-session")], {
+          mount(host) {
+            const view = element("view-session");
+            host.append(view);
+            return () => element("trail-storage").append(view);
+          },
+          update() {},
+        })];
+        break;
+      case "live":
+        title = "画面操作";
+        width = "read";
+        body = [slot("desktop-actions"), slot("desktop-live")];
         break;
       case "conversation-view":
         title = viewTitles[column.view];
@@ -2771,7 +2802,7 @@ function paint(): void {
     const detailEditor = column.kind === "editor-step" ? (column.editor === "pipelines" ? "pipeline" : "browser") : undefined;
     const save = detailEditor ? element(detailEditor + "-save") as HTMLButtonElement : undefined;
     const dirty = detailEditor ? !element(detailEditor + "-dirty").hidden : false;
-    const operation = column.kind === "turn" || column.kind === "child" || column.kind === "call" || column.kind === "call-result" || column.kind === "conversation-view";
+    const operation = column.kind === "live" || column.kind === "turn" || column.kind === "child" || column.kind === "call" || column.kind === "call-result" || column.kind === "conversation-view";
     return el("section", [
       attr("class", "pm-col pm-shell-page pm-strip-column" +
         (selectedRoot === "computer" ? " computer-column" : column.kind === "session" ? " session-column pm-strip-wide" :
@@ -2804,8 +2835,11 @@ function paint(): void {
           onClick(() => { void navigate(foldTrail(trail, selectedRoot === "workflow" ? 1 : 2), "push"); }),
         ], [text("図に戻る")])] : index > 0 && column.kind !== "session" ? [el("button", [
           attr("type", "button"), attr("class", "pm-btn detail-back"), attr("hidden", ""),
-          onClick(() => { void navigate(foldTrail(trail, visibleTrail[index - 1].prefix.length), "push"); }),
-        ], [text(column.kind === "document" ? "一覧に戻る" : parentTitle + "に戻る")])] : []),
+          onClick(() => {
+            if (column.kind === "live") window.hrns.desktop("back");
+            else void navigate(foldTrail(trail, visibleTrail[index - 1].prefix.length), "push");
+          }),
+        ], [text(column.kind === "live" ? "会話に戻る" : column.kind === "document" ? "一覧に戻る" : parentTitle + "に戻る")])] : []),
         // plggmatic's column menu closes a column by pressing this fold; every column after the first has one.
         ...(index > 0 ? [el("button", [
           attr("type", "button"), attr("class", "pm-fold pm-btn-sm pm-end trail-close"), attr("aria-label", "列を閉じる"),
@@ -2824,6 +2858,8 @@ function paint(): void {
       el("div", [attr("class", "pm-shell-body")], body),
     ]);
   });
+  // Keep the managed composer at index 1 when the first send reveals the list.
+  if (home) columns.unshift(el("div", [attr("hidden", "")], []));
   if (selectedRoot === "sessions") paintSessionList();
   // Keep the conversation and editors mounted across column updates.
   const focused = document.activeElement;
@@ -2832,6 +2868,13 @@ function paint(): void {
   if (selectedRoot === "sessions") page.saveSessionScroll();
   const parked = mounted[selectedRoot].map(element);
   if (parked.length) element("trail-storage").append(...parked);
+  // The kept conversation column gains or loses its fold and note. The renderer matches by position, so it would
+  // overwrite the menu plggstrap appended to that head; plggstrap appends it again on plgg:columns.
+  const shape = `${home}:${!!sessionNote(page.sessionState())}`;
+  if (selectedRoot === "sessions" && shape !== sessionHead) {
+    sessionHead = shape;
+    strip.querySelectorAll(".session-column > .pm-shell-head > :is(.pm-doc-actions, .pm-doc-close)").forEach(node => node.remove());
+  }
   renderers[selectedRoot](el("div", [
     id_(selectedRoot === "computer" ? "computer-strip" : selectedRoot + "-strip"),
     attr("class", `pm-strip pm-strip-cards ${shareClass}`),
@@ -2846,7 +2889,7 @@ function paint(): void {
   if (selectedRoot === "sessions" && strip.contains(element("view-session"))) {
     paintTranscript(false, false);
     page.restoreSessionScroll();
-    if (sessionFocus && strip.contains(sessionFocus)) sessionFocus.focus({ preventScroll: true });
+    if (sessionFocus && document.activeElement !== sessionFocus && strip.contains(sessionFocus)) sessionFocus.focus({ preventScroll: true });
   }
   // plggmatic's chrome rebuilds the header breadcrumbs when the columns change.
   document.dispatchEvent(new Event("plgg:columns"));
@@ -2891,6 +2934,27 @@ async function openDocument(editor: Editor, path: string, explicit = false): Pro
 }
 
 window.hrns = {
+  desktop(action) {
+    const current = page.sessionState().current;
+    if (pending || trail[0] !== "sessions" || trail[1] !== current) return false;
+    if (composing && action === "auto") return false;
+    if (action === "back" || action === "end") {
+      if (!liveSession) return false;
+      liveBack = true;
+      if (composing) return true;
+    } else {
+      if (action === "auto" && (trail[2] && !liveSession || workspace.hasAttribute("data-pm-shell-open") ||
+          strips.sessions.querySelector("details[open].pm-doc-actions") || !element("session-menu").hidden)) return false;
+      liveBack = action === "auto" && document.activeElement === element("prompt");
+      liveSession = current;
+      if (trail[2] !== "live") {
+        void navigate(["sessions", current, "live"], "replace");
+        return true;
+      }
+    }
+    reveal(strips.sessions);
+    return true;
+  },
   takeAppContext,
   // The page's own controls move between trails (Use in Session, Save and run, queue a pipeline).
   // Returning to セッション from a control goes back to the conversation, not to the list alone.
@@ -3049,6 +3113,7 @@ document.addEventListener("hrns-sessions-updated", () => {
   const team = trail.some(code => /^a[0-9]+-[0-9]+$/.test(code)) ? teamAgents(state.events) : [];
   const frame = JSON.stringify([state.names, state.times, note, selectedCall?.end,
     selectedCall && callState(selectedCall, state), team]);
+  if (composing) { paintTranscript(); return; }
   if (sessionFrame !== frame) {
     sessionFrame = frame;
     paint();

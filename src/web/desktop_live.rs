@@ -16,6 +16,9 @@ use std::{
 
 #[derive(Default)]
 struct Feed {
+    pid: u32,
+    // Keep the gate across publisher disconnects, including a late connection after stop.
+    worker: Option<(u32, Option<auth::Lease>)>,
     id: String,
     target: u8,
     count: u8,
@@ -26,6 +29,14 @@ struct Feed {
     active: usize,
     serial: u64,
 }
+impl Feed {
+    fn allowed(&self) -> bool {
+        self.worker.as_ref().is_none_or(|(pid, lease)| {
+            self.pid != *pid || lease.as_ref().is_some_and(|l| l.valid(Instant::now()))
+        })
+    }
+}
+
 #[derive(Default)]
 struct Hub {
     feed: Mutex<Feed>,
@@ -47,7 +58,7 @@ impl Drop for Viewer {
 impl Hub {
     fn join(self: &Arc<Self>, id: &str) -> std::result::Result<Viewer, u16> {
         let mut feed = self.feed.lock().unwrap();
-        if id.is_empty() || feed.id != id {
+        if id.is_empty() || feed.id != id || !feed.allowed() {
             return Err(404);
         }
         if feed.viewers >= 2 {
@@ -61,10 +72,11 @@ impl Hub {
         let mut feed = self.feed.lock().unwrap();
         *feed = Feed {
             viewers: feed.viewers,
+            worker: feed.worker.take(),
             ..Default::default()
         };
     }
-    fn receive(&self, mut io: UnixStream) -> Result<()> {
+    fn receive(&self, mut io: UnixStream, pid: u32) -> Result<()> {
         io.set_write_timeout(Some(DEADLINE))?;
         let mut name = [0; 32];
         read(&mut io, &mut name)?;
@@ -91,6 +103,10 @@ impl Hub {
                 let mut f = self.feed.lock().unwrap();
                 if f.id.is_empty() {
                     f.id = id.into();
+                    f.pid = pid;
+                }
+                if !f.allowed() {
+                    bail!("desktop worker revoked")
                 }
                 if f.generation != generation || f.target != target {
                     f.frame = None;
@@ -128,7 +144,100 @@ fn read(io: &mut UnixStream, mut buf: &mut [u8]) -> Result<()> {
     Ok(())
 }
 
+pub(super) struct Turn {
+    pub lease: auth::Lease,
+    pid: u32,
+    session: String,
+    number: u64,
+    id: Option<String>,
+    ended: Option<(Instant, Value)>,
+}
+
+impl Turn {
+    pub(super) fn new(lease: auth::Lease, pid: u32, session: &str, number: u64) -> Self {
+        Self { lease, pid, session: session.into(), number, id: None, ended: None }
+    }
+
+    // Any signed-in session may stop the turn. Only its owner may steer it.
+    pub(super) fn conflict(&self, path: &str, body: &Value, caller: Option<&auth::Lease>, stopping: bool) -> bool {
+        path == "/api/run" || (path == "/api/input" && body["session"] != self.session)
+            || matches!(path, "/api/input" | "/api/ask" | "/api/cancel-input")
+                && (stopping || !caller.is_some_and(|l| l.same(&self.lease) && l.valid(Instant::now())))
+    }
+
+    pub(super) fn message(&mut self, msg: &Value) -> Option<String> {
+        let id = msg["id"].as_str().filter(|id| id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()));
+        if msg["active"] == true {
+            let id = id?;
+            if self.id.is_none() || self.ended.is_some() && self.id.as_deref() != Some(id) {
+                self.id = Some(id.into());
+                self.ended = None;
+            }
+        } else if msg["active"] == false {
+            if msg["id"].is_null() && self.ended.is_some() {
+                self.id = None;
+            }
+            if self.id.as_deref() != id || (id.is_none() && !msg["id"].is_null()) || (id.is_some() && self.ended.is_some()) {
+                return None;
+            }
+            let status = msg["status"].as_str()?;
+            let reason = msg["stop_reason"].as_str()?;
+            if reason.len() > 512 || reason.chars().any(char::is_control) || status.len() > 32 { return None }
+            self.finish(status, reason);
+            return match reason {
+                "confirmation_required" => Some("確認が必要なため停止しました。この操作は Mac 側で確認してください。".into()),
+                "desktop_busy" => Some(super::DESKTOP_BUSY.into()),
+                "Esc-Esc listener unavailable" => Some("Mac の停止キーを監視できないため、操作できません。".into()),
+                "screen_locked" => Some("Mac がロックされたため停止しました。".into()),
+                "target_changed" => Some("対象のウインドウを確認できません。".into()),
+                _ if reason.starts_with("システム設定で") || reason.starts_with("Mac のシステム設定で") => Some(reason.into()),
+                _ => None,
+            };
+        }
+        None
+    }
+
+    fn finish(&mut self, status: &str, reason: &str) {
+        self.ended = Some((Instant::now(), json!({"state":"ended","status":status,"stop_reason":reason})));
+    }
+
+    fn status(&self, f: &Feed, viewer: &auth::Lease) -> Option<Value> {
+        let id = self.id.as_deref()?;
+        let mut out = if let Some((at, result)) = &self.ended {
+            if at.elapsed() > Duration::from_secs(30) || !f.id.is_empty() && (f.id != id || f.pid != self.pid) {
+                return None;
+            }
+            json!({"id":id,"state":"idle","operation":result})
+        } else if f.id.is_empty() {
+            json!({"id":id,"state":"unavailable","operation":{"state":"running"}})
+        } else if f.pid == self.pid && f.id == id && f.allowed() {
+            let mut out = f.status();
+            out["operation"] = json!({"state":"running"});
+            out
+        } else {
+            return None;
+        };
+        out["origin"] = if self.lease.same(viewer) {
+            json!({"kind":"web","mine":true,"session":self.session,"turn":self.number})
+        } else {
+            json!({"kind":"web","mine":false})
+        };
+        Some(out)
+    }
+}
+
+impl Feed {
+    fn status(&self) -> Value {
+        if self.id.is_empty() || !self.allowed() { return json!({"state":"idle"}); }
+        json!({"id":self.id,"state":if self.frame.is_some() {"streaming"} else {"waiting"},
+            "target":self.target,"count":self.count,"fps":self.fps,"generation":self.generation,
+            "origin":{"kind":"local","mine":false}})
+    }
+}
+
 pub(super) struct Server {
+    pub turn: Option<Turn>,
+    last: Option<Turn>,
     hub: Arc<Hub>,
     path: PathBuf,
     node: (u64, u64),
@@ -172,6 +281,8 @@ impl Server {
         let hub = Arc::new(Hub::default());
         let server = Self {
             hub: hub.clone(),
+            turn: None,
+            last: None,
             path,
             node,
             _lock: lock,
@@ -181,26 +292,45 @@ impl Server {
             .spawn(move || {
                 while !hub.closed.load(Ordering::Acquire) {
                     match listener.accept() {
-                        Ok((io, _))
-                            if io.set_nonblocking(false).is_ok() && check_peer(&io).is_ok() =>
-                        {
-                            let _ = hub.receive(io);
-                            hub.end();
+                        Ok((io, _)) => {
+                            if io.set_nonblocking(false).is_ok() && let Ok(pid) = check_peer(&io) {
+                                let _ = hub.receive(io, pid);
+                                hub.end();
+                            }
                         }
-                        Ok(_) => (),
                         Err(_) => thread::sleep(Duration::from_millis(25)),
                     }
                 }
             })?;
         Ok(server)
     }
-    pub(super) fn status(&self) -> Value {
-        let f = self.hub.feed.lock().unwrap();
-        if f.id.is_empty() {
-            return json!({"state":"idle"});
+    pub(super) fn begin(&mut self, turn: Turn) {
+        self.hub.feed.lock().unwrap().worker = Some((turn.pid, Some(turn.lease.clone())));
+        self.last = None;
+        self.turn = Some(turn);
+    }
+
+    pub(super) fn stop(&mut self, cancelled: bool) {
+        if let Some(t) = &mut self.turn {
+            let mut f = self.hub.feed.lock().unwrap();
+            f.worker = Some((t.pid, None));
+            if f.pid == t.pid { f.frame = None; }
+            if t.id.is_some() && t.ended.is_none() {
+                if cancelled { t.finish("cancelled", "cancelled"); }
+                else { t.finish("failed", "worker_exit"); }
+            }
         }
-        json!({"id":f.id,"state":if f.frame.is_some() {"streaming"} else {"waiting"},
-            "target":f.target,"count":f.count,"fps":f.fps,"generation":f.generation})
+    }
+
+    pub(super) fn exit(&mut self) {
+        self.stop(false);
+        self.last = self.turn.take();
+    }
+
+    pub(super) fn status(&self, viewer: &auth::Lease) -> Value {
+        let f = self.hub.feed.lock().unwrap();
+        self.turn.as_ref().or(self.last.as_ref()).and_then(|t| t.status(&f, viewer))
+            .unwrap_or_else(|| f.status())
     }
     pub(super) fn get(
         &self,
@@ -216,7 +346,7 @@ impl Server {
                 stream,
                 200,
                 "application/json",
-                &serde_json::to_vec(&self.status())?,
+                &serde_json::to_vec(&self.status(&lease))?,
             );
         }
         let id = request
@@ -260,7 +390,7 @@ impl Viewer {
         while connected() {
             let (generation, serial, frame) = {
                 let feed = self.0.feed.lock().unwrap();
-                if feed.id != self.1 {
+                if feed.id != self.1 || !feed.allowed() {
                     break;
                 }
                 (feed.generation, feed.serial, feed.frame.clone())
@@ -277,7 +407,7 @@ impl Viewer {
                         return false;
                     }
                     let feed = self.0.feed.lock().unwrap();
-                    feed.id == self.1 && feed.generation == generation
+                    feed.id == self.1 && feed.generation == generation && feed.allowed()
                 })?;
                 previous = serial;
             } else {
@@ -291,6 +421,78 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn web_desktop_stop_and_exit_revoke_the_feed_before_the_next_turn() {
+        let directory = crate::supervisor::scoped::Directory::new().unwrap();
+        let mut server = Server {
+            turn: None,
+            last: None,
+            hub: Arc::new(Hub::default()),
+            path: directory.0.join("unused"),
+            node: (0, 0),
+            _lock: fs::File::open(&directory.0).unwrap(),
+        };
+        let mut auth = WebAuth::default();
+        let owner = super::super::tests::desktop_session(&mut auth);
+        let id = "a".repeat(32);
+        let mut turn = Turn::new(owner.clone(), 42, "main", 7);
+        turn.message(&json!({"active":true,"id":id}));
+        server.begin(turn);
+        {
+            let mut feed = server.hub.feed.lock().unwrap();
+            feed.pid = 42;
+            feed.id.clone_from(&id);
+            feed.frame = Some(Arc::from(&b"image"[..]));
+        }
+        let viewer = server.hub.join(&id).unwrap();
+        server.stop(true);
+        assert!(server.hub.feed.lock().unwrap().frame.is_none());
+        assert!(matches!(server.hub.join(&id), Err(404)));
+        drop(viewer);
+        server.exit();
+        assert!(server.turn.is_none());
+        assert_eq!(server.status(&owner)["operation"]["status"], "cancelled");
+        server.hub.end();
+        server.begin(Turn::new(owner.clone(), 43, "main", 8));
+        assert_eq!(server.status(&owner), json!({"state":"idle"}));
+    }
+
+    #[test]
+    fn web_desktop_requires_both_identifiers_in_either_order() {
+        let mut auth = WebAuth::default();
+        let owner = super::super::tests::desktop_session(&mut auth);
+        let viewer = super::super::tests::desktop_session(&mut auth);
+        let id = "a".repeat(32);
+        let next = "b".repeat(32);
+        let mut feed = Feed { pid: 42, id: id.clone(), worker: Some((42, Some(owner.clone()))), ..Default::default() };
+        let mut turn = Turn::new(owner.clone(), 42, "main", 7);
+        assert!(turn.status(&feed, &owner).is_none());
+        turn.message(&json!({"active":true,"id":id}));
+        let status = turn.status(&feed, &owner).unwrap();
+        assert_eq!(status["state"], "waiting");
+        assert_eq!(status["origin"], json!({"kind":"web","session":"main","turn":7,"mine":true}));
+        assert_eq!(turn.status(&feed, &viewer).unwrap()["origin"], json!({"kind":"web","mine":false}));
+        feed.pid = 43;
+        assert!(turn.status(&feed, &owner).is_none());
+        feed.pid = 42;
+        feed.id.clone_from(&next);
+        assert!(turn.status(&feed, &owner).is_none());
+        turn.message(&json!({"active":false,"id":next,"status":"answered","stop_reason":"answered"}));
+        assert!(turn.ended.is_none());
+        feed.id.clear();
+        assert_eq!(turn.status(&feed, &owner).unwrap()["state"], "unavailable");
+        let notice = turn.message(&json!({"active":false,"id":id,"status":"blocked","stop_reason":"confirmation_required"})).unwrap();
+        assert!(notice.contains("確認が必要") && notice.lines().count() == 1);
+        assert_eq!(turn.status(&feed, &owner).unwrap()["operation"]["state"], "ended");
+        turn.message(&json!({"active":true,"id":next}));
+        feed.id = next;
+        assert_eq!(turn.status(&feed, &owner).unwrap()["operation"]["state"], "running");
+        drop(auth);
+        assert!(!feed.allowed());
+        assert!(turn.status(&feed, &owner).is_none());
+    }
+
     #[test]
     fn latest_only_viewer_limit_switch_and_disconnect() {
         let (mut publisher, socket) = UnixStream::pair().unwrap();
@@ -298,7 +500,7 @@ mod tests {
         let id = "a".repeat(32);
         thread::scope(|scope| {
             let receiver = scope.spawn(|| {
-                let _ = hub.receive(socket);
+                let _ = hub.receive(socket, 42);
                 hub.end();
             });
             publisher.write_all(id.as_bytes()).unwrap();

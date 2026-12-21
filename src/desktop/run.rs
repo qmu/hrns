@@ -69,7 +69,7 @@ impl View {
 }
 
 // Cross-process monotonic stamps share the Speech helper's clock.
-pub(super) fn clock_ns() -> u64 {
+pub(crate) fn clock_ns() -> u64 {
     let mut t = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
@@ -1156,7 +1156,7 @@ impl Runner<'_> {
     }
 
     fn check(&self) -> Result<()> {
-        if matches!(self.job.mode, Mode::Drive | Mode::Guide) && self.backend.locked() {
+        if (self.ui.web || matches!(self.job.mode, Mode::Drive | Mode::Guide)) && self.backend.locked() {
             bail!("screen_locked")
         }
         if self.backend.interrupted() {
@@ -2576,7 +2576,7 @@ impl Runner<'_> {
         }
         self.row["submit_key"] = json!(screen.submit_key(&target, cmd));
         let needs_confirmation = self.gate(&screen, &target, &proposal, &state, &view)?;
-        let can_prompt = !self.job.multi()
+        let can_prompt = !self.ui.web && !self.job.multi()
             && self.ui.session.is_some()
             && self.job.mode != Mode::DryRun
             && !self.config.desktop_unattended;
@@ -3231,6 +3231,16 @@ impl Runner<'_> {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn lock(root: &Path) -> Result<Option<std::fs::File>> {
+    let state = Confined::private_state(root)?;
+    let lock = state.private_file("desktop-use.lock", libc::O_RDWR | libc::O_CREAT)?;
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Ok(None);
+    }
+    Ok(Some(lock))
+}
+
 pub(super) fn execute(
     root: &Path,
     config: &Config,
@@ -3262,10 +3272,6 @@ fn execute_inner(
     active: &dyn Fn() -> bool,
 ) -> Result<Value> {
     let state = Confined::private_state(root)?;
-    let lock = state.private_file("desktop-use.lock", libc::O_RDWR | libc::O_CREAT)?;
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        return Ok(stopped("blocked", "desktop_busy"));
-    }
     let parent = state.private_subdirectory("desktop-use", false)?;
     if parent.names(RUN_LIMIT)?.len() >= RUN_LIMIT {
         return Ok(stopped("blocked", "run_limit"));
@@ -3276,6 +3282,10 @@ fn execute_inner(
     let dir = parent.private_subdirectory(&id, true)?;
     dir.write_private("steps.jsonl", b"")?;
 
+    #[cfg(target_os = "macos")]
+    if ui.web {
+        println!("{}", json!({"type":"tui_desktop","active":true,"id":id}));
+    }
     #[cfg(target_os = "macos")]
     let _live = if config.desktop_live_view {
         backend.start_live(root, &id)

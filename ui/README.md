@@ -21,6 +21,28 @@ end. Its `local` and optional `external` fields are private links. Pass the link
 directly to the client. Keep them out of logs, terminal recordings and test traces.
 Ctrl-C stops the server, its active worker and its automatic broker.
 
+### Ask for desktop work in a conversation
+
+On Full for macOS 14.2+, follow [Start from Web](../docs/desktop-use.md#start-from-web).
+Enable both `desktop_web_use` and `desktop_live_view` in the operator config,
+restrict `desktop_target_apps` to the desired apps, and open those apps first.
+
+```sh
+hrns --web --preset full --access full --extensions +desktop_use --root /path/to/project --config /operator/hrns.json
+```
+
+The sending tab automatically watches the pinned window when the model calls
+`operate_desktop`. **ライブを見る** and **会話に戻る** move between columns.
+The image clears when the run ends. Closing the column or stopping viewing
+leaves the work running. **操作を停止** stops the worker. No Web approval is
+available. Only `background` and `dry-run` are supported.
+
+Both switches default to false. Managed `--tailnet` additionally requires
+`desktop_web_use_tailnet` and `desktop_live_view_tailnet` for operation.
+A proxy cannot operate or watch. The initiating session's logout or expiry
+stops the worker, as does Serve exit for an External initiator.
+The Full link also grants shell access. Keep it private.
+
 ### Watch a desktop window on this Mac
 
 On Full for macOS 14.2+, set `"desktop_live_view": true` in both configs

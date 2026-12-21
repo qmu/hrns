@@ -236,6 +236,7 @@ struct Fake {
     awaiting: Option<Value>,
     dwell: u64,
     unattended: bool,
+    web: bool,
     ax_targets: Option<Vec<[String; 2]>>,
     controls: Option<Vec<Element>>,
     modal: Option<&'static str>,
@@ -1039,6 +1040,7 @@ fn simulate(
     }
     let ui = Interaction {
         direct: backend.voice_goal.is_some(),
+        web: backend.web,
         session: backend.interactive.then_some("test"),
         prompt: "fixture",
     };
@@ -1476,8 +1478,112 @@ fn visibility_requires_an_opted_in_parent() {
     // The ordinary interactive worker can also expose queue tools. It is not the daemon.
     args.tui_queue_worker = Some("/queue".into());
     assert!(enabled(&args, &config));
+    args.web = true;
+    args.launched_by_hrns = false;
+    args.tui_ask_worker = false;
+    assert!(!enabled(&args, &config));
+    // A previous Web prompt may already have attached the shared queue.
+    assert!(eligible(&args, &config));
+    args.launched_by_hrns = true;
+    args.tui_ask_worker = true;
+    args.web = false;
+    args.web_worker = true;
+    assert!(!enabled(&args, &config));
+    #[cfg(target_os = "macos")]
+    {
+        let mut config = config.clone();
+        config.desktop_web_use = true;
+        config.desktop_live_view = true;
+        assert!(!enabled(&args, &config));
+        let grant = WebGrant { parent: unsafe { libc::getppid() }, deadline_ns: clock_ns() + 5_000_000_000, tailnet: false };
+        args.desktop_grant = Some(grant);
+        assert!(enabled(&args, &config));
+        args.desktop_grant = Some(WebGrant { deadline_ns: 0, ..grant });
+        assert!(!enabled(&args, &config));
+        args.desktop_grant = Some(WebGrant { tailnet: true, ..grant });
+        assert!(!enabled(&args, &config));
+        config.desktop_live_view_tailnet = true;
+        assert!(!enabled(&args, &config));
+        config.desktop_web_use_tailnet = true;
+        assert!(enabled(&args, &config));
+        config.desktop_live_view = false;
+        assert!(!enabled(&args, &config));
+        config.desktop_live_view = true;
+        config.executor_socket = Some("/tmp/not-used".into());
+        assert!(!enabled(&args, &config));
+        config.executor_socket = None;
+        args.resume = true;
+        assert!(!enabled(&args, &config));
+        args.resume = false;
+        args.followup_ids.push("queue".into());
+        assert!(!enabled(&args, &config));
+        args.followup_ids.clear();
+        args.task = Some(crate::config::TaskInput::Pipe(3));
+        assert!(!enabled(&args, &config));
+    }
     args.extensions = None;
     assert!(!enabled(&args, &config));
+}
+
+#[test]
+fn web_desktop_never_confirms_and_preserves_the_operator_uncertainty_policy() {
+    for unattended in [false, true] {
+        for label in ["Send", "Confirm Delete", "Pay", "Grant permission", "Confirm Purchase", "Overwrite"] {
+            let mut b = gate_fixture(label, "AXTextField", "Chat");
+            b.web = true;
+            b.interactive = true;
+            b.unattended = unattended;
+            let (r, _) = simulate(&mut b, false, vec![decision(), review(false)], 1, 3);
+            assert_eq!(r["stop_reason"], "confirmation_required", "{label}: {r}");
+            assert_eq!(b.prompts, 0);
+            assert!(b.actions.is_empty());
+        }
+        let mut secure = gate_fixture("OK", "AXSecureTextField", "");
+        secure.chat = true;
+        secure.web = true;
+        secure.interactive = true;
+        secure.unattended = unattended;
+        let (r, _) = simulate(&mut secure, false, vec![actor(r#"["last",0,0,1,1,1,1,0] key tab"#)], 1, 3);
+        assert_eq!(r["stop_reason"], "confirmation_required");
+        assert!(secure.actions.is_empty() && secure.prompts == 0);
+
+        let mut a = decision();
+        a["answers"]["pick_action"]["confidence"] = json!(0.59);
+        let mut b = Fake { web: true, interactive: true, unattended, ..Default::default() };
+        let (r, _) = simulate(&mut b, false, vec![a, actor("press #1"), review(false), landed()], 1, 3);
+        assert_eq!(b.prompts, 0);
+        assert_eq!(b.actions.len(), usize::from(unattended), "{r}");
+        if !unattended { assert_eq!(r["stop_reason"], "confirmation_required"); }
+
+        let mut b = Fake { web: true, interactive: true, unattended, locked: true, ..Default::default() };
+        let (r, _) = simulate(&mut b, false, vec![decision()], 1, 3);
+        assert_eq!(r["stop_reason"], "screen_locked");
+        assert!(b.actions.is_empty());
+    }
+}
+
+#[cfg(target_os="macos")]
+#[test]
+fn web_desktop_excludes_a_second_run_in_the_same_root() {
+    let root = crate::supervisor::scoped::Directory::new().unwrap();
+    let lock = run::lock(&root.0).unwrap().unwrap();
+    assert!(run::lock(&root.0).unwrap().is_none());
+    drop(lock);
+    assert!(run::lock(&root.0).unwrap().is_some());
+}
+
+#[cfg(target_os="macos")]
+#[test]
+fn web_desktop_refuses_drive_and_guide_even_with_permission() {
+    let root = crate::supervisor::scoped::Directory::new().unwrap();
+    let config = Config { desktop_allow_drive: true, desktop_unattended: true, ..Default::default() };
+    let mut provider = Provider::new(config.clone(), None, &root.0).unwrap();
+    for mode in ["drive", "guide"] {
+        let input = json!({"goal":"next","target_app":"Calculator","mode":mode});
+        let r = operate(&root.0, &config, &mut provider, &input.to_string(),
+            Interaction { web:true, direct:false, session:Some("main"), prompt:"fixture" }, None, &|| false);
+        assert_eq!(r["stop_reason"], "unsupported_web_mode");
+    }
 }
 
 #[test]
@@ -3124,6 +3230,7 @@ fn stalled_call(phase: &str) -> (Value, Vec<Value>, Vec<Value>) {
             &job,
             &mut backend,
             Interaction {
+                web: false,
                 direct: false,
                 session: stop.then_some("test"),
                 prompt: "fixture",

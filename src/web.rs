@@ -508,7 +508,12 @@ pub(crate) fn prepare_daemon_flow(args: &mut Args) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+const DESKTOP_BUSY: &str = "別の画面操作が実行中です。終了してからもう一度お試しください。";
+
 struct Runner {
+    #[cfg(target_os = "macos")]
+    desktop: Option<desktop_live::Server>,
     conversation: Conversation,
     worker: Option<(Process, Receiver<WorkerMessage>)>,
     shell: Option<interactive::shell::Shell>,
@@ -581,7 +586,18 @@ impl Runner {
                 "Could not restore queued work for {session}: {error}. Inspect Fleet.")),
         }
     }
+    #[cfg(target_os = "macos")]
+    fn check_desktop(&mut self) {
+        if self.desktop.as_ref().and_then(|d| d.turn.as_ref()).is_some_and(|t| !t.lease.valid(Instant::now())) {
+            self.send_now = false;
+            self.conversation.pending_submission = None;
+            self.stop();
+        }
+    }
+
     fn poll(&mut self, flow:&FlowFile) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        self.check_desktop();
         if let Some(login) = &mut self.login {
             let result = login.poll(&mut self.conversation);
             let session = &self.conversation.args.session;
@@ -638,7 +654,14 @@ impl Runner {
                     }
                     // The Web opens a tool's output from its own operation list.
                     #[cfg(target_os = "macos")]
-                    Ok(WorkerMessage::Desktop(_)) => {}
+                    Ok(WorkerMessage::Desktop(msg)) => {
+                        if self.status["stop_requested"] != true
+                            && let Some(turn) = self.desktop.as_mut().and_then(|d| d.turn.as_mut())
+                            && let Some(line) = turn.message(&msg)
+                        {
+                            self.live.push(&session, "notice", json!(line));
+                        }
+                    }
                     Ok(WorkerMessage::Detail(_) | WorkerMessage::Agents) => {}
                     Ok(WorkerMessage::Tool(kind, line)) => {
                         self.live.push(&session, kind, json!(line));
@@ -705,6 +728,14 @@ impl Runner {
                 "Job {id} was saved, but its automatic follow-up watch was not persisted. Inspect Fleet after Web closes."));}
         }
         if let Some(exit)=exit {
+            #[cfg(target_os = "macos")]
+            let desktop_stopped = self.desktop.as_mut().is_some_and(|d| {
+                let stopped = d.turn.is_some() && self.status["stop_requested"] == true;
+                d.exit();
+                stopped
+            });
+            #[cfg(not(target_os = "macos"))]
+            let desktop_stopped = false;
             if self.status["mcp_refresh"] == true {
                 self.worker = None;
                 self.ask = None;
@@ -749,7 +780,7 @@ impl Runner {
             // Stopped: notes not yet passed come back to the draft, as in Claude Code. Sent now or
             // finished: they go next, ahead of a reserved /compact.
             let send_now = std::mem::take(&mut self.send_now);
-            if interrupted && !send_now
+            if (interrupted || desktop_stopped) && !send_now
                 && let Some(notes) = self.conversation.take_leftover_notes() {
                 self.live.push(&session, "draft_restore", json!(notes));
             } else if let Some(notes) = self.conversation.take_leftover_notes() {
@@ -837,7 +868,7 @@ impl Runner {
                     let repair_ready=batch.iter().any(|(_,_,result)|crate::queue_continuation::repair_ready(result));
                     let prompt=crate::queue_continuation::auto_completion_prompt(&summaries,repair_ready);
                     let deferred = DeferredTurn::external(None, prompt);
-                    match self.start_turn(&session, "", false, flow, Some(deferred)) {
+                    match self.start_turn(&session, "", false, flow, Some(deferred), None) {
                         Ok(_)=>{
                             *self.auto_hops.entry(session).or_default()+=1;
                             self.status["automatic_followup"]=json!(true);
@@ -890,6 +921,8 @@ impl Runner {
         }
         if let Some((worker, _)) = &mut self.worker {
             if self.status["stop_requested"] != true {
+                #[cfg(target_os = "macos")]
+                if let Some(d) = &mut self.desktop { d.stop(true); }
                 worker.stop();
                 self.status["stop_requested"] = json!(true);
                 self.ask = None;
@@ -939,6 +972,8 @@ impl Runner {
         if !valid_session(name) { bail!("invalid session"); }
         if self.conversation.args.session == name { return Ok(()); }
         if self.active() {
+            #[cfg(target_os = "macos")]
+            if self.desktop.as_ref().is_some_and(|d| d.turn.is_some()) { return Ok(()); }
             if !(self.ask.as_ref().is_some_and(|(_, question)| question.approval.is_some())
                 || self.status["mcp_refresh"] == true)
             {
@@ -973,10 +1008,10 @@ impl Runner {
     }
 
     fn submit(&mut self, session: &str, text: &str, flow: &FlowFile) -> Result<Value> {
-        self.submit_with_context(session, text, flow, &Value::Null, &Value::Null)
+        self.submit_with_context(session, text, flow, &Value::Null, &Value::Null, None)
     }
 
-    fn submit_with_context(&mut self, session: &str, text: &str, flow: &FlowFile, context: &Value, files: &Value) -> Result<Value> {
+    fn submit_with_context(&mut self, session: &str, text: &str, flow: &FlowFile, context: &Value, files: &Value, lease: Option<auth::Lease>) -> Result<Value> {
         if !valid_session(session) || text.len() > 16384 { bail!("invalid session or input length"); }
         let context = if context.is_null() { &[][..] } else {
             context.as_array().context("app_context must be an array")?.as_slice()
@@ -993,11 +1028,11 @@ impl Runner {
             bail!("MCP App context requires a user message");
         }
         if text.trim().is_empty() && !files.is_empty() {
-            self.start_turn(session, "", false, flow, Some(DeferredTurn {
+            let started = self.start_turn(session, "", false, flow, Some(DeferredTurn {
                 original: Some(text.to_owned()),
                 input: DeferredInput::Text { user: text.to_owned(), attachments: files },
-            }))?;
-            return Ok(json!({"effects":[{"kind":"turn_started","session":session}]}));
+            }), lease)?;
+            return Ok(json!({"effects":[{"kind":"turn_started","session":session,"turn":started["turn"]}]}));
         }
         if self.active() && self.conversation.args.session != session {
             self.switch_session(session)?;
@@ -1043,6 +1078,7 @@ impl Runner {
             self.conversation.submit(text, self.active())?
         };
         let mut result = Vec::new();
+        let mut lease = lease.filter(|_| !command.starts_with(['/', '!']));
         for effect in effects {
             result.push(match effect {
                 Effect::Queued(id) => {
@@ -1106,19 +1142,19 @@ impl Runner {
                             input: DeferredInput::Text { user: prompt.clone(), attachments: Vec::new() },
                         })
                     };
-                    self.start_turn(session, &prompt, resume, flow, deferred)?;
-                    json!({"kind":"turn_started","session":session})
+                    let started = self.start_turn(session, &prompt, resume, flow, deferred, lease.take())?;
+                    json!({"kind":"turn_started","session":session,"turn":started["turn"]})
                 }
                 Effect::RefreshMcp => {
                     self.start_mcp_refresh(session)?;
                     json!({"kind":"notice","text":"MCP カタログを再取得中"})
                 }
                 Effect::Compact => {
-                    self.start_worker(session, "", crate::terminal::TurnMode::Compact, flow, None)?;
+                    self.start_worker(session, "", crate::terminal::TurnMode::Compact, flow, None, None)?;
                     json!({"kind":"turn_started","session":session})
                 }
                 Effect::PreparedPrompt(turn) => {
-                    self.start_turn(session, "", false, flow, Some(turn))?;
+                    self.start_turn(session, "", false, flow, Some(turn), None)?;
                     json!({"kind":"turn_started","session":session})
                 }
                 Effect::Stopping => {
@@ -1132,7 +1168,7 @@ impl Runner {
         Ok(json!({"effects":result}))
     }
 
-    fn start(&mut self, body: &Value, flow: &FlowFile) -> Result<Value> {
+    fn start(&mut self, body: &Value, flow: &FlowFile, lease: Option<auth::Lease>) -> Result<Value> {
         let session = body
             .get("session")
             .map(|v| v.as_str().context("session must be text"))
@@ -1157,16 +1193,16 @@ impl Runner {
         {
             bail!("provide a prompt of 1–16384 bytes or continue=true");
         }
-        self.start_turn(session, prompt, resume, flow, None)
+        self.start_turn(session, prompt, resume, flow, None, lease)
     }
 
-    fn start_turn(&mut self, session: &str, prompt: &str, resume: bool, flow: &FlowFile, deferred: Option<DeferredTurn>) -> Result<Value> {
+    fn start_turn(&mut self, session: &str, prompt: &str, resume: bool, flow: &FlowFile, deferred: Option<DeferredTurn>, lease: Option<auth::Lease>) -> Result<Value> {
         use crate::terminal::TurnMode;
-        self.start_worker(session, prompt, if resume { TurnMode::Resume } else { TurnMode::Prompt }, flow, deferred)
+        self.start_worker(session, prompt, if resume { TurnMode::Resume } else { TurnMode::Prompt }, flow, deferred, lease)
     }
 
     fn start_worker(&mut self, session: &str, prompt: &str, mode: crate::terminal::TurnMode,
-        flow: &FlowFile, deferred: Option<DeferredTurn>) -> Result<Value>
+        flow: &FlowFile, deferred: Option<DeferredTurn>, lease: Option<auth::Lease>) -> Result<Value>
     {
         use crate::terminal::TurnMode;
         if self.login.is_some() { bail!("ログイン中です。"); }
@@ -1186,11 +1222,13 @@ impl Runner {
             Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
             Err(error) => return Err(error.into()),
         };
-        let worker = match (mode, deferred) {
-            (TurnMode::Compact, _) => self.conversation.start_compaction()?,
-            (_, Some(turn)) => self.conversation.start_deferred(turn)?,
-            (_, None) => self.conversation.start(prompt, matches!(mode, TurnMode::Resume), None)?,
-        };
+        #[cfg(target_os = "macos")]
+        let lease = lease.filter(|l| matches!(mode, TurnMode::Prompt) && l.valid(Instant::now())
+            && crate::desktop::eligible(&self.conversation.args, &self.conversation.config));
+        #[cfg(not(target_os = "macos"))]
+        let _ = lease;
+        let worker = self.conversation.start_worker(prompt, mode, None, deferred,
+            #[cfg(target_os = "macos")] lease.as_ref().map(auth::Lease::grant))?;
         let (process, rx) = worker.worker;
         let queue_warning = worker.queue_warning;
         let pid = process.id();
@@ -1199,9 +1237,13 @@ impl Runner {
         self.worker_tools = None;
         self.tail.clear();
         self.status = json!({"active":true,"session":session,"resume":matches!(mode, TurnMode::Resume)});
-        self.live.push(session, "turn_started", Value::Null);
+        let turn = self.live.push(session, "turn_started", Value::Null);
+        #[cfg(target_os = "macos")]
+        if let (Some(server), Some(lease)) = (&mut self.desktop, lease) {
+            server.begin(desktop_live::Turn::new(lease, pid, session, turn));
+        }
         if let Some(warning)=queue_warning {self.status["followup_error"]=json!(warning);}
-        Ok(json!({"started":true,"pid":pid}))
+        Ok(json!({"started":true,"pid":pid,"turn":turn}))
     }
 }
 impl Drop for Runner {
@@ -1419,6 +1461,7 @@ fn route(
     state: &Confined,
     root: &Confined,
     via_proxy: bool,
+    lease: Option<auth::Lease>,
 ) -> Result<(u16, Value)> {
     // Asking for the commands or any write waits for the catalogue (bounded); other reads do not.
     // Writes wait too: loading the catalogue briefly holds the workspace lock.
@@ -1691,6 +1734,12 @@ fn route(
     if object.keys().any(|k| !allowed.contains(&k.as_str())) {
         bail!("unsupported request field");
     }
+    #[cfg(target_os = "macos")]
+    if let Some(turn) = runner.desktop.as_ref().and_then(|d| d.turn.as_ref())
+        && turn.conflict(&request.path, &body, lease.as_ref(), runner.status["stop_requested"] == true)
+    {
+        return Ok((409, json!({"error":DESKTOP_BUSY})));
+    }
     if matches!(request.path.as_str(), "/api/mcp-app/call" | "/api/mcp-app/read" | "/api/mcp-app/context") {
         body["session"].as_str().context("app session required")?;
         return Ok((200, mcp_app_request(&runner.conversation.args, &request.path, &body)?));
@@ -1820,7 +1869,7 @@ fn route(
     Ok((
         200,
         match request.path.as_str() {
-            "/api/run" => runner.start(&body, flow)?,
+            "/api/run" => runner.start(&body, flow, lease)?,
             "/api/flow" => {
                 if runner.conversation.args.read_only {
                     bail!("workflow editing disabled by read-only invocation");
@@ -1863,7 +1912,7 @@ fn route(
             }
             "/api/input" => runner.submit_with_context(
                 body["session"].as_str().context("session required")?,
-                body["text"].as_str().context("text required")?, flow, &body["app_context"], &body["file_context"])?,
+                body["text"].as_str().context("text required")?, flow, &body["app_context"], &body["file_context"], lease)?,
             "/api/ask" => runner.answer(&body)?,
             "/api/cancel-input" => json!({"cancelled":runner.conversation.pending_submission.take().is_some()}),
             "/api/stop" => {
@@ -1992,6 +2041,12 @@ pub fn run(mut args: Args, config: Config) -> Result<()> {
     let root = Confined::open(&args.root)?;
     let state = Confined::private_state(&args.root)?;
     #[cfg(target_os = "macos")]
+    if (config.desktop_web_use && !config.desktop_live_view)
+        || (config.desktop_web_use_tailnet && !(config.desktop_web_use && config.desktop_live_view && config.desktop_live_view_tailnet))
+    {
+        eprintln!("hrns: Web の画面操作には接続元ごとに視聴と操作の両方の許可が必要です。");
+    }
+    #[cfg(target_os = "macos")]
     let live_on_tailnet = config.desktop_live_view && config.desktop_live_view_tailnet;
     #[cfg(target_os = "macos")]
     let desktop = if config.desktop_live_view {
@@ -2084,6 +2139,8 @@ pub fn run(mut args: Args, config: Config) -> Result<()> {
     }
     conversation.queue = queue;
     let mut runner = Runner {
+        #[cfg(target_os = "macos")]
+        desktop,
         conversation,
         live: Live::default(),
         ask: None,
@@ -2121,6 +2178,8 @@ pub fn run(mut args: Args, config: Config) -> Result<()> {
     while !crate::CANCELLED.load(Ordering::Relaxed) {
         if tailnet.as_mut().is_some_and(crate::tailnet::Serve::ended) {
             tailnet = None;
+            #[cfg(target_os = "macos")]
+            auth.end_serve();
             eprintln!("hrns: tailscale serve が終了したため、tailnet からは開けなくなりました。この端末の URL は使えます。");
         }
         runner.poll(&flow)?;
@@ -2177,7 +2236,10 @@ pub fn run(mut args: Args, config: Config) -> Result<()> {
                         return respond(&mut stream, 200, "image/svg+xml", ICON);
                     }
                     if request.path.starts_with("/api/auth/") {
-                        return auth_route(&mut stream, &request, &mut auth, audience, expected, &instance);
+                        let result = auth_route(&mut stream, &request, &mut auth, audience, expected, &instance);
+                        #[cfg(target_os = "macos")]
+                        runner.check_desktop();
+                        return result;
                     }
                     let Some(web_session) = session(&request, &auth, audience, Instant::now()) else {
                         return forbidden(&mut stream);
@@ -2192,7 +2254,7 @@ pub fn run(mut args: Args, config: Config) -> Result<()> {
                         let Some(lease) = live_lease() else {
                             return forbidden(&mut stream);
                         };
-                        if let Some(server) = &desktop {
+                        if let Some(server) = &runner.desktop {
                             return server.get(&request, &mut stream, lease);
                         }
                         return respond(&mut stream, 404, "application/json", b"{}");
@@ -2205,10 +2267,15 @@ pub fn run(mut args: Args, config: Config) -> Result<()> {
                     let app_view = (request.method == "GET" && request.path == "/api/mcp-app")
                         .then(|| request.query.get("id").cloned().zip(request.query.get("session").cloned()))
                         .flatten();
-                    let (code, mut value) = route(request, &mut runner, &flow, &state, &root, via_proxy)?;
                     #[cfg(target_os = "macos")]
-                    if live && code == 200 && let Some(server) = &desktop && live_lease().is_some() {
-                        value["desktop"] = server.status();
+                    let lease = auth.desktop_lease(audience, web_session, &runner.conversation.config,
+                        tailnet.is_some(), Instant::now());
+                    #[cfg(not(target_os = "macos"))]
+                    let lease = None;
+                    let (code, mut value) = route(request, &mut runner, &flow, &state, &root, via_proxy, lease)?;
+                    #[cfg(target_os = "macos")]
+                    if live && code == 200 && let Some(server) = &runner.desktop && let Some(lease) = live_lease() {
+                        value["desktop"] = server.status(&lease);
                     }
                     if code == 200 && let Some((id, session)) = app_view {
                         value["view_ticket"] = json!(auth.issue_app_view(audience, web_session, id, session, Instant::now())?);
@@ -2247,6 +2314,39 @@ mod computer_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn desktop_session(auth: &mut WebAuth) -> auth::Lease {
+        let now = Instant::now();
+        let key = auth.issue_link(Audience::Local, now).unwrap();
+        let Exchange::Issued(token) = auth.exchange(Audience::Local, &key, now).unwrap() else { panic!() };
+        let fp = auth.authorize(Audience::Local, &token, now).unwrap();
+        auth.live_lease(Audience::Local, fp, false, false, now).unwrap()
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn web_desktop_only_owner_controls_the_turn() {
+        let mut auth = WebAuth::default();
+        let owner = desktop_session(&mut auth);
+        let other = desktop_session(&mut auth);
+        let turn = desktop_live::Turn::new(owner.clone(), 42, "main", 7);
+        let body = json!({"session":"main"});
+        for caller in [Some(&owner), Some(&other), None] {
+            assert!(!turn.conflict("/api/stop", &body, caller, false));
+            assert!(!turn.conflict("/api/stop", &body, caller, true));
+        }
+        for path in ["/api/input", "/api/ask", "/api/cancel-input"] {
+            assert!(!turn.conflict(path, &body, Some(&owner), false));
+            assert!(turn.conflict(path, &body, Some(&owner), true));
+            assert!(turn.conflict(path, &body, Some(&other), false));
+            assert!(turn.conflict(path, &body, None, false));
+        }
+        assert!(turn.conflict("/api/run", &body, Some(&owner), false));
+        assert!(turn.conflict("/api/input", &json!({"session":"other"}), Some(&owner), false));
+        drop(auth);
+        assert!(turn.conflict("/api/input", &body, Some(&owner), false));
+    }
 
     fn with_mcp_app(test: impl FnOnce(&crate::config::Args, &str)) {
         struct Workspace(std::path::PathBuf);

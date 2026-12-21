@@ -27,7 +27,7 @@ const FRAME_LIMIT: usize = 1024 * 1024;
 
 fn child_extension_selection(extensions: &[String]) -> String {
     let names: Vec<_> = extensions.iter().map(String::as_str)
-        .filter(|name| !matches!(*name, "memory" | "skills"))
+        .filter(|name| !matches!(*name, "memory" | "skills" | "desktop_use"))
         .collect();
     if names.is_empty() { "none".into() } else { names.join(",") }
 }
@@ -757,7 +757,8 @@ mod receipt_tests {
     use super::*;
 
     #[test]
-    fn delegated_tasks_omit_memory_and_skills_from_extension_selection() {
+    fn delegated_tasks_omit_parent_extensions() {
+        assert_eq!(child_extension_selection(&["desktop_use".to_owned()]), "none");
         assert_eq!(
             child_extension_selection(&["memory", "workflow", "skills", "compaction"].map(str::to_owned)),
             "workflow,compaction",

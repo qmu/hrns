@@ -964,6 +964,7 @@ impl PinnedApp {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Launch {
+    Web,
     Probe,
     Headless,
     Tui,
@@ -979,11 +980,14 @@ impl Mac {
         if job.mode == Mode::Drive && !config.desktop_allow_drive {
             bail!("drive_disabled")
         }
-        if matches!(job.mode, Mode::Drive | Mode::Guide) && locked() {
+        if (launch == Launch::Web || matches!(job.mode, Mode::Drive | Mode::Guide)) && locked() {
             bail!("screen_locked")
         }
         config.narrow_desktop_apps(&job.apps)?;
         permissions::check(launch)?;
+        if launch == Launch::Web && !escape::Tap::has_access() {
+            bail!("{}", permissions::input_message())
+        }
         let interactive = launch == Launch::Tui;
         let mut apps = Vec::<PinnedApp>::new();
         for requested in &job.apps {
@@ -1001,7 +1005,7 @@ impl Mac {
             .then(drive::Drive::for_drive)
             .transpose()?;
         let tap = escape::Tap::start(drive.as_ref().map(|d| d.nonce));
-        if matches!(job.mode, Mode::Background | Mode::Drive) && tap.is_none() {
+        if (launch == Launch::Web || matches!(job.mode, Mode::Background | Mode::Drive)) && tap.is_none() {
             if !escape::Tap::has_access() {
                 bail!("Input Monitoring permission required")
             }

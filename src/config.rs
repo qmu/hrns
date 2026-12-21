@@ -97,6 +97,8 @@ pub struct Args {
     pub tui_queue_policy: Option<String>,
     pub tui_ask_worker: bool,
     pub(crate) web_worker: bool,
+    #[cfg(all(feature = "full", target_os = "macos"))]
+    pub(crate) desktop_grant: Option<crate::desktop::WebGrant>,
     pub tui_approval_session: Option<String>,
     pub tui_mcp_refresh: bool,
     pub(crate) turn_handoff: Option<String>,
@@ -207,6 +209,8 @@ impl Args {
             tui_queue_policy: None,
             tui_ask_worker: false,
             web_worker:false,
+            #[cfg(all(feature = "full", target_os = "macos"))]
+            desktop_grant: None,
             tui_approval_session: None,
             tui_mcp_refresh: false,
             turn_handoff: None,
@@ -905,6 +909,8 @@ impl Config {
         {
             self.desktop_live_view = false;
             self.desktop_live_view_tailnet = false;
+            self.desktop_web_use = false;
+            self.desktop_web_use_tailnet = false;
         }
         self.voice_target_app = None;
         self.voice_target_apps = None;
@@ -976,6 +982,10 @@ pub struct Config {
     pub desktop_live_view: bool,
     #[cfg(all(feature = "full", target_os = "macos"))]
     pub desktop_live_view_tailnet: bool,
+    #[cfg(all(feature = "full", target_os = "macos"))]
+    pub desktop_web_use: bool,
+    #[cfg(all(feature = "full", target_os = "macos"))]
+    pub desktop_web_use_tailnet: bool,
     /// Never show the approval panel: doubt is settled by the actor_gate review, risk stops the run.
     #[cfg(feature = "full")]
     pub desktop_unattended: bool,
@@ -1111,6 +1121,10 @@ impl Default for Config {
             desktop_live_view: false,
             #[cfg(all(feature = "full", target_os = "macos"))]
             desktop_live_view_tailnet: false,
+            #[cfg(all(feature = "full", target_os = "macos"))]
+            desktop_web_use: false,
+            #[cfg(all(feature = "full", target_os = "macos"))]
+            desktop_web_use_tailnet: false,
             #[cfg(feature = "full")]
             desktop_unattended: false,
             #[cfg(feature = "full")]
@@ -1514,6 +1528,10 @@ impl Config {
                     "desktop_live_view" => c.desktop_live_view = value.as_bool().context("desktop_live_view must be boolean")?,
                     #[cfg(all(feature = "full", target_os = "macos"))]
                     "desktop_live_view_tailnet" => c.desktop_live_view_tailnet = value.as_bool().context("desktop_live_view_tailnet must be boolean")?,
+                    #[cfg(all(feature = "full", target_os = "macos"))]
+                    "desktop_web_use" => c.desktop_web_use = value.as_bool().context("desktop_web_use must be boolean")?,
+                    #[cfg(all(feature = "full", target_os = "macos"))]
+                    "desktop_web_use_tailnet" => c.desktop_web_use_tailnet = value.as_bool().context("desktop_web_use_tailnet must be boolean")?,
                     #[cfg(feature = "full")]
                     "desktop_unattended" => c.desktop_unattended = value.as_bool().context("desktop_unattended must be boolean")?,
                     #[cfg(feature = "full")]
@@ -1730,6 +1748,10 @@ impl Config {
         if self.desktop_live_view { value["desktop_live_view"] = json!(true); }
         #[cfg(all(feature = "full", target_os = "macos"))]
         if self.desktop_live_view_tailnet { value["desktop_live_view_tailnet"] = json!(true); }
+        #[cfg(all(feature = "full", target_os = "macos"))]
+        if self.desktop_web_use { value["desktop_web_use"] = json!(true); }
+        #[cfg(all(feature = "full", target_os = "macos"))]
+        if self.desktop_web_use_tailnet { value["desktop_web_use_tailnet"] = json!(true); }
         #[cfg(feature = "full")]
         if self.desktop_unattended { value["desktop_unattended"] = json!(true); }
         #[cfg(feature = "full")]
@@ -2221,6 +2243,15 @@ mod elastic_tests {
         let default = load(json!({})).unwrap().to_json();
         #[cfg(target_os = "macos")]
         {
+            for key in ["desktop_web_use", "desktop_web_use_tailnet"] {
+                assert!(default.get(key).is_none());
+                assert!(load(json!({key:1})).is_err());
+                assert!(load(json!({key:false})).unwrap().to_json().get(key).is_none());
+                let mut enabled = load(json!({key:true})).unwrap();
+                assert_eq!(enabled.broker_worker_json()[key], true);
+                enabled.clear_desktop_authority();
+                assert!(enabled.to_json().get(key).is_none());
+            }
             assert!(default.get("desktop_live_view").is_none());
             assert!(default.get("desktop_live_view_tailnet").is_none());
             assert!(load(json!({"desktop_live_view":1})).is_err());

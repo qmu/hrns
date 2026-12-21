@@ -153,6 +153,32 @@ impl Drop for Handoff {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn web_desktop_grant_is_bound_to_the_live_pipe_and_prompt() {
+        assert!(WorkerContext::channel(libc::S_IFIFO, (1,2), (1,2)));
+        assert!(!WorkerContext::channel(libc::S_IFREG, (1,2), (1,2)));
+        assert!(!WorkerContext::channel(libc::S_IFIFO, (1,3), (1,2)));
+        let a = crate::config::Args::parse_from(["--access","full","--preset","full","-p","test"]
+            .map(str::to_owned).into_iter()).unwrap().unwrap();
+        let pid = unsafe { libc::getppid() };
+        let plan = serde_json::json!({"session":a.session,"operation":"prompt","surface":"web",
+            "preset":"full","bundle":"web","layers":[],"extensions":["desktop_use"],
+            "standard_explicit":false,"skills":false,"access":"full","read_only":false,"allow_exec":true,
+            "followup_ids":[],"desktop":{"parent":pid,"deadline_ns":crate::desktop::clock_ns()+5_000_000_000u64,"tailnet":false}});
+        let check = |plan, pid| serde_json::from_value::<WorkerContext>(plan).unwrap().validate(&a, pid);
+        assert!(check(plan.clone(), pid).is_ok());
+        assert!(check(plan.clone(), pid+1).is_err());
+        for patch in [serde_json::json!({"session":"elsewhere"}),serde_json::json!({"surface":"tui"}),
+            serde_json::json!({"operation":"resume"}),serde_json::json!({"access":"workspace"}),
+            serde_json::json!({"extensions":[]}),serde_json::json!({"followup_ids":["job"]}),
+            serde_json::json!({"read_only":true}),serde_json::json!({"allow_exec":false})] {
+            let mut changed = plan.clone();
+            changed.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+            assert!(check(changed, pid).is_err());
+        }
+    }
+
     #[test]
     fn turn_provenance_handoff_is_revoked_while_directory_is_locked() {
         let tmp = std::env::temp_dir().join(format!("hrns-turn-revoke-{}", std::process::id()));
@@ -223,6 +249,9 @@ mod tests {
 pub(crate) struct WorkerContext {
     #[cfg(target_os="macos")]
     #[serde(default)]
+    pub desktop: Option<crate::desktop::WebGrant>,
+    #[cfg(target_os="macos")]
+    #[serde(default)]
     pub voice: Option<(String,usize,Option<[u64;2]>)>,
     #[cfg(target_os="macos")]
     #[serde(default)]
@@ -244,6 +273,51 @@ pub(crate) struct WorkerContext {
     pub followup_ids: Vec<String>,
 }
 impl WorkerContext {
+    fn channel(mode: libc::mode_t, parent: (u64, u64), own: (u64, u64)) -> bool {
+        mode & libc::S_IFMT == libc::S_IFIFO && parent == own
+    }
+
+    fn validate(&self, a: &crate::config::Args, _pid: i32) -> Result<&'static str> {
+        let operation = match (
+            a.compact,
+            a.resume,
+            a.tui_mcp_refresh,
+            a.prompt.is_some(),
+            a.turn_handoff.is_some(),
+        ) {
+            (true, false, false, false, false) => "compact",
+            (false, true, false, false, false) => "resume",
+            (false, false, true, false, false) => "refresh",
+            (false, false, false, true, false) | (false, false, false, false, true) => "prompt",
+            _ => bail!("invalid worker operation"),
+        };
+        if self.session != a.session
+            || self.operation != operation
+            || self.nonce != a.turn_handoff
+            || self.approval_session != a.tui_approval_session
+            || !matches!(self.surface.as_str(), "web" | "tui")
+            || self.preset != a.preset
+            || self.access != a.access.as_str()
+            || self.read_only != a.read_only
+            || self.allow_exec != a.allow_exec
+            || self.skills != self.extensions.iter().any(|id| id == "skills")
+            || (!self.followup_ids.is_empty() && operation != "prompt")
+        {
+            bail!("worker plan mismatch")
+        }
+        #[cfg(target_os="macos")]
+        if let Some(grant) = self.desktop {
+            if !grant.valid() || grant.parent != _pid || self.surface != "web" || operation != "prompt"
+                || self.preset != "full" || self.access != "full" || !a.access_explicit
+                || self.read_only || !self.allow_exec || !self.followup_ids.is_empty()
+                || !self.extensions.iter().any(|s| s == "desktop_use")
+            {
+                bail!("invalid Web desktop grant")
+            }
+        }
+        Ok(operation)
+    }
+
     pub fn receive(a: &mut crate::config::Args) -> Result<()> {
         use std::os::unix::fs::MetadataExt;
         let pid = unsafe { libc::getppid() };
@@ -264,8 +338,8 @@ impl WorkerContext {
         let own = std::fs::metadata(std::env::current_exe()?)?;
         let mut stat = std::mem::MaybeUninit::uninit();
         if unsafe { libc::fstat(0, stat.as_mut_ptr()) } != 0
-            || unsafe { stat.assume_init() }.st_mode & libc::S_IFMT != libc::S_IFIFO
-            || (parent.dev(), parent.ino()) != (own.dev(), own.ino())
+            || !Self::channel(unsafe { stat.assume_init() }.st_mode,
+                (parent.dev(), parent.ino()), (own.dev(), own.ino()))
             || !a.launched_by_hrns
             || a.task.is_some()
             || a.rpc
@@ -289,33 +363,11 @@ impl WorkerContext {
         let mut buf = vec![0; n];
         pipe.read_exact(&mut buf)?;
         let ctx: Self = serde_json::from_slice(&buf)?;
-        let operation = match (
-            a.compact,
-            a.resume,
-            a.tui_mcp_refresh,
-            a.prompt.is_some(),
-            a.turn_handoff.is_some(),
-        ) {
-            (true, false, false, false, false) => "compact",
-            (false, true, false, false, false) => "resume",
-            (false, false, true, false, false) => "refresh",
-            (false, false, false, true, false) | (false, false, false, false, true) => "prompt",
-            _ => bail!("invalid worker operation"),
-        };
-        if ctx.session != a.session
-            || ctx.operation != operation
-            || ctx.nonce != a.turn_handoff
-            || ctx.approval_session != a.tui_approval_session
-            || !matches!(ctx.surface.as_str(), "web" | "tui")
-            || ctx.preset != a.preset
-            || ctx.access != a.access.as_str()
-            || ctx.read_only != a.read_only
-            || ctx.allow_exec != a.allow_exec
-            || ctx.skills != ctx.extensions.iter().any(|id| id == "skills")
-            || (!ctx.followup_ids.is_empty() && operation != "prompt")
-        {
-            bail!("worker plan mismatch")
-        }
+        let operation = ctx.validate(a, pid)?;
+        #[cfg(target_os = "macos")]
+        { a.desktop_grant = ctx.desktop; }
+        #[cfg(not(target_os = "macos"))]
+        let _ = operation;
         #[cfg(target_os="macos")]
         if let Some(key) = ctx.voice_key {
             if ctx.surface!="tui" || ctx.preset!="full" || !ctx.extensions.iter().any(|s|s=="desktop_use") {

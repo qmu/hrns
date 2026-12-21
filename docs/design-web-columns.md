@@ -1,6 +1,6 @@
 # Web UI as a column strip (plggstrap)
 
-Status: implemented. `ui/index.html` is 226,389 bytes (221.1 KiB).
+Status: implemented. The build limits `ui/index.html` to 256 KiB.
 
 Model prose in conversations and queue results is rendered as Markdown with text-only HTML, images and link destinations.
 
@@ -9,6 +9,28 @@ Model prose in conversations and queue results is rendered as Markdown with text
 Replace the six separate tabs of the Web UI with one workspace that opens
 columns to the right. A person follows a session into a tool call, a browser
 run, a step and its screenshot, and the address bar names that position.
+
+## Desktop activity beside a conversation
+
+`sessions.<session>.live` shares the player with the manual `computer` root.
+Only an in-memory column resolves this step. Reloading a stale address folds
+it back to the conversation. The initiating tab matches its input response's
+`turn_started.turn` to `/api/live`'s owner-only `origin.session` and
+`origin.turn`. The server joins the authenticated worker's PID and announced
+run ID to the private socket publisher. No bearer or run ID goes in the trail.
+
+The player subscribes in `waiting` because capture needs a viewer. It clears
+the canvas on generation changes, abort or end. An unavailable stream leaves
+the operation status independent. Each run gets at most one automatic start.
+The column is reused across calls. Another tab can choose manual viewing.
+
+Opening uses replacement history. The composer lives in a managed host,
+and automatic opening waits for IME composition to finish. The strip can
+show the conversation and the player together. On a phone **ライブを見る** and
+**会話に戻る** reveal either column without removing it. Ending clears the
+picture, keeps the outcome in the column and reveals the conversation.
+Closing or navigating away aborts viewing. **操作を停止** uses the existing
+worker stop route. See [Web desktop permissions](desktop-use.md#start-from-web).
 
 ## Before step 1
 

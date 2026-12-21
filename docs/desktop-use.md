@@ -23,6 +23,48 @@ launcher from the parent processes. A grant to a terminal can cover other
 programs it launches. To request an entry for hrns itself, run the executable
 directly as a launchd agent in your logged-in GUI session.
 
+## Start from Web
+
+Use the same Full parent, model grants, permissions and running target apps as
+the TUI. For Calculator, merge the following top-level operator settings and
+start one process. Choose a vision-capable model.
+
+```json
+{"desktop_web_use":true,"desktop_live_view":true,"desktop_target_apps":["com.apple.calculator"]}
+```
+
+```sh
+hrns --web --preset full --access full --extensions +desktop_use --root /path/to/project --config /operator/hrns.json
+```
+
+Open Calculator and ask “電卓で 123×45+678 を計算して” in the local Web conversation.
+When the model calls `operate_desktop`, the sending tab opens a live column.
+The default `dry-run` previews one action. Use `background` for actual input.
+Web refuses `guide` and `drive` even with `desktop_allow_drive`. Missing macOS
+permissions are reported in the conversation without opening Settings.
+
+All four switches default to false. Local operation needs both switches above.
+For External, also set `desktop_live_view_tailnet` and `desktop_web_use_tailnet`
+to true and launch with `--tailnet`. Only the managed Serve qualifies.
+Viewing alone never grants operation. The Web session retains its normal
+Full shell access. Restrict the link to trusted operators.
+
+Only a fresh parent prompt gets a launch-pipe grant. Continuations, queued
+work, automatic resubmissions, child runtimes, compaction and MCP refresh get
+none. A second conversation cannot take over a granted turn. A second process
+in the same root gets `desktop_busy` before opening the Mac backend.
+Web has no confirmation panel. A step requiring approval returns
+`blocked / confirmation_required` before dispatch. Explicit
+`desktop_unattended: true` uses the same uncertainty and review rules as
+headless calls. Notes and Web approval dialogs cannot authorize a desktop step.
+
+Use **操作を停止** to stop the worker, or press Esc twice within one second
+on the host to cancel desktop input. Screen lock ends Web desktop input.
+The initiating Web session's logout or expiry stops its worker and feed.
+Serve exit revokes External sessions. Losing a viewer, closing a tab, or a
+feed failure alone leaves the operation running. Already sent input cannot
+be undone. Check the actual result in the conversation.
+
 ## Watch a local run
 
 On macOS 14.2 or later, merge `"desktop_live_view": true` into the top level of
@@ -39,7 +81,7 @@ hrns --preset full --access full --extensions +desktop_use --root /path/to/proje
 Open the local private link. During a TUI or `--desktop-text` run, choose
 **画面操作の記録 → ライブを見る**. The view follows one pinned window at a time.
 **視聴を停止** closes your view and leaves the task running. You must choose
-to watch each new run. Web workers cannot start desktop operations.
+to watch each new terminal run.
 
 ### Watch from another Mac on your tailnet
 
@@ -691,7 +733,7 @@ A note addressed to the agent
 with a score of at least 0.70 can stop the run or replace the goal within the
 same app and mode. In drive, a score from 0.40 up to 0.70 pauses movement for
 1.5 seconds. Notes cannot authorize input. Typed notes remain available to the parent
-conversation. The Web worker retains its existing restriction on desktop tools.
+conversation. Only the initiating Web session can steer a desktop-enabled turn.
 
 ## Data and budgets
 
@@ -797,7 +839,7 @@ conversation. The Web worker retains its existing restriction on desktop tools.
   Preserve or archive logs before removing them.
 
 The extension requires a writable local parent with execution enabled. It is
-unavailable in child tasks, the daemon and the Web UI. Terminals, hrns itself,
+unavailable in child tasks, the daemon and ungranted Web workers. Terminals, hrns itself,
 system authorization windows and known password managers are denied.
 
 
