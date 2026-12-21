@@ -172,6 +172,11 @@ confirm the value, it stops with `effect_not_observed`. It never sets
 failure phases without field contents. `already_matched` means the value was
 already present. An AX match cannot prove a DOM input event or a React update.
 
+When Safari is the only target, hrns rechecks earlier fields before the next
+web edit or form commit. Opening a search result does not require the query
+to remain in the search box. After a non-commit press changes the page's AX
+elements or content, hrns stops tracking edits from the previous page.
+
 For example, a parent can bind TextEdit, Calculator and Safari for an expense
 draft. Allow reading in TextEdit, the required keypad buttons in Calculator,
 and the total field and draft button in Safari. The actor can use Calculator's

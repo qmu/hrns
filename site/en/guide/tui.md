@@ -126,6 +126,8 @@ When filling a web form, hrns checks all edited fields after each change and aga
 
 For a form in background Safari, hrns selects the entire field, checks focus and the original value, and writes once. If Safari comes forward after selection, hrns stops before writing. If it cannot confirm the value, it stops with `effect_not_observed` without retrying by keyboard. A matching value does not prove the page received an input event.
 
+When Safari is the only target, hrns rechecks earlier entries before the next edit, save, or submission on the same form. When a search changes the page, hrns stops tracking the previous page's fields. It can open a result even if the search box has cleared.
+
 When adding amounts in Calculator for an expense draft in Safari, hrns checks for a display change after each keypad press. If it cannot observe the change, it stops with `effect_not_observed` before copying the total. A final check uses the reads and actions recorded for each app. If it cannot confirm the whole task, the run stops with `completion_unconfirmed`. Keep all target windows open in the background until the run ends.
 
 Set `"desktop_ax_targets": []` in the parent config to allow answers only. The model may receive window text, an image and the selection state of radio buttons and checkboxes. Use `"desktop_ax_targets": [["AXButton", "Next"]]` to restrict background input to controls with that exact role and label. Open the desired System Settings pane first. You can ask a screen question about it or use the answer-only setting. If Accessibility leaves the selection unclear, the model also receives the target window image when available. All input to System Settings stays blocked. Other protected apps remain unavailable.

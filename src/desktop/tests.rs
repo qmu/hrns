@@ -275,7 +275,9 @@ impl Backend for Fake {
             .map_or(self.slot == 1, |a| a[self.slot] == "Safari")
     }
     fn background_safari(&self) -> bool {
-        self.incident_form() && self.browser() && self.mode != Some(Mode::Drive)
+        (self.incident_form() || self.change == Some("search"))
+            && self.browser()
+            && self.mode != Some(Mode::Drive)
     }
     fn calculator(&self) -> bool {
         self.apps
@@ -575,6 +577,14 @@ impl Backend for Fake {
         {
             return false;
         }
+        if self.change == Some("search")
+            && *n == 20
+            && self.previews.len() > 1
+            && self.previews.last() != Some(&Command::Press(21))
+        {
+            // The query can drift between steps, even with the same AX handles.
+            return false;
+        }
         self.effects
             && !(self.change == Some("drift") && *n == 2 && self.actions.len() >= 2)
             && self
@@ -676,6 +686,17 @@ impl Backend for Fake {
         surface.sheet |= self.modal == Some("AXSheet");
         surface.sheet |= self.sheet_after_save && self.actions.last().is_some_and(Command::save);
         let mut ax = self.controls.clone().unwrap_or_else(|| vec![button, text]);
+        if self.change == Some("search") {
+            surface.frontmost = false;
+            if self.actions.contains(&Command::Press(21)) {
+                surface.generation = 1;
+                ax.push(Element {
+                    label: "Matching result".into(),
+                    enabled: !self.actions.contains(&Command::Press(24)),
+                    ..element(24)
+                });
+            }
+        }
         if self.change == Some("detail") {
             ax[0].label = ["Invoices", "Overdue Only", "Invoice A", "Invoice A"]
                 [self.actions.len().min(3)]
@@ -6293,6 +6314,101 @@ fn l5_static_text_transfer_also_blocks_implicit_submit() {
     assert_eq!(r["stop_reason"], "confirmation_required");
     assert_eq!(rows[2]["gate_reason"], "cross_app_implicit_submit");
     assert_eq!(b.actions.len(), 1);
+}
+
+fn safari_search() -> Fake {
+    let mut controls: Vec<_> = (1..=23).map(element).collect();
+    for (n, label) in [(20, "Query"), (22, "Title")] {
+        controls[n - 1] = Element {
+            role: "AXTextField".into(),
+            label: label.into(),
+            set: true,
+            press: false,
+            ..element(n)
+        };
+    }
+    controls[20].label = "Search".into();
+    controls[22].label = "Save Draft".into();
+    Fake {
+        apps: Some(vec!["Safari".into()]),
+        controls: Some(controls),
+        change: Some("search"),
+        effects: true,
+        chat: true,
+        planner_model: Some("fixture-planner"),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn l4_safari_search_result_does_not_commit_the_query() {
+    let mut b = safari_search();
+    let (result, rows) = simulate(
+        &mut b,
+        false,
+        vec![
+            mail_plan(r#"set #20 "needle""#),
+            mail_plan("press #21"),
+            multi_check_reply(0),
+            mail_plan("wait"),
+            mail_plan("press #24"),
+            actor(r#"["last",0,0,1,1,1,1,0] set #22 "new""#),
+        ],
+        5,
+        10,
+    );
+    assert_eq!(rows[0]["effect"], "value", "{rows:?}");
+    assert_eq!(rows[1]["ax_changed"], true);
+    assert_eq!(rows[2]["action"], "wait");
+    assert_eq!(rows[3]["dispatch"], "ax", "{:?}", rows[3]);
+    assert_eq!(b.actions[2], Command::Press(24));
+    assert_eq!(result["stop_reason"], "answered", "{rows:?}");
+    assert_eq!(rows[4]["effect"], "value");
+    assert!(rows[4]["web_set"]["prior_edits"].is_null());
+}
+
+#[test]
+fn l4_safari_same_form_checks_edits_before_set_save_and_submit() {
+    for next in [r#"set #22 "new""#, "press #23", "key return"] {
+        let mut b = safari_search();
+        let (result, rows) = simulate(
+            &mut b,
+            false,
+            vec![
+                mail_plan(r#"set #20 "needle""#),
+                mail_plan(next),
+                review(false),
+            ],
+            2,
+            6,
+        );
+        assert_eq!(result["stop_reason"], "effect_not_observed", "{rows:?}");
+        assert_eq!(rows[1]["web_set"]["failed_phase"], "prior_edits");
+        assert_eq!(rows[1]["web_set"]["prior_edits"], "mismatch");
+        assert!(rows[1]["dispatch"].is_null());
+        assert_eq!(b.actions.len(), 1);
+    }
+}
+
+#[test]
+fn l4_safari_non_commit_without_page_change_keeps_edits_for_save() {
+    let mut b = safari_search();
+    b.unchanged = true;
+    let (result, rows) = simulate(
+        &mut b,
+        false,
+        vec![
+            mail_plan(r#"set #20 "needle""#),
+            mail_plan("press #1"),
+            mail_plan("press #23"),
+        ],
+        3,
+        7,
+    );
+    assert_eq!(rows[1]["dispatch"], "ax", "{rows:?}");
+    assert_eq!(result["stop_reason"], "effect_not_observed");
+    assert_eq!(rows[2]["web_set"]["failed_phase"], "prior_edits");
+    assert!(rows[2]["dispatch"].is_null());
 }
 
 #[test]

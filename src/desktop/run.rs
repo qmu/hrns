@@ -2612,6 +2612,8 @@ impl Runner<'_> {
         let saving =
             cmd.save() && self.job.mode == Mode::Background && self.config.desktop_unattended;
         let inactive_save = saving && screen.pid_save(cmd, &target);
+        // modal_commit also covers the native save destinations in review_structure.
+        let commit_press = press && screen.modal_commit(&target);
         let save_time = |backend: &dyn Backend| {
             screen
                 .save_document
@@ -2647,11 +2649,12 @@ impl Runner<'_> {
             }
             let slot = &self.observations[self.slot];
             let prior = !slot.web_edits.is_empty();
-            let check_prior = self.job.multi() && self.backend.browser()
-                || prior
-                    && (cmd.save()
-                        || press
-                        || screen.in_web_area && matches!(cmd, Command::Set(..)));
+            let web_set = screen.in_web_area && matches!(cmd, Command::Set(..));
+            let check_prior = if self.job.multi() {
+                self.backend.browser() || prior && (cmd.save() || press || web_set)
+            } else {
+                prior && (web_set || cmd.save() || gate::submit(cmd) || commit_press)
+            };
             if check_prior {
                 if let Err(err) = slot.check_web_edits(&view, self.backend) {
                     if self.backend.background_safari() {
@@ -2685,7 +2688,7 @@ impl Runner<'_> {
                     .dispatch(cmd, &target, approval, &live, &mut receipt)
             };
             if let Some(web) = &mut receipt.web_set {
-                web.prior_edits = prior.then_some("match");
+                web.prior_edits = (prior && check_prior).then_some("match");
                 self.row["web_set"] = json!(web);
             }
             self.row["act_ms"] = json!(start.elapsed().as_millis());
@@ -2696,9 +2699,9 @@ impl Runner<'_> {
                     self.row["focus_mismatch"] = self.focus_record(info);
                 }
             }
-            if let Some(input) = receipt.first_input {
+            if let Some(input) = &receipt.first_input {
                 pressed_save = inactive_save && matches!(input, Input::Ax(_));
-                let (kind, now) = match input {
+                let (kind, now) = match *input {
                     Input::Ax(t) => ("ax", t),
                     Input::Events(t) => ("events", t),
                     Input::PidKey(t) => ("pid_key", t),
@@ -2819,9 +2822,19 @@ impl Runner<'_> {
         self.row["ax_changed"] = json!(ax_changed);
         let observation = &mut self.observations[self.slot];
         observation.repeat_commit = false;
-        observation.changed_commit =
-            (press && (ax_changed || pixels) && screen.modal_commit(&target))
-                .then(|| (target.role.clone(), target.label.clone()));
+        observation.changed_commit = (commit_press && (ax_changed || pixels))
+            .then(|| (target.role.clone(), target.label.clone()));
+        // A search can replace the form. Focus changes and pixel differences
+        // alone are not evidence that we left it.
+        if !self.job.multi()
+            && press
+            && !commit_press
+            && receipt.first_input.is_some()
+            && (view.surface.generation != after.surface.generation
+                || view.surface.content != after.surface.content)
+        {
+            observation.web_edits.clear();
+        }
         if let Some(before) = canvas_before {
             // Window chrome may change even when the canvas receives no input.
             // A changed crop permits review, never establishes success by itself.
