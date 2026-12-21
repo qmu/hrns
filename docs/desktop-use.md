@@ -559,6 +559,9 @@ cannot cover both this call and verification, the usual `actor_gate` review
 applies. Earlier label, structural and risk vetoes still apply. If the
 native snapshot fails, `native_unavailable` records the probe or branch
 that failed, capped at 64 characters and without AX values.
+Only when another pinned app leaves `modal_check` at `unknown` does the
+Press row include `modal_unknown`, with the first failing app's one-based
+`app_index` and a fixed `reason` code without AX text.
 `window_subrole_status` records the numeric AX result for the pinned window.
 For a missing subrole, the fallback requires an AXWindow in the app’s
 AXWindows with explicit AXMain true and AXModal false. A timeout, a stale

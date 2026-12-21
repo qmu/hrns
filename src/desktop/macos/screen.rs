@@ -1,7 +1,7 @@
 //! Collect context only for the retained target. Do not read editable values
 //! or flatten unrelated windows, groups or nested dialogs into this scope.
 use super::*;
-use crate::desktop::gate::{NativePress, Screen};
+use crate::desktop::gate::{ModalUnknown, NativePress, Screen};
 
 type Probe<T> = std::result::Result<T, &'static str>;
 
@@ -16,13 +16,20 @@ unsafe extern "C" {
 }
 
 // A positive sighting is conclusive even if another app could not be inspected.
-fn combine_modals(checks: impl IntoIterator<Item = Option<bool>>) -> Option<bool> {
-    let mut clear = Some(true);
-    for check in checks {
+fn combine_modals(
+    checks: impl IntoIterator<Item = Probe<bool>>,
+) -> std::result::Result<bool, ModalUnknown> {
+    let mut clear = Ok(true);
+    for (i, check) in checks.into_iter().enumerate() {
         match check {
-            Some(false) => return Some(false),
-            None => clear = None,
-            Some(true) => {}
+            Ok(false) => return Ok(false),
+            Err(reason) if clear.is_ok() => {
+                clear = Err(ModalUnknown {
+                    app_index: i + 1,
+                    reason,
+                });
+            }
+            _ => {}
         }
     }
     clear
@@ -334,7 +341,7 @@ fn l3fix13_keypad_subrole_requires_an_independent_result_after_failure() {
 fn press_child_subrole_failure_keeps_checking_for_modals() {
     let failed = || structural_subrole(Err(-25200), || Some(true), || Err(-25200));
     let mut screen = Screen::default();
-    let result = press_modal_metadata(&mut screen, "AXGroup", failed(), |_| Some(None));
+    let result = press_modal_metadata(Some(&mut screen), "AXGroup", failed(), |_| Some(None));
     assert_eq!(result, Ok(true));
     assert_eq!(screen.native_unavailable, Some("AXSubrole.read(-25200)"));
     screen.record_press(NativePress {
@@ -351,49 +358,87 @@ fn press_child_subrole_failure_keeps_checking_for_modals() {
     assert_eq!(screen.modal_check(), "unknown");
     for role in ["AXAlert", "AXSheet", "AXDialog", "AXSystemDialog"] {
         assert_eq!(
-            press_modal_metadata(&mut screen, role, failed(), |_| panic!()),
+            press_modal_metadata(Some(&mut screen), role, failed(), |_| panic!()),
             Ok(false)
         );
     }
     assert_eq!(
-        press_modal_metadata(&mut screen, "AXGroup", failed(), |_| None),
+        press_modal_metadata(Some(&mut screen), "AXGroup", failed(), |_| None),
         Err("AXModal.read")
     );
     assert_eq!(
-        press_modal_metadata(&mut screen, "AXWindow", failed(), |_| panic!()),
+        press_modal_metadata(Some(&mut screen), "AXWindow", failed(), |_| panic!()),
         Err("AXSubrole.read(-25200)")
     );
     assert_eq!(
         press_modal_metadata(
-            &mut screen,
+            Some(&mut screen),
             "AXGroup",
             Err(subrole_read_error(-25204)),
             |_| panic!()
         ),
         Err("AXSubrole.read(-25204)")
     );
-    // The independent walk of another pinned app remains strict.
+}
+
+#[test]
+fn other_pinned_keypad_subrole_failure_still_checks_modal_flag() {
+    let failed = || structural_subrole(Err(-25200), || Some(true), || Err(-25200));
+    let keypad = press_modal_metadata(None, "AXGroup", failed(), |key| {
+        assert_eq!(key, "AXModal");
+        Some(None)
+    });
+    assert_eq!(keypad, Ok(true));
+    assert_eq!(combine_modals([Ok(true), keypad]), Ok(true));
     assert_eq!(
-        modal_metadata("AXGroup", failed(), |_| panic!()),
-        Err("AXSubrole.read(-25200)")
+        press_modal_metadata(None, "AXGroup", failed(), |_| Some(Owned::new(unsafe {
+            CFRetain(kCFBooleanFalse)
+        }))),
+        Ok(true)
     );
+    assert_eq!(
+        press_modal_metadata(None, "AXGroup", failed(), |_| None),
+        Err("AXModal.read")
+    );
+    assert_eq!(
+        press_modal_metadata(None, "AXGroup", failed(), |_| Some(Owned::new(unsafe {
+            CFRetain(kCFBooleanTrue)
+        }))),
+        Ok(false)
+    );
+    for role in ["", "AXWindow"] {
+        assert_eq!(
+            press_modal_metadata(None, role, failed(), |_| panic!()),
+            Err("AXSubrole.read(-25200)")
+        );
+    }
+    for code in [-25201, -25202, -25204, -25208, -25211] {
+        let subrole = structural_subrole(Err(-25200), || Some(true), || Err(code));
+        assert_eq!(
+            press_modal_metadata(None, "AXGroup", subrole, |_| panic!()),
+            Err(subrole_read_error(code))
+        );
+    }
 }
 
 fn press_modal_metadata(
-    screen: &mut Screen,
+    target: Option<&mut Screen>,
     role: &str,
     subrole: Probe<String>,
     optional: impl Fn(&str) -> Option<Option<Owned>>,
 ) -> Probe<bool> {
-    // Only the target app's Press walk can lose the native proof and
-    // continue. Still check AXModal here and visit the remaining nodes.
+    // A known non-window, non-modal role plus an independently clear AXModal
+    // check is evidence for this child. Both Press walks still inspect every
+    // remaining node. Only the target app needs a subrole for native proof.
     if let Err(reason) = subrole
         && reason == subrole_read_error(-25200)
         && !role.is_empty()
         && role != "AXWindow"
         && !is_modal(role)
     {
-        screen.native_unavailable = Some(reason);
+        if let Some(screen) = target {
+            screen.native_unavailable = Some(reason);
+        }
         return modal_flags(role, optional);
     }
     modal_metadata(role, subrole, optional)
@@ -550,6 +595,22 @@ impl Owned {
         )
     }
 
+    fn modal_free(&self, role: &str) -> Probe<bool> {
+        modal_metadata(role, self.structural_subrole(role), |key| {
+            self.optional(key)
+        })
+    }
+
+    fn press_modal_free(&self, role: &str, root: bool, target: Option<&mut Screen>) -> Probe<bool> {
+        // An AXWindows entry is never a child, even if its role is unusual.
+        if root {
+            return self.modal_free(role);
+        }
+        press_modal_metadata(target, role, self.structural_subrole(role), |key| {
+            self.optional(key)
+        })
+    }
+
     pub(super) fn native_path(&self, window: &Owned, pid: i32) -> Probe<bool> {
         let mut parent = self.attr("AXParent");
         for _ in 0..16 {
@@ -582,18 +643,20 @@ impl Mac {
     pub(super) fn inspect_tree(
         &self,
         roots: Vec<Owned>,
-        visit: impl FnMut(&Owned, &str) -> Probe<bool>,
+        mut visit: impl FnMut(&Owned, &str) -> Probe<bool>,
     ) -> Probe<bool> {
-        self.inspect_pid_tree(self.target.pid, roots, visit)
+        self.inspect_pid_tree(self.target.pid, roots, |node, role, _| visit(node, role))
     }
 
     fn inspect_pid_tree(
         &self,
         pid: i32,
         roots: Vec<Owned>,
-        mut visit: impl FnMut(&Owned, &str) -> Probe<bool>,
+        mut visit: impl FnMut(&Owned, &str, bool) -> Probe<bool>,
     ) -> Probe<bool> {
         let start = Instant::now();
+        // Breadth-first traversal visits every root before the first child.
+        let mut roots_left = roots.len();
         let mut queue = std::collections::VecDeque::from(roots);
         let mut remaining = 512usize;
         while let Some(node) = queue.pop_front() {
@@ -603,9 +666,14 @@ impl Mac {
             if !node.belongs(pid) {
                 return Err("tree.ownership");
             }
-            if !visit(&node, &node.text("AXRole").ok_or("tree.AXRole")?)? {
+            if !visit(
+                &node,
+                &node.text("AXRole").ok_or("tree.AXRole")?,
+                roots_left > 0,
+            )? {
                 return Ok(false);
             }
+            roots_left = roots_left.saturating_sub(1);
             remaining -= 1;
             let limit = remaining.checked_sub(queue.len()).ok_or("tree.limit")?;
             queue.extend(
@@ -618,9 +686,14 @@ impl Mac {
             .ok_or("tree.timeout")
     }
 
-    fn modal_free(node: &Owned, role: &str) -> Probe<bool> {
-        modal_metadata(role, node.structural_subrole(role), |key| {
-            node.optional(key)
+    fn other_app_modal_free(&self, slot: &PinnedApp) -> Probe<bool> {
+        let windows = slot.app.bounded_list("AXWindows", 32).ok_or("AXWindows")?;
+        let pinned = slot.window.as_ref().ok_or("pinned_window")?;
+        if !windows.iter().any(|item| item.same(pinned)) {
+            return Err("pinned_window");
+        }
+        self.inspect_pid_tree(slot.target.pid, windows, |node, role, root| {
+            node.press_modal_free(role, root, None)
         })
     }
 
@@ -630,7 +703,7 @@ impl Mac {
         if !windows.iter().any(|window| window.same(w)) {
             return None;
         }
-        self.inspect_tree(windows, Self::modal_free).ok()
+        self.inspect_tree(windows, Owned::modal_free).ok()
     }
 
     fn native_press(
@@ -654,7 +727,7 @@ impl Mac {
         let mut found = false;
         let mut matches = 0;
         let mut standard = false;
-        let no_modals = self.inspect_tree(windows, |node, role| {
+        let no_modals = self.inspect_pid_tree(pid, windows, |node, role, root| {
             if node.same(w) {
                 // Use the same read for the modal and standard-window checks.
                 // Record the numeric AX status even if the fallback succeeds.
@@ -680,9 +753,7 @@ impl Mac {
                 }
                 return modal_flags(role, |key| node.optional(key));
             }
-            if !press_modal_metadata(screen, role, node.structural_subrole(role), |key| {
-                node.optional(key)
-            })? {
+            if !node.press_modal_free(role, root, Some(screen))? {
                 return Ok(false);
             }
             if screen.native_unavailable.is_none() && role == target.role {
@@ -753,18 +824,13 @@ impl Mac {
                         let clear =
                             combine_modals(self.apps.iter().enumerate().map(|(i, slot)| {
                                 if i == self.active {
-                                    return Some(true);
+                                    return Ok(true);
                                 }
-                                let windows = slot.app.bounded_list("AXWindows", 32)?;
-                                let pinned = slot.window.as_ref()?;
-                                if !windows.iter().any(|item| item.same(pinned)) {
-                                    return None;
-                                }
-                                self.inspect_pid_tree(slot.target.pid, windows, Self::modal_free)
-                                    .ok()
+                                self.other_app_modal_free(slot)
                             }));
-                        screen.modal_check_unknown = clear.is_none();
-                        snapshot.no_modals = clear == Some(true);
+                        screen.modal_check_unknown = clear.is_err();
+                        screen.modal_unknown = clear.err();
+                        snapshot.no_modals = clear == Ok(true);
                     }
                     screen.record_press(snapshot);
                 }
@@ -929,10 +995,24 @@ fn l3fix11_nonwindow_subrole_failure_keeps_its_code_and_blocks_the_walk() {
 
 #[test]
 fn other_app_modal_probe_does_not_conflate_failure_and_presence() {
-    assert_eq!(combine_modals([Some(true), Some(true)]), Some(true));
-    assert_eq!(combine_modals([Some(true), None]), None);
-    assert_eq!(combine_modals([None, Some(false)]), Some(false));
-    assert_eq!(combine_modals([Some(false), None]), Some(false));
+    assert_eq!(combine_modals([Ok(true), Ok(true)]), Ok(true));
+    for reason in [
+        "AXWindows",
+        "pinned_window",
+        "tree.ownership",
+        "tree.limit",
+        "tree.timeout",
+    ] {
+        assert_eq!(
+            combine_modals([Ok(true), Ok(true), Err(reason), Err("AXModal.read")]),
+            Err(ModalUnknown {
+                app_index: 3,
+                reason
+            })
+        );
+        assert_eq!(combine_modals([Err(reason), Ok(false)]), Ok(false));
+        assert_eq!(combine_modals([Ok(false), Err(reason)]), Ok(false));
+    }
 }
 
 #[test]

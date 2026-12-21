@@ -67,6 +67,12 @@ pub(super) struct NativePress {
     pub matches: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub(super) struct ModalUnknown {
+    pub app_index: usize,
+    pub reason: &'static str,
+}
+
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
 pub(super) struct Screen {
     #[serde(skip)]
@@ -96,6 +102,8 @@ pub(super) struct Screen {
     pub no_modals_without_native: Option<bool>,
     #[serde(skip)]
     pub modal_check_unknown: bool,
+    #[serde(skip)]
+    pub modal_unknown: Option<ModalUnknown>,
     #[serde(skip)]
     pub sibling_fields: Option<usize>,
     #[serde(skip)]

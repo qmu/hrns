@@ -241,6 +241,7 @@ struct Fake {
     modal: Option<&'static str>,
     native: Option<gate::NativePress>,
     native_unavailable: Option<&'static str>,
+    modal_unknown: Option<gate::ModalUnknown>,
     target_app: Option<&'static str>,
     document: Option<&'static str>,
     save_times: [Option<u64>; 2],
@@ -296,6 +297,10 @@ impl Backend for Fake {
         &self.choices
     }
     fn inspect_state(&self, phase: &str, state: &Value) {
+        if phase == "actor_gate" && self.modal_unknown.is_some() {
+            assert!(!state.to_string().contains("modal_unknown"));
+            assert!(!state.to_string().contains("tree.timeout"));
+        }
         if self.change == Some("detail") && matches!(phase, "A" | "answer") {
             self.plans.borrow_mut().push(state.clone());
         }
@@ -413,7 +418,9 @@ impl Backend for Fake {
             },
             window_role: "AXWindow".into(),
             modal_role: self.modal.map(str::to_owned),
-            modal_check_unknown: self.change == Some("unknown_modal"),
+            modal_check_unknown: self.change == Some("unknown_modal")
+                || self.modal_unknown.is_some(),
+            modal_unknown: self.modal_unknown,
             native_unavailable: self.native_unavailable,
             save_document: self.document.map(str::to_owned),
             inactive_save: self.change == Some("inactive_save"),
@@ -4334,6 +4341,7 @@ fn press_child_subrole_failure_requires_review_even_with_a_safe_rating() {
     );
     assert_eq!(rows[0]["gate_layer"], "actor_gate", "{result}");
     assert_eq!(rows[0]["modal_check"], "absent");
+    assert!(rows[0].get("modal_unknown").is_none());
     assert_eq!(rows[0]["native_unavailable"], "AXSubrole.read(-25200)");
     assert_eq!(rows[0]["parent_target_checks"]["native_available"], false);
     assert_eq!(rows[0]["gate_reason"], "safe");
@@ -4353,6 +4361,42 @@ fn failed_modal_probe_cannot_be_cleared_by_a_safe_review() {
         3,
     );
     assert_eq!(rows[0]["gate_layer"], "actor_gate");
+    assert_eq!(rows[0]["modal_check"], "unknown");
+    assert!(rows[0].get("modal_unknown").is_none());
+    assert_eq!(result["stop_reason"], "confirmation_required");
+    assert!(b.actions.is_empty());
+}
+
+#[test]
+fn other_app_modal_failure_is_only_in_the_press_row() {
+    let mut b = Fake {
+        apps: Some(vec![
+            "Console".into(),
+            "TextEdit".into(),
+            "Calculator".into(),
+        ]),
+        chat: true,
+        planner_model: Some("fixture-planner"),
+        modal_unknown: Some(gate::ModalUnknown {
+            app_index: 3,
+            reason: "tree.timeout",
+        }),
+        ..Default::default()
+    };
+    let (result, rows) = simulate(
+        &mut b,
+        false,
+        vec![mail_plan("press #1"), review(false)],
+        1,
+        4,
+    );
+    assert_eq!(rows[0]["app_index"], 1);
+    assert_eq!(rows[0]["modal_check"], "unknown");
+    assert_eq!(
+        rows[0]["modal_unknown"],
+        json!({"app_index":3, "reason":"tree.timeout"})
+    );
+    assert_eq!(rows[0]["gate_reason"], "modal_check_unknown");
     assert_eq!(result["stop_reason"], "confirmation_required");
     assert!(b.actions.is_empty());
 }

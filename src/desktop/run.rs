@@ -2472,7 +2472,13 @@ impl Runner<'_> {
             self.row["native_unavailable"] = json!(reason.chars().take(64).collect::<String>());
         }
         if matches!(cmd, Command::Press(_)) {
-            self.row["modal_check"] = json!(screen.modal_check());
+            let check = screen.modal_check();
+            self.row["modal_check"] = json!(check);
+            if check == "unknown"
+                && let Some(failure) = screen.modal_unknown
+            {
+                self.row["modal_unknown"] = json!(failure);
+            }
         }
         self.row["submit_key"] = json!(screen.submit_key(&target, cmd));
         let needs_confirmation = self.gate(&screen, &target, &proposal, &state, &view)?;
