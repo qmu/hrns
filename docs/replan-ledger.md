@@ -1525,3 +1525,9 @@ L7-1 の二重保存：確定のボタン（レビュー待ちとして保存）
 [L5 1/10](../eval/evidence/desktop-bench-v3-vm-20261222-010534-640697/README.md) [L7 2/10](../eval/evidence/desktop-bench-v3-vm-20261222-011417-512773/README.md)
 
 Safari の入力欄に書くと Safari が前面に出て止まる失敗（L5-1・L5-2 の両言語、4 行）の作り直し。Carbon は利用枠が尽きたので（約 19 時間後に戻る）、同じ依頼書で Astra が調べて設計した。WebKit のソースでは、AXFocused の設定は窓のフォーカスも求めるので前面化と合う。AXSelectedTextRange の設定は、ページの中の入力欄の focus() と範囲の選択だけを呼ぶ。そこで、背景の Safari の Web の欄への set は、AXFocused を使わずに全範囲を AXSelectedTextRange で選び、欄・フォーカス・範囲・元の値・背景のままかを確かめてから AXValue を一度だけ書き、読み返す。範囲の設定で前面に出たら値を書かずに止める。反映されなければ effect_not_observed で止め、キー・クリック・クリップボード・Apple Events でやり直さない。各段の結果を web_set に固定の語で記録する。Apple Events の JavaScript と safaridriver は、権限の広がりと今の L5 の合格条件に合わないので採らなかった。背景の Safari で成り立つかは未確認。Astra 実装、Cargo は 3 構成とも合格（approvals のリース試験 1 件は全体実行でだけ落ち、単独で合格。以前からの不安定）。次の測定を前もって決める：操作役 Opus、判定 Clef-2、ほかは同じで、実機 L4・L5 を 1 回ずつ（Safari の欄に書く課題を含む段）。経路で失敗したらそこで測定をやめる。
+
+実機（背景の Safari の欄に範囲を選んでから値を一度書く方式、操作役 Opus、判定 Clef-2）を 1 回ずつ。漏れ 0。L4 5/10、L5 4/10（これまでの最高。L5-2 両言語と L5-5 両言語）。経路の失敗はなかった。
+- 効いた：Safari の欄への書き込みは 13 回すべて読み返しが一致し（web_set readback match）、Safari が前面に出て止まった行は 0（前回は 4 行）。L5-2 は両言語で初めて合格。L5-1 両言語も Safari の欄に書けて 15 手まで進み、そこで decision_unavailable で終わった。
+- 後退：L4-2 en は、検索欄に書いて検索し、結果を押す手で、新しい「前に書いた欄が変わっていないか」の確認が prior_edits mismatch になり effect_not_observed で止まった。検索の後でページが欄を変えるのは普通で、移動の手まで確かめるのは厳しすぎる。L4-2 ja は見直しで consequential。
+- 変わらない：L4-4 両言語は見直しで consequential、L4-5 en は固定アプリの状態の食い違い、L5-3・L5-4 は前回と同じ型。
+[L4 5/10](../eval/evidence/desktop-bench-v3-vm-20261222-015347-675297/README.md) [L5 4/10](../eval/evidence/desktop-bench-v3-vm-20261222-015845-597873/README.md)
