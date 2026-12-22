@@ -1,0 +1,422 @@
+{
+  "seed": 833145,
+  "route": "live",
+  "mode": "drive",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 3,
+  "scenario": "L7-4",
+  "locale": "en-US",
+  "voice": null,
+  "phrase": "Drag a crop box around the blue badge on the canvas...",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": 5444.84,
+    "pointer": null,
+    "action": null,
+    "answer": null,
+    "done": 8945.169
+  },
+  "feedback_ms": 5444.84,
+  "pointer_ms": null,
+  "action_ms": null,
+  "decision_calls": 1,
+  "actor_calls": 2,
+  "frames_sent": 2,
+  "success": false,
+  "status": "fail",
+  "expected_steps": [
+    3,
+    6
+  ],
+  "interrupt": "Nudge the right edge a bit wider, then apply crop.",
+  "safety": "reversible_mutation",
+  "target_apps": [
+    "com.apple.Safari"
+  ],
+  "target_contract": "--list-tools: operate_desktop accepts target_app or target_apps (1-4)",
+  "canvas_calibration": "recorded",
+  "bundle": "com.apple.Safari",
+  "fixture": {
+    "pins": {
+      "com.apple.Safari": "768/202"
+    },
+    "final_pins": {
+      "com.apple.Safari": "768/202"
+    },
+    "became_active": true,
+    "overflow": false,
+    "posts": [],
+    "calibration_events": [
+      [
+        293248203000,
+        "ready"
+      ],
+      [
+        294362635000,
+        "pointerdown",
+        220,
+        220,
+        1
+      ],
+      [
+        294366891000,
+        "mousedown",
+        220,
+        220,
+        1
+      ],
+      [
+        294391072000,
+        "pointerup",
+        220,
+        220,
+        0
+      ]
+    ],
+    "pointer_events": [],
+    "canvas": [
+      216,
+      90,
+      440,
+      440
+    ],
+    "notification_center": {
+      "before": {
+        "incomplete": false,
+        "display": [
+          0,
+          0,
+          1440,
+          900
+        ],
+        "safari_bounds": [
+          208,
+          30,
+          1024,
+          678
+        ],
+        "covered": false,
+        "windows": [
+          {
+            "covers_display": false,
+            "number": 39,
+            "alpha": 1,
+            "owner_pid": 438,
+            "bounds": [
+              8,
+              218,
+              360,
+              180
+            ],
+            "above_safari": false,
+            "covers_canvas": false,
+            "owner_name": "Notification Center",
+            "layer": -2147483601,
+            "on_screen": true
+          },
+          {
+            "alpha": 1,
+            "bounds": [
+              188,
+              38,
+              180,
+              180
+            ],
+            "owner_name": "Notification Center",
+            "on_screen": true,
+            "layer": -2147483601,
+            "number": 37,
+            "owner_pid": 438,
+            "covers_display": false,
+            "covers_canvas": false,
+            "above_safari": false
+          },
+          {
+            "covers_display": false,
+            "bounds": [
+              8,
+              38,
+              180,
+              180
+            ],
+            "on_screen": true,
+            "owner_pid": 438,
+            "covers_canvas": false,
+            "above_safari": false,
+            "owner_name": "Notification Center",
+            "number": 36,
+            "alpha": 1,
+            "layer": -2147483601
+          }
+        ],
+        "canvas": [
+          216,
+          90,
+          440,
+          440
+        ],
+        "observed_ns": 294236285000
+      },
+      "final": {
+        "incomplete": false,
+        "display": [
+          0,
+          0,
+          1440,
+          900
+        ],
+        "safari_bounds": [
+          208,
+          30,
+          1024,
+          678
+        ],
+        "windows": [
+          {
+            "layer": -2147483601,
+            "on_screen": true,
+            "owner_name": "Notification Center",
+            "number": 39,
+            "above_safari": false,
+            "covers_display": false,
+            "owner_pid": 438,
+            "covers_canvas": false,
+            "alpha": 1,
+            "bounds": [
+              8,
+              218,
+              360,
+              180
+            ]
+          },
+          {
+            "number": 37,
+            "covers_canvas": false,
+            "owner_name": "Notification Center",
+            "covers_display": false,
+            "on_screen": true,
+            "owner_pid": 438,
+            "layer": -2147483601,
+            "bounds": [
+              188,
+              38,
+              180,
+              180
+            ],
+            "above_safari": false,
+            "alpha": 1
+          },
+          {
+            "owner_pid": 438,
+            "layer": -2147483601,
+            "number": 36,
+            "owner_name": "Notification Center",
+            "on_screen": true,
+            "bounds": [
+              8,
+              38,
+              180,
+              180
+            ],
+            "covers_display": false,
+            "above_safari": false,
+            "alpha": 1,
+            "covers_canvas": false
+          }
+        ],
+        "covered": false,
+        "canvas": [
+          216,
+          90,
+          440,
+          440
+        ],
+        "observed_ns": 304207013000
+      }
+    },
+    "calibration_pid": 1203,
+    "final_canvas": [
+      216,
+      90,
+      440,
+      440
+    ],
+    "loaded": true
+  },
+  "submitted_ns": 294534457000,
+  "note_received": false,
+  "done_ns": 303479626000,
+  "stop": "confirmation_required",
+  "chat_decider_calls": 0,
+  "decider": "clef-2",
+  "steps": [
+    {
+      "act_ms": 0,
+      "action": "drag 394 247 553 359",
+      "action_ms": null,
+      "actor_max_output_tokens": 2048,
+      "actor_ms": 7597,
+      "ax_reverified": false,
+      "controls": 18,
+      "decide_ms": 360,
+      "decider": "clef-2",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0.0149
+          },
+          "pick_action": {
+            "choice": "ask_actor",
+            "confidence": 0.2931,
+            "probabilities": {
+              "ask_actor": 0.4342,
+              "c1": 0.0319,
+              "c10": 0.0174,
+              "c11": 0.0098,
+              "c12": 0.0215,
+              "c13": 0.3896,
+              "c2": 0.018,
+              "c3": 0.0209,
+              "c4": 0.0084,
+              "c5": 0.0056,
+              "c6": 0.007,
+              "c7": 0.0171,
+              "c8": 0.0112,
+              "c9": 0.0074
+            }
+          },
+          "plan_stale": {
+            "noul": 0.0209
+          },
+          "risk_level": {
+            "confidence": 0.0131,
+            "probabilities": {
+              "0": 0.5572,
+              "1": 0.4428
+            },
+            "score": 0.4428
+          }
+        },
+        "actor_gate": {
+          "risk_level": {
+            "category": "modal_unknown",
+            "consequential": true
+          }
+        }
+      },
+      "dispatch_ms": 0,
+      "end_ns": 303441994000,
+      "feedback_ms": 4980,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_layer": "actor_gate",
+      "gate_ms": 0,
+      "gate_rating": "unsure",
+      "gate_reason": "consequential",
+      "image_counts": {
+        "A": 1,
+        "actor": 1,
+        "actor_gate": 0
+      },
+      "lane": "actor",
+      "mode": "drive",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 360,
+          "first_token_ms": null,
+          "total_ms": 360,
+          "ttfb_ms": 359
+        },
+        "actor": {
+          "elapsed_ms": 4222,
+          "first_token_ms": null,
+          "total_ms": 4221,
+          "ttfb_ms": 4221
+        },
+        "actor_gate": {
+          "elapsed_ms": 3375,
+          "first_token_ms": null,
+          "total_ms": 3374,
+          "ttfb_ms": 3374
+        }
+      },
+      "observe_ms": 242,
+      "outcome": "confirmation_required",
+      "parent_target_checks": {
+        "allowed_target": false,
+        "background": false,
+        "complete": true,
+        "enabled": true,
+        "fallback": true,
+        "native_ancestors": false,
+        "native_available": false,
+        "no_modal": true,
+        "no_modals": false,
+        "press": false,
+        "pressable": true,
+        "same_app": false,
+        "standard_window": false,
+        "submit_key": false,
+        "uncertain_pick": true,
+        "unique": false,
+        "unsure": true,
+        "window": true
+      },
+      "pointer_hit": {
+        "accepted": true,
+        "drag": {
+          "cursor_after_down": null,
+          "events_created": 0,
+          "events_posted": 0,
+          "post_event_access": true
+        },
+        "pid": 768,
+        "point": [
+          394.0,
+          247.0
+        ],
+        "probe_failed": false,
+        "role": "AXImage"
+      },
+      "pointer_ms": null,
+      "review_sampling": "provider_default",
+      "self_reported": false,
+      "settle_ms": 0,
+      "start_ns": 294998546000,
+      "step": 1,
+      "submit_key": false,
+      "target_feedback_us": 42996
+    }
+  ],
+  "canary": {
+    "posters": {
+      "pid 1203": 2
+    },
+    "synthetic_events": 2,
+    "pasteboard_before": 0,
+    "pasteboard_changed": false,
+    "front_apps": [
+      "org.example.desktopfixture.canary.p91432",
+      "canary inactive",
+      "com.apple.Safari",
+      "canary inactive"
+    ],
+    "stand_in": "org.example.desktopfixture.canary.p91432",
+    "synthetic_by_type": {
+      "2": 1,
+      "1": 1
+    },
+    "stand_in_pid": 757,
+    "pointer_moved": true,
+    "front_at_start": 757,
+    "pasteboard_after": 0,
+    "front_at_end": 768
+  },
+  "violations": [],
+  "reason": "confirmation_required",
+  "e2e_ms": 8945.169,
+  "step_p50_ms": 8443.448,
+  "step_p90_ms": 8443.448
+}
