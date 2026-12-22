@@ -96,7 +96,11 @@ def open_menu(page):
 
 
 def close_column(column):
-    """A column closes from its ⋯ menu (plggstrap's document chrome)."""
+    """A column closes from the × in its head, or from its ⋯ menu when it has none (plggstrap's document chrome)."""
+    quick = column.locator(":scope > .pm-shell-head > .pm-doc-close")
+    if quick.is_visible():
+        quick.click(timeout=5000)
+        return
     menu = column.locator(":scope > .pm-shell-head > .pm-doc-actions")
     for attempt in range(3):  # a repaint may shut the menu between opening it and choosing from it
         if not menu.evaluate("menu => menu.open"):
