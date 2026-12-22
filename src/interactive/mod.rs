@@ -1043,7 +1043,11 @@ impl Conversation {
             "/accounts" if !running => return Ok(self.use_connection(argument)?.into_iter().map(Effect::Notice).collect()),
             "/logout" if !running => Effect::Notice(self.logout()?),
             "/quit" | "/exit" if !running => Effect::View(View::Leave),
-            "/model" if !running && argument.is_empty() => Effect::View(View::Models(self.model_info())),
+            "/model" if !running && argument.is_empty() => {
+                let mut data = self.model_info();
+                data["connections"] = json!(self.web_model_routes()?.iter().map(connections::ModelRoute::view).collect::<Vec<_>>());
+                Effect::View(View::Models(data))
+            }
             "/effort" if !running && argument.is_empty() => {
                 let (names, verified) = self.efforts(&self.config.model);
                 Effect::View(View::Efforts(json!({"names":names,"verified":verified,"current":self.current_effort()})))

@@ -495,6 +495,34 @@ end)
         self.assertLessEqual(before + 600, job["not_before"])
         self.assertLessEqual(job["not_before"], int(time.time()) + 600)
 
+    def test_model_view_starts_from_connections_and_applies_all_three_choices(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory(dir="/tmp"))
+        commands = Path(tmp) / "bin"
+        commands.mkdir()
+        cli = commands / "claude"
+        cli.write_text('#!/bin/sh\necho \'{"loggedIn":true,"email":"connected@example.invalid"}\'\n')
+        cli.chmod(0o700)
+        auth = Path(tmp) / ".local/share/hrns-control/auth"
+        auth.mkdir(parents=True, mode=0o700)
+        credentials = auth / "account.json"
+        credentials.write_text(json.dumps({"display_name": "Fixture", "subject": "fixture-subject",
+                                           "access_token": "synthetic"}))
+        credentials.chmod(0o600)
+        server = Server(tmp, path=str(commands))
+        self.addCleanup(server.close)
+        rows = self.view(server, "/model", "models")["connections"]
+        self.assertEqual([(row["id"], row["active"]) for row in rows], [("legacy", True), ("claude-code", False)])
+        chatgpt = server.api("/api/models?connection=legacy")["models"]
+        self.assertFalse([name for name in chatgpt if name.startswith("claude-")])
+        self.assertEqual(server.api("/api/models?connection=claude-code")["models"], ["claude-default"])
+        efforts = server.api("/api/models?connection=claude-code&model=claude-default")
+        self.assertIn("high", efforts["names"])
+        self.assertTrue(server.api("/api/connections")["connections"][0]["active"])
+        result = server.api("/api/model", {"connection": "claude-code", "model": "claude-default", "effort": "high"})
+        self.assertIn("モデルを claude-default に切り替えました", result["notices"][-1])
+        self.assertEqual(server.api("/api/models")["current"], {"model": "claude-default", "effort": "high"})
+        self.assertEqual(json.loads((auth / "selected-connection.json").read_text())["id"], "claude-code")
+
     def test_connection_projection_and_proxy_login_refusal(self):
         tmp = self.enterContext(tempfile.TemporaryDirectory(dir="/tmp"))
         auth = Path(tmp) / ".local/share/hrns-control/auth"

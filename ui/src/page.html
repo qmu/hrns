@@ -901,7 +901,52 @@ function pickLogin(reconnect) {
   if (result.notices) { about = await api("/api/about"); paintAbout(); }
  }]));
 }
+// /model: connection, then its models, then effort. Nothing changes until the effort is chosen.
+function pickModelConnection(rows) {
+ pickRows("接続を選ぶ", rows.map(row => [row.label + (row.active ? "（現在）" : "") + (row.relogin ? "（再ログインが必要）" : ""), async () => {
+  if (row.relogin) { picker.close(); void submit("/accounts " + row.id); return; }
+  const data = await modelStep("connection=" + encodeURIComponent(row.id));
+  if (data) pickConnectionModel(rows, row, data);
+ }]));
+}
+async function modelStep(query) {
+ const data = await api("/api/models?" + query);
+ if (!data.error) return picker.open ? data : null;
+ picker.close();
+ transcriptNotice(data.error);
+ return null;
+}
+function pickConnectionModel(rows, row, data) {
+ const choose = async model => {
+  const efforts = await modelStep("connection=" + encodeURIComponent(row.id) + "&model=" + encodeURIComponent(model));
+  if (efforts) pickModelEffort(rows, row, data, model, efforts);
+ };
+ pickRows("モデルを選ぶ · " + row.label, [["← 接続に戻る", () => pickModelConnection(rows)],
+  ...data.models.map(name => [name + (name === data.current ? "（現在）" : ""), () => choose(name)])]);
+ const name = document.createElement("input");
+ name.className = "pm-input";
+ name.placeholder = "モデル名を入力して Enter";
+ name.setAttribute("aria-label", "モデル名");
+ name.onkeydown = event => {
+  if (event.key !== "Enter" || event.isComposing) return;
+  event.preventDefault();
+  if (name.value.trim()) void choose(name.value.trim());
+ };
+ picker.children[1].append(name);
+}
+function pickModelEffort(rows, row, data, model, efforts) {
+ pickRows("推論の強さを選ぶ · " + model, [["← モデルに戻る", () => pickConnectionModel(rows, row, data)],
+  ...efforts.names.map(effort => [effort + (effort === efforts.current ? "（現在）" : ""), async () => {
+   picker.close();
+   const result = await action("/api/model", {connection: row.id, model, effort}, "run-error");
+   if (result.error) return;
+   for (const message of result.notices) transcriptNotice(message);
+   about = await api("/api/about");
+   paintAbout();
+  }])]);
+}
 function pick(kind, data) {
+ if (kind === "models" && data.connections?.length) { pickModelConnection(data.connections); return; }
  picker.firstElementChild.textContent = kind === "models" ? "モデル" : "推論の強さ";
  const names = kind === "models" ? data.models : data.names;
  picker.children[1].replaceChildren(...names.map(name => rowButton(name, () => {

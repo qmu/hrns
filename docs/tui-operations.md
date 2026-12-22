@@ -14,7 +14,7 @@ Web GUI のキーとコマンドの対応状況は [端末版との対応表](de
 | Pick a past conversation | `/resume` (same as `/sessions`): newest first, each with its first request and how long ago, as in Claude Code | checked 2026-12-09 |
 | Open a named conversation | `hrns --session NAME`, `/session NAME` | existing |
 | Continue the conversation | Send a normal comment | Same retained conversation |
-| See and change the model | `/model` (arrow keys), `/model 2`, `/model NAME`; remembered for the next start | checked |
+| See and change the model | `/model` (arrow keys: connection, then model, then effort; `Esc` goes back one step), `/model 2`, `/model NAME`; remembered for the next start | checked |
 | Stop the model | `Esc`; `Ctrl+C` | existing |
 | See what fills the context | The conversation states what remains after each answer and when it was compacted; `C:` on the status line | checked |
 | Change the status line | `~/.config/hrns/statusline.lua`, based on `lua/statusline.lua`; a script may colour its segments; read at start, an error falls back to the default | checked |
@@ -51,7 +51,7 @@ Web GUI のキーとコマンドの対応状況は [端末版との対応表](de
 | 過去の会話を選ぶ | そのまま動く（`/resume`、`/sessions`） |
 | 名前つきの会話を開く | そのまま動く（`--session`、`/session`） |
 | 普通のコメントで続ける | そのまま動く |
-| モデルを見る・変える | そのまま動く（`/model`）。`hrns control login-gemini` で Gemini の API キーを保存すると、Gemini のモデルも選べる（どの接続でも、そのキーで送る） |
+| モデルを見る・変える | そのまま動く（`/model`）。`hrns control login-gemini` で Gemini の API キーを保存すると、Gemini も `/model` の接続の一つとして選べる（送信を受け持てる接続があるとき。そのキーで送る） |
 | モデルを止める | そのまま動く（`Esc`、`Ctrl+C`。Web は「停止」）。Claude Code の「Interrupted by user」と同じく、止めたことは「⎿ 止めました」の一行だけで、エラーや終了コードとして出さない |
 | 文脈の残量を見る | そのまま動く（状態行の `C:`） |
 | 状態行を変える | そのまま動く（`statusline.lua` に `profile` 値も渡す） |
@@ -99,7 +99,7 @@ Web GUI のキーとコマンドの対応状況は [端末版との対応表](de
 | `/jobs`、`/job ID` | 動作 | キューの一覧とジョブの詳細 |
 | `/queue`、`/queue-note` | 動作 | ジョブの予約と継続ジョブへの追記 |
 | `/pipeline`、`/harness` | 動作 | パイプラインの投入・報告・再開・修復、ハーネス生成の投入 |
-| `/model`、`/effort` | 動作 | 選択画面とコマンドの引数。送信欄にもボタン |
+| `/model`、`/effort` | 動作 | 選択画面（`/model` は接続、モデル、エフォートの順）とコマンドの引数。送信欄にもボタン |
 | `/accounts`、`/logout` | 動作 | 保存済み接続の選択、現在の接続のログアウト |
 | `/login` | 代替 | ホストのブラウザで ChatGPT 認証。Claude Code の既存ログインを選択。Claude Code または API キーの新規認証に端末コマンドを表示 |
 | `/exec on\|off` | 動作 | 送信欄の切り替えボタン。オンに戻すと新しい会話 |

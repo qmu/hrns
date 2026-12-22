@@ -7,6 +7,7 @@ mod connections;
 #[path="voice.rs"]
 mod voice;
 use connections::*;
+pub(in crate::terminal) use models::RoutePicker;
 #[path="models.rs"]
 mod models;
 use crate::interactive::models::*;
@@ -96,6 +97,9 @@ struct Tui {
     jobs_view: Option<JobsView>,
     model_view: Option<SessionView>,
     effort_view: Option<(String, SessionView, bool)>,
+    route_view: Option<RoutePicker>,
+    /// The next `/model NAME` completes the picker, so it still asks for the effort.
+    model_entry: bool,
     session_view: Option<SessionView>,
     usage_view: Option<SessionView>,
     connection_view: Option<SessionView>,
@@ -287,7 +291,7 @@ impl Tui {
             auto_jobs: BTreeMap::new(), running_notified: BTreeSet::new(),
             queue_recovery: QueueParentRecovery::new(), pending_queue_parent_start: false,
             watched_jobs: BTreeSet::new(), job_detail_checked: now, jobs_checked: now,
-            jobs_view: None, model_view: None, effort_view: None, session_view: None,
+            jobs_view: None, model_view: None, effort_view: None, route_view: None, model_entry: false, session_view: None,
             usage_view: None, connection_view:None,connection_choices:Vec::new(),connection_resume:false,connection_page:ConnectionPage::Accounts,
             pending_connection:None,
             history_limit: 0, scroll: 0, worker: None, ask:None, mcp_refresh: McpRefresh::Idle,
@@ -791,7 +795,7 @@ impl Tui {
             let (route, label) = self.status_connection.as_ref().expect("status connection resolved");
             draw((route.provider, label), (&self.turn_stats, activity), (&self.log, &self.input), (&self.status, &self.preview), (&self.conversation.args, &self.conversation.config), (self.scroll, self.frame), &self.conversation, Overlays {
                 ask:self.ask.as_ref(),
-                usage: self.usage_view.as_ref(), connections:self.connection_view.as_ref(), connection_text:(self.connection_page.title(),self.connection_page.hint()), sessions: self.session_view.as_ref(), models: self.model_view.as_ref(), effort:self.effort_view.as_ref(), jobs: self.jobs_view.as_ref(),
+                usage: self.usage_view.as_ref(), connections:self.connection_view.as_ref(), connection_text:(self.connection_page.title(),self.connection_page.hint()), sessions: self.session_view.as_ref(), models: self.model_view.as_ref(), effort:self.effort_view.as_ref(), routes:self.route_view.as_ref(), jobs: self.jobs_view.as_ref(),
                 detail: self.detail_view.as_ref(), tools: self.tools_view.as_ref(),
             })?;
             self.dirty = false;
@@ -805,9 +809,9 @@ impl Tui {
         if let Event::Key(key)=&next_event && self.voice_key(key) {return Ok(Flow::Next);}
         if self.ask.is_some() {self.ask_event(next_event)?;return Ok(Flow::Next);}
         let overlay=self.detail_view.is_some()||self.connection_view.is_some()
-            ||self.usage_view.is_some()||self.effort_view.is_some()||self.model_view.is_some()
+            ||self.usage_view.is_some()||self.effort_view.is_some()||self.model_view.is_some()||self.route_view.is_some()
             ||self.session_view.is_some()||self.jobs_view.is_some()||self.tools_view.is_some();
-        let picker=self.connection_view.is_some()||self.effort_view.is_some()||self.model_view.is_some()
+        let picker=self.connection_view.is_some()||self.effort_view.is_some()||self.model_view.is_some()||self.route_view.is_some()
             ||self.session_view.is_some()||self.jobs_view.is_some()||self.tools_view.is_some();
         let next_event=picker_key(next_event,overlay,picker);
         if let Event::Key(key) = &next_event
@@ -830,6 +834,7 @@ impl Tui {
         if self.usage_view.is_some() { return self.usage_event(next_event); }
         if self.effort_view.is_some() { self.effort_event(next_event)?; return Ok(Flow::Next); }
         if self.model_view.is_some() { self.model_event(next_event)?; return Ok(Flow::Next); }
+        if self.route_view.is_some() { self.route_event(next_event); return Ok(Flow::Next); }
         if self.session_view.is_some() { self.session_event(next_event)?; return Ok(Flow::Next); }
         if self.jobs_view.is_some() { self.jobs_event(next_event)?; return Ok(Flow::Next); }
         if self.tools_view.is_some() { self.tools_event(next_event)?; return Ok(Flow::Next); }
@@ -1434,6 +1439,9 @@ impl Tui {
         if command.is_empty() {
             return Ok(Flow::Next);
         }
+        // A connection waiting for a model name is dropped once the user does something else.
+        let model_entry = std::mem::take(&mut self.model_entry);
+        if model_entry && !command.starts_with("/model ") { self.pending_connection = None; }
         if command.split_whitespace().next() == Some("/mcp") {
             return self.mcp_command(command, false);
         }
@@ -1551,12 +1559,7 @@ impl Tui {
             return Ok(Flow::Next);
         }
         if command == "/model" {
-            let mut names = self.conversation.model_names(true);
-            let current = self.conversation.args.model.clone().unwrap_or_else(|| self.conversation.broker_model.clone());
-            let selected = self.conversation.allowed_models.iter().position(|model| *model == current).unwrap_or(0);
-            self.conversation.config.model = current;
-            if !self.conversation.config.fixed_native_broker_policy() { names.push(String::new()); }
-            self.model_view = Some(SessionView { selected:selected.min(names.len()-1), names });
+            self.open_model_picker();
             return Ok(Flow::Next);
         }
         if let Some(selected) = command.strip_prefix("/model ") {
@@ -1564,7 +1567,7 @@ impl Tui {
             // A named model switches at once and keeps the current effort, as in Claude Code;
             // the effort list opens only when that effort does not apply to the new model.
             let current=self.conversation.current_effort().to_owned();
-            let selected=if selected.rsplit_once(':').is_some_and(|(_,level)|crate::effort::valid(level))
+            let selected=if model_entry || selected.rsplit_once(':').is_some_and(|(_,level)|crate::effort::valid(level))
                 || !self.conversation.efforts(&selected).0.contains(&current) {selected} else {format!("{selected}:{current}")};
             if !selected.rsplit_once(':').is_some_and(|(_,level)|crate::effort::valid(level)) {
                 self.select_effort(selected);

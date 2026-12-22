@@ -131,18 +131,23 @@ pub(super) fn draw(
         out.flush()?;
         return Ok(());
     }
-    if let Some(view) = overlays.effort.map(|(_,view,_)|view).or(overlays.models).or(overlays.connections).or(overlays.sessions) {
+    if let Some(view) = overlays.effort.map(|(_,view,_)|view).or(overlays.models).or(overlays.routes.map(|picker|&picker.view)).or(overlays.connections).or(overlays.sessions) {
         let picking_model = overlays.effort.is_none() && overlays.models.is_some();
-        let current = if overlays.effort.is_some() {config.model_options["reasoning_effort"].as_str().unwrap_or(crate::effort::DEFAULT)} else if picking_model { config.model.as_str() } else { args.session.as_str() };
+        let picking_route = overlays.effort.is_none() && overlays.models.is_none() && overlays.routes.is_some();
+        let current = if overlays.effort.is_some() {Some(config.model_options["reasoning_effort"].as_str().unwrap_or(crate::effort::DEFAULT))}
+            else if picking_model { overlays.routes.is_none_or(|picker|picker.chosen().current).then_some(config.model.as_str()) }
+            else if picking_route { None } else { Some(args.session.as_str()) };
+        let model_title=overlays.routes.map_or_else(||"◆ hrns Full · 設定済みモデル（利用可否未確認）".to_owned(),
+            |picker|format!("◆ hrns Full · モデルを選ぶ（利用可否未確認） · {}",safe(&picker.chosen().label())));
         let effort_title=overlays.effort.map(|(model,_,known)|format!("推論エフォート · {model}{}",if *known {""} else {"（対応未確認）"}));
-        paint(&mut out, 2, 0, if let Some(title)=&effort_title {title} else if picking_model { "◆ hrns Full · 設定済みモデル（利用可否未確認）" } else if overlays.connections.is_some() {overlays.connection_text.0} else { "◆ hrns Full · セッション" }, width.saturating_sub(4), Color::Cyan)?;
+        paint(&mut out, 2, 0, if let Some(title)=&effort_title {title} else if picking_model { &model_title } else if picking_route { "◆ hrns Full · 接続を選ぶ" } else if overlays.connections.is_some() {overlays.connection_text.0} else { "◆ hrns Full · セッション" }, width.saturating_sub(4), Color::Cyan)?;
         if h > 2 { paint(&mut out, 0, 2, &"─".repeat(width), width, Color::DarkGrey)?; }
         let rows = usize::from(h.saturating_sub(5)).max(1);
         let start = view.selected.saturating_sub(rows / 2).min(view.names.len().saturating_sub(rows));
         for (index, name) in view.names.iter().skip(start).take(rows).enumerate() {
-            let active = name == current;
+            let active = current == Some(name.as_str());
             let marker = if start + index == view.selected { "❯" } else { " " };
-            let label = format!("{marker} {}{}", if picking_model && name.is_empty() {"モデル名を入力…".into()} else if picking_model {provider_model_label(name)} else if overlays.sessions.is_some() && overlays.connections.is_none() && overlays.effort.is_none() {session_label(name).unwrap_or_else(|| name.clone())} else {name.clone()}, if active { "  (現在)" } else { "" });
+            let label = format!("{marker} {}{}", if picking_model && name.is_empty() {"モデル名を入力…".into()} else if picking_model {provider_model_label(name)} else if picking_route {safe(name)} else if overlays.sessions.is_some() && overlays.connections.is_none() && overlays.effort.is_none() {session_label(name).unwrap_or_else(|| name.clone())} else {name.clone()}, if active { "  (現在)" } else { "" });
             paint(&mut out, 2, index as u16 + 3, &label, width.saturating_sub(4),
                 if start + index == view.selected { Color::Cyan } else { Color::White })?;
         }
@@ -151,7 +156,7 @@ pub(super) fn draw(
         }
         if h > 1 {
             paint(&mut out, 0, h-2, &"─".repeat(width), width, Color::DarkGrey)?;
-            paint(&mut out, 2, h-1, if overlays.connections.is_some() { overlays.connection_text.1 } else if overlays.effort.is_some() {"↑/↓ 選択  ·  Enter 確定  ·  Esc 戻る"} else if picking_model {"↑/↓ 選択  ·  Enter 次へ  ·  Esc 戻る"} else { "↑/↓ 選択  ·  Enter 切替  ·  Esc 戻る  ·  /session 名前 で新規作成" }, width.saturating_sub(4), Color::DarkGrey)?;
+            paint(&mut out, 2, h-1, if overlays.connections.is_some() { overlays.connection_text.1 } else if overlays.effort.is_some() {"↑/↓ 選択  ·  Enter 確定  ·  Esc 戻る"} else if picking_model || picking_route {"↑/↓ 選択  ·  Enter 次へ  ·  Esc 戻る"} else { "↑/↓ 選択  ·  Enter 切替  ·  Esc 戻る  ·  /session 名前 で新規作成" }, width.saturating_sub(4), Color::DarkGrey)?;
         }
         queue!(out, EndSynchronizedUpdate)?;
         out.flush()?;
