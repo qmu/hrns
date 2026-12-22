@@ -83,7 +83,7 @@ pub(super) struct Overlay {
 }
 
 #[cfg(test)]
-fn scripted_overlay() -> (Overlay, UnixStream) {
+pub(super) fn scripted_overlay() -> (Overlay, UnixStream) {
     let (io, peer) = UnixStream::pair().unwrap();
     peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
     let child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
@@ -262,7 +262,17 @@ impl Overlay {
         unsafe { libc::poll(&mut fd, 1, 0) == 0 }
     }
 
-    pub fn move_to(&mut self, point: [f64; 2], ripple: f64, arrived: bool) -> Result<()> {
+    pub(super) fn move_to(&mut self, point: [f64; 2], ripple: f64, arrived: bool) -> Result<()> {
+        self.move_to_live(point, ripple, arrived, &|| true)
+    }
+
+    pub(super) fn move_to_live(
+        &mut self,
+        point: [f64; 2],
+        ripple: f64,
+        arrived: bool,
+        live: &dyn Fn() -> bool,
+    ) -> Result<()> {
         // The highlight can be ready before the first glide. Share one
         // cold-start allowance across the glide and its first ripple. An
         // instant glide can arrive before AppKit has drawn any animation.
@@ -281,7 +291,7 @@ impl Overlay {
                 .map(|end| end.saturating_duration_since(Instant::now()))
                 .unwrap_or_default(),
         );
-        self.cursor_frame(point, ripple, arrived, timeout, &|| true)
+        self.cursor_frame(point, ripple, arrived, timeout, live)
     }
 
     fn cursor_frame(
@@ -332,7 +342,11 @@ impl Overlay {
     }
 
     pub fn draw(&mut self, msg: Value) -> Result<()> {
-        self.draw_timeout(msg, Duration::from_secs(3))
+        self.draw_live(msg, &|| true)
+    }
+
+    pub(super) fn draw_live(&mut self, msg: Value, live: &dyn Fn() -> bool) -> Result<()> {
+        self.draw_while(msg, Duration::from_secs(3), live)
     }
 
     fn draw_timeout(&mut self, msg: Value, timeout: Duration) -> Result<()> {

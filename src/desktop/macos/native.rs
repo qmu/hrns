@@ -377,3 +377,63 @@ fn background_safari_form() {
         view = after;
     }
 }
+
+pub(in crate::desktop) fn mac_with_scripted_overlay(
+    mode: Mode,
+) -> (Mac, std::os::unix::net::UnixStream) {
+    let (mut overlay, peer) = overlay::scripted_overlay();
+    overlay.cursor = Some([0., 0.]); // Exercise a draw timeout after startup.
+    (
+        Mac {
+            apps: vec![],
+            active: 0,
+            tap: None,
+            drive: None,
+            mode,
+            overlay: Some(overlay),
+            overlay_lost: None,
+            live_markers: None,
+            restricted: false,
+            unattended_background: false,
+            prepared: None,
+            prepared_screen: None,
+            web_set: None,
+            interactive: true,
+        },
+        peer,
+    )
+}
+
+#[test]
+fn guide_drawing_timeout_is_fatal() {
+    let (mut mac, _silent) = mac_with_scripted_overlay(Mode::Guide);
+    let result = mac.preview(&Command::Say("test".into()), None);
+    assert_eq!(result.unwrap_err().to_string(), "overlay_draw_timeout");
+    assert!(mac.take_overlay_loss().is_none());
+}
+
+#[test]
+fn background_cancel_during_draw_is_fatal() {
+    use std::io::Read;
+
+    let (mut mac, peer) = mac_with_scripted_overlay(Mode::Background);
+    let result = mac.decorative(&|| true, |mac| {
+        // Interrupt after the draw request is on the socket and before its reply.
+        let requested = std::cell::Cell::new(false);
+        peer.set_nonblocking(true).unwrap();
+        let peer = std::cell::RefCell::new(peer);
+        mac.overlay.as_mut().unwrap().draw_live(json!({"text":"test"}), &|| {
+            if requested.get() {
+                return false;
+            }
+            let mut byte = [0];
+            peer.borrow_mut().read_exact(&mut byte).unwrap();
+            assert_eq!(byte[0], b'{');
+            requested.set(true);
+            true
+        })
+    });
+    assert_eq!(result.unwrap_err().to_string(), "cancelled");
+    assert!(mac.take_overlay_loss().is_none());
+    mac.dismiss();
+}

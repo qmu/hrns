@@ -160,7 +160,7 @@ The review sends no images and cannot trigger another action. Shortened labels s
 
 If a background edit still shows the old value, hrns checks the same field up to three more times. It stops if the target changes or the field shows a value other than the old or requested text.
 
-With Clef or Jev, try “Switch to the Billing tab and tell me the current balance.” After the action, hrns checks that the named tab is selected and returns a line of text from the current view. For failed answers, check `actor_failure` in the step log. If the first glide times out, `overlay_ready_timeout` stops the action before input.
+With Clef or Jev, try “Switch to the Billing tab and tell me the current balance.” After the action, hrns checks that the named tab is selected and returns a line of text from the current view. For failed answers, check `actor_failure` in the step log. After the helper starts, a draw failure disables the overlay in background mode and records the reason as `overlay_lost` in the affected step. Guide and drive stop on draw failures.
 
 “Scroll down”, “find” and “undo” use background scroll areas and menu items by default. With `"desktop_allow_drive": true` they send keys to a focused target in front. Back, forward, reload and new tab are restricted to supported browsers. Open listening filters these commands first.
 

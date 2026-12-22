@@ -202,6 +202,12 @@ pub(super) trait Backend: std::any::Any {
         active: &dyn Fn() -> bool,
     ) -> Result<()>;
     fn ripple(&mut self, active: &dyn Fn() -> bool) -> Result<()>;
+    fn overlay_available(&self) -> bool {
+        true
+    }
+    fn take_overlay_loss(&mut self) -> Option<&'static str> {
+        None
+    }
     fn take_pointer_hit(&self) -> Option<Value> {
         None
     }
@@ -910,10 +916,14 @@ impl Runner<'_> {
             .unwrap()
             .remove("recoveries")
             .unwrap_or_else(|| json!([]));
+        let overlay_lost = self.row.as_object_mut().unwrap().remove("overlay_lost");
         self.row["outcome"] = json!("target_changed");
         attempts.as_array_mut().unwrap().push(self.row.take());
         self.begin_attempt();
         self.row["recoveries"] = attempts;
+        if let Some(word) = overlay_lost {
+            self.row["overlay_lost"] = word;
+        }
         // Drop the entire prior plan. A new Call A can pick directly or ask
         // the actor. Do not force the actor by marking a typed pick stale.
         self.replan = chat;
@@ -935,6 +945,9 @@ impl Runner<'_> {
     // Atomically replace the unfinished tail, never duplicate a step or
     // truncate the last successful snapshot when a later write fails.
     fn publish(&mut self, finished: bool) -> Result<()> {
+        if let Some(word) = self.backend.take_overlay_loss() {
+            self.row["overlay_lost"] = json!(word);
+        }
         let previous = self.journal.len();
         serde_json::to_writer(&mut self.journal, &self.row)?;
         self.journal.push(b'\n');
@@ -1708,7 +1721,9 @@ impl Runner<'_> {
         // Written feedback uses the same acknowledged overlay path as guide.
         if self.job.mode != Mode::DryRun {
             self.backend.preview(&Command::Say(answer.clone()), None)?;
-            self.answer_ns = Some(clock_ns());
+            if self.backend.overlay_available() {
+                self.answer_ns = Some(clock_ns());
+            }
         }
         self.answer = Some(answer);
         Ok("answered")
@@ -2630,10 +2645,12 @@ impl Runner<'_> {
         }
         if self.job.mode != Mode::DryRun {
             self.backend.preview(cmd, Some(&target))?;
-            let now = clock_ns();
-            self.row["target_feedback_us"] = json!((now - decision) / 1000);
-            self.row["feedback_ms"] = json!((now - step_ns) / 1_000_000);
-            self.feedback_ns.get_or_insert(now);
+            if self.backend.overlay_available() {
+                let now = clock_ns();
+                self.row["target_feedback_us"] = json!((now - decision) / 1000);
+                self.row["feedback_ms"] = json!((now - step_ns) / 1_000_000);
+                self.feedback_ns.get_or_insert(now);
+            }
         }
         let shown = Instant::now();
         state["proposed_action"] = json!(cmd.action());
@@ -2736,9 +2753,11 @@ impl Runner<'_> {
         let mut pressed_save = false;
         let mut receipt = Dispatch::default();
         let result = if result.is_ok() {
-            let now = clock_ns();
-            self.pointer_ns.get_or_insert(now);
-            self.row["pointer_ms"] = json!((now - step_ns) / 1_000_000);
+            if self.backend.overlay_available() {
+                let now = clock_ns();
+                self.pointer_ns.get_or_insert(now);
+                self.row["pointer_ms"] = json!((now - step_ns) / 1_000_000);
+            }
             self.check()?;
             self.backend.ripple(&live)?;
             self.check()?;

@@ -188,6 +188,8 @@ fn target_must_still_match() {
 
 #[derive(Default)]
 struct Fake {
+    #[cfg(target_os = "macos")]
+    scripted_mac: Option<super::macos::Mac>,
     apps: Option<Vec<String>>,
     scopes: Option<crate::config::AxTargets>,
     actor_requests: std::cell::RefCell<Vec<Value>>,
@@ -495,13 +497,17 @@ impl Backend for Fake {
         assert_eq!(target.is_none(), matches!(cmd, Command::Say(_)));
         self.sequence.push("highlight");
         self.previews.push(cmd.clone());
+        #[cfg(target_os = "macos")]
+        if let Some(mac) = &mut self.scripted_mac {
+            return mac.preview(cmd, target);
+        }
         Ok(())
     }
     fn glide(
         &mut self,
         cmd: &Command,
         target: &Element,
-        _: Option<[u8; 32]>,
+        _approval: Option<[u8; 32]>,
         speed: pointer::PointerSpeed,
         active: &dyn Fn() -> bool,
     ) -> Result<()> {
@@ -509,6 +515,10 @@ impl Backend for Fake {
         assert_eq!(cmd.point(target), [25, 40]);
         self.speeds.push(speed);
         self.sequence.push("glide");
+        #[cfg(target_os = "macos")]
+        if let Some(mac) = &mut self.scripted_mac {
+            return mac.glide(cmd, target, _approval, speed, active);
+        }
         if self.interrupt_glide {
             self.takeover = true;
             bail!("cancelled")
@@ -518,10 +528,22 @@ impl Backend for Fake {
     fn ripple(&mut self, active: &dyn Fn() -> bool) -> Result<()> {
         assert!(active());
         self.sequence.push("ripple");
+        #[cfg(target_os = "macos")]
+        if let Some(mac) = &mut self.scripted_mac {
+            return mac.ripple(active);
+        }
         if self.stop_on_ripple {
             crate::steer::append(self.root.as_ref().unwrap(), "test", "Stop!").unwrap();
         }
         Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    fn overlay_available(&self) -> bool {
+        self.scripted_mac.as_ref().is_none_or(Backend::overlay_available)
+    }
+    #[cfg(target_os = "macos")]
+    fn take_overlay_loss(&mut self) -> Option<&'static str> {
+        self.scripted_mac.as_mut().and_then(Backend::take_overlay_loss)
     }
     fn takeover_kind(&self) -> Option<&'static str> {
         self.takeover.then_some("mouse_moved")
@@ -536,6 +558,10 @@ impl Backend for Fake {
         Some(frame)
     }
     fn cancelled(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Some(mac) = &self.scripted_mac {
+            return mac.cancelled();
+        }
         self.cancelled
     }
     fn tick(&self) {
@@ -915,6 +941,10 @@ impl Backend for Fake {
                 .unwrap();
             let last = fs::read_to_string(run.path().join("steps.jsonl")).unwrap();
             self.awaiting = serde_json::from_str(last.lines().last().unwrap()).ok();
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(mac) = &mut self.scripted_mac {
+            return mac.confirm(_action, _target, active);
         }
         if self.deny {
             bail!("confirmation_denied")
@@ -2423,6 +2453,75 @@ fn local_voice_action_requires_change_and_never_repeats() {
             assert_eq!(rows[0]["lane"], "exact");
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn background_overlay_loss_dispatches_once_and_records_the_step() {
+    for dead in [true, false] {
+        let (mac, peer) = super::macos::mac_with_scripted_overlay(Mode::Background);
+        let _silent = if dead {
+            drop(peer);
+            assert!(!mac.cancelled());
+            None
+        } else {
+            Some(peer)
+        };
+        let mut backend = Fake {
+            scripted_mac: Some(mac),
+            voice_goal: Some("click Next"),
+            ..Default::default()
+        };
+        let (result, rows) = simulate(&mut backend, false, vec![], 1, 1);
+        assert_eq!(backend.actions, [Command::Press(1)], "{result}");
+        assert_eq!(rows.len(), 1);
+        if dead {
+            // The socket can report the loss at poll or at write.
+            assert!(matches!(rows[0]["overlay_lost"].as_str(),
+                Some("overlay_disconnected" | "overlay_unavailable")));
+        } else {
+            assert_eq!(rows[0]["overlay_lost"], "overlay_draw_timeout");
+        }
+        assert!(rows[0]["feedback_ms"].is_null());
+        assert!(rows[0]["pointer_ms"].is_null());
+        assert!(!backend.overlay_available());
+        assert_eq!(backend.take_overlay_loss(), None);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn drive_overlay_timeout_prevents_dispatch() {
+    let (mac, _silent) = super::macos::mac_with_scripted_overlay(Mode::Drive);
+    let mut backend = Fake {
+        scripted_mac: Some(mac),
+        mode: Some(Mode::Drive),
+        voice_goal: Some("click Next"),
+        ..Default::default()
+    };
+    let (result, rows) = simulate(&mut backend, false, vec![decision()], 1, 1);
+    assert_eq!(result["stop_reason"], "overlay_draw_timeout", "{result}");
+    assert!(backend.actions.is_empty());
+    assert!(rows[0].get("overlay_lost").is_none());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn confirmation_without_overlay_prevents_dispatch() {
+    let (mac, peer) = super::macos::mac_with_scripted_overlay(Mode::Background);
+    drop(peer);
+    let mut backend = Fake {
+        scripted_mac: Some(mac),
+        interactive: true,
+        dangerous: true,
+        voice_goal: Some("click Send"),
+        ..Default::default()
+    };
+    let (result, rows) = simulate(&mut backend, false, vec![], 1, 1);
+    assert_eq!(result["stop_reason"], "overlay_unavailable", "{result}");
+    assert_eq!(backend.prompts, 1);
+    assert!(backend.actions.is_empty());
+    assert_eq!(backend.awaiting.as_ref().unwrap()["overlay_lost"], rows[0]["overlay_lost"]);
 }
 
 #[test]

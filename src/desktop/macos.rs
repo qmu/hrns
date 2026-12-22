@@ -25,6 +25,8 @@ mod warm;
 pub(crate) use warm::{prefetch, receive_frame};
 #[cfg(test)]
 mod native;
+#[cfg(test)]
+pub(super) use native::mac_with_scripted_overlay;
 mod overlay;
 mod live;
 pub(super) use live::LivePin;
@@ -1014,6 +1016,7 @@ pub(super) struct Mac {
     drive: Option<drive::Drive>,
     mode: Mode,
     overlay: Option<overlay::Overlay>,
+    overlay_lost: Option<&'static str>,
     live_markers: Option<super::live::Markers>,
     restricted: bool,
     unattended_background: bool,
@@ -1174,6 +1177,7 @@ impl Mac {
             tap,
             mode: job.mode,
             overlay,
+            overlay_lost: None,
             live_markers: None,
             restricted: config.desktop_ax_targets.is_some(),
             unattended_background: config.desktop_unattended && job.mode == Mode::Background,
@@ -1477,6 +1481,103 @@ impl Mac {
 }
 
 impl Mac {
+    fn decorative(
+        &mut self,
+        active: &dyn Fn() -> bool,
+        draw: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        if self.mode != Mode::Background {
+            return draw(self);
+        }
+        if !active() || self.cancelled() {
+            bail!("cancelled")
+        }
+        let Some(overlay) = &self.overlay else {
+            return Ok(());
+        };
+        let result = if overlay.alive() {
+            draw(self)
+        } else {
+            Err(err!("overlay_disconnected"))
+        };
+        if let Err(error) = result {
+            let word = match error.to_string().as_str() {
+                "overlay_draw_timeout" => "overlay_draw_timeout",
+                "overlay_ready_timeout" => "overlay_ready_timeout",
+                "overlay_unavailable" => "overlay_unavailable",
+                "overlay_disconnected" => "overlay_disconnected",
+                "overlay_draw_unconfirmed" => "overlay_draw_unconfirmed",
+                _ => return Err(error),
+            };
+            // A late acknowledgement could be mistaken for the next command's reply.
+            self.overlay = None;
+            self.overlay_lost = Some(word);
+        }
+        if !active() || self.cancelled() {
+            bail!("cancelled")
+        }
+        Ok(())
+    }
+
+    fn draw_feedback(&mut self, msg: serde_json::Value) -> Result<()> {
+        self.decorative(&|| true, |mac| {
+            let tap = &mac.tap;
+            let overlay = mac.overlay.as_mut().context("overlay_unavailable")?;
+            if mac.mode == Mode::Background {
+                overlay.draw_live(msg, &|| !tap.as_ref().is_some_and(escape::Tap::cancelled))
+            } else {
+                overlay.draw(msg)
+            }
+        })
+    }
+
+    fn draw_glide(
+        &mut self,
+        cmd: &Command,
+        target: &Element,
+        approval: Option<[u8; 32]>,
+        speed: PointerSpeed,
+        active: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        let handle = self.prepared.as_ref().context("target_changed")?;
+        if self.drive.is_some() {
+            self.recheck(handle, cmd, target)?;
+            if let Some(binding) = approval {
+                self.validate_approval(handle, cmd, target, binding)?;
+            }
+        }
+        let tap = self.tap.as_ref().context("cancelled")?;
+        let live = || !tap.cancelled() && active() && (self.drive.is_none() || !locked());
+        let overlay = self.overlay.as_mut().context("overlay_unavailable")?;
+        let to = cmd.point(target).map(f64::from);
+        let motion = self.drive.as_ref().filter(|_| drive::moves_pointer(cmd));
+        let from = match (motion, overlay.cursor) {
+            (None, Some(last)) => last,
+            (None, None) if self.drive.is_some() => to,
+            (None, None) if locked() => {
+                let [x, y, w, h] = self.apps[self.active].target.bounds;
+                [x + w / 2., y + h / 2.]
+            }
+            _ => drive::Drive::current()?,
+        };
+        animate(speed.duration(from, to), &live, |t| {
+            let point = pointer::interpolate(from, to, t);
+            if let Some(drive) = motion {
+                drive.move_to(&self.apps[self.active], point, &|| {
+                    live() && overlay.alive()
+                })?;
+            }
+            if !live() {
+                bail!("cancelled")
+            }
+            if self.mode == Mode::Background {
+                overlay.move_to_live(point, 0., t >= 1., &live)
+            } else {
+                overlay.move_to(point, 0., t >= 1.)
+            }
+        })
+    }
+
     // Cancellation dismisses the overlay without waiting for a fade receipt.
     pub(super) fn dismiss(&mut self) {
         self.overlay.take();
@@ -1559,11 +1660,9 @@ impl Backend for Mac {
         self.prepared = None;
         self.prepared_screen = None;
         self.web_set = None;
-        if let Some(overlay) = &mut self.overlay {
-            overlay.draw(
-                json!({"window":slot.target.bounds, "number":slot.target.window,
-                "pid":slot.target.pid, "app":slot.name.to_str()?}),
-            )?;
+        if self.overlay.is_some() {
+            self.draw_feedback(json!({"window":slot.target.bounds, "number":slot.target.window,
+                "pid":slot.target.pid, "app":slot.name.to_str()?}))?;
         }
         if let Some(markers) = &self.live_markers {
             markers.select(index);
@@ -1713,9 +1812,8 @@ impl Backend for Mac {
     }
 
     fn preview(&mut self, cmd: &Command, target: Option<&Element>) -> Result<()> {
-        let overlay = self.overlay.as_mut().context("overlay_unavailable")?;
         if let Command::Say(text) = cmd {
-            return overlay.draw(json!({"text":text}));
+            return self.draw_feedback(json!({"text":text}));
         }
         let target = target.context("invalid_target")?;
         let rect = match cmd {
@@ -1733,8 +1831,8 @@ impl Backend for Mac {
         if let Command::Key(key) = cmd {
             msg["key"] = json!(key);
         }
-        overlay.draw(msg)?;
-        if let Some(markers) = &overlay.markers {
+        self.draw_feedback(msg)?;
+        if let Some(markers) = &self.live_markers {
             markers.preview(rect);
         }
         Ok(())
@@ -1748,47 +1846,31 @@ impl Backend for Mac {
         speed: PointerSpeed,
         active: &dyn Fn() -> bool,
     ) -> Result<()> {
-        let handle = self.prepared.as_ref().context("target_changed")?;
-        if self.drive.is_some() {
-            self.recheck(handle, cmd, target)?;
-            if let Some(binding) = approval {
-                self.validate_approval(handle, cmd, target, binding)?;
-            }
+        self.decorative(active, |mac| mac.draw_glide(cmd, target, approval, speed, active))?;
+        if self.overlay.is_none()
+            && let Some(markers) = &self.live_markers
+        {
+            markers.cursor(cmd.point(target).map(f64::from), 0.);
         }
-        let tap = self.tap.as_ref().context("cancelled")?;
-        let live = || !tap.cancelled() && active() && (self.drive.is_none() || !locked());
-        let overlay = self.overlay.as_mut().context("overlay_unavailable")?;
-        let to = cmd.point(target).map(f64::from);
-        let motion = self.drive.as_ref().filter(|_| drive::moves_pointer(cmd));
-        let from = match (motion, overlay.cursor) {
-            (None, Some(last)) => last,
-            (None, None) if self.drive.is_some() => to,
-            (None, None) if locked() => {
-                let [x, y, w, h] = self.apps[self.active].target.bounds;
-                [x + w / 2., y + h / 2.]
-            }
-            _ => drive::Drive::current()?,
-        };
-        animate(speed.duration(from, to), &live, |t| {
-            let point = pointer::interpolate(from, to, t);
-            if let Some(drive) = motion {
-                drive.move_to(&self.apps[self.active], point, &|| {
-                    live() && overlay.alive()
-                })?;
-            }
-            if !live() {
-                bail!("cancelled")
-            }
-            overlay.move_to(point, 0., t >= 1.)
-        })
+        Ok(())
     }
 
     fn ripple(&mut self, active: &dyn Fn() -> bool) -> Result<()> {
-        let tap = self.tap.as_ref().context("cancelled")?;
-        let overlay = self.overlay.as_mut().context("overlay_unavailable")?;
-        overlay.ripple(self.interactive && self.mode == Mode::Background, &|| {
-            !tap.cancelled() && active()
+        self.decorative(active, |mac| {
+            let tap = mac.tap.as_ref().context("cancelled")?;
+            let overlay = mac.overlay.as_mut().context("overlay_unavailable")?;
+            overlay.ripple(mac.interactive && mac.mode == Mode::Background, &|| {
+                !tap.cancelled() && active()
+            })
         })
+    }
+
+    fn overlay_available(&self) -> bool {
+        self.overlay.is_some()
+    }
+
+    fn take_overlay_loss(&mut self) -> Option<&'static str> {
+        self.overlay_lost.take()
     }
 
     fn first(&mut self) -> Option<View> {
@@ -1802,7 +1884,7 @@ impl Backend for Mac {
     fn cancelled(&self) -> bool {
         crate::controller::idle_transport::interrupted()
             || self.tap.as_ref().is_some_and(|tap| tap.cancelled())
-            || self.overlay.as_ref().is_some_and(|o| !o.alive())
+            || (self.mode != Mode::Background && self.overlay.as_ref().is_some_and(|o| !o.alive()))
     }
 
     fn locked(&self) -> bool {
@@ -2200,8 +2282,8 @@ impl Backend for Mac {
         if !self.interactive {
             bail!("confirmation_required")
         }
-        let tap = self.tap.as_ref().context("cancelled")?;
         let overlay = self.overlay.as_mut().context("overlay_unavailable")?;
+        let tap = self.tap.as_ref().context("cancelled")?;
         println!("{}", json!({"type":"tui_desktop","confirm":true}));
         tap.prompting.store(true, Ordering::Release);
         let result = overlay.confirm(cmd, e, &|| !tap.cancelled() && active() && !locked());

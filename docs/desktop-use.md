@@ -588,8 +588,10 @@ acknowledgements. Glide frames normally have 150 ms. After startup, arrival
 and ripple frames normally allow 350 ms for the helper to acknowledge the
 pointer. In interactive `background` mode, the frames of each subsequent
 ripple share a one-second allowance. Stop requests interrupt that wait.
-A missing acknowledgement still prevents dispatch. If the helper times out
-during startup, `overlay_ready_timeout` stops the action before dispatch.
+After the helper starts, a decorative draw failure in `background` disables
+the overlay for the rest of that run and records the error in the affected step's
+`overlay_lost` field. `guide` and `drive` still stop on drawing failures, and
+any action requiring confirmation still needs a working approval overlay.
 
 During a desktop run, say “slower” or “faster” (「ゆっくり」「速く」) as a
 standalone utterance. At the next steer check, the worker changes speed
