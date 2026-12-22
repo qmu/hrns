@@ -1,7 +1,6 @@
 //! Model catalog, picker and local UI preferences.
 use super::Conversation;
 use crate::{
-    config::Config,
     error::{Context, Result},
 };
 use serde_json::{Value, json};
@@ -35,7 +34,7 @@ pub(crate) fn valid_model_id(value: &str) -> bool {
 
 // Offline model IDs are release data. They confer no provider or broker authority.
 /// Whether `hrns control login-gemini` has stored a Gemini key in the root store.
-fn gemini_key_stored() -> bool {
+pub(crate) fn gemini_key_stored() -> bool {
     std::env::var_os("HOME").is_some_and(|home| crate::controller::connections::root(std::path::Path::new(&home)).join("gemini.json").is_file())
 }
 
@@ -129,13 +128,11 @@ fn anthropic_model_catalog_keeps_only_bounded_valid_ids() {
     }
 }
 
-pub(crate) fn anthropic_model_names(config: &Config) -> Result<Vec<String>> {
-    let Some(id) = config.interactive_connection.as_deref() else {
-        return Ok(Vec::new());
-    };
-    if id == "claude-code" || !config.model.starts_with("claude-") {
+pub(crate) fn anthropic_model_names(id: &str) -> Result<Vec<String>> {
+    if id == "claude-code" {
         return Ok(Vec::new());
     }
+    let id = if id == "legacy-api" { "legacy" } else { id };
     let home = PathBuf::from(std::env::var_os("HOME").context("HOME is required")?);
     let auth = crate::controller::connections::for_id(&home, id)?;
     let store = crate::controller::store::Store::open(&auth)?;
@@ -384,6 +381,8 @@ pub(crate) fn provider_model_label(model: &str) -> String {
         "OpenAI"
     } else if model.starts_with("claude-") {
         "Anthropic"
+    } else if model.starts_with("gemini-") {
+        "Google"
     } else {
         "設定済み接続"
     };
@@ -466,9 +465,21 @@ impl Conversation {
                 .map(str::to_owned)
                 .unwrap_or(crate::controller::connections::selected(&home)?.0);
             let validate_id = if id == "legacy-api" { "legacy" } else { &id };
-            crate::controller::connections::validate_model(&home, validate_id, model)?;
+            if pending_connection.is_some() && id == "claude-code" {
+                // Its store is created by `select_claude` on the first switch, so check only the name here.
+                if !model.starts_with("claude-") {
+                    bail!("Claude Code では claude- で始まるモデル名を選んでください");
+                }
+            } else {
+                crate::controller::connections::validate_model(&home, validate_id, model)?;
+            }
             if (*pending_connection).is_some() {
-                crate::controller::connections::select(&home, &id, model)?;
+                if id == "claude-code" {
+                    crate::controller::connections::select_claude(&home)?;
+                } else {
+                    crate::controller::connections::select(&home, &id, model)?;
+                }
+                self.allowed_models.retain(|name| same_connection_model(model, name));
                 self.config.interactive_connection = Some(validate_id.to_owned());
                 (*pending_connection) = None;
                 notices.push(format!("接続アカウントを {validate_id} に切り替えました。"));
@@ -555,7 +566,11 @@ impl Conversation {
         {
             let names = if self.config.model.starts_with("claude-") {
                 let names = if refresh_provider {
-                    anthropic_model_names(&self.config).unwrap_or_default()
+                    self.config
+                        .interactive_connection
+                        .as_deref()
+                        .and_then(|id| anthropic_model_names(id).ok())
+                        .unwrap_or_default()
                 } else {
                     Vec::new()
                 };

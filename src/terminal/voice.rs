@@ -222,6 +222,7 @@ impl Tui {
             || self.usage_view.is_some()
             || self.session_view.is_some()
             || self.connection_view.is_some()
+            || self.route_view.is_some()
         {
             return;
         }

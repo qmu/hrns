@@ -41,11 +41,7 @@ pub(super) fn aligned_account_rows(rows:&[AccountRow])->Vec<String> {
         format!("{} · {}  {state}",pad(r.provider,provider),pad(&r.name,name)).trim_end().to_owned()
     }).collect()
 }
-fn anthropic_name(id:&str)->String {
-    if id=="legacy-api" {return "API キー · legacy-api".into();}
-    format!("API キー · {}",id.get(..8).map_or(id.to_owned(),|head|format!("{head}…")))
-}
-use crate::interactive::connections::{claude_identity, home, login_command};
+use crate::interactive::connections::{anthropic_name, claude_identity, home, login_command};
 #[derive(PartialEq, Eq)]
 pub(super) struct StatusRoute {
     pub(super) provider: &'static str,

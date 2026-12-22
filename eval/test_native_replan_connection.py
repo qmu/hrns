@@ -39,6 +39,51 @@ class ReplanConnectionTests(unittest.TestCase):
             finally:
                 terminal.close()
 
+    def test_model_picks_connection_then_model_then_effort(self):
+        with tempfile.TemporaryDirectory(prefix="hrns-model-stages-", dir="/tmp") as tmp:
+            base=Path(tmp);home=base/"home";home.mkdir()
+            root=base/"workspace";root.mkdir()
+            commands=base/"bin";commands.mkdir()
+            cli=commands/"claude"
+            cli.write_text("""#!/bin/sh
+if [ "$1 $2" = "auth status" ]; then echo '{"loggedIn":true,"email":"connected@example.invalid"}'; exit 0; fi
+exit 99
+""");cli.chmod(0o700)
+            auth=home/".local/share/hrns-control/auth"
+            auth.mkdir(parents=True,mode=0o700)
+            before={"id":"legacy","model":"gpt-test"}
+            for name,value in [
+                ("account.json",{"subject":"synthetic-chatgpt","display_name":"first@example.invalid","access_token":"synthetic"}),
+                ("selected-connection.json",before)]:
+                file=auth/name;file.write_text(json.dumps(value));file.chmod(0o600)
+            selected=lambda:json.loads((auth/"selected-connection.json").read_text())
+            terminal=Terminal(root,None,home=home,path=str(commands))
+            def step(keys,text):
+                mark=len(terminal.data);terminal.send(keys);terminal.wait(text,mark);terminal.settle()
+                return terminal.screen()
+            try:
+                terminal.wait("待機")
+                screen=step("/model\r","接続を選ぶ")
+                self.assertRegex(screen,r"❯ ChatGPT +· first@example.invalid +● 現在")
+                self.assertIn("Claude Code · connected@example.invalid",screen)
+                self.assertNotIn("gpt-test",screen.split("接続を選ぶ")[1])
+                screen=step("\r","モデルを選ぶ")
+                self.assertIn("gpt-test  (現在)",screen)
+                self.assertNotIn("Claude Code",screen)
+                step("\x1b","接続を選ぶ")
+                screen=step("\x1b[B\r","クライアントの既定モデル")
+                self.assertNotIn("gpt-",screen)
+                step("\r","推論エフォート · claude-default")
+                step("\x1b","モデルを選ぶ")
+                step("\x1b","接続を選ぶ")
+                self.assertEqual(selected(),before)
+                step("\r","モデルを選ぶ")
+                step("\r","推論エフォート · claude-default")
+                step("\r","モデルを claude-default に切り替えました")
+                self.assertEqual(selected(),{"id":"claude-code","model":"claude-default"})
+            finally:
+                terminal.close()
+
     def test_invalid_connection_id_is_refused_before_inference(self):
         with tempfile.TemporaryDirectory(prefix="hrns-m1-connection-") as tmp:
             base = Path(tmp)

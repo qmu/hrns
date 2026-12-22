@@ -1647,6 +1647,7 @@ fn removed_commands_are_not_completed_or_advertised() {
 fn model_picker_labels_providers_without_claiming_availability() {
     assert_eq!(provider_model_label("gpt-test"),"OpenAI · gpt-test");
     assert_eq!(provider_model_label("claude-test"),"Anthropic · claude-test");
+    assert_eq!(provider_model_label("gemini-test"),"Google · gemini-test");
     assert_eq!(provider_model_label("custom"),"設定済み接続 · custom");
 }
 #[test]

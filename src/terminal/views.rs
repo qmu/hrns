@@ -672,6 +672,7 @@ pub(super) struct Overlays<'a> {
     pub(super) sessions: Option<&'a SessionView>,
     pub(super) models: Option<&'a SessionView>,
     pub(super) effort: Option<&'a (String,SessionView,bool)>,
+    pub(super) routes: Option<&'a RoutePicker>,
     pub(super) jobs: Option<&'a JobsView>,
     pub(super) detail: Option<&'a DetailView>,
     pub(super) tools: Option<&'a ToolHistoryView>,

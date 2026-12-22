@@ -1567,7 +1567,10 @@ fn route(
                     json!({"prompts":interactive::views::recall(&runner.conversation.args.root, session, previous.as_deref())?})
                 }
                 "/api/connections" => runner.conversation.connection_list()?,
-                "/api/models" => runner.conversation.model_info(),
+                "/api/models" => match request.query.get("connection") {
+                    Some(id) => runner.conversation.route_info(id, request.query.get("model").map(String::as_str))?,
+                    None => runner.conversation.model_info(),
+                },
                 "/api/commands" => {
                     if let Some(session) = request.query.get("session") {
                         if !valid_session(session) { bail!("invalid session"); }
@@ -1707,6 +1710,7 @@ fn route(
         "/api/input" => &["session", "text", "app_context", "file_context"],
         "/api/shell" => &["command"],
         "/api/login" => &["kind"],
+        "/api/model" => &["connection", "model", "effort"],
         "/api/ask" => &["number", "choice", "binding_sha256"],
         "/api/session/select" => &["session"],
         "/api/approvals/revoke" => &["session", "record_id"],
@@ -1876,6 +1880,13 @@ fn route(
                 }
                 flow.save(body.get("flow").context("flow required")?)?;
                 json!({"saved":true})
+            }
+            "/api/model" => {
+                if runner.active() { bail!("実行中はモデルを変更できません。"); }
+                json!({"notices":runner.conversation.choose_route_model(
+                    body["connection"].as_str().context("connection required")?,
+                    body["model"].as_str().context("model required")?,
+                    body["effort"].as_str().context("effort required")?)?})
             }
             "/api/login" => {
                 let kind = body["kind"].as_str().context("login kind required")?;
