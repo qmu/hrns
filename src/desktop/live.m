@@ -1,4 +1,4 @@
-// A single independent window. The stream output never waits for AX, ImageIO
+// A single independent window, or the display it is on. The stream output never waits for AX, ImageIO
 // or a viewer. New complete samples replace the previous sample in place.
 #import <AppKit/AppKit.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
@@ -46,6 +46,8 @@ API_AVAILABLE(macos(14.2))
 @property(strong) id latest;
 @property(strong) id snapshot;
 @property BOOL stopped;
+@property BOOL screen;
+@property CGRect frame; // the captured area in global points
 @property NSTimeInterval deadline;
 @end
 
@@ -69,14 +71,32 @@ API_AVAILABLE(macos(14.2))
         }
     }
 }
-- (void)bind:(SCWindow *)window {
-    if (!window) { self.stopped = YES; return; }
-    SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:window];
+- (void)bind:(SCWindow *)window content:(SCShareableContent *)content {
+    SCContentFilter *filter = nil;
+    double width = 1024, height = 576;
+    self.frame = window.frame;
+    if (self.screen) {
+        width = 1280; height = 800;
+        CGPoint center = CGPointMake(CGRectGetMidX(window.frame), CGRectGetMidY(window.frame));
+        // The markers are drawn into the frame, so the overlay's own copy stays out.
+        NSMutableArray *own = [NSMutableArray array];
+        for (SCRunningApplication *app in content.applications)
+            if (app.processID == getpid()) [own addObject:app];
+        for (SCDisplay *display in content.displays) {
+            if (!CGRectContainsPoint(display.frame, center)) continue;
+            self.frame = display.frame;
+            filter = [[SCContentFilter alloc] initWithDisplay:display excludingApplications:own exceptingWindows:@[]];
+            break;
+        }
+    } else {
+        filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:window];
+    }
+    if (!filter) { self.stopped = YES; return; }
     SCStreamConfiguration *config = [SCStreamConfiguration new];
-    CGSize s = window.frame.size;
-    double scale = MIN(1024.0/s.width, 576.0/s.height);
-    config.width = MIN(1024, ceil(s.width * scale));
-    config.height = MIN(576, ceil(s.height * scale));
+    CGSize s = self.frame.size;
+    double scale = MIN(width/s.width, height/s.height);
+    config.width = MIN(width, ceil(s.width * scale));
+    config.height = MIN(height, ceil(s.height * scale));
     config.scalesToFit = YES;
     config.preservesAspectRatio = YES;
     config.pixelFormat = kCVPixelFormatType_32BGRA;
@@ -103,12 +123,13 @@ API_AVAILABLE(macos(14.2))
 }
 @end
 
-void *hrns_live_open(pid_t pid, CGWindowID number, const double *rect) {
+void *hrns_live_open(pid_t pid, CGWindowID number, const double *rect, bool screen) {
     @autoreleasepool {
         if (@available(macOS 14.2, *)) {
             CGRect bounds = CGRectMake(rect[0],rect[1],rect[2],rect[3]);
             if (CGRectIsEmpty(bounds)) return NULL;
             LiveWindow *live = [LiveWindow new];
+            live.screen = screen;
             live.deadline = NSProcessInfo.processInfo.systemUptime + 3;
             __weak LiveWindow *weak = live;
             [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES
@@ -116,7 +137,7 @@ void *hrns_live_open(pid_t pid, CGWindowID number, const double *rect) {
                     for (SCWindow *w in content.windows) {
                         if (w.windowID == number && w.owningApplication.processID == pid &&
                             CGRectEqualToRect(w.frame, bounds)) {
-                            [weak bind:w];
+                            [weak bind:w content:content];
                             return;
                         }
                     }
@@ -166,7 +187,7 @@ static CGRect marker(const double *v) { return CGRectMake(v[0],v[1],v[2],v[3]); 
 static CGImageRef compose(CVPixelBufferRef pixel, const double *bounds, const double *masks,
                           size_t count, const double *g) {
     size_t w = CVPixelBufferGetWidth(pixel), h = CVPixelBufferGetHeight(pixel);
-    if (!w || !h || w > 1024 || h > 576 || CVPixelBufferGetPixelFormatType(pixel) != kCVPixelFormatType_32BGRA ||
+    if (!w || !h || w > 1280 || h > 800 || CVPixelBufferGetPixelFormatType(pixel) != kCVPixelFormatType_32BGRA ||
         CVPixelBufferLockBaseAddress(pixel, kCVPixelBufferLock_ReadOnly)) return NULL;
     CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
     CGContextRef ctx = CGBitmapContextCreate(NULL,w,h,8,0,rgb,kCGBitmapByteOrder32Little|kCGImageAlphaPremultipliedFirst);
@@ -212,17 +233,24 @@ ssize_t hrns_live_jpeg(void *p, const double *bounds, const double *masks, size_
             LiveWindow *live = (__bridge LiveWindow *)p;
             if (live.stopped) return -1;
             if (!live.snapshot) return 0;
-            CGImageRef image = compose((__bridge CVPixelBufferRef)live.snapshot,bounds,masks,count,glyphs);
+            CGRect f = live.frame;
+            double area[] = {f.origin.x,f.origin.y,f.size.width,f.size.height};
+            CGImageRef image = compose((__bridge CVPixelBufferRef)live.snapshot,live.screen ? area : bounds,masks,count,glyphs);
             live.snapshot = nil;
             if (!image) return -1;
-            NSMutableData *data = [NSMutableData data];
-            CGImageDestinationRef out = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)data,CFSTR("public.jpeg"),1,NULL);
-            if (out) CGImageDestinationAddImage(out,image,(__bridge CFDictionaryRef)@{
-                (__bridge NSString *)kCGImageDestinationLossyCompressionQuality:@0.65});
+            NSMutableData *data = nil;
+            bool ok = true;
+            // A busy display can exceed the frame limit. Lower quality beats no picture.
+            for (NSNumber *quality in live.screen ? @[@0.65,@0.35,@0.15] : @[@0.65]) {
+                data = [NSMutableData data];
+                CGImageDestinationRef out = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)data,CFSTR("public.jpeg"),1,NULL);
+                if (out) CGImageDestinationAddImage(out,image,(__bridge CFDictionaryRef)@{
+                    (__bridge NSString *)kCGImageDestinationLossyCompressionQuality:quality});
+                ok = out && CGImageDestinationFinalize(out);
+                if (out) CFRelease(out);
+                if (!ok || data.length<=cap) break;
+            }
             CGImageRelease(image);
-            if (!out) return -1;
-            bool ok = CGImageDestinationFinalize(out);
-            CFRelease(out);
             if (!ok || live.stopped) return -1;
             if (data.length>cap) return 0;
             memcpy(dst,data.bytes,data.length);

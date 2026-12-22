@@ -158,6 +158,7 @@ declare global {
       resolveApproval(session: string, code: string, yes: boolean): Promise<boolean>;
       usage(events: EventRecord[]): Usage;
       usageLabel(usage: Usage): string;
+      tokenCount(tokens: number): string;
       estimateHint: string;
       restoreSessionScroll(): void;
       invocation(): Invocation | undefined;
@@ -759,6 +760,21 @@ function node<K extends keyof HTMLElementTagNameMap>(tag: K, content?: string, c
   return item;
 }
 
+// A count beside its icon. The words are in the tooltip and in the name read aloud.
+const statIcons = {
+  tools: '<path d="M10 2.2a3.4 3.4 0 0 0-3 4.7L2.3 11.6a1.5 1.5 0 0 0 2.1 2.1L9.1 9a3.4 3.4 0 0 0 4.5-4.2L11.5 6.9 9.4 6.6 9.1 4.5 11.2 2.4A3.4 3.4 0 0 0 10 2.2z"/>',
+  requests: '<path d="M5 13V3M2.5 5.5 5 3l2.5 2.5M11 3v10M8.5 10.5 11 13l2.5-2.5"/>',
+};
+function stat(icon: keyof typeof statIcons, count: string, label: string, className = ""): HTMLElement {
+  const item = node("span", undefined, ("run-stat " + className).trim());
+  item.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round">${statIcons[icon]}</svg>`;
+  item.title = label;
+  item.setAttribute("role", "img");
+  item.setAttribute("aria-label", label);
+  item.append(count);
+  return item;
+}
+
 function domProps(facts: [string, string][]): HTMLElement {
   const list = node("dl", undefined, "pm-props");
   for (const [label, value] of facts) {
@@ -833,7 +849,8 @@ function messageBox(content: HTMLElement | undefined, pending: number[], depth =
     const button = head as HTMLButtonElement;
     button.type = "button";
     button.classList.add("turn-operations");
-    button.append(node("span", operationsNote(messageUnits[index]), "turn-operations-count turn-ops pm-reply-ops"));
+    const note = operationsNote(messageUnits[index]);
+    button.append(stat("tools", note.replace(/^ツール利用 ([\d,]+) 回/, "$1"), note, "turn-operations-count turn-ops pm-reply-ops"));
     const open = trail[depth] === unit;
     button.setAttribute("aria-expanded", String(open));
     button.title = open ? "操作の一覧を閉じる" : "この返事までの操作を開く";
@@ -1072,8 +1089,12 @@ function runEnding(run: RecordedRun, state: SessionState): HTMLElement | undefin
 }
 
 const defaultEffort = "モデルの既定";
+function tokensText(tokens?: number): string {
+  return (tokens == null ? "未計測" : page.tokenCount(tokens)) + " トークン";
+}
+
 function limitsText(requests?: number, tokens?: number): string {
-  return ratio(requests, undefined) + " リクエスト / " + ratio(tokens, undefined) + " トークン";
+  return ratio(requests, undefined) + " リクエスト / " + tokensText(tokens);
 }
 
 function conditionChanges(start: EventRecord | undefined, current: Invocation | undefined): [string, string, string][] {
@@ -1402,10 +1423,14 @@ function paintTranscript(force = false, saveScroll = true): void {
         const usage = page.usage(run.events);
         const limits = run.start?.conditions;
         const ms = run.done?.ms;
-        const footer = node("p", "APIリクエスト " + ratio(usage.requests, undefined) + " 回 · ", "pm-hint run-usage");
+        const footer = node("p", undefined, "pm-hint run-usage");
+        const requests = ratio(usage.requests, undefined);
+        const limit = limits ? "（上限 " + limitsText(limits.requests, limits.tokens) + "）" : "";
+        footer.append(stat("requests", requests, "APIリクエスト " + (usage.requests == null ? requests : requests + " 回") + limit), " · ");
         // The tool count is the way to the operations when the message has them.
         const opener = lastBox?.querySelector<HTMLElement>(":scope > button.turn-head") ?? null;
-        const tools = node("span", "ツール利用 " + formatNumber.format(run.events.filter(event => event.type === "tool_start").length) + " 回", "run-tools");
+        const used = formatNumber.format(run.events.filter(event => event.type === "tool_start").length);
+        const tools = stat("tools", used, "ツール利用 " + used + " 回", "run-tools");
         const inFoot = opener && lastBox && lastBox.children.length > 1 ? opener : null;
         inFoot?.querySelector(".turn-who")?.remove();
         // In the foot the opener is a link-like word, not the card's head.
@@ -1417,7 +1442,7 @@ function paintTranscript(force = false, saveScroll = true): void {
           estimate.title = page.estimateHint;
           footer.append(estimate);
         }
-        footer.append(ratio(usage.tokens, undefined) + " トークン" +
+        footer.append(tokensText(usage.tokens) +
           (ms == null ? "" : " · " + (ms < 60000 ? (ms / 1000).toFixed(1) + " 秒" : Math.floor(ms / 60000) + " 分 " + Math.round(ms % 60000 / 1000) + " 秒")));
         // One foot line per message: what it took, and (when it has operations) the way to them.
         // The foot holds, left to right: the way to the operations (when there are any), what the
@@ -2480,7 +2505,7 @@ function conversationView(kind: ConversationView, value: unknown): Html<Message>
     return [factList([["パス", String(data?.path ?? "")], ["状態", String(data?.status ?? "")]]),
       el("ul", [], rows.map(row => el("li", [], [text([
         row.id, row.status, row.model, row.requests == null ? "未計測" : row.requests + " 回",
-        row.tokens == null ? "未計測" : (row.estimated ? "約 " : "") + row.tokens + " tokens",
+        row.tokens == null ? "未計測" : (row.estimated ? "約 " : "") + tokensText(row.tokens),
       ].filter(Boolean).join(" · "))])))];
   }
   if (kind === "plan") {
@@ -2540,8 +2565,8 @@ function conversationView(kind: ConversationView, value: unknown): Html<Message>
     ["文脈", typeof data?.context_remaining === "number" ? "残り " + data.context_remaining + "%" : "未計測"],
     ["キュー", data?.queue ? "接続済み" : "未接続"],
     ["リクエスト", usage ? formatNumber.format(usage.requests) : "未計測"],
-    ["トークン", usage ? (usage.estimated ? "約 " : "") + formatNumber.format(usage.tokens) : "未計測"],
-    ["上限", limits ? formatNumber.format(limits.requests) + " リクエスト · " + formatNumber.format(limits.tokens) + " トークン" : "未計測"],
+    ["トークン", usage ? (usage.estimated ? "約 " : "") + page.tokenCount(usage.tokens) : "未計測"],
+    ["上限", limits ? formatNumber.format(limits.requests) + " リクエスト · " + tokensText(limits.tokens) : "未計測"],
   ])];
 }
 
@@ -2704,7 +2729,7 @@ function paint(): void {
           el("p", [], [text(agent.title)]),
           ...(agent.status === "running" && agent.line ? [el<Message>("pre", [attr("class", "pm-pre-wrap team-line")], [text(agent.line)])] : []),
           ...(agent.reason ? [el<Message>("p", [attr("class", "pm-error")], [text(agent.reason)])] : []),
-          ...(agent.tokens_used ? [el<Message>("p", [attr("class", "pm-hint")], [text(`トークン ${formatNumber.format(agent.tokens_used)}`)])] : []),
+          ...(agent.tokens_used ? [el<Message>("p", [attr("class", "pm-hint")], [text(`トークン ${page.tokenCount(agent.tokens_used)}`)])] : []),
           ...(agent.answer ? [el<Message>("pre", [attr("class", "pm-pre-wrap team-answer")], [text(agent.answer)])] : []),
         ] : [el("p", [], [text("このメンバーの記録はありません。")])];
         break;

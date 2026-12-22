@@ -2062,6 +2062,9 @@ pub fn run(mut args: Args, config: Config) -> Result<()> {
     #[cfg(target_os = "macos")]
     let desktop = if config.desktop_live_view {
         eprintln!("hrns: デスクトップのライブ視聴を有効にします。対象の文書や個人情報が映る場合があります。");
+        if config.desktop_live_view_screen {
+            eprintln!("hrns: 画面全体を映します。操作の対象でないアプリや通知の内容も隠さずに映ります。");
+        }
         Some(desktop_live::Server::open(&args.root, &state)?)
     } else { None };
     prepare_daemon_flow(args)?;

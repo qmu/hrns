@@ -80,9 +80,18 @@ hrns --web --root /path/to/project --config /operator/hrns.json
 ```
 
 During a terminal `desktop_use` run, open the local link and choose
-**画面操作の記録 → ライブを見る**. Up to two viewers can follow the current
-window. No `computer_use` setup is required. By default only local sessions
+**画面操作の記録 → ライブを見る**. Press the picture to fill the page, and
+again (or Esc) to return. Up to two viewers can follow the current window. No `computer_use` setup is required. By default only local sessions
 can watch.
+
+### Show the whole display
+
+The view follows only the controlled window by default. To see it in the
+whole desktop, add `"desktop_live_view_screen": true` (default off).
+
+**Other apps, notifications and file names are visible to viewers.** Use a
+dedicated Mac or virtual machine. Background operation never raises the
+window, so other windows can cover it.
 
 ### Watch from another Mac on your tailnet
 

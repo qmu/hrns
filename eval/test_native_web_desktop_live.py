@@ -217,6 +217,12 @@ esac
                           return !c.hidden && c.width > 0 && c.width <= 1024 && c.height <= 576
                               && Math.abs(c.width/c.height - 1) < .15;
                         }""", timeout=6000)
+                        picture = page.locator("#desktop-live canvas")
+                        small = picture.bounding_box()
+                        picture.click()
+                        self.assertEqual(picture.bounding_box()["width"], page.viewport_size["width"])
+                        page.keyboard.press("Escape")
+                        self.assertEqual(picture.bounding_box()["width"], small["width"])
                         self.assertEqual(web.request(stream)[0], 429)
                         self.assertEqual(web.request("/api/auth/logout", {}, token=token)[0], 200)
                         self.assertLess(len(response.read(4 * 1024 * 1024)), 4 * 1024 * 1024)

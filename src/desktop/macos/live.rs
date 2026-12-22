@@ -8,19 +8,20 @@ pub(in crate::desktop) struct LivePin {
     birth: (u64, u64),
     name: CString,
     settings: bool,
+    /// Show the display the window is on instead of the window alone.
+    screen: bool,
 }
 
-impl From<&PinnedApp> for LivePin {
-    fn from(app: &PinnedApp) -> Self {
+impl LivePin {
+    pub(in crate::desktop) fn new(app: &PinnedApp, screen: bool) -> Self {
         Self {
             target: app.target.clone(),
             birth: app.birth,
             name: app.name.clone(),
             settings: app.settings_read,
+            screen,
         }
     }
-}
-impl LivePin {
     pub(in crate::desktop) fn source(self) -> impl FrameSource {
         Capture {
             pin: self,
@@ -30,7 +31,7 @@ impl LivePin {
 }
 
 unsafe extern "C" {
-    fn hrns_live_open(pid: i32, window: u32, bounds: *const f64) -> *mut c_void;
+    fn hrns_live_open(pid: i32, window: u32, bounds: *const f64, screen: bool) -> *mut c_void;
     fn hrns_live_take(stream: *mut c_void) -> bool;
     fn hrns_live_close(stream: *mut c_void);
     fn hrns_live_jpeg(
@@ -67,7 +68,7 @@ impl FrameSource for Capture {
     }
     fn start(&mut self) -> Option<()> {
         let t = &self.pin.target;
-        self.stream = unsafe { hrns_live_open(t.pid, t.window, t.bounds.as_ptr()) };
+        self.stream = unsafe { hrns_live_open(t.pid, t.window, t.bounds.as_ptr(), self.pin.screen) };
         (!self.stream.is_null()).then_some(())
     }
     fn stop(&mut self) {

@@ -140,6 +140,13 @@ const hrnsAuth = (() => {
     display: none;
   }
 }
+.run-stat{display:inline-flex;align-items:center;gap:.25rem;vertical-align:bottom}
+.run-stat svg{width:14px;height:14px;flex:none}
+/* The live picture over the whole page. An open question always comes back on top of it. */
+#desktop-live canvas{cursor:zoom-in}
+html.desktop-large:not(:has(dialog[open])):has(#desktop-live canvas:not([hidden])) #desktop-live canvas{position:fixed;inset:3rem 0 0;z-index:90;width:100vw!important;height:calc(100dvh - 3rem);max-height:none!important;object-position:center!important;background:var(--pm-surface);cursor:zoom-out}
+html.desktop-large:not(:has(dialog[open])):has(#desktop-live canvas:not([hidden])) #desktop-actions{position:fixed;inset:0 0 auto;z-index:91;height:3rem;display:flex;align-items:center;gap:.5rem;padding:0 1rem;background:var(--pm-surface)}
+html.desktop-large:not(:has(dialog[open])):has(#desktop-live canvas:not([hidden])) #desktop-actions p{margin:0 auto 0 0}
 </style>
 </head><body>
 <div id="workspace" class="pm-shell pm-no-ring">
@@ -173,7 +180,7 @@ const hrnsAuth = (() => {
 <span class="invocation-identity"><span id="status-connection" hidden></span><span id="sidebar-model">未設定</span><span id="status-effort" hidden></span><span id="sidebar-access">未設定</span><span id="status-approval">未設定</span><span id="status-context" hidden></span><span id="status-queue" hidden></span></span><span class="invocation-work"><span id="sidebar-root">未設定</span><span id="status" role="status">実行中の仕事なし</span></span></footer>
 </div>
 <div id="trail-storage" hidden>
-<div id="desktop-actions"><p role="status"></p><button class="pm-btn">会話に戻る</button> <button class="pm-btn">操作を停止</button></div>
+<div id="desktop-actions"><p role="status"></p><button class="pm-btn">会話に戻る</button> <button class="pm-btn">操作を停止</button> <button class="pm-btn" hidden>大きく表示</button></div>
 <section id="desktop-live" hidden><p></p><canvas style="width:100%;max-height:max(12rem,calc(100dvh - 21rem));object-fit:contain;object-position:left" hidden></canvas><button class="pm-btn">ライブを見る</button><small role="status"></small></section>
 <div id="session-conditions" class="pm-stage-top" hidden></div>
 <main id="view-session" class="pm-stage">
@@ -391,8 +398,11 @@ $("latest").onclick = () => {
  paintLatest();
 };
 const number = n => n.toLocaleString("ja-JP");
+// Tokens read in millions. Small counts keep two digits instead of rounding to zero.
+const tokenCount = n => (n / 1e6).toLocaleString("ja-JP", Math.abs(n) >= 10000
+ ? {minimumFractionDigits: 2, maximumFractionDigits: 2} : {maximumSignificantDigits: 2}) + "M";
 const limitLabel = (requests, tokens, missing) =>
- `${requests == null ? missing : number(requests)} リクエスト / ${tokens == null ? missing : number(tokens)} トークン`;
+ `${requests == null ? missing : number(requests)} リクエスト / ${tokens == null ? missing : tokenCount(tokens)} トークン`;
 const inheritedModel = () => `親と同じ（${about?.model || "実行するまで不明"}）`;
 const inheritedLimits = () => `親と同じ（${limitLabel(about?.limits?.requests_per_turn, about?.limits?.tokens_per_turn, "不明")}）`;
 const estimateHint = "推定を含みます（モデルが使用量を返さなかったか、報告された使用量を確定できなかったリクエストがあります）";
@@ -409,7 +419,6 @@ function flagLabel(kind,value) {
  return gloss?gloss+"（"+value+"）":value;
 }
 const extensionNames = {compaction:"文脈の圧縮", flow:"ワークフロー", pipeline:"パイプライン", browser:"ブラウザ", subagent:"子エージェント", workflow:"作業計画", memory:"記憶", standard:"標準の道具", project:"プロジェクト調査", patch:"差分編集", verify:"検証", computer_use:"画面操作", fleet:"キュー", orchestrate:"分担", external_agents:"外部エージェントへの相談", mcp_servers:"MCP サーバー", web_fetch:"ウェブの読み取り"};
-const formatTokens = n => n >= 10000 ? `${n / 10000} 万` : String(n);
 function accessLabel(level,loopback,glossOnly=false) {
  const gloss=level==="hermetic"?(loopback===true?"端末内通信・作業場所内":loopback===false?"通信なし・作業場所内":"通信制限・作業場所内"):
   level==="workspace"?"作業場所への書き込み":level==="full"?"全権限":null;
@@ -493,7 +502,7 @@ function usageLabel({requests, tokens, estimated}) {
  if (requests == null && tokens == null) return "未計測";
  return [
   requests == null ? "リクエスト 未計測" : number(requests) + "\u00a0リクエスト",
-  tokens == null ? "トークン 未計測" : (estimated ? "約 " : "") + number(tokens) + "\u00a0トークン"
+  tokens == null ? "トークン 未計測" : (estimated ? "約 " : "") + tokenCount(tokens) + "\u00a0トークン"
  ].join(" · ");
 }
 function sessionUsage() {
@@ -555,7 +564,7 @@ function paintSessionControls() {
   const fixed = Math.round((new TextEncoder().encode(start.system).length + new TextEncoder().encode(JSON.stringify(start.tools ?? [])).length) / 4);
   const own = document.createElement("span");
   own.className = "pm-hint harness-fixed";
-  own.textContent = `hrns が毎回送る指示と操作 約 ${fixed.toLocaleString("ja-JP")} トークン（操作 ${(start.tools ?? []).length} 件）`;
+  own.textContent = `hrns が毎回送る指示と操作 約 ${tokenCount(fixed)} トークン（操作 ${(start.tools ?? []).length} 件）`;
   own.title = "システムプロンプトと操作の定義の大きさを 4 バイト = 1 トークンで見積もった値";
   // One line is enough: the size hrns adds to every request stays in the tooltip.
   usage.title += "\n" + own.textContent;
@@ -645,7 +654,7 @@ function paintAbout() {
  if (about?.model) {
   const limit = about.limits?.tokens_per_turn;
   brief.textContent = `${about.root_display ?? root} で、${about.model}（推論 ${about.effort ?? "既定"}）が${about.writes === false ? "読み取り専用" : accessLabel(about.command_access, about.command_loopback, true)}で${about.exec ? "コマンドも実行し" : "コマンドは実行せず"}、結果と失敗をそのまま返します。`
-   + (limit ? `1 回の依頼は ${formatTokens(limit)} トークンまで。` : "")
+   + (limit ? `1 回の依頼は ${tokenCount(limit)} トークンまで。` : "")
    + `読み込んだ拡張: ${[...loaded].map(name => extensionNames[name] ?? name).join("、") || "なし"}。`
    + (about.unread_instructions ? about.unread_instructions : "");
  }
@@ -1343,22 +1352,38 @@ function paintLive() {
  if (!ask && dialog.open) dialog.close();
 }
 const desktopBox = $("desktop-live"), [desktopInfo, canvas, watch, warning] = desktopBox.children;
-const [operationState, backToChat, stopOperation] = $("desktop-actions").children;
+const [operationState, backToChat, stopOperation, enlarge] = $("desktop-actions").children;
 const openDesktop = $("desktop-open");
 let desktopId, desktopGeneration, watching, sentTurn, columnRun, seenRun, latestDesktop, paused, lostAt, watchedAt = 0;
+function largeDesktop(on) {
+ document.documentElement.classList.toggle("desktop-large", on);
+ enlarge.textContent = on ? "元の大きさ" : "大きく表示";
+}
+const isLarge = () => document.documentElement.classList.contains("desktop-large");
+canvas.title = "押すと大きさが切り替わります。Esc で戻ります。";
+canvas.onclick = enlarge.onclick = () => largeDesktop(!isLarge());
+// Esc here only shrinks the picture. It must not reach the shortcut that stops the run.
+addEventListener("keydown", event => {
+ if (event.key !== "Escape" || !isLarge() || canvas.hidden || document.querySelector("dialog[open]")) return;
+ event.preventDefault();
+ event.stopImmediatePropagation();
+ largeDesktop(false);
+}, true);
 function stopDesktop() {
  watching?.abort();
  watching = undefined;
+ enlarge.hidden = true;
  canvas.width = 0;
  canvas.hidden = true;
  watch.textContent = "ライブを見る";
 }
 for (const name of ["pagehide","hrns-auth-ended","desktop-close"]) addEventListener(name, () => {
  stopDesktop();
+ largeDesktop(false);
  columnRun = undefined;
  desktopBox.hidden = !desktopId;
 });
-backToChat.onclick = () => window.hrns.desktop("back");
+backToChat.onclick = () => { largeDesktop(false); window.hrns.desktop("back"); };
 stopOperation.onclick = () => $("stop").click();
 openDesktop.onclick = () => showDesktop(latestDesktop, "open");
 function showDesktop(run, action) {
@@ -1383,6 +1408,7 @@ function updateDesktop(run) {
  const id = stream ? run.id : undefined;
  if (desktopId !== id) {
   stopDesktop();
+  largeDesktop(false);
   desktopId = id;
   warning.textContent = "";
   $("tab-computer").toggleAttribute("data-off", !desktopId && !about?.computer_use);
@@ -1468,7 +1494,7 @@ watch.onclick = async () => {
       canvas.getContext("2d").drawImage(image,0,0);
       if (columnRun && canvas.hidden) operationState.textContent = "● 操作中";
       lostAt = undefined;
-      canvas.hidden = false;
+      canvas.hidden = enlarge.hidden = false;
      }
      image.close();
      header = "";
@@ -1653,13 +1679,13 @@ function jobFacts(job) {
  return [["状態", queueJobStatus(job)], ["依頼", job.prompt || "記録なし"],
   ["開始", date(job.started_at)], ["終了", date(job.ended_at)],
   ["リクエスト", usage ? number(usage.requests) + " リクエスト" : "未計測"],
-  ["トークン", usage ? (usage.estimated ? "約 " : "") + number(usage.tokens) + " トークン" + (usage.complete ? "" : " · 記録の一部") : "未計測"]];
+  ["トークン", usage ? (usage.estimated ? "約 " : "") + tokenCount(usage.tokens) + " トークン" + (usage.complete ? "" : " · 記録の一部") : "未計測"]];
 }
 function goalDetail(job){if(!job.goal||typeof job.goal!=="object")return "";
- const p=job.goal_progress||{},u=p.usage||{},count=v=>Number.isSafeInteger(v)&&v>=0?number(v):"未計測";
+ const p=job.goal_progress||{},u=p.usage||{},count=(v,show=number)=>Number.isSafeInteger(v)&&v>=0?show(v):"未計測";
  const state=job.status==="unknown"?"不明 · 結果を確認できていません。再実行の前に影響を確認してください。":({active:"実行中",waiting:"待機中",claimed_completed:"不明 · 完了の申告があります。結果を確認できていません。実行の記録を確認してください。",blocked:unknownResult,stopped:"取消",unknown:"不明 · 結果を確認できていません。再実行の前に影響を確認してください。"}[p.status]||"未計測");
  const lines=[`目標: ${state} · ${count(p.iterations)} / ${count(job.goal.max_iterations)} 回`,
-  `目標の使用量: モデル ${count(u.requests)} リクエスト · 判定 ${count(u.decision_calls)} リクエスト · 上限 ${count(job.goal.max_requests)} リクエスト · ${count(u.tokens)} / ${count(job.goal.token_threshold)} トークン（リクエスト前に確認）${u.estimated===true?" · 概算":""}${u.usage_complete===false?" · 記録の一部":""}`];
+  `目標の使用量: モデル ${count(u.requests)} リクエスト · 判定 ${count(u.decision_calls)} リクエスト · 上限 ${count(job.goal.max_requests)} リクエスト · ${count(u.tokens,tokenCount)} / ${count(job.goal.token_threshold,tokenCount)} トークン（リクエスト前に確認）${u.estimated===true?" · 概算":""}${u.usage_complete===false?" · 記録の一部":""}`];
  if(p.reason)lines.push(`目標の記録: ${String(p.reason).slice(0,512)}`);
  const notes=Array.isArray(job.goal_notes)?job.goal_notes:[];
  if(notes.length){const delivered=job.goal_notes_delivered,known=Number.isSafeInteger(delivered)&&delivered>=0&&delivered<=notes.length;
@@ -1841,7 +1867,7 @@ async function readQueue(){
   (r.last_parent_start_error?" · 親を起動できません: "+r.last_parent_start_error:"")+
   (r.recovery?.status==="blocked"?" · 親の復旧が止まっています。": "")+
   (r.usage_visibility?.owner_absent_running_jobs?" · 親がいないジョブ " + number(r.usage_visibility.owner_absent_running_jobs) + " 件の使用量を確認できていません。":"");
- function budget(b,unit,planned){
+ function budget(b,unit,planned,number){
   if (b?.limit == null && !r.owner_active && planned != null) return planned === 0 ? "設定なし" : number(planned) + " " + unit;
   if(b?.limit==null)return r.owner_active===false
    ?"親が動いていないため不明":"不明 · 上限を確認できていません。親の状態を確認してください。";
@@ -1850,8 +1876,8 @@ async function readQueue(){
    (b.overshoot?` · 上限を ${number(b.overshoot)} ${unit} 超過`:"")+
    (b.status==="accounting_blocked"?" · 計数の上限に達したため受付停止":b.status==="exhausted"?` · 上限到達。次のジョブには ${b.next_grant==null?"未計測":number(b.next_grant)} ${unit} が必要です。`:"");
  }
- $("queue-budget-requests").querySelector("span").textContent=budget(r.request_budget,"リクエスト",r.startup_limits?.requests);
- $("queue-budget-tokens").querySelector("span").textContent=budget(r.token_budget,"トークン",r.startup_limits?.tokens);
+ $("queue-budget-requests").querySelector("span").textContent=budget(r.request_budget,"リクエスト",r.startup_limits?.requests,number);
+ $("queue-budget-tokens").querySelector("span").textContent=budget(r.token_budget,"トークン",r.startup_limits?.tokens,tokenCount);
  const u=r.usage_totals;
  $("queue-usage").querySelector("span").textContent=u?`${number(u.recorded_jobs)} 件 · ${u.recorded_jobs===0?"未計測":usageLabel(u)}`+
   (u.incomplete_jobs||u.unaccounted_requests?" · 記録の一部"+(u.unaccounted_requests==null?"":`（未集計 ${number(u.unaccounted_requests)} リクエスト）`):"")+
@@ -1935,12 +1961,12 @@ async function loadFleet(){
  fleetTimer=setTimeout(loadFleet,3000);
 }
 function fleetCells(x){
- const planned=x.deployment_requested?"（予定）":"", measured=(value,unit)=>value==null?"未計測":number(value)+" "+unit;
+ const planned=x.deployment_requested?"（予定）":"", measured=(value,unit,show=number)=>value==null?"未計測":show(value)+" "+unit;
  const model=x.model??(x.model_inherited?"親のモデル":null);
  return [x.task,x.checkpoint==="running"&&x.status==="unknown"?"? 不明 · 結果を確認できていません。最後の記録は実行中です。実行の記録を確認してください。":markedStatus(x.status),
   x.level==null?"記録なし":x.level+planned,x.backend?x.backend+(x.target?" · "+x.target:"")+planned:"記録なし",
   model==null?"記録なし":model+planned,modelRoutes(x),measured(x.requests,"リクエスト"),
-  (x.estimated&&x.tokens!=null?"約 ":"")+measured(x.tokens,"トークン")+(x.unaccounted_requests?` · 未集計 ${number(x.unaccounted_requests)} リクエスト`:""),
+  (x.estimated&&x.tokens!=null?"約 ":"")+measured(x.tokens,"トークン",tokenCount)+(x.unaccounted_requests?` · 未集計 ${number(x.unaccounted_requests)} リクエスト`:""),
   measured(x.vmhwm_kib==null?null:x.vmhwm_kib*1024,"バイト"),measured(x.seconds,"秒"),x.error?"サーバーの応答: "+x.error:x.handoff??"記録なし"].map(String);
 }
 function modelRoutes(row){
@@ -2776,7 +2802,7 @@ window.hrnsPage={
  sessionState:()=>({current:session,names:sessionNames,times:sessionTimes,titles:sessionTitles,events:sessionEvents,status:runStatus,
   label:statusLabel(runStatus),accessHint:accessHint(),usage:sessionUsage()}),
  estimateHint,
- submit, resolveApproval, usage, usageLabel,
+ submit, resolveApproval, usage, usageLabel, tokenCount,
  clearQueueSelection:()=>markQueueSelection(null)
 };
 </script>

@@ -1045,7 +1045,7 @@ class NativeWebBrowserTests(unittest.TestCase):
                     effort = conditions["effort"] or "モデルの既定"
                     expect(page.locator("#queue-run-conditions")).to_have_text(
                         f"常時稼働の親が handover-model · 通信なし・作業場所内（hermetic） · 推論の強さ {effort} · 1 回 "
-                        f"{conditions['requests']:,} リクエスト / {conditions['tokens']:,} トークンで実行します。")
+                        f"{conditions['requests']:,} リクエスト / {conditions['tokens'] / 1e6:,.2f}M トークンで実行します。")
                     self.assertNotIn("予約", page.locator("body").text_content())
                     open_menu_entry(page, "ブラウザ手順")
                     expect(page.locator("#browser-capability")).to_contain_text("この起動ではブラウザ手順を実行できません")
@@ -1143,7 +1143,7 @@ class NativeWebBrowserTests(unittest.TestCase):
                         expect(log.locator(".run-report")).to_have_count(1, timeout=RUN_START_MS)
                         # The board shows messages only; the operations behind a message open beside it.
                         expect(log.locator("[data-call]")).to_have_count(0)
-                        expect(log.locator(".hrns-turn[data-unit] .turn-operations-count")).to_have_text("ツール利用 2 回（失敗 1 回）")
+                        expect(log.locator(".hrns-turn[data-unit] .turn-operations-count")).to_have_text("2（失敗 1 回）")
                         expect(log.locator(".hrns-turn:has(.run-report) > .turn-head:first-child")).to_have_count(0)
                         expect(page.locator(".session-column .pm-shell-note")).to_have_text("終了（失敗 1 回）")
                         expect(page.locator("#sessions button[aria-current]")).to_contain_text("終了（失敗 1 回）")
@@ -1153,7 +1153,9 @@ class NativeWebBrowserTests(unittest.TestCase):
                         # What the run took is said once, at the message's foot; the header carries no count.
                         expect(log.locator(".turn-head .turn-cost")).to_have_count(0)
                         footer = log.locator(".run-usage")
-                        expect(footer).to_contain_text(re.compile(r"^APIリクエスト 4(?: / [\d,]+)? 回 · ツール利用 2 回（失敗 1 回） · "))
+                        expect(footer).to_contain_text(re.compile(r"^4 · 2（失敗 1 回） · "))
+                        expect(footer.locator(".run-stat").first).to_have_attribute("title", re.compile(r"^APIリクエスト 4 回"))
+                        expect(footer.locator(".turn-ops")).to_have_attribute("title", "ツール利用 2 回（失敗 1 回）")
                         # The whole message opens its operations, and the opened one is plainly marked.
                         unit = log.locator(".hrns-turn[data-unit]").last
                         unit.locator(".run-report p").first.click()
@@ -2179,9 +2181,9 @@ class NativeWebBrowserTests(unittest.TestCase):
                         open_menu_entry(page, 'キュー', conversation=False)
                         expect(page.locator('#queue-metrics')).to_be_visible()
                         expect(page.locator('#queue-budget-requests')).to_contain_text('4/10')
-                        expect(page.locator('#queue-budget-tokens')).to_contain_text('1,200/2,000')
-                        expect(page.locator('#queue-budget-tokens')).to_contain_text('上限を 25 トークン 超過')
-                        expect(page.locator('#queue-usage')).to_contain_text('800 トークン')
+                        expect(page.locator('#queue-budget-tokens')).to_contain_text('0.0012M/0.002M')
+                        expect(page.locator('#queue-budget-tokens')).to_contain_text('上限を 0.000025M トークン 超過')
+                        expect(page.locator('#queue-usage')).to_contain_text('0.0008M\u00a0トークン')
                         expect(page.locator('#queue-status')).not_to_contain_text('トークンの上限')
                         queue_state.update(request_budget={'reserved': 0, 'limit': 0, 'refunded': 0},
                                            token_budget=None, usage_totals=None)
@@ -2304,7 +2306,7 @@ class NativeWebBrowserTests(unittest.TestCase):
                         page.locator('#queue-lookup').get_by_role('button',name='結果を開く').click()
                         expect(page.locator('#queue-result')).to_contain_text('記録された修復: repaired.json')
                         expect(page.locator('#queue-result')).to_contain_text('2 リクエスト')
-                        expect(page.locator('#queue-result')).to_contain_text('約 14 トークン')
+                        expect(page.locator('#queue-result')).to_contain_text('約 0.000014M トークン')
                         expect(page.locator('#fleet-status')).to_contain_text(
                             '表示上限に達しました。 · 読み込めない記録 1 件')
                         result_url = base + '?x=queue.source.result'
@@ -2743,7 +2745,7 @@ end}""")
                         expect(value(planned, 'ワーカーの実行時間')).to_have_text('未計測')
                         measured = facts(1)
                         expect(value(measured, '親が指定した経路')).to_have_text('cheap → cheap')
-                        expect(value(measured, 'トークン')).to_have_text('14 トークン · 未集計 1 リクエスト')
+                        expect(value(measured, 'トークン')).to_have_text('0.000014M トークン · 未集計 1 リクエスト')
                         expect(value(measured, 'ワーカーの最大メモリ')).to_have_text('5,242,880 バイト')
                         expect(value(measured, 'ワーカーの実行時間')).to_have_text('1.25 秒')
                         interrupted = facts(2)
@@ -2938,7 +2940,7 @@ end}""")
                         expect(page.locator("#queue-result strong")).to_have_text("Queue browser response.")
                         expect(page.locator("#queue-table")).to_contain_text("完了")
                         expect(page.locator("#queue-table [data-job=browser-job]")).to_contain_text("2 リクエスト")
-                        expect(page.locator("#queue-table [data-job=browser-job]")).to_contain_text(re.compile(r"(約\s)?[0-9,]+\sトークン"))
+                        expect(page.locator("#queue-table [data-job=browser-job]")).to_contain_text(re.compile(r"(約\s)?[0-9.,]+M\sトークン"))
                         expect(page.locator("#queue-result")).to_contain_text("2 リクエスト")
                         expect(page.locator("#queue-status")).to_contain_text("稼働中")
                         expect(page.locator("#queue-usage")).to_contain_text("1 件")
@@ -2967,7 +2969,7 @@ end}""")
                             expect(row).to_contain_text(status)
                             if job_id == "browser-job":
                                 expect(row).to_contain_text("2 リクエスト")
-                                expect(row).to_contain_text(re.compile(r"[\d,]+\sトークン"))
+                                expect(row).to_contain_text(re.compile(r"[\d.,]+M\sトークン"))
                             else:
                                 expect(row).to_contain_text("未計測")
                         unknown = page.locator("#queue-table [data-job=interrupted]")
@@ -3104,7 +3106,7 @@ end}""")
                         expect(page).to_have_url(re.compile(r"[&?]x=pipelines$"))
                         open_menu_entry(page, "セッション")
                         self.assertEqual((server.root / "browser.txt").read_text(), "from browser")
-                        expect(page.locator("#gauge")).to_have_text(re.compile(r"約\s[\d,]+\sトークン"))
+                        expect(page.locator("#gauge")).to_have_text(re.compile(r"約\s[\d.,]+M\sトークン"))
                         open_menu_entry(page, "ワークフロー", conversation=False)
                         page.wait_for_selector('[data-state="state1"].pm-graph-current')
                         page.screenshot(path="/tmp/hrns-native-web-workflow.png", full_page=True)

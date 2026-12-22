@@ -180,7 +180,7 @@ pub(super) struct ObservationLoss {
 
 pub(super) trait Backend: std::any::Any {
     #[cfg(target_os = "macos")]
-    fn start_live(&mut self, _root: &Path, _id: &str) -> Option<super::live::Run> {
+    fn start_live(&mut self, _root: &Path, _id: &str, _screen: bool) -> Option<super::live::Run> {
         None
     }
     fn switch_app(&mut self, index: usize) -> Result<()>;
@@ -3397,7 +3397,7 @@ fn execute_inner(
     }
     #[cfg(target_os = "macos")]
     let _live = if config.desktop_live_view {
-        backend.start_live(root, &id)
+        backend.start_live(root, &id, config.desktop_live_view_screen)
     } else {
         None
     };

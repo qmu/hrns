@@ -83,6 +83,18 @@ Open the local private link. During a TUI or `--desktop-text` run, choose
 **視聴を停止** closes your view and leaves the task running. You must choose
 to watch each new terminal run.
 
+### Show the whole display
+
+The view follows one window by default. To see the desktop around it, also set
+`"desktop_live_view_screen": true` (default off) in the configuration of the
+process that operates the desktop. The view then shows the display the pinned
+window is on, at most 1280 × 800.
+
+**Everything on that display is visible to viewers: other apps, notifications
+and files.** Only secure fields in the pinned window are covered. Use it on a
+dedicated Mac or virtual machine. The window can be hidden behind others, since
+background operation never raises it.
+
 ### Watch from another Mac on your tailnet
 
 Keep `desktop_live_view` enabled in both configurations. Add

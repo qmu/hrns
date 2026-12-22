@@ -909,6 +909,7 @@ impl Config {
         {
             self.desktop_live_view = false;
             self.desktop_live_view_tailnet = false;
+            self.desktop_live_view_screen = false;
             self.desktop_web_use = false;
             self.desktop_web_use_tailnet = false;
         }
@@ -982,6 +983,8 @@ pub struct Config {
     pub desktop_live_view: bool,
     #[cfg(all(feature = "full", target_os = "macos"))]
     pub desktop_live_view_tailnet: bool,
+    #[cfg(all(feature = "full", target_os = "macos"))]
+    pub desktop_live_view_screen: bool,
     #[cfg(all(feature = "full", target_os = "macos"))]
     pub desktop_web_use: bool,
     #[cfg(all(feature = "full", target_os = "macos"))]
@@ -1121,6 +1124,8 @@ impl Default for Config {
             desktop_live_view: false,
             #[cfg(all(feature = "full", target_os = "macos"))]
             desktop_live_view_tailnet: false,
+            #[cfg(all(feature = "full", target_os = "macos"))]
+            desktop_live_view_screen: false,
             #[cfg(all(feature = "full", target_os = "macos"))]
             desktop_web_use: false,
             #[cfg(all(feature = "full", target_os = "macos"))]
@@ -1529,6 +1534,8 @@ impl Config {
                     #[cfg(all(feature = "full", target_os = "macos"))]
                     "desktop_live_view_tailnet" => c.desktop_live_view_tailnet = value.as_bool().context("desktop_live_view_tailnet must be boolean")?,
                     #[cfg(all(feature = "full", target_os = "macos"))]
+                    "desktop_live_view_screen" => c.desktop_live_view_screen = value.as_bool().context("desktop_live_view_screen must be boolean")?,
+                    #[cfg(all(feature = "full", target_os = "macos"))]
                     "desktop_web_use" => c.desktop_web_use = value.as_bool().context("desktop_web_use must be boolean")?,
                     #[cfg(all(feature = "full", target_os = "macos"))]
                     "desktop_web_use_tailnet" => c.desktop_web_use_tailnet = value.as_bool().context("desktop_web_use_tailnet must be boolean")?,
@@ -1748,6 +1755,8 @@ impl Config {
         if self.desktop_live_view { value["desktop_live_view"] = json!(true); }
         #[cfg(all(feature = "full", target_os = "macos"))]
         if self.desktop_live_view_tailnet { value["desktop_live_view_tailnet"] = json!(true); }
+        #[cfg(all(feature = "full", target_os = "macos"))]
+        if self.desktop_live_view_screen { value["desktop_live_view_screen"] = json!(true); }
         #[cfg(all(feature = "full", target_os = "macos"))]
         if self.desktop_web_use { value["desktop_web_use"] = json!(true); }
         #[cfg(all(feature = "full", target_os = "macos"))]
@@ -2243,7 +2252,7 @@ mod elastic_tests {
         let default = load(json!({})).unwrap().to_json();
         #[cfg(target_os = "macos")]
         {
-            for key in ["desktop_web_use", "desktop_web_use_tailnet"] {
+            for key in ["desktop_web_use", "desktop_web_use_tailnet", "desktop_live_view_screen"] {
                 assert!(default.get(key).is_none());
                 assert!(load(json!({key:1})).is_err());
                 assert!(load(json!({key:false})).unwrap().to_json().get(key).is_none());

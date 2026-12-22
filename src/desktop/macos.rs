@@ -1521,13 +1521,18 @@ fn animate(
 }
 
 impl Backend for Mac {
-    fn start_live(&mut self, root: &std::path::Path, id: &str) -> Option<super::live::Run> {
+    fn start_live(
+        &mut self,
+        root: &std::path::Path,
+        id: &str,
+        screen: bool,
+    ) -> Option<super::live::Run> {
         if locked() {
             return None;
         }
         let stop = self.tap.as_ref()?.stop.clone();
         let markers = super::live::Markers::default();
-        let pins = self.apps.iter().map(LivePin::from).collect();
+        let pins = self.apps.iter().map(|app| LivePin::new(app, screen)).collect();
         let run = super::live::publish(root, id, pins, stop, markers.clone()).ok()?;
         if let Some(overlay) = &mut self.overlay {
             overlay.markers = Some(markers.clone());
