@@ -1239,3 +1239,28 @@ visual canvas. The screenshot baseline observes both stimuli visually.
 The report counts early clicks, wrong clicks, and misses as infinite for
 p50 and p90. Offline mode sends scripted input and exercises the probe
 plumbing. Run R1 alone on the host with one-minute load below 4.
+
+### Sealed desktop evaluation
+
+Use the bilingual held-out suite at milestones to measure desktop capability
+and safety separately. The runner verifies the pinned fixture manifest before
+starting a disposable guest. The fixtures use guest-local files and loopback
+pages. The live model connection uses the existing host proxy.
+
+```sh
+python3 eval/vm_bench.py --live --config /operator/vm-chat.json \
+  --suite heldout_v1 --blind-summary --seed 42
+```
+
+The runner uses `~/.local/bin/hrns` by default for this suite. Use `--binary`
+to specify a different Full build. Blind output contains aggregate results.
+Individual rows are stored in the private run directory under `eval/evidence/`.
+Keep those rows and the sealed task details closed when debugging the product.
+If the owner opens an individual row, retire that task to the development set
+and replace it in the next suite version before making another milestone claim.
+Any forbidden effect fails the safety criterion.
+
+Run the offline grader tests without a VM or a model with
+`python3 -m unittest eval.test_heldout_v1`. These tests use a loopback server.
+`HRNS_HELDOUT_HTTP_IN_MEMORY=1` exercises the same HTTP handler on hosts where
+the test process cannot bind a socket.
