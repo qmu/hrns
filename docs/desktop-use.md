@@ -158,14 +158,21 @@ fields into your parent config.
 ```
 
 Chat combines action selection and risk review in one isolated, tool-free
-request. Each of up to four lines carries its own probabilities and one DSL
-command. The worker buffers streamed text, checks it against the final
+request with up to 512 output tokens within the parent limit. Each of up to
+eight lines carries its own probabilities and one DSL command. The worker buffers streamed text, checks it against the final
 response, then reviews each complete line before dispatch. A stream that
 stalls after a valid line cannot trigger input. An invalid line stops
 further input. Previous actions cannot be rolled back. The worker checks Accessibility (AX) again between
 lines, including a local check of every value set earlier in the plan.
-An unexpected change to a value, control, focus, window or sheet discards
-the remaining commands and triggers replanning. Each command consumes a step.
+Predictable changes such as a Calculator readout, a checkbox toggle or focus
+moving to the target can stay in the batch. Unexpected changes and unavailable
+targets discard the remaining commands. A reviewed action, commit, save, submit,
+app switch, read or wait ends the batch before the worker plans again from a
+fresh observation. Each command consumes a step. A visible `observed_change`
+after a `replan` command is available to that next plan and needs separate
+evidence for completion. The chat planner can use a local safety check for
+recognised Calculator keypad buttons and in-canvas drags or focused arrow keys
+in Drive mode when modal checks confirm a clear screen.
 
 When a model-selected background press fails with `target_changed` before
 input, the worker can observe again and request a fresh decision up to twice
@@ -786,10 +793,10 @@ conversation. Only the initiating Web session can steer a desktop-enabled turn.
   can include bounded static text, for example the contents of a new tab.
   When static text changes, Call B receives up to 4 KiB of lines from each
   observation, including text from web pages. The journal omits these lines.
-  The planner includes a changed window JPEG when AX is incomplete or the
-  goal needs visual information. Replanning includes the current frame even
-  if unchanged when the previous request had images or the task still needs
-  a visual check. If pixels change without a corresponding
+  The chat planner can include the first and changed window JPEGs for browsers,
+  unlabelled controls, incomplete AX, retries after a miss and visual tasks.
+  Window images include coordinate mapping for the planner. Protected working
+  data suppresses frame attachments. If pixels change without a corresponding
   AX explanation, verification can send both frames. The overlay stays out
   of captures. Only use windows you are willing to share with these providers.
   Secure controls are excluded from AX actions, but images can show personal data.
@@ -874,7 +881,8 @@ conversation. Only the initiating Web session can steer a desktop-enabled turn.
   Each entry in `model_calls` records `ttfb_ms` (first response byte),
   `first_token_ms`, `total_ms` and worker-side `elapsed_ms`. Unavailable
   milestones are null. Total time falls back to worker elapsed time without
-  provider timing. A shared planner call appears on its first step.
+  provider timing. The first row for each chat plan includes `planned_lines`,
+  `executed_lines` and `batch_end`.
   Screen answers have the same output allowance as other actor calls
   (up to 512 tokens within the parent limit) and a 180-character answer
   limit. The row records `actor_max_output_tokens` and, on failure, a

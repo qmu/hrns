@@ -35,6 +35,10 @@ pub(super) struct Surface {
     pub frontmost: bool,
     pub windows: Option<usize>,
     pub content: [u8; 32],
+    #[serde(default)]
+    pub scroll: [u8; 32],
+    #[serde(default)]
+    pub dialog: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, serde::Serialize)]
@@ -62,6 +66,7 @@ pub(super) struct View {
     pub ax: Vec<Element>,
     pub jpeg: Vec<u8>,
     pub frame: FrameState,
+    pub batch_controls: Vec<plan::ControlState>,
 }
 
 impl View {
@@ -228,6 +233,9 @@ pub(super) trait Backend: std::any::Any {
         true
     }
     fn observation_loss(&self) -> ObservationLoss;
+    fn batch_controls(&self, _view: &View) -> Vec<plan::ControlState> {
+        Vec::new()
+    }
     fn value_matches(&self, _cmd: &Command, _target: &Element) -> bool {
         false
     }
@@ -314,7 +322,10 @@ pub(super) trait Backend: std::any::Any {
         receipt: &mut Dispatch,
     ) -> Result<()>;
     fn tick(&self) {
-        let end = Instant::now() + Duration::from_millis(100);
+        self.settle_tick(false);
+    }
+    fn settle_tick(&self, fast: bool) {
+        let end = Instant::now() + Duration::from_millis(if fast { 40 } else { 100 });
         while let Some(left) = end.checked_duration_since(Instant::now()) {
             if idle_transport::interrupted() {
                 break;
@@ -445,6 +456,7 @@ struct BeforeAction {
     step: u64,
     slot: usize,
     local_effect: Option<&'static str>,
+    observed_change: bool,
 }
 
 pub(super) fn calculator_changed(before: &[String], after: &[String]) -> bool {
@@ -870,6 +882,7 @@ struct AppObservation {
     repeat_commit: bool,
     last_image: Vec<u8>,
     last_sent: Vec<u8>,
+    last_planner_image: Vec<u8>,
     lines: Vec<String>,
     // Across replans and app switches. Never serialize field contents.
     // Multi-app forms follow pinned handles across renumbering. Single-app
@@ -936,6 +949,7 @@ struct Runner<'a> {
     notes: usize,
     model: &'a mut Provider,
     in_plan: bool,
+    plan_barrier: bool,
     stopping: bool,
     verification: Option<Verification>,
     before_action: Option<BeforeAction>,
@@ -1251,13 +1265,41 @@ impl Runner<'_> {
         state["steps_remaining"] = json!((self.limit() - first + 1).min(plan::MAX_LINES as u64));
         state["replan"] = json!(self.replan);
         state["sheet"] = json!(view.surface.sheet);
-        let frames =
-            encode(self.planning_frame(&view, self.observations[self.slot].last_sent != view.jpeg));
+        let protected = !self.memory.reads.is_empty()
+            || !self.memory.protected(&self.goal).is_empty()
+            || (self.job.multi() && !self.memory.edits.is_empty());
+        let slot = &self.observations[self.slot];
+        let visual_task = self.visual(&view);
+        let visual = visual_task
+            || !self.planner_tree_complete()
+            || self.backend.browser()
+            || view.ax.iter().any(|e| e.enabled && e.label.trim().is_empty())
+            || self.misses > 0;
+        let attach = !protected
+            && !view.jpeg.is_empty()
+            && ((visual && slot.last_planner_image != view.jpeg)
+                || (self.replan
+                    && (visual_task || self.misses > 0
+                        || (!slot.last_sent.is_empty() && slot.last_planner_image != slot.last_sent))));
+        let frames = if attach {
+            if !state["canvas"].is_object() {
+                state["window_image"] = plan::image_mapping(view.window).context("invalid_target")?;
+            }
+            self.observations[self.slot].last_planner_image.clone_from(&view.jpeg);
+            self.observations[self.slot].last_sent.clone_from(&view.jpeg);
+            encode(Some(&view.jpeg))
+        } else {
+            self.observations[self.slot].last_sent.clear();
+            Vec::new()
+        };
         self.replan = false;
         self.observations[self.slot]
             .last_image
             .clone_from(&view.jpeg);
         self.row["lane"] = json!("planner");
+        self.row["planned_lines"] = json!(0);
+        self.row["executed_lines"] = json!(0);
+        self.row["batch_end"] = json!("stale");
         self.row["image_counts"]["A"] = json!(frames.len());
         if self.job.multi() {
             self.record_observation(&view, false)?;
@@ -1292,22 +1334,35 @@ impl Runner<'_> {
             self.plan_failure("stream_mismatch");
             bail!("decision_failed")
         }
+        let planned = text.lines().count();
+        self.row["planned_lines"] = json!(planned);
+        if planned > plan::MAX_LINES {
+            self.plan_failure("invalid_plan");
+            bail!("decision_failed")
+        }
+        let journal_start = self.journal.len();
+        let mut executed = 0;
+        let mut batch_end = "finished";
         let can_verify = spare && decider::available(config, &self.model.budget_status());
         self.in_plan = true;
         let mut prior = None;
         let mut sets = Vec::new();
         let mut outcome = "next_line";
+        let mut verify_then_replan = false;
         let fed = stream.feed(text, true, |line| {
             self.check()?;
-            let (stamp, current) = if let Some((old, cmd, target)) = prior.take() {
+            let (stamp, mut current) = if let Some((old, cmd, target)) = prior.take() {
                 if self.steps >= self.limit() {
                     outcome = "step_limit";
+                    batch_end = "limit";
                     return Ok(false);
                 }
                 self.record("continue").ok().context("log_failed")?;
                 self.begin();
+                self.row["plan_step"] = json!(first);
                 let stamp = clock_ns();
-                let current = self.observe()?;
+                let mut current = self.observe()?;
+                current.batch_controls = self.backend.batch_controls(&current);
                 self.row["observe_ms"] = json!((clock_ns() - stamp) / 1_000_000);
                 if self.job.multi() {
                     self.observations[self.slot].evidence.observed_steps += 1;
@@ -1320,7 +1375,7 @@ impl Runner<'_> {
                         && self.observations[self.slot].last_image != current.jpeg
                 );
                 let stable =
-                    self.backend.complete_tree() && plan::stable(&old, &current, &cmd, &target);
+                    self.planner_tree_complete() && plan::stable(&old, &current, &cmd, &target);
                 if matches!(cmd, Command::Set(..)) {
                     sets.push((self.slot, cmd, target));
                 }
@@ -1329,9 +1384,31 @@ impl Runner<'_> {
                     || sets.iter().any(|(slot, set, field)| {
                         *slot != self.slot || !self.backend.value_matches(set, field)
                     })
-                    || self.steer()?
                 {
                     self.row["plan_invalidated"] = json!(true);
+                    batch_end = "changed";
+                    self.replan = true;
+                    outcome = "continue";
+                    return Ok(false);
+                }
+                if self.steer()? {
+                    batch_end = "steer";
+                    self.replan = true;
+                    outcome = "continue";
+                    return Ok(false);
+                }
+                if matches!(
+                    line.command,
+                    Command::Press(_) | Command::Focus(_) | Command::Set(..) | Command::SetFrom(..)
+                )
+                    && match &line.command {
+                        Command::SetFrom(n, _) => Command::Set(*n, String::new())
+                            .target(&current.ax)
+                            .is_none(),
+                        cmd => cmd.target(&current.ax).is_none(),
+                    }
+                {
+                    batch_end = "disabled_target";
                     self.replan = true;
                     outcome = "continue";
                     return Ok(false);
@@ -1344,13 +1421,14 @@ impl Runner<'_> {
             self.row["decisions"]["A"] = line.scores.clone();
             let a = &line.scores;
             if a["plan_stale"]["noul"].as_f64().unwrap() >= 0.65 {
+                batch_end = "stale";
                 self.replan = true;
                 outcome = "continue";
                 return Ok(false);
             }
             let done = a["goal_done"]["noul"].as_f64().unwrap();
             if done >= 0.85 && self.landed && !matches!(line.command, Command::Done(_)) {
-                if self.job.multi() {
+                if self.job.multi() || self.pending_observed_change() {
                     outcome = "confirm_previous";
                     return Ok(false);
                 }
@@ -1376,6 +1454,10 @@ impl Runner<'_> {
             let target = cmd.target(&current.ax).map(|(_, e)| e.clone());
             let rating = gate::rate(&a["risk_level"]);
             self.row["gate_rating"] = json!(rating);
+            if line.flow == plan::Flow::More && current.batch_controls.is_empty() {
+                current.batch_controls = self.backend.batch_controls(&current);
+            }
+            self.plan_barrier = matches!(cmd, Command::App(_) | Command::Read(_) | Command::Wait);
             let result = self.apply(
                 stamp,
                 current.clone(),
@@ -1389,13 +1471,35 @@ impl Runner<'_> {
                     done,
                     flow: Some(line.flow),
                 },
-            )?;
-            outcome = result;
-            if result == "next_line" && self.series() {
+            );
+            if !self.row["dispatch"].is_null()
+                || (result.is_ok() && !self.row["action"].is_null()
+                    && self.row["steer_pending"] != true
+                    && self.row["gate_reason"] != "repeat_commit")
+            {
+                executed += 1;
+            }
+            if self.row["steer_pending"] == true {
+                batch_end = "steer";
+                self.replan = true;
+            } else if self.plan_barrier || self.row["gate_layer"] == "actor_gate" {
+                batch_end = "barrier";
+                self.replan = true;
+            } else if self.row["plan_invalidated"] == true {
+                batch_end = "changed";
+            }
+            outcome = result?;
+            verify_then_replan = line.flow == plan::Flow::More
+                && self.row["plan_invalidated"] == true;
+            if outcome == "next_line" && batch_end == "barrier" {
                 outcome = "continue";
                 return Ok(false);
             }
-            if result == "next_line" {
+            if outcome == "next_line" && self.series() {
+                outcome = "continue";
+                return Ok(false);
+            }
+            if outcome == "next_line" {
                 let Some(target) = target else {
                     outcome = "continue";
                     return Ok(false);
@@ -1406,6 +1510,16 @@ impl Runner<'_> {
             Ok(false)
         });
         self.in_plan = false;
+        if let Err(error) = &fed {
+            batch_end = match error.to_string().as_str() {
+                "cancelled" | "interrupted_by_user" => "steer",
+                "decision_failed" => "stale",
+                "confirmation_required" => "barrier",
+                "target_changed" | "observation_failed" => "changed",
+                _ => batch_end,
+            };
+        }
+        self.record_plan_totals(journal_start, executed, batch_end)?;
         self.check()?;
         fed.inspect_err(|error| {
             if error.to_string() == "decision_failed" {
@@ -1413,7 +1527,16 @@ impl Runner<'_> {
             }
         })?;
         match outcome {
-            "verify" => self.verify(None),
+            "verify" => {
+                let outcome = self.verify(None)?;
+                if verify_then_replan {
+                    self.replan = true;
+                    Ok("continue")
+                } else {
+                    self.replan |= batch_end == "barrier" && outcome == "continue";
+                    Ok(outcome)
+                }
+            }
             "confirm_previous" => {
                 let Some(before) = self.before_action.take() else {
                     return self.unconfirmed("planner_no_before");
@@ -1426,6 +1549,43 @@ impl Runner<'_> {
             }
             _ => Ok(outcome),
         }
+    }
+
+    fn record_plan_totals(&mut self, start: usize, executed: usize, end: &str) -> Result<()> {
+        if start == self.journal.len() {
+            self.row["executed_lines"] = json!(executed);
+            self.row["batch_end"] = json!(end);
+            return Ok(());
+        }
+        // Earlier rows are already visible while the batch is running. Update
+        // its first row atomically once the final count and reason are known.
+        let length = self.journal[start..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .context("log_failed")?;
+        let stop = start + length;
+        let mut first: Value = serde_json::from_slice(&self.journal[start..stop])?;
+        first["executed_lines"] = json!(executed);
+        first["batch_end"] = json!(end);
+        let replacement = serde_json::to_vec(&first)?;
+        let mut journal = Vec::with_capacity(self.journal.len() - length + replacement.len());
+        journal.extend_from_slice(&self.journal[..start]);
+        journal.extend_from_slice(&replacement);
+        journal.extend_from_slice(&self.journal[stop..]);
+        if journal.len() > LOG_LIMIT {
+            bail!("log_failed")
+        }
+        self.dir.write_private("steps.jsonl", &journal).ok().context("log_failed")?;
+        self.journal = journal;
+        Ok(())
+    }
+
+    fn planner_tree_complete(&self) -> bool {
+        self.backend.complete_tree() && self.backend.observation_loss().cause.is_none()
+    }
+
+    fn pending_observed_change(&self) -> bool {
+        self.before_action.as_ref().is_some_and(|before| before.observed_change)
     }
 
     fn check(&self) -> Result<()> {
@@ -1707,19 +1867,33 @@ impl Runner<'_> {
             .send_save(target, SaveRoute::PidKey, before, live)
     }
 
-    fn settle(&mut self, before: &View) -> Result<View> {
+    fn settle(
+        &mut self,
+        before: &View,
+        batch: bool,
+        local_proof: impl Fn(&View, &dyn Backend) -> bool,
+    ) -> Result<View> {
         let start = Instant::now();
         let mut last = None;
         let mut quiet = 0;
+        let mut fast = false;
         for _ in 0..6 {
-            self.backend.tick();
-            let next = self.observe()?;
+            if fast {
+                self.backend.settle_tick(true);
+            } else {
+                self.backend.tick();
+            }
+            let mut next = self.observe()?;
+            if batch {
+                next.batch_controls = self.backend.batch_controls(&next);
+            }
             if last.as_ref() == Some(&next) {
                 quiet += 1
             } else {
                 quiet = 0
             }
-            let settled = next != *before && quiet >= 2;
+            fast = !self.watch_save && local_proof(&next, self.backend);
+            let settled = if fast { quiet >= 1 } else { next != *before && quiet >= 2 };
             last = Some(next);
             if (!self.watch_save && settled) || start.elapsed() >= Duration::from_millis(600) {
                 break;
@@ -2034,15 +2208,10 @@ impl Runner<'_> {
                 && candidates.next().is_none()
                 && !view.jpeg.is_empty()
             {
-                // capture.m scales the pinned window to fit a centered 1024x576 raster.
-                let [x, y, w, h] = view.window;
-                let scale = (w / 1024.).max(h / 576.);
-                if w <= 0. || h <= 0. || !view.window.iter().all(|v| v.is_finite()) {
-                    bail!("invalid_target")
-                }
-                state["canvas"] = json!({"id":canvas.id, "rect":canvas.rect,
-                    "image_size":[1024,576], "image_origin":[(1024.-w/scale)/2.,(576.-h/scale)/2.],
-                    "screen_origin":[x,y], "screen_points_per_pixel":scale});
+                let mut mapping = plan::image_mapping(view.window).context("invalid_target")?;
+                mapping["id"] = json!(canvas.id);
+                mapping["rect"] = json!(canvas.rect);
+                state["canvas"] = mapping;
             }
         }
         self.row["controls"] = json!(view.ax.len());
@@ -2398,6 +2567,50 @@ impl Runner<'_> {
             self.gate_record("decider", "uncertain_target");
             return Ok(true);
         }
+        if self.in_plan
+            && matches!(proposal.rating, Some(Rating::Safe | Rating::Unsure))
+            && !uncertain_pick
+            && !fallback
+            && !view.surface.sheet
+            && !view.surface.dialog
+            && screen.modal_check() == "absent"
+            && !screen.incomplete
+            && self.planner_tree_complete()
+            && target.enabled
+            && !screen.default_button
+            && !screen.submit_key(target, cmd)
+        {
+            if self.backend.calculator()
+                && !self.backend.browser()
+                && !screen.in_web_area
+                && screen.window_role == "AXWindow"
+                && !screen.modal_commit(target)
+                && !screen.protected_menu(target)
+                && target.label.chars().count() < 48
+                && matches!(cmd, Command::Press(_) | Command::Click(_))
+                && target.role == "AXButton"
+                && target.press
+                && gate::calculator_keypad(&target.label)
+                && matches!(screen.native_unavailable, None | Some("AXSubrole.read(-25200)"))
+            {
+                self.gate_record("structure", "calculator_keypad");
+                return Ok(false);
+            }
+            // prepare already verified both drag endpoints are in this canvas.
+            if self.job.mode == Mode::Drive
+                && screen.native_unavailable.is_none()
+                && self.canvas_candidate(target)
+                && match cmd {
+                    Command::Drag(..) => true,
+                    Command::Key(key) => target.focused
+                        && matches!(key.as_str(), "up" | "down" | "left" | "right"),
+                    _ => false,
+                }
+            {
+                self.gate_record("structure", "canvas_input");
+                return Ok(false);
+            }
+        }
         // A fallback command was not available when A scored the candidates.
         // Never transfer a safe score for another action to it.
         let cross = self.cross_app_data();
@@ -2673,7 +2886,7 @@ impl Runner<'_> {
             }
             Command::App(_) | Command::Read(_) => return self.memory_action(cmd, &view),
             Command::Done(answer) => {
-                if (proposal.fallback || self.job.multi())
+                if (proposal.fallback || self.job.multi() || self.pending_observed_change())
                     && let Some(before) = self.before_action.take()
                 {
                     let outcome = self.confirm_previous(before, proposal.fallback)?;
@@ -2981,6 +3194,12 @@ impl Runner<'_> {
         let inactive_save = saving && screen.pid_save(cmd, &target);
         // modal_commit also covers the native save destinations in review_structure.
         let commit_press = press && screen.modal_commit(&target);
+        if self.in_plan {
+            self.plan_barrier |= commit_press
+                || (press && screen.explicit_commit(&target))
+                || cmd.save()
+                || screen.submit_key(&target, cmd);
+        }
         let save_time = |backend: &dyn Backend| {
             screen
                 .save_document
@@ -3121,11 +3340,23 @@ impl Runner<'_> {
             self.written[self.slot] = true;
         }
         let start = Instant::now();
-        let complete = self.backend.complete_tree();
+        let complete = self.in_plan && self.planner_tree_complete();
         let visual = self.visual(&view);
         // settle replaces the backend's text, including AXWebArea descendants.
         let before_text = self.backend.static_text().to_vec();
-        let after = self.settle(&view);
+        let batch = flow == Some(plan::Flow::More);
+        let fast = batch && !self.plan_barrier && self.row["gate_layer"] != "actor_gate";
+        let proof = |after: &View, backend: &dyn Backend| {
+            plan::effect(cmd, &target, &view, after, &before_text, backend)
+                .or_else(|| {
+                    if batch {
+                        plan::selection_effect(cmd, &target, &view, after)
+                    } else {
+                        None
+                    }
+                })
+        };
+        let after = self.settle(&view, batch, |after, backend| fast && proof(after, backend).is_some());
         self.row["settle_ms"] = json!(start.elapsed().as_millis());
         let safari_set = receipt.web_set.is_some();
         let mut after = after.inspect_err(|_| {
@@ -3180,7 +3411,7 @@ impl Runner<'_> {
             if !matches!(sent?, Input::PidKey(_)) {
                 bail!("action_failed")
             }
-            after = self.settle(&after)?;
+            after = self.settle(&after, false, |_, _| false)?;
             self.row["settle_ms"] = json!(start.elapsed().as_millis() - elapsed);
             save_after = save_time(self.backend);
         }
@@ -3279,7 +3510,7 @@ impl Runner<'_> {
             }
             return Ok("answered");
         }
-        let proof = plan::effect(cmd, &target, &view, &after, &before_text, self.backend);
+        let proof = proof(&after, self.backend);
         if (self.job.multi() || safari_set)
             && matches!(cmd, Command::Set(..))
             && (proof != Some("value")
@@ -3333,6 +3564,8 @@ impl Runner<'_> {
                 .last_image
                 .clone_from(&after.jpeg);
         }
+        // An unjudged change stays owed to the final check, whatever follows it.
+        let owed = self.in_plan && self.pending_observed_change();
         if self.job.multi() {
             let evidence = &mut self.observations[self.slot].evidence;
             evidence.observed(self.backend.static_text());
@@ -3341,7 +3574,11 @@ impl Runner<'_> {
             }
             self.before_action = None;
         }
-        let before = BeforeAction {
+        let unexpected_window = self.in_plan
+            && (after.surface.sheet
+                || after.surface.dialog
+                || view.surface.windows != after.surface.windows);
+        let mut before = BeforeAction {
             action: cmd.action(),
             step,
             slot: self.slot,
@@ -3350,27 +3587,72 @@ impl Runner<'_> {
             target,
             visual,
             local_effect: proof.or(saving.then_some("mtime")),
+            observed_change: owed,
         };
         self.record_action(cmd, &before, &after)?;
         if flow == Some(plan::Flow::More)
             && (!complete
-                || !self.backend.complete_tree()
+                || !self.planner_tree_complete()
                 || !plan::stable(&before.view, &after, cmd, &before.target))
         {
             self.row["plan_invalidated"] = json!(true);
             self.replan = true;
-            return Ok("continue");
+            if !unexpected_window && !saving {
+                if owed {
+                    self.before_action = Some(before);
+                }
+                return Ok("continue");
+            }
         }
         let changed = before.has_evidence(&after, self.backend.static_text());
-        if (self.job.multi() || proof == Some("calculator")) && flow == Some(plan::Flow::Last) {
-            state["completion_check"] = json!(true);
+        if unexpected_window {
+            if flow == Some(plan::Flow::Last) {
+                state["completion_check"] = json!(true);
+            }
             self.prepare_verification(state, &before, &after)?;
+            if self.job.multi() && flow != Some(plan::Flow::Last) {
+                self.before_action = Some(before);
+            }
+            return Ok("verify");
+        }
+        if flow == Some(plan::Flow::Replan)
+            && proof.is_none()
+            && !saving
+            && before.view.window == after.window
+            && before.view.surface.frontmost == after.surface.frontmost
+            && !before.view.surface.sheet
+            && !before.view.surface.dialog
+            && after.surface.windows.is_some()
+            && (pixels
+                || before.view.ax != after.ax
+                || before.view.surface.content != after.surface.content
+                || before.text != self.backend.static_text())
+        {
+            self.row["effect"] = json!("observed_change");
+            self.recent.effect("observed_change");
+            before.observed_change = true;
+            self.before_action = Some(before);
+            self.misses = 0;
+            self.replan = true;
+            return Ok("continue");
+        }
+        if self.in_plan && saving
+            || ((self.job.multi() || owed || proof == Some("calculator"))
+                && flow == Some(plan::Flow::Last))
+        {
+            if flow == Some(plan::Flow::Last) {
+                state["completion_check"] = json!(true);
+            }
+            self.prepare_verification(state, &before, &after)?;
+            if self.job.multi() && flow != Some(plan::Flow::Last) {
+                self.before_action = Some(before);
+            }
             return Ok("verify");
         }
         if proof.is_none() && changed {
             self.prepare_verification(state, &before, &after)?;
         }
-        if !self.in_plan || self.job.multi() {
+        if !self.in_plan || self.job.multi() || owed {
             self.before_action = Some(before);
         }
         if proof.is_some() {
@@ -3592,6 +3874,9 @@ impl Runner<'_> {
                 actor_final,
             );
         }
+        if self.pending_observed_change() {
+            self.before_action = None;
+        }
         self.recent.effect("model_landed");
         self.misses = 0;
         self.landed = true;
@@ -3685,6 +3970,7 @@ fn execute_inner(
         notes: 0,
         model: provider,
         in_plan: false,
+        plan_barrier: false,
         stopping: false,
         dir: &dir,
         steps: 0,

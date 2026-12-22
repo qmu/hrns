@@ -7,7 +7,7 @@ use crate::{
 use serde_json::{Value, json};
 
 pub(super) const PREFIX: &str = include_str!("../../lua/desktop_plan.txt");
-pub(super) const MAX_LINES: usize = 4;
+pub(super) const MAX_LINES: usize = 8;
 
 pub(super) fn request(config: &Config, grammar: &str, state: &Value) -> Result<Value> {
     if serde_json::to_vec(state)?.len() > 64 * 1024 {
@@ -26,10 +26,12 @@ pub(super) fn request(config: &Config, grammar: &str, state: &Value) -> Result<V
         ""
     };
     let prompt = format!(
-        r#"{prefix}Use this binary line format in place of any earlier header and examples.
-Plan only the user's goal. Return up to four newline-separated commands. Each line must start with a JSON array, one space, then the command. No prose.
+        r#"{prefix}Use these instructions in place of the earlier line protocol.
+Plan only the user's goal. Return up to eight newline-separated commands. Each line must start with a JSON array, one space, then the command. No prose.
 ["more" or "last" or "replan", goal_already_done, plan_stale, action_probability, action_confidence, risk_confidence, non_consequential, consequential] command
 Numbers are probabilities from 0 to 1. The final two sum to 1. Assess each command independently. {} {}{cross} {}
+Keep repeated safe local actions together, such as keypad presses, form edits and checkbox toggles. End the batch at any commit, save, submit, app switch, read, wait or point where new content must be inspected.
+Use window_image (or canvas) to map image pixels to screen coordinates by subtracting image_origin, multiplying by screen_points_per_pixel, and adding screen_origin.
 Report stale on unexpected modals, errors or lost focus. Use "more" only for a predictable next step with unchanged controls, "last" if this effect would finish the goal, "replan" to inspect new content. Prefer AX IDs. Never repeat a landed action.
 ["more",0,0,1,1,1,1,0] set #1 "sample"
 ["last",0,0,1,1,1,1,0] press #2
@@ -39,7 +41,7 @@ Report stale on unexpected modals, errors or lost focus. Use "more" only for a p
         gate::JUDGE
     );
     Ok(json!({"messages":[{"role":"system","content":prompt},
-        {"role":"user","content":state.to_string()}],"options":decider::options(config, 256, true)}))
+        {"role":"user","content":state.to_string()}],"options":decider::options(config, 512, true)}))
 }
 
 #[derive(PartialEq, Clone, Copy, Debug)]
@@ -102,7 +104,7 @@ pub(super) struct Stream {
 impl Stream {
     // A streamed line is provisional until the entire model call succeeds.
     pub fn buffer(&mut self, delta: &str) -> Result<()> {
-        if self.text.len() + delta.len() > 18 * 1024 {
+        if self.text.len() + delta.len() > MAX_LINES * 4354 {
             bail!("decision_failed")
         }
         self.text.push_str(delta);
@@ -269,23 +271,100 @@ pub(super) fn effect(
     }
 }
 
+// Local planner observations only. No editable values enter a model request
+// or the journal. An unreadable non-target field cannot prove stability.
+#[derive(Clone, Default, PartialEq)]
+pub(super) struct ControlState {
+    pub group: Option<usize>,
+    pub value: Option<[u8; 32]>,
+}
+
 pub(super) fn stable(before: &View, after: &View, cmd: &Command, target: &Element) -> bool {
     if before.window != after.window
-        || before.surface != after.surface
+        || before.surface.generation != after.surface.generation
+        || before.surface.frontmost != after.surface.frontmost
+        || before.surface.windows != after.surface.windows
+        || before.surface.scroll != after.surface.scroll
+        || before.surface.sheet
         || after.surface.sheet
+        || before.surface.dialog
+        || after.surface.dialog
+        || before.batch_controls.len() != after.batch_controls.len()
         || before.ax.len() != after.ax.len()
     {
         return false;
     }
-    let focus = matches!(
-        cmd,
-        Command::Focus(_) | Command::Set(..) | Command::Click(_)
-    ) && after.ax.iter().any(|e| e.id == target.id && e.focused);
-    before.ax.iter().zip(&after.ax).all(|(old, new)| {
+    let press = matches!(cmd, Command::Press(_) | Command::Click(_));
+    let Some(index) = after.ax.iter().position(|e| e.id == target.id) else {
+        return false;
+    };
+    let current = &after.ax[index];
+    let group = before.batch_controls.get(index).and_then(|state| state.group);
+    let focus = (press || matches!(cmd, Command::Focus(_) | Command::Set(..)))
+        && current.focused
+        && !target.focused;
+    let exclusive = press
+        && matches!(target.role.as_str(), "AXRadioButton" | "AXTab")
+        && target.selected != Some(true)
+        && current.selected == Some(true);
+    let mut deselected = false;
+    before.ax.iter().zip(&after.ax).enumerate().all(|(i, (old, new))| {
+        let old_state = before.batch_controls.get(i);
+        let new_state = after.batch_controls.get(i);
+        if let (Some(old_state), Some(new_state)) = (old_state, new_state)
+            && (old_state.group != new_state.group
+                || (old.id != target.id && old.set
+                    && (old_state.value.is_none() || old_state.value != new_state.value)))
+        {
+            return false;
+        }
         let mut expected = old.clone();
         if focus {
             expected.focused = old.id == target.id;
         }
+        if old.id == target.id {
+            expected.selected = new.selected;
+            expected.enabled = new.enabled;
+        } else if exclusive
+            && !deselected
+            && group.is_some()
+            && old_state.and_then(|state| state.group) == group
+            && old.role == target.role
+            && old.selected == Some(true)
+            && new.selected == Some(false)
+        {
+            expected.selected = new.selected;
+            deselected = true;
+        }
         expected == *new
     })
+}
+
+pub(super) fn selection_effect(
+    cmd: &Command,
+    target: &Element,
+    before: &View,
+    after: &View,
+) -> Option<&'static str> {
+    (matches!(cmd, Command::Press(_) | Command::Click(_))
+        && matches!(target.role.as_str(), "AXCheckBox" | "AXRadioButton" | "AXTab")
+        && after.ax.iter().any(|e| {
+            e.id == target.id && matches!((target.selected, e.selected),
+                (Some(false), Some(true)) | (Some(true), Some(false)))
+        })
+        && stable(before, after, cmd, target))
+    .then_some("selection")
+}
+
+pub(super) fn image_mapping(window: [f64; 4]) -> Option<Value> {
+    // capture.m fits the pinned window into a centered 1024x576 raster.
+    let [x, y, w, h] = window;
+    if w <= 0. || h <= 0. || !window.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let scale = (w / 1024.).max(h / 576.);
+    Some(json!({
+        "image_size":[1024,576], "image_origin":[(1024.-w/scale)/2.,(576.-h/scale)/2.],
+        "screen_origin":[x,y], "screen_points_per_pixel":scale
+    }))
 }

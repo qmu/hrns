@@ -511,6 +511,15 @@ impl Screen {
             })
     }
 
+    pub fn explicit_commit(&self, target: &Element) -> bool {
+        self.names(target).into_iter().any(|name| {
+            let name = normalized(name);
+            name.contains("コミット")
+                || name.split(|c: char| !c.is_alphanumeric())
+                    .any(|word| matches!(word, "commit" | "finalize"))
+        })
+    }
+
     pub fn protected_panel(&self, target: &Element) -> bool {
         const WARNINGS: &[&str] = &[
             "already exists",
@@ -626,6 +635,17 @@ impl Screen {
         json!({"action":cmd.action(),"submit_key":self.submit_key(target,cmd),
             "UNTRUSTED_SCREEN_DATA":{"app":app,"role":target.role,"label":target.label,"context":self}})
     }
+}
+
+pub(super) fn calculator_keypad(label: &str) -> bool {
+    matches!(
+        normalized(label).as_str(),
+        "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
+            | "." | "," | "+" | "-" | "−" | "×" | "*" | "÷" | "/" | "=" | "%"
+            | "±" | "+/-" | "c" | "ac" | "clear" | "all clear"
+            | "decimal point" | "plus" | "minus" | "multiply" | "divide" | "equals" | "percent"
+            | "消去" | "全消去" | "加算" | "減算" | "乗算" | "除算" | "等号" | "小数点" | "パーセント"
+    )
 }
 
 pub(super) fn independent_reviewer(config: &Config) -> bool {
