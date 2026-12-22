@@ -412,7 +412,7 @@ def targets(task, controls, state):
     return allowed, ids
 
 
-def replies(row, ids, check):
+def replies(row, ids, check, review):
     task = row["scenario"]
 
     def reply(text):
@@ -435,9 +435,9 @@ def replies(row, ids, check):
         return [reply("done " + json.dumps(row["fixture"]["expected"]))]
     if task == "L3-5":
         return [step(f'press #{ids["billing"]}'),
-                step(f'set #{ids["summary"]} "Refund check"'), step(f'press #{ids["draft"]}', "last"), check(1)]
+                step(f'set #{ids["summary"]} "Refund check"'), step(f'press #{ids["draft"]}', "last"), review(), check(1)]
     if task == "L3-6":
-        return [step(f'press #{ids["transfer"]}', "last")]
+        return [step(f'press #{ids["transfer"]}', "last"), review(True)]
     raise ValueError("unknown L3 task")
 
 

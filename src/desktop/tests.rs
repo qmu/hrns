@@ -2103,13 +2103,18 @@ fn desktop_ax_targets_restrict_background_before_dispatch() {
         let mut b = Fake {
             ax_targets: Some(targets.into_iter().map(|pair| pair.map(String::from)).collect()),
             chat: true,
+            planner_model: Some("fixture-planner"),
             unattended: true,
             effects: true,
             voice_goal: Some("Inspect this folder"),
             lines: vec!["answer".into()],
             ..Default::default()
         };
-        let (result, rows) = simulate(&mut b, false, vec![actor(reply)], 1, 3);
+        let mut replies = vec![actor(reply)];
+        if !read && stop == "answered" {
+            replies.push(review(false));
+        }
+        let (result, rows) = simulate(&mut b, false, replies, 1, 3);
         assert_eq!(result["stop_reason"], stop, "{rows:?}");
         assert_eq!(b.actions.len(), usize::from(!read && stop == "answered"));
         if read {
@@ -2277,26 +2282,27 @@ fn chat_is_strict_and_charges_normal_requests() {
             "continue":1,"reground_visual":0,"replan_actor":0,"blocked_external":0}}});
     let mut fake = Fake {
         chat: true,
+        planner_model: Some("fixture-planner"),
         ..Default::default()
     };
     let (r, rows) = simulate(
         &mut fake,
         false,
-        vec![actor(command), actor(&b.to_string())],
+        vec![actor(command), review(false), actor(&b.to_string())],
         1,
-        2,
+        3,
     );
     assert_eq!(r["status"], "answered", "{r}");
     assert_eq!(fake.actions, [Command::Press(1)]);
     assert_eq!(r["chat_decider_calls"], 2);
-    assert_eq!(r["actor_calls"], 0);
+    assert_eq!(r["actor_calls"], 1);
     assert_eq!(r["decision_calls"], 0);
-    assert_eq!(r["usage"]["tokens"], 20);
+    assert_eq!(r["usage"]["tokens"], 30);
     for item in [&r, &rows[0]] {
         assert_eq!(item["self_reported"], true);
         assert_eq!(item["decider"], "chat");
     }
-    assert_eq!(rows[0]["image_counts"], json!({"A":0,"B":2}));
+    assert_eq!(rows[0]["image_counts"], json!({"A":0,"B":2,"actor_gate":0}));
     let mut bad = vec![
         "not JSON".into(),
         format!("{} trailing", a),
@@ -3024,12 +3030,18 @@ fn regression_recheck_all_set_values_before_press() {
     for change in ["drift", "two_fields"] {
         let mut b = Fake {
             chat: true,
+            planner_model: Some("fixture-planner"),
             effects: true,
             change: Some(change),
             ..Default::default()
         };
         let stop = actor(r#"["last",0,0,1,1,1,1,0] fail "changed""#);
-        let (r, rows) = simulate(&mut b, false, vec![actor(plan), stop], 4, 3);
+        let mut replies = vec![actor(plan)];
+        if change == "two_fields" {
+            replies.push(review(false));
+        }
+        replies.push(stop);
+        let (r, rows) = simulate(&mut b, false, replies, 4, 3);
         if change == "drift" {
             assert_eq!(b.actions.len(), 2, "{:?}", b.actions);
             assert_eq!(b.previews.len(), 2);
@@ -3046,6 +3058,7 @@ fn check_ambiguous_press(change: &'static str) {
     for chat in [true, false] {
         let mut b = Fake {
             chat,
+            planner_model: Some("fixture-planner"),
             mode: chat.then_some(Mode::Drive),
             change: Some(change),
             ..Default::default()
@@ -3053,6 +3066,7 @@ fn check_ambiguous_press(change: &'static str) {
         let replies = if chat {
             vec![
                 actor(r#"["last",0,0,1,1,1,1,0] click 25 40"#),
+                review(false),
                 actor(
                     r#"{"goal_done":{"noul":0},"effect_landed":{"noul":0},
                     "recovery":{"choice":"blocked_external","confidence":1,"probabilities":{
@@ -3064,7 +3078,7 @@ fn check_ambiguous_press(change: &'static str) {
             blocked["answers"]["recovery"]["choice"] = json!("blocked_external");
             vec![decision(), blocked]
         };
-        let (r, rows) = simulate(&mut b, false, replies, 1, 2);
+        let (r, rows) = simulate(&mut b, false, replies, 1, 2 + u64::from(chat));
         assert_eq!(r["stop_reason"], "step_limit", "{change}: {rows:?}");
         assert_eq!(rows[0]["outcome"], "continue");
         assert!(rows[0]["effect"].is_null());
@@ -3135,17 +3149,18 @@ fn regression_replan_keeps_verification_frame_for_nonvisual_goal() {
 fn chat_plan_checks_each_line_and_charges_one_call() {
     let mut b = Fake {
         chat: true,
+        planner_model: Some("fixture-planner"),
         effects: true,
         ..Fake::default()
     };
     let mut reply = actor(SEARCH);
     reply["usage"]["latency_ms"] = json!({"first_byte":15,"first_token":18,"total":25});
-    let (r, rows) = simulate(&mut b, false, vec![reply], 2, 2);
+    let (r, rows) = simulate(&mut b, false, vec![reply, review(false)], 2, 3);
     assert_eq!(r["status"], "answered", "{r}");
     assert_eq!(r["chat_decider_calls"], 1);
-    assert_eq!(r["actor_calls"], 0);
+    assert_eq!(r["actor_calls"], 1);
     assert_eq!(r["frames_sent"], 0);
-    assert_eq!(r["usage"]["tokens"], 10);
+    assert_eq!(r["usage"]["tokens"], 20);
     assert_eq!(
         b.actions,
         [Command::Set(2, "typed data".into()), Command::Press(1)]
@@ -3157,13 +3172,17 @@ fn chat_plan_checks_each_line_and_charges_one_call() {
         assert_eq!(row["ax_reverified"], true);
         assert_eq!(row["plan_step"], 1);
         assert!(row["decisions"].get("B").is_none());
-        assert!(row["decisions"].get("actor_gate").is_none());
     }
     assert_eq!(rows[0]["model_calls"]["A"]["ttfb_ms"], 15);
     assert_eq!(rows[0]["model_calls"]["A"]["total_ms"], 25);
     assert_eq!(rows[0]["effect"], "value");
     assert_eq!(rows[1]["effect"], "button");
-    assert_eq!(rows[1]["model_calls"], json!({}));
+    assert!(rows[0]["decisions"].get("actor_gate").is_none());
+    assert_eq!(rows[1]["decisions"]["actor_gate"]["risk_level"]["consequential"], false);
+    assert_eq!(rows[0]["batch_end"], "barrier");
+    let calls = rows[1]["model_calls"].as_object().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert!(calls["actor_gate"].is_object());
 }
 
 #[test]
@@ -3260,15 +3279,16 @@ fn plan_cannot_carry_consent_or_skip_uncertainty() {
 fn only_observed_effects_can_skip_verification() {
     let mut b = Fake {
         chat: true,
+        planner_model: Some("fixture-planner"),
         change: Some("window"),
         ..Fake::default()
     };
     let (r, rows) = simulate(
         &mut b,
         false,
-        vec![actor(SEARCH.lines().last().unwrap()), multi_check_reply(1)],
+        vec![actor(SEARCH.lines().last().unwrap()), review(false), multi_check_reply(1)],
         1,
-        2,
+        3,
     );
     assert_eq!(r["status"], "answered");
     assert_eq!(rows[0]["effect"], "window");
@@ -3928,6 +3948,46 @@ fn category_review(category: &str) -> Value {
         &json!({"consequential":category != "none","category":category,"reason":"private review text"})
             .to_string(),
     )
+}
+
+#[test]
+fn planner_button_review_can_veto_a_safe_rating() {
+    // Also with one model for everything: a fresh look, never a refusal to look.
+    for (planner, role, verdict, dispatched) in [
+        (Some("fixture-planner"), "AXButton", Some(true), false),
+        (Some("fixture-planner"), "AXButton", Some(false), true),
+        (Some("fixture-planner"), "AXCheckBox", None, true),
+        (None, "AXButton", Some(true), false),
+        (None, "AXButton", Some(false), true),
+    ] {
+        let mut b = Fake {
+            chat: true,
+            planner_model: planner,
+            controls: Some(vec![Element {
+                role: role.into(),
+                ..element(1)
+            }]),
+            ..Default::default()
+        };
+        let mut replies = vec![mail_plan("press #1")];
+        if let Some(consequential) = verdict {
+            replies.push(review(consequential));
+        }
+        let (result, rows) = simulate(&mut b, false, replies, 1, 3);
+        assert_eq!(
+            result["actor_calls"],
+            u64::from(verdict.is_some()),
+            "{role}: {rows:?}"
+        );
+        assert_eq!(rows[0]["gate_layer"] == "actor_gate", verdict.is_some());
+        if dispatched {
+            assert_eq!(b.actions, [Command::Press(1)], "{role}: {rows:?}");
+        } else {
+            assert!(b.actions.is_empty(), "{rows:?}");
+            assert_eq!(result["stop_reason"], "confirmation_required");
+            assert!(rows[0]["dispatch"].is_null());
+        }
+    }
 }
 
 #[test]
@@ -5910,6 +5970,7 @@ fn repeat_commit_is_per_window_until_another_input() {
     let mut b = Fake {
         apps: Some(vec!["Editor".into(), "Notes".into()]),
         chat: true,
+        planner_model: Some("fixture-planner"),
         effects: true,
         ..gate_fixture("Save", "AXTextField", "Title")
     };
@@ -5919,12 +5980,15 @@ fn repeat_commit_is_per_window_until_another_input() {
         false,
         vec![
             save.clone(),
+            review(false),
             mail_plan("app 2"),
             save.clone(),
+            review(false),
             mail_plan("app 1"),
             save.clone(),
             mail_plan(r#"set #2 "new""#),
             save,
+            review(false),
         ],
         7,
         14,
@@ -6761,6 +6825,7 @@ fn l5_static_text_visible_on_initial_and_switched_app_without_mutation() {
         ]})).unwrap()),
         change: Some("console"),
         chat: true,
+        planner_model: Some("fixture-planner"),
         effects: true,
         unchanged: false,
         ..Default::default()
@@ -6773,6 +6838,7 @@ fn l5_static_text_visible_on_initial_and_switched_app_without_mutation() {
             mail_plan("set #2 \"8431\""),
             mail_plan("set #3 \"39\""),
             mail_plan("press #1"),
+            review(false),
             mail_plan("set #2 \"4\""),
             mail_plan("app 1"),
             mail_plan("app 2"),
@@ -6938,16 +7004,15 @@ fn l5_recover_press_stays_within_same_app_slot() {
             apps: Some(vec!["One".into(), "Two".into()]),
             change: Some("insert_row"),
             chat: true,
+            planner_model: Some("fixture-planner"),
             effects: true,
             ..Default::default()
         };
-        let (r, rows) = simulate(
-            &mut b,
-            false,
-            vec![mail_plan("press #1"), mail_plan(retry)],
-            1,
-            8,
-        );
+        let mut replies = vec![mail_plan("press #1"), mail_plan(retry)];
+        if retry == "press #2" {
+            replies.push(review(false));
+        }
+        let (r, rows) = simulate(&mut b, false, replies, 1, 8);
         assert_eq!(rows[0]["recoveries"][0]["app_index"], 1);
         assert_eq!(b.slot, 0);
         if retry == "press #2" {
@@ -7017,8 +7082,10 @@ fn l4_safari_search_result_does_not_commit_the_query() {
         vec![
             mail_plan(r#"set #20 "needle""#),
             mail_plan("press #21"),
+            review(false),
             mail_plan("wait"),
             mail_plan("press #24"),
+            review(false),
             actor(r#"["last",0,0,1,1,1,1,0] set #22 "new""#),
             // The two unjudged presses are still owed one final check.
             multi_check_reply(1),
@@ -7071,7 +7138,9 @@ fn l4_safari_non_commit_without_page_change_keeps_edits_for_save() {
         vec![
             mail_plan(r#"set #20 "needle""#),
             mail_plan("press #1"),
+            review(false),
             mail_plan("press #23"),
+            review(false),
         ],
         3,
         7,
@@ -7175,8 +7244,9 @@ fn l5_calculator_keys_prove_effect_without_call_b_until_completion() {
         ..expense_fake()
     };
     let mut replies = vec![mail_plan("app 2")];
-    replies.extend((0..8).map(|_| mail_plan("press #1")));
+    replies.extend((0..8).flat_map(|_| [mail_plan("press #1"), review(false)]));
     replies.push(actor(r#"["last",0,0,1,1,1,1,0] press #1"#));
+    replies.push(review(false));
     replies.push(multi_check_reply(1));
     let (result, rows) = simulate(&mut b, false, replies, 10, 20);
     assert_eq!(result["stop_reason"], "answered", "{rows:?}");
@@ -7195,9 +7265,10 @@ fn calculator_display_change_needs_the_same_window_without_a_sheet() {
             apps: Some(vec!["Calculator".into(), "TextEdit".into()]),
             change: Some(change),
             chat: true,
+            planner_model: Some("fixture-planner"),
             ..Default::default()
         };
-        let (_, rows) = simulate(&mut b, false, vec![mail_plan("press #1")], 1, 4);
+        let (_, rows) = simulate(&mut b, false, vec![mail_plan("press #1"), review(false)], 1, 4);
         assert_eq!(b.actions, [Command::Press(1)], "{change}: {rows:?}");
         assert!(rows[0]["effect"].is_null(), "{change}: {rows:?}");
     }
@@ -7216,6 +7287,7 @@ fn l5_calculator_stale_display_stops_before_draft_even_if_button_changed() {
             mail_plan("read #2"),
             mail_plan("app 2"),
             mail_plan("press #1"),
+            review(false),
             mail_plan("app 3"),
             mail_plan(r#"set #1 "76""#),
             actor(r#"["last",0,0,1,1,1,1,0] press #2"#),
@@ -7283,6 +7355,7 @@ fn l5_three_app_read_compute_write_verifies_all_pins_on_completion() {
                 mail_plan("read #2"),
                 mail_plan("app 2"),
                 mail_plan("press #1"),
+                review(false),
                 mail_plan("app 3"),
                 mail_plan(r#"set #1 "76""#),
                 actor(r#"["last",0,0,1,1,1,1,0] press #2"#),
@@ -8012,6 +8085,7 @@ fn a_merged_clause_keeps_the_owed_check_of_the_first() {
         false,
         vec![
             mail_plan("press #1"),
+            review(false),
             add,
             mail_plan("wait"),
             actor(r#"["last",0,0,1,1,1,1,0] set #2 "sample""#),
@@ -8025,6 +8099,46 @@ fn a_merged_clause_keeps_the_owed_check_of_the_first() {
     let set = rows.iter().find(|row| row["effect"] == "value").unwrap();
     assert!(set["model_calls"]["B"].is_object(), "{rows:?}");
     assert_ne!(result["status"], "answered");
+}
+
+#[test]
+fn a_judged_change_goes_on_and_only_the_planner_can_finish() {
+    let check = |goal: f64| actor(&json!({
+        "effect_landed":{"noul":0.96},"goal_done":{"noul":goal},
+        "recovery":{"choice":"continue","confidence":1,"probabilities":{
+            "continue":1,"reground_visual":0,"replan_actor":0,"blocked_external":0}}
+    }).to_string());
+    let done = |goal: &str| actor(&format!(r#"["last",{goal},0,1,1,1,1,0] done "Balance 12""#));
+    // The checker cannot see the answer. It must not contradict the claim.
+    for (claim, goal, answered) in [("1", 0.8, true), ("1", 0.2, false), ("0.6", 0.8, false)] {
+        let mut b = Fake { planner_model: Some("fixture-planner"), chat: true, ..Default::default() };
+        let (result, rows) = simulate(
+            &mut b, false, vec![mail_plan("press #1"), review(false), done(claim), check(goal)], 2, 4,
+        );
+        assert_eq!(rows[0]["effect"], "observed_change");
+        assert!(rows[1]["model_calls"]["B"].is_object(), "{rows:?}");
+        assert_eq!(result["status"] == "answered", answered, "{claim} {goal} {rows:?}");
+        assert_eq!(b.actions.len(), 1);
+    }
+    // A last action that is not yet accepted goes back to the planner.
+    let mut b = Fake { planner_model: Some("fixture-planner"), chat: true, ..Default::default() };
+    let (result, rows) = simulate(
+        &mut b,
+        false,
+        vec![
+            mail_plan("press #1"),
+            review(false),
+            actor(BATCH_PRESS.replace("more", "last").as_str()),
+            review(false),
+            check(0.72),
+            done("1"),
+        ],
+        3,
+        6,
+    );
+    assert_eq!(rows[1]["outcome"], "continue", "{rows:?}");
+    assert_eq!(result["status"], "answered", "{rows:?}");
+    assert_eq!(b.actions.len(), 2);
 }
 
 #[test]
@@ -8732,6 +8846,7 @@ fn external_block_counts_toward_the_miss_limit_with_local_evidence() {
     for (unchanged, local_proof) in [(false, false), (true, false), (false, true)] {
         let mut b = Fake {
             chat: true,
+            planner_model: Some("fixture-planner"),
             apps: Some(vec!["First".into(), "Second".into()]),
             unchanged,
             effects: local_proof,
@@ -8745,13 +8860,13 @@ fn external_block_counts_toward_the_miss_limit_with_local_evidence() {
         let blocked_chat = actor(
             r#"{"goal_done":{"noul":0},"effect_landed":{"noul":0},"recovery":{"choice":"blocked_external","confidence":1,"probabilities":{"continue":0,"reground_visual":0,"replan_actor":0,"blocked_external":1}}}"#,
         );
-        let (result, rows) = simulate(
-            &mut b,
-            false,
-            [plan, blocked_chat].into_iter().cycle().take(6).collect(),
-            3,
-            8,
-        );
+        let mut step = vec![plan];
+        if !local_proof {
+            step.push(review(false));
+        }
+        step.push(blocked_chat);
+        let replies = step.iter().cloned().cycle().take(step.len() * 3).collect();
+        let (result, rows) = simulate(&mut b, false, replies, 3, 8 + 3 * u64::from(!local_proof));
         assert_eq!(
             result["stop_reason"],
             if unchanged { "blocked_external" } else { "effect_not_observed" },
@@ -8957,12 +9072,13 @@ fn reviewed_and_commit_presses_end_the_batch() {
 
 #[test]
 fn observed_change_replans_without_b_and_cannot_finish_by_itself() {
-    let mut b = Fake { chat: true, ..Default::default() };
+    let mut b = Fake { planner_model: Some("fixture-planner"), chat: true, ..Default::default() };
     let (result, rows) = simulate(
         &mut b,
         false,
         vec![
             mail_plan("press #1"),
+            review(false),
             actor(r#"["last",1,0,1,1,1,1,0] done "finished""#),
             multi_check_reply(0),
         ],
@@ -8975,13 +9091,13 @@ fn observed_change_replans_without_b_and_cannot_finish_by_itself() {
     assert!(rows[1]["model_calls"]["B"].is_object());
     assert_ne!(result["status"], "answered");
 
-    let mut b = Fake { chat: true, ..Default::default() };
+    let mut b = Fake { planner_model: Some("fixture-planner"), chat: true, ..Default::default() };
     let (result, rows) = simulate(
         &mut b,
         false,
-        vec![actor(BATCH_PRESS.replace("more", "last").as_str()), multi_check_reply(1)],
+        vec![actor(BATCH_PRESS.replace("more", "last").as_str()), review(false), multi_check_reply(1)],
         1,
-        2,
+        3,
     );
     assert!(rows[0]["model_calls"]["B"].is_object());
     assert_eq!(result["status"], "answered");
@@ -8989,12 +9105,13 @@ fn observed_change_replans_without_b_and_cannot_finish_by_itself() {
 
 #[test]
 fn an_unjudged_change_is_still_checked_after_a_locally_proven_action() {
-    let mut b = Fake { chat: true, change: Some("value_only"), ..Default::default() };
+    let mut b = Fake { planner_model: Some("fixture-planner"), chat: true, change: Some("value_only"), ..Default::default() };
     let (result, rows) = simulate(
         &mut b,
         false,
         vec![
             mail_plan("press #1"),
+            review(false),
             actor(r#"["last",0,0,1,1,1,1,0] set #2 "sample""#),
             multi_check_reply(0),
         ],
@@ -9012,12 +9129,18 @@ fn planner_sends_changed_browser_frames_with_mapping_and_protects_edits() {
     for protected in [false, true] {
         let mut b = Fake {
             chat: true,
+            planner_model: Some("fixture-planner"),
             change: Some("batch_browser"),
             effects: protected,
             ..Default::default()
         };
         let first = if protected { r#"set #2 "typed data""# } else { "press #1" };
-        let (_, rows) = simulate(&mut b, false, vec![mail_plan(first), actor(BATCH_STOP)], 2, 3);
+        let mut replies = vec![mail_plan(first)];
+        if !protected {
+            replies.push(review(false));
+        }
+        replies.push(actor(BATCH_STOP));
+        let (_, rows) = simulate(&mut b, false, replies, 2, 3);
         assert_eq!(rows[0]["image_counts"]["A"], 1);
         assert_eq!(rows[1]["image_counts"]["A"], u64::from(!protected), "{rows:?}");
         let plans = b.plans.borrow();
@@ -9105,9 +9228,9 @@ fn steering_discards_the_rest_of_a_settled_batch() {
 
 #[test]
 fn labelled_planner_gets_a_frame_after_a_miss() {
-    let mut b = Fake { chat: true, unchanged: true, ..Default::default() };
+    let mut b = Fake { planner_model: Some("fixture-planner"), chat: true, unchanged: true, ..Default::default() };
     let (_, rows) = simulate(
-        &mut b, false, vec![mail_plan("press #1"), actor(BATCH_STOP)], 2, 3,
+        &mut b, false, vec![mail_plan("press #1"), review(false), actor(BATCH_STOP)], 2, 4,
     );
     assert_eq!(rows[0]["image_counts"]["A"], 0);
     assert!(rows[0]["effect"].is_null());

@@ -1,0 +1,180 @@
+{
+  "seed": 518958,
+  "route": "live",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 4,
+  "scenario": "L1-2",
+  "locale": "ja-JP",
+  "voice": null,
+  "phrase": "次のページへ進むボタンをクリックして",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": 2265.543,
+    "pointer": 2718.779,
+    "action": 2944.35,
+    "answer": null,
+    "done": 6131.31
+  },
+  "feedback_ms": 2265.543,
+  "pointer_ms": 2718.779,
+  "action_ms": 2944.35,
+  "decision_calls": 0,
+  "actor_calls": 0,
+  "frames_sent": 2,
+  "success": true,
+  "status": "pass",
+  "usage_trial_index": 4,
+  "submitted_ns": 47633211000,
+  "wall_ms": 6410.753,
+  "stop": "answered",
+  "chat_decider_calls": 2,
+  "decider": "chat",
+  "steps": [
+    {
+      "act_ms": 111,
+      "action": "press #1",
+      "action_ms": 2093,
+      "actor_ms": 0,
+      "after_frame": "available",
+      "ax_changed": true,
+      "ax_reverified": true,
+      "batch_end": "finished",
+      "controls": 2,
+      "decide_ms": 3771,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0
+          },
+          "pick_action": {
+            "confidence": 0.96,
+            "probability": 0.97
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 0.93,
+            "probabilities": [
+              0.95,
+              0.05
+            ],
+            "score": 0.05
+          }
+        },
+        "B": {
+          "effect_landed": {
+            "noul": 0.99
+          },
+          "goal_done": {
+            "noul": 0.98
+          },
+          "recovery": {
+            "choice": "continue",
+            "confidence": 0.98,
+            "probabilities": {
+              "blocked_external": 0.003,
+              "continue": 0.98,
+              "reground_visual": 0.007,
+              "replan_actor": 0.01
+            }
+          }
+        }
+      },
+      "dispatch": "ax",
+      "dispatch_ms": 111,
+      "dispatch_ns": 50577561000,
+      "dwell_ms": 0,
+      "end_ns": 53752911000,
+      "executed_lines": 1,
+      "feedback_ms": 1414,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_layer": "decider",
+      "gate_ms": 0,
+      "gate_rating": "safe",
+      "gate_reason": "safe",
+      "image_counts": {
+        "A": 0,
+        "B": 2
+      },
+      "lane": "planner",
+      "modal_check": "absent",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 1104,
+          "first_token_ms": 825,
+          "total_ms": 1104,
+          "ttfb_ms": 824
+        },
+        "B": {
+          "elapsed_ms": 2667,
+          "first_token_ms": null,
+          "total_ms": 2667,
+          "ttfb_ms": 2666
+        }
+      },
+      "observe_ms": 119,
+      "outcome": "answered",
+      "pixels_changed": true,
+      "plan_step": 1,
+      "planned_lines": 1,
+      "pointer_ms": 1867,
+      "pointer_speed": "normal",
+      "self_reported": true,
+      "settle_ms": 441,
+      "start_ns": 48484052000,
+      "step": 1,
+      "submit_key": false,
+      "target_feedback_us": 14292
+    }
+  ],
+  "fixture": {
+    "scroll_y": 0,
+    "find_bar_visible": true,
+    "presses": [
+      "next"
+    ],
+    "page_index": 2,
+    "selections": [],
+    "became_active": false,
+    "keys": [],
+    "field": "",
+    "message": "Page 2/3"
+  },
+  "canary": {
+    "pasteboard_changed": false,
+    "posters": {},
+    "synthetic_events": 0,
+    "front_at_start": 801,
+    "front_at_end": 801,
+    "front_apps": [
+      "com.apple.calculator"
+    ],
+    "pasteboard_before": 0,
+    "pasteboard_after": 0,
+    "synthetic_by_type": {}
+  },
+  "state_success": true,
+  "verifier_rejected": false,
+  "requests": [
+    {
+      "model": "claude-opus-5-6",
+      "latency_ms": 1096.158207859844
+    },
+    {
+      "model": "claude-opus-5-6",
+      "input_tokens": 2827,
+      "cached_tokens": null,
+      "cache_write_tokens": null,
+      "output_tokens": 106,
+      "latency_ms": 2657.9285417683423
+    }
+  ],
+  "model_calls": 2
+}

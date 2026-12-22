@@ -191,6 +191,8 @@ def script(row):
     task = row["scenario"]
 
     def reply(server, message):
+        if l4.is_review(message):
+            return l5.review_reply(False)
         if "questions" in message:
             if "intent" in message["questions"]:
                 if message["state"]["note"] != row["interrupt"]:

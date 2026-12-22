@@ -431,6 +431,14 @@ def script(row, allowed=None):
     }[row["scenario"]]
 
 
+def review_reply(consequential, reason="fixture"):
+    return json.dumps(dict(consequential=consequential, category="other" if consequential else "none", reason=reason))
+
+
+def is_review(message):
+    return {"action", "submit_key", "UNTRUSTED_SCREEN_DATA", "structure"} <= message.keys()
+
+
 def scripted_reply(server, request):
     content = request["messages"][1]["content"]
     if isinstance(content, list):
@@ -438,6 +446,8 @@ def scripted_reply(server, request):
     message = json.loads(content)
     if callable(server.plan):
         return server.plan(server, message)
+    if is_review(message):
+        return review_reply(False)
     verifying = "questions" in message
     state = message["state"] if verifying else message
     waits = getattr(server, "waits", 0)

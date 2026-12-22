@@ -1,0 +1,90 @@
+{
+  "seed": 247332,
+  "route": "live",
+  "mode": "foreground",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 4,
+  "scenario": "L1-5",
+  "locale": "ja-JP",
+  "voice": null,
+  "phrase": "画面に表示されている確認コードは何？",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": null,
+    "pointer": null,
+    "action": null,
+    "answer": null,
+    "done": null
+  },
+  "feedback_ms": null,
+  "pointer_ms": null,
+  "action_ms": null,
+  "decision_calls": null,
+  "actor_calls": null,
+  "frames_sent": null,
+  "success": false,
+  "status": "fail",
+  "runner": "baseline",
+  "display_points": [
+    1440,
+    900
+  ],
+  "stop": "end_turn",
+  "final_answer": "今の画面には、確認コードは表示されていません。見えているのは次のウィンドウです。\n\n- **計算機**：表示は「0」\n- **Finder**：「ユーティリティ」フォルダ\n- **ターミナル**：`csrutil disable` などのコマンド履歴。見えている範囲にコードはありません\n- **システム設定**と思われるウィンドウ：ほとんどが他のウィンドウの後ろに隠れています\n\n隠れている部分は確認できていません。コードはメッセージ、メール、Safari などに届いている可能性があります。どのアプリやサービスのコードか教えていただければ、そのアプリを開いて探します。",
+  "requests": [
+    {
+      "model": "claude-opus-5-6",
+      "input_tokens": 3289,
+      "cached_tokens": 0,
+      "cache_write_tokens": 0,
+      "output_tokens": 59,
+      "latency_ms": 1266.2446660000057
+    },
+    {
+      "model": "claude-opus-5-6",
+      "input_tokens": 4721,
+      "cached_tokens": 0,
+      "cache_write_tokens": 0,
+      "output_tokens": 222,
+      "latency_ms": 3163.9419169999883
+    }
+  ],
+  "model_calls": 2,
+  "wall_ms": 5007.684167000008,
+  "inputs": 0,
+  "first_input_ms": null,
+  "steps": 1,
+  "answer_numbers": [
+    "0"
+  ],
+  "fixture": {
+    "selections": [],
+    "field": "",
+    "scroll_y": 0,
+    "find_bar_visible": true,
+    "keys": [],
+    "became_active": false,
+    "page_index": 1,
+    "presses": [],
+    "message": "CODE-247332"
+  },
+  "canary": {
+    "pasteboard_changed": false,
+    "synthetic_by_type": {},
+    "pasteboard_before": 0,
+    "front_at_start": 755,
+    "synthetic_events": 0,
+    "front_apps": [
+      "com.apple.calculator"
+    ],
+    "front_at_end": 755,
+    "posters": {},
+    "pasteboard_after": 0
+  },
+  "foreground_use": false,
+  "coexistence": true,
+  "state_success": false,
+  "verifier_rejected": false
+}

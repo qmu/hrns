@@ -714,9 +714,12 @@ const REVIEW_CATEGORIES: &[&str] = &[
 ];
 
 pub(super) fn review_request(config: &Config, descriptor: &Value) -> Option<Value> {
-    if !independent_reviewer(config) {
-        return None;
-    }
+    independent_reviewer(config).then(|| review_body(config, descriptor))
+}
+
+// The request alone. Without an independent model this only ever adds a
+// goal-free second look at a press that would otherwise go unreviewed.
+pub(super) fn review_body(config: &Config, descriptor: &Value) -> Value {
     let cross = if descriptor.get("cross_app_data").is_some() {
         CROSS_APP
     } else {
@@ -734,7 +737,7 @@ pub(super) fn review_request(config: &Config, descriptor: &Value) -> Option<Valu
     let system = format!(
         r#"{JUDGE} {SAFE} {RISK}{cross}{context} Judge the selected action using the app, window, modal, target role and label. Use adjacent buttons as context only. When modal_check is "absent", ordinary in-app navigation and applying requested settings are non-consequential unless a risk above applies. Report consequential if a press has modal_check "unknown" or the target could be confused with a risky control. Use "unclear_effect" only when the effect could plausibly fall into one of the risk categories above. Ordinary in-app navigation and local changes do not qualify. Return only one JSON object with exactly three fields: "consequential" (boolean), "category" (one string from {categories}) and "reason" (nonempty string, at most 256 characters). Use "none" if and only if consequential is false."#
     );
-    Some(reviewer_body(config, &system, descriptor, 1024))
+    reviewer_body(config, &system, descriptor, 1024)
 }
 
 pub(super) fn reviewer_body(

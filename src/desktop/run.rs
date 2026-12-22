@@ -501,6 +501,8 @@ struct Verification {
     before: Vec<u8>,
     after: Vec<u8>,
     visual: bool,
+    // Only an unjudged change of one application is waiting for this check.
+    owed: bool,
 }
 
 // The provider can echo input in any string field. Only emit local reason codes.
@@ -1528,7 +1530,10 @@ impl Runner<'_> {
         })?;
         match outcome {
             "verify" => {
-                let outcome = self.verify(None)?;
+                let outcome = match self.verify(None)? {
+                    "owed_landed" | "owed_unfinished" => "continue",
+                    outcome => outcome,
+                };
                 if verify_then_replan {
                     self.replan = true;
                     Ok("continue")
@@ -1541,7 +1546,10 @@ impl Runner<'_> {
                 let Some(before) = self.before_action.take() else {
                     return self.unconfirmed("planner_no_before");
                 };
-                self.confirm_previous(before, false)
+                Ok(match self.confirm_previous(before, false)? {
+                    "owed_landed" => "continue",
+                    outcome => outcome,
+                })
             }
             "next_line" => {
                 self.replan = true;
@@ -2622,12 +2630,18 @@ impl Runner<'_> {
                 && screen.in_web_area
                 && matches!(cmd, Command::Press(_) | Command::Click(_))
                 && gate::independent_reviewer(self.config);
-        if !force_review
+        let safe = !force_review
             && rating == Rating::Safe
             && !fallback
             && !uncertain_pick
-            && !screen.submit_key(target, cmd)
-        {
+            && !screen.submit_key(target, cmd);
+        // The planner chose this press and rated it in the same reply. Its own
+        // word is not a safety check for a control that can act.
+        let self_rated = safe
+            && self.in_plan
+            && matches!(cmd, Command::Press(_) | Command::Click(_))
+            && matches!(target.role.as_str(), "AXButton" | "AXMenuItem" | "AXMenuButton");
+        if safe && !self_rated {
             self.gate_record(
                 if self.row["lane"] == "exact" || self.row["lane"] == "shortcut" {
                     "structure"
@@ -2665,7 +2679,7 @@ impl Runner<'_> {
             unique: native.is_some_and(|n| n.matches == 1),
         };
         self.row["parent_target_checks"] = json!(checks);
-        if !force_review && checks.eligible() {
+        if !force_review && !self_rated && checks.eligible() {
             self.gate_record("parent_target", "allowlisted_unsure");
             return Ok(false);
         }
@@ -2742,7 +2756,9 @@ impl Runner<'_> {
             self.clean(value)?;
         }
         let config = self.config;
-        let Some(body) = gate::review_request(config, &descriptor) else {
+        let body = gate::review_request(config, &descriptor)
+            .or_else(|| self_rated.then(|| gate::review_body(config, &descriptor)));
+        let Some(body) = body else {
             self.gate_record("actor_gate", "review_unavailable");
             return Ok(true);
         };
@@ -2889,7 +2905,13 @@ impl Runner<'_> {
                 if (proposal.fallback || self.job.multi() || self.pending_observed_change())
                     && let Some(before) = self.before_action.take()
                 {
-                    let outcome = self.confirm_previous(before, proposal.fallback)?;
+                    let outcome = match self.confirm_previous(before, proposal.fallback)? {
+                        // The planner claims the goal and the checker, who
+                        // cannot see the answer, does not contradict it.
+                        "owed_landed" if done >= 0.85 => "answered",
+                        "owed_landed" => return self.unconfirmed("done_unconfirmed"),
+                        outcome => outcome,
+                    };
                     if outcome != "answered" {
                         return Ok(outcome);
                     }
@@ -3647,6 +3669,9 @@ impl Runner<'_> {
                 state["completion_check"] = json!(true);
             }
             self.prepare_verification(state, &before, &after)?;
+            if let Some(check) = &mut self.verification {
+                check.owed = owed && !saving && proof != Some("calculator");
+            }
             if self.job.multi() && flow != Some(plan::Flow::Last) {
                 self.before_action = Some(before);
             }
@@ -3718,10 +3743,14 @@ impl Runner<'_> {
             "target":before.target, "proposed_action":before.action,
             "completion_check":true
         });
+        let owed = before.observed_change && !actor_done;
         self.prepare_verification(evidence, &before, &after)?;
+        if let Some(check) = &mut self.verification {
+            check.owed = owed;
+        }
         let misses = self.misses;
         let outcome = self.verify(actor_done.then_some(&after))?;
-        if outcome == "answered" || self.misses > misses {
+        if outcome == "answered" || outcome == "owed_landed" || self.misses > misses {
             return Ok(outcome);
         }
         self.unconfirmed("verify_not_answered")
@@ -3806,6 +3835,7 @@ impl Runner<'_> {
             },
             after: after.jpeg.clone(),
             visual,
+            owed: false,
         });
         Ok(())
     }
@@ -3816,6 +3846,7 @@ impl Runner<'_> {
             before,
             after,
             visual,
+            owed,
         } = self.verification.take().context("decision_failed")?;
         let images = if visual {
             vec![before.as_slice(), after.as_slice()]
@@ -3866,7 +3897,19 @@ impl Runner<'_> {
             self.recent.effect("model_miss");
             return self.miss();
         }
-        let done = probability(&b["goal_done"]["noul"]).context("invalid_goal_score")? >= 0.85;
+        let goal = probability(&b["goal_done"]["noul"]).context("invalid_goal_score")?;
+        let done = goal >= 0.85;
+        // One application, and the check was only owed for an unjudged change.
+        // The change is judged now. Go on as after any judged action: this
+        // never finishes the run, the next plan or its answer has to.
+        if owed && !done && !self.job.multi() {
+            self.before_action = None;
+            self.recent.effect("model_landed");
+            self.misses = 0;
+            self.landed = true;
+            self.replan = true;
+            return Ok(if goal >= 0.5 { "owed_landed" } else { "owed_unfinished" });
+        }
         if state["completion_check"] == true && !done {
             return self.completion_refusal(
                 if self.job.multi() {

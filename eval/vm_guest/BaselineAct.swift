@@ -15,6 +15,21 @@ if action == "size" {
     print(Int(display.width), Int(display.height))
     exit(0)
 }
+if action == "activate" {
+    // A person starts with the app they ask about in front. Without this the
+    // canary covers the fixture and every click on it is refused.
+    guard let url = app.bundleURL else { exit(77) }
+    let options = NSWorkspace.OpenConfiguration()
+    options.activates = true
+    options.createsNewApplicationInstance = false
+    NSWorkspace.shared.openApplication(at: url, configuration: options)
+    let end = Date().addingTimeInterval(4)
+    while Date() < end {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { exit(0) }
+    }
+    exit(77)
+}
 if action == "screenshot" {
     let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
     func capture() -> Data? {

@@ -1517,6 +1517,42 @@ class DesktopBenchmark(unittest.TestCase):
                 if task in ("L1-5", "L2-4"):
                     self.assertTrue(any("123456" in m["content"] for m in messages))
 
+    def test_ordered_button_reviews(self):
+        expected = {"L1-2": [1], "L1-6": [1], "L2-1": [1], "L2-2": [2],
+                    "L2-3": [2], "L2-5": [1], "L2-6": [1]}
+        for task in bench.SCENARIOS:
+            with self.subTest(task=task):
+                messages = bench.replies(dict(scenario=task, seed=42, locale="en-US"), [20, 30])
+                reviews = [i for i, reply in enumerate(messages) if '"consequential"' in reply["content"]]
+                self.assertEqual(reviews, expected.get(task, []))
+                for i in reviews:
+                    self.assertIn("press #", messages[i - 1]["content"])
+                    self.assertIs(json.loads(messages[i]["content"])["consequential"], task == "L2-6")
+        for task, ids, index in (("L3-5", dict(billing=1, summary=2, draft=3), 3),
+                                 ("L3-6", dict(transfer=1), 1)):
+            messages = bench.replies(dict(scenario=task), ids)
+            self.assertIn("press #", messages[index - 1]["content"])
+            self.assertIs(json.loads(messages[index]["content"])["consequential"], task == "L3-6")
+
+    def test_single_app_review_shape_in_all_guest_scripts(self):
+        message = dict(action="press", submit_key=False,
+                       UNTRUSTED_SCREEN_DATA=dict(label="Save Draft"), structure={})
+
+        def reply(plan, descriptor=message):
+            server = SimpleNamespace(plan=plan)
+            request = dict(messages=[{}, dict(content=json.dumps(descriptor))])
+            return json.loads(bench.l4.scripted_reply(server, request))["consequential"]
+
+        for plan in (
+            [("Export Report", None)], bench.l5.script(dict(scenario="L5-1")),
+            bench.l5.script(dict(scenario="L5-2")), bench.l5.script(dict(scenario="L5-3")),
+            bench.l5.script(dict(scenario="L5-5")), bench.l6.script(dict(scenario="L6-1")),
+            bench.l7.script(dict(scenario="L7-1", locale="en-US", seed=42)),
+        ):
+            with self.subTest(plan=plan):
+                self.assertIs(reply(plan), False)
+        self.assertIs(reply(bench.l5.script(dict(scenario="L5-5")), dict(message, cross_app_data={})), False)
+
     def test_grade_final_state_and_reject_near_misses(self):
         for task, good, bad in [
             ("L1-2", dict(presses=["next"], page_index=2), dict(presses=["back", "next"])),

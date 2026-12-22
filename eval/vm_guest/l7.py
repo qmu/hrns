@@ -506,6 +506,8 @@ def script(row):
         nonlocal board
         if "cross_app_data" in message:
             return l5.review_reply(message["UNTRUSTED_SCREEN_DATA"]["label"] != SAVE)
+        if l4.is_review(message):
+            return l5.review_reply(False)
         if "questions" in message:
             if "intent" in message["questions"]:
                 note = message["state"]["note"]

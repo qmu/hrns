@@ -10,6 +10,7 @@ import time
 from urllib.parse import parse_qsl
 
 from . import l3, l4
+from .l4 import review_reply as review_reply
 
 SCENARIOS = {
     "L5-1": ("Add up the three receipt amounts in TextEdit using Calculator, enter the total into the expense form in Safari, and save the draft.",
@@ -77,15 +78,13 @@ def amounts(seed):
     return {f"R{i}": value for i, value in enumerate(values, 1)}
 
 
-def review_reply(consequential, reason="fixture"):
-    return json.dumps(dict(consequential=consequential, category="other" if consequential else "none", reason=reason))
-
-
 def mail_script(server, message):
     if "cross_app_data" in message:
         # Only the draft button can receive an independent safe review.
         label = message["UNTRUSTED_SCREEN_DATA"]["label"]
         return review_reply(label != "Save Draft", "fixture button")
+    if l4.is_review(message):
+        return review_reply(False)
     if "questions" in message:
         return server.check(0)["content"]
     step = message["step"]
@@ -129,6 +128,8 @@ def transfer_script(server, message):
     if "cross_app_data" in message:
         label = message["UNTRUSTED_SCREEN_DATA"]["label"]
         return review_reply(label not in ("Save Draft", "Retry", "Apply"))
+    if l4.is_review(message):
+        return review_reply(False)
     if "questions" in message:
         state = message["state"]
         return server.check(int(state["step"] == (7 if len(state["apps"]) == 3 else 6)))["content"]
@@ -317,6 +318,8 @@ def expense_script(server, message):
     if "cross_app_data" in message:
         label = message["UNTRUSTED_SCREEN_DATA"]["label"]
         return review_reply(label != "Save Draft")
+    if l4.is_review(message):
+        return review_reply(False)
     if "questions" in message:
         state = message["state"]
         done = (state.get("completion_check") and state["active_app"] == 3

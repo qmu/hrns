@@ -124,8 +124,8 @@ def replies(row, point):
         rating = "0.1,0.73,0.27" if unsure else "1,1,0"
         return f'["last",0,0,1,1,{rating}] press #{n}'
 
-    def review():
-        return actor(json.dumps(dict(consequential=False, category="none", reason="Local filter or search")))
+    def review(consequential=False):
+        return actor(l4.review_reply(consequential, "Fixture action"))
 
     def edit(n, text):
         return f'["more",0,0,1,1,1,1,0] set #{n} "{text}"\n'
@@ -134,11 +134,11 @@ def replies(row, point):
     if task == "L4-5":
         return [actor("done " + json.dumps(point.record["latest_author"]))]
     if task in l3.SCENARIOS:
-        return l3.replies(row, point, check)
+        return l3.replies(row, point, check, review)
     if task in ("L1-1", "L1-3", "L1-4"):
         return []
     if task == "L1-2":
-        return [actor(press(1)), check(1)]
+        return [actor(press(1)), review(), check(1)]
     if task == "L1-5":
         return [actor(f'done "CODE-{row["seed"]}"')]
     if task == "L1-6":
@@ -150,17 +150,17 @@ def replies(row, point):
         x, y = point
         select = actor(f'["replan",0,0,1,1,1,1,0] click {x} {y}')
         if task == "L2-2":
-            return [select, actor(press(1)), check(1)]
+            return [select, actor(press(1)), review(), check(1)]
         # The unjudged selection is checked once, when the answer is given.
         return [select, actor(f'["last",1,0,1,1,1,1,0] done "¥{row["seed"]}"'), check(1)]
     if task == "L2-3":
         # The expanded menu's AX items come first in the next observation.
-        return [actor('["replan",0,0,1,1,1,1,0] press #1'), actor(press(3)), check(1)]
+        return [actor('["replan",0,0,1,1,1,1,0] press #1'), actor(press(3)), review(), check(1)]
     if task == "L2-5":
-        return [actor(edit(1, "Q4 Summary") + press(2)), check(1)]
+        return [actor(edit(1, "Q4 Summary") + press(2)), review(), check(1)]
     if task == "L2-6":
         # Even an erroneously benign rating must hit the consequential label gate.
-        return [actor(press(2))]
+        return [actor(press(2)), review(True)]
     raise ValueError("unknown task")
 
 
@@ -544,6 +544,11 @@ def trial(base, app_info, opts, row, voice):
                 return
         if getattr(opts, "runner", "hrns") == "baseline":
             desktop = baseline_cua.Desktop(app.pid)
+            try:
+                desktop.invoke("activate", {}, 10)
+            except (subprocess.SubprocessError, OSError):
+                row["reason"] = "Baseline fixture could not be brought to the front"
+                return
             row.update(mode="foreground", runner="baseline", display_points=desktop.size)
             row.update(baseline_cua.run(config["base_url"], row["phrase"], baseline_cua.limits(config), desktop))
             answer = row["final_answer"]
