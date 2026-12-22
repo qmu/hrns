@@ -19,6 +19,7 @@ use crate::{
     error::{Context, Result},
     provider::Provider,
     secret_broker::Broker,
+    steer::NoteOrigin,
 };
 use serde_json::{Value, json};
 use std::{
@@ -785,6 +786,8 @@ struct Runner<'a> {
     misses: u8,
     replan: bool,
     waited: bool,
+    wait_view: Option<View>,
+    merged_goal: bool,
     done_recheck: bool,
     watch_save: bool,
     // Consumed by the first command from this observation, before any input.
@@ -1317,6 +1320,7 @@ impl Runner<'_> {
         state: &Value,
         questions: Value,
         images: &[&[u8]],
+        parse: fn(&str, &Value) -> Option<Value>,
     ) -> Result<Value> {
         let config = self.config;
         let mut masked;
@@ -1348,7 +1352,7 @@ impl Runner<'_> {
         #[cfg(test)]
         self.backend.inspect_state(phase, state);
         let answers = self.model_call(phase, images.len(), |model, call| {
-            decider::ask(config, model, state, &questions, images, call)
+            decider::ask_with(config, model, state, &questions, images, call, parse)
         })?;
         self.row["decisions"][phase] = scores(&answers, &questions);
         Ok(answers)
@@ -1549,14 +1553,19 @@ impl Runner<'_> {
         self.check()
     }
 
-    fn classify_note(&mut self, number: usize, text: &str) -> Result<Steer> {
+    fn classify_note(&mut self, number: usize, origin: NoteOrigin, text: &str) -> Result<Steer> {
+        let parse = match origin {
+            NoteOrigin::Typed => decider::parse_typed_steer,
+            NoteOrigin::Microphone => decider::parse,
+        };
         let answers = self.decide(
             &format!("C{number}"),
             &json!({"goal":self.goal,"note":text,"mode":self.job.mode}),
             decider::steer_questions(),
             &[],
+            parse,
         )?;
-        Ok(route(&answers, self.job.mode))
+        Ok(route(&answers, self.job.mode, origin))
     }
 
     // The ordinary Lua steer hook still takes all notes at the next outer request.
@@ -1564,14 +1573,20 @@ impl Runner<'_> {
         let Some(session) = self.ui.session else {
             return Ok(false);
         };
-        let notes = crate::steer::snapshot(self.root, session)
+        let notes = crate::steer::desktop_snapshot(self.root, session)
             .ok()
             .context("steer_unavailable")?;
         let mut redirected = false;
-        for text in notes.into_iter().skip(self.notes) {
+        for (origin, text) in notes.into_iter().skip(self.notes) {
             self.notes += 1;
             self.clean(&text)?;
+            self.row["note_origin"] = json!(match origin {
+                NoteOrigin::Typed => "typed",
+                NoteOrigin::Microphone => "microphone",
+            });
+            self.row["note_route"] = json!("pending");
             if let Some(faster) = spoken::speed_change(&text) {
+                self.row["note_route"] = json!("speed");
                 self.speed = self.speed.adjust(faster);
                 self.row["pointer_speed"] = json!(self.speed);
                 continue;
@@ -1583,7 +1598,9 @@ impl Runner<'_> {
                 self.row["steer_pending"] = json!(true);
                 return Ok(true);
             }
-            match self.classify_note(self.notes, &text)? {
+            let route = self.classify_note(self.notes, origin, &text)?;
+            self.row["note_route"] = json!(route.label());
+            match route {
                 Steer::Stop => bail!("cancelled"),
                 Steer::Redirect => {
                     if text.trim().is_empty() || text.len() > 4096 || text.contains("{{") {
@@ -1606,6 +1623,7 @@ impl Runner<'_> {
                     self.row["goal_redirected"] = json!(true);
                     self.ui.direct = false; // a redirected goal is never the original direct request
                     self.goal = text;
+                    self.merged_goal = false;
                     self.answer = None;
                     self.landed = false;
                     self.misses = 0;
@@ -1795,8 +1813,14 @@ impl Runner<'_> {
         };
         self.row["observe_ms"] = json!(start.elapsed().as_millis());
         let view = view?;
+        let wait_view = self.wait_view.take();
         if self.steer()? {
             self.completion.observe(self.backend.observation_loss());
+        } else if wait_view.as_ref() == Some(&view) {
+            self.merge_pending_clause()?;
+        }
+        if !self.job.can_observe(self.config, &self.goal) {
+            bail!("target_denied")
         }
         // A speculative tree has no live handles. Local decisions and answers
         // must use a fresh, complete observation, including static text.
@@ -1875,6 +1899,7 @@ impl Runner<'_> {
             || (self.job.mode == Mode::Background
                 && !self.job.multi()
                 && self.notes > 0
+                && !self.merged_goal
                 && spoken::followup_question(&self.goal))
         {
             if self.notes > 0 && spoken::followup_question(&self.goal) {
@@ -1993,7 +2018,7 @@ impl Runner<'_> {
                     gate::CROSS_APP
                 ));
             }
-            let a = self.decide("A", &state, q, &images)?;
+            let a = self.decide("A", &state, q, &images, decider::parse)?;
             self.observations[self.slot]
                 .last_image
                 .clone_from(&view.jpeg);
@@ -2257,7 +2282,7 @@ impl Runner<'_> {
                 ));
                 let q = json!({"consequential":question});
                 let answer = self
-                    .decide("actor_press", state, q, &images)
+                    .decide("actor_press", state, q, &images, decider::parse)
                     .inspect_err(|_| {
                         self.gate_record("decider", "actor_press_failed");
                     })?;
@@ -2441,6 +2466,11 @@ impl Runner<'_> {
                     {
                         break;
                     }
+                }
+                // Compare with the next step's fresh observation after routing
+                // any notes that arrived while the actor waited.
+                if self.series() && self.pending_clause_fits() {
+                    self.wait_view = Some(view);
                 }
                 self.waited = true;
                 self.replan = true;
@@ -3293,7 +3323,7 @@ impl Runner<'_> {
         } else {
             vec![]
         };
-        let b = self.decide("B", &state, verification(self.job.multi()), &images)?;
+        let b = self.decide("B", &state, verification(self.job.multi()), &images, decider::parse)?;
         if self.watch_save {
             self.check_save(false)?;
         }
@@ -3463,6 +3493,8 @@ fn execute_inner(
         misses: 0,
         replan: false,
         waited: false,
+        wait_view: None,
+        merged_goal: false,
         done_recheck: false,
         watch_save: false,
         #[cfg(target_os = "macos")]
@@ -3526,10 +3558,14 @@ fn execute_inner(
             }
             r.begin();
             r.stopping = true;
+            r.row["note_origin"] = json!("typed");
+            r.row["note_route"] = json!("stop");
             // Only the text-only stop classifier may read a reply after the
             // brake latches. The outer cancellation flag still takes precedence.
-            let classified =
-                idle_transport::interruptible(|| false, || r.classify_note(index + 1, &note));
+            let classified = idle_transport::interruptible(
+                || false,
+                || r.classify_note(index + 1, NoteOrigin::Typed, &note),
+            );
             if !matches!(classified, Ok(Steer::Stop)) {
                 r.row["steer_unconfirmed"] = json!(true);
             }

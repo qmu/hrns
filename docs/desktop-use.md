@@ -609,6 +609,9 @@ action, the worker can spend up to 100 ms on the usual steering classification
 if a step remains. Its reply cannot restart the operation. Longer instructions
 such as “stop after saving” use ordinary steering.
 
+Typed follow-ups are routed by intent, while microphone input still needs to be identified as speech addressed to the agent.
+If the actor waits and the screen observation stays the same, the next queued clause is appended to the current goal for replanning when it fits within 4096 bytes.
+
 Press Esc twice within one second to cancel when the listener is attached.
 In background, only two separate unmodified Esc presses count, even in
 unattended runs. Ordinary typing, clicks, scrolling and movement do not interrupt it.

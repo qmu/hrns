@@ -18,6 +18,12 @@ pub(crate) const NOTE_BYTES: usize = 8 * 1024;
 pub(crate) const MAX_NOTES: usize = 16;
 const SPOOL_BYTES: u64 = 256 * 1024;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoteOrigin {
+    Typed,
+    Microphone,
+}
+
 fn spool_name(session: &str) -> String {
     format!("steer-{:x}.jsonl", Sha256::digest(session.as_bytes()))
 }
@@ -35,14 +41,22 @@ impl Locked {
         }
         Ok(Self(file))
     }
-    fn notes(&mut self, session:&str,take:bool) -> Result<Vec<String>> {
+    fn notes(&mut self, session:&str,take:bool) -> Result<Vec<(NoteOrigin, String)>> {
         Ok(self.entries()?.into_iter().filter_map(|entry|{
             #[cfg(any(target_os="macos",test))]
             if let Some(data)=entry["voice"].as_str() {
-                return crate::desktop::voice::spool::read(session,data,take);
+                return crate::desktop::voice::spool::read(session,data,take)
+                    .map(|text| (NoteOrigin::Microphone, text));
             }
             let _=(session,take);
-            entry["text"].as_str().map(str::to_owned)
+            entry["text"].as_str().map(|text| {
+                let origin = if entry.get("voice").is_none() {
+                    NoteOrigin::Typed
+                } else {
+                    NoteOrigin::Microphone
+                };
+                (origin, text.to_owned())
+            })
         }).collect())
     }
     fn entries(&mut self) -> Result<Vec<Value>> {
@@ -122,7 +136,13 @@ pub(crate) fn waiting(root: &Path, session: &str) -> usize {
 
 /// Inspect a running desktop turn without consuming the outer conversation's notes.
 pub(crate) fn snapshot(root: &Path, session: &str) -> Result<Vec<String>> {
-    Locked::open(root, session)?.notes(session,false)
+    Ok(Locked::open(root, session)?.notes(session,false)?.into_iter().map(|(_, text)| text).collect())
+}
+
+/// Inspect the same pending notes with their origin for desktop routing.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn desktop_snapshot(root: &Path, session: &str) -> Result<Vec<(NoteOrigin, String)>> {
+    Locked::open(root, session)?.notes(session, false)
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -204,7 +224,7 @@ pub(crate) fn take(root: &Path, session: &str) -> Result<Vec<String>> {
         spool.0.set_len(0)?;
         spool.0.sync_data()?;
     }
-    Ok(notes)
+    Ok(notes.into_iter().map(|(_, text)| text).collect())
 }
 
 /// The text a leftover set of notes becomes when it is sent as the next request.
@@ -250,6 +270,11 @@ mod tests {
         let raw=std::fs::read_to_string(root.0.join(".hrns").join(spool_name("main"))).unwrap();
         assert!(!raw.contains("background") && !raw.contains("redirect"));
         assert_eq!(snapshot(&root.0,"main").unwrap().len(),3);
+        assert_eq!(desktop_snapshot(&root.0, "main").unwrap(), [
+            (NoteOrigin::Microphone, "background".into()),
+            (NoteOrigin::Microphone, "redirect".into()),
+            (NoteOrigin::Typed, "typed".into()),
+        ]);
         accept_redirect(&root.0,"main",1,"redirect").unwrap();
         assert_eq!(take(&root.0,"main").unwrap(),["redirect","typed"]);
     }

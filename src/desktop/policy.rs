@@ -762,7 +762,26 @@ pub(super) enum Steer {
     Ignore,
 }
 
-pub(super) fn route(answers: &Value, mode: Mode) -> Steer {
+impl Steer {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Stop => "stop",
+            Self::Redirect => "redirect",
+            Self::Pause => "pause",
+            Self::Ignore => "ignore",
+        }
+    }
+}
+
+pub(super) fn route(answers: &Value, mode: Mode, origin: crate::steer::NoteOrigin) -> Steer {
+    if origin == crate::steer::NoteOrigin::Typed {
+        return match answers["intent"]["choice"].as_str() {
+            Some("stop_now") => Steer::Stop,
+            Some("approve_pending" | "ignore") => Steer::Ignore,
+            // Unknown or missing intent still goes through the redirect checks.
+            _ => Steer::Redirect,
+        };
+    }
     match probability(&answers["for_agent"]["noul"]) {
         Some(n) if n >= 0.70 => match answers["intent"]["choice"].as_str() {
             Some("stop_now") => Steer::Stop,

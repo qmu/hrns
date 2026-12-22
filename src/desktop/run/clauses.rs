@@ -40,9 +40,38 @@ impl Runner<'_> {
             && (unfinished(&self.goal) || !self.pending.is_empty())
     }
 
+    pub(super) fn pending_clause_fits(&self) -> bool {
+        self.pending.front().is_none_or(|next| self.goal.len() + 1 + next.len() <= 4096)
+    }
+
+    pub(super) fn merge_pending_clause(&mut self) -> Result<()> {
+        let Some(next) = self.pending.front() else {
+            return Ok(());
+        };
+        if !self.pending_clause_fits() {
+            return Ok(());
+        }
+        let merged = format!("{} {next}", self.goal);
+        self.clean(&merged)?;
+        self.pending.pop_front();
+        self.goal = merged;
+        self.merged_goal = true;
+        self.ui.direct = false;
+        self.answer = None;
+        self.before_action = None;
+        self.verification = None;
+        self.landed = false;
+        self.done_recheck = false;
+        self.misses = 0;
+        self.replan = true;
+        self.row["pending_clauses"] = json!(self.pending.len());
+        self.row["clause_merged"] = json!(true);
+        Ok(())
+    }
+
     // Every exit (including planner and local proof) goes through this barrier.
     pub(super) fn finish_clause(&mut self, code: &'static str) -> Result<&'static str> {
-        if !self.series() {
+        if !self.series() || self.wait_view.is_some() {
             return Ok(code);
         }
         if code != "answered" && !(code == "continue" && self.landed) {
@@ -60,6 +89,7 @@ impl Runner<'_> {
             }
             if let Some(next) = self.pending.pop_front() {
                 self.goal = next;
+                self.merged_goal = false;
                 self.completion = completion::Log::default();
                 self.ui.direct = false;
                 self.before_action = None;

@@ -1955,14 +1955,14 @@ fn steer_fixture_thresholds_and_no_consent_by_classification() {
         (0.699, Steer::Pause),
         (0.7, Steer::Stop),
     ] {
-        assert_eq!(route(&c(score, "stop_now"), Mode::Drive), expected);
+        assert_eq!(route(&c(score, "stop_now"), Mode::Drive, crate::steer::NoteOrigin::Microphone), expected);
     }
-    assert_eq!(route(&c(0.6, "stop_now"), Mode::Guide), Steer::Ignore);
+    assert_eq!(route(&c(0.6, "stop_now"), Mode::Guide, crate::steer::NoteOrigin::Microphone), Steer::Ignore);
     assert_eq!(
-        route(&c(0.7, "redirect_goal"), Mode::Background),
+        route(&c(0.7, "redirect_goal"), Mode::Background, crate::steer::NoteOrigin::Microphone),
         Steer::Redirect
     );
-    assert_eq!(route(&c(1., "approve_pending"), Mode::Drive), Steer::Ignore);
+    assert_eq!(route(&c(1., "approve_pending"), Mode::Drive, crate::steer::NoteOrigin::Microphone), Steer::Ignore);
     for intent in ["stop_now", "redirect_goal", "ignore"] {
         let mut b = Fake {
             interactive: true,
@@ -1972,7 +1972,7 @@ fn steer_fixture_thresholds_and_no_consent_by_classification() {
         let (r, rows) = simulate(
             &mut b,
             false,
-            vec![json!({"answers":c(0.7,intent)}), decision(), landed()],
+            vec![json!({"answers":c(0.40,intent)}), decision(), landed()],
             1,
             3,
         );
@@ -7778,6 +7778,148 @@ fn paced_clauses_ignore_background_speech_and_preserve_order() {
             b.timed_notes[3].1
         ])
     );
+}
+
+#[test]
+fn four_typed_invoice_clauses_reach_the_due_date() {
+    let mut b = Fake {
+        interactive: true,
+        voice_goal: Some("Waiting for directions"),
+        change: Some("detail"),
+        timed_notes: vec![
+            (1, "First switch to the Invoices tab..."),
+            (2, "then turn on the Overdue Only toggle..."),
+            (20, "open the top invoice in the list..."),
+            (40, "and tell me its due date."),
+        ],
+        ..Default::default()
+    };
+    let add = json!({"answers":{"for_agent":{"noul":0.40},"intent":{"choice":"redirect_goal","confidence":0.95}}});
+    let (r, rows) = simulate(
+        &mut b,
+        false,
+        vec![
+            ask_actor_press(), actor("wait"),
+            add.clone(), decision(), landed(),
+            add.clone(), decision(), landed(),
+            add.clone(), decision(), landed(),
+            add, actor(r#"done "2027-03-02""#),
+        ],
+        5,
+        14,
+    );
+    assert_eq!(r["answer"], "2027-03-02", "{r} {rows:?}");
+    assert_eq!(b.actions.len(), 3);
+    for i in 1..=4 {
+        let call = format!("C{i}");
+        let row = rows.iter().find(|row| row["decisions"][&call].is_object()).unwrap();
+        assert_eq!(row["decisions"][&call]["for_agent"]["noul"], 0.40);
+        assert_eq!(row["note_origin"], "typed");
+        assert_eq!(row["note_route"], "redirect");
+    }
+    for (_, note) in b.timed_notes {
+        assert!(!rows.iter().any(|row| row.to_string().contains(note)));
+    }
+}
+
+#[test]
+fn unchanged_wait_merges_once_and_keeps_history() {
+    let first = "First open the tab...";
+    let second = "then inspect the list...";
+    let third = "open the first item...";
+    let mut b = Fake {
+        interactive: true,
+        voice_goal: Some(first),
+        timed_notes: vec![(1, second), (2, third)],
+        ..Default::default()
+    };
+    let add = json!({"answers":{"for_agent":{"noul":0.40},"intent":{"choice":"redirect_goal"}}});
+    let (r, rows) = simulate(
+        &mut b,
+        false,
+        vec![
+            decision(), landed(), add.clone(), add,
+            ask_actor_press(), actor("wait"),
+            ask_actor_press(), actor("wait"),
+            ask_actor_press(), actor("wait"),
+        ],
+        4,
+        12,
+    );
+    assert_eq!(r["stop_reason"], "step_limit", "{rows:?}");
+    assert_eq!(b.actions.len(), 1);
+    assert!(rows[1]["dispatch"].is_null());
+    assert_eq!(rows[2]["clause_merged"], true);
+    assert_eq!(rows[2]["pending_clauses"], 0);
+    assert!(rows[3]["clause_merged"].is_null());
+    let requests = b.actor_requests.borrow();
+    assert_eq!(requests.len(), 3);
+    let states: Vec<Value> = requests.iter().map(|request| {
+        serde_json::from_str(request["messages"][1]["content"].as_str().unwrap()).unwrap()
+    }).collect();
+    assert_eq!(states[0]["goal"], second);
+    let merged = format!("{second} {third}");
+    for state in &states[1..] {
+        assert_eq!(state["goal"], merged);
+        assert_eq!(state["recent"], states[0]["recent"]);
+        assert!(!state["recent"].as_array().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn oversized_wait_merge_keeps_the_pending_clause() {
+    let first = "First open the tab...";
+    let mut b = Fake {
+        interactive: true,
+        voice_goal: Some(first),
+        note: Some(format!("then {}...", "a".repeat(4080))),
+        ..Default::default()
+    };
+    let add = json!({"answers":{"for_agent":{"noul":1},"intent":{"choice":"redirect_goal"}}});
+    let (r, rows) = simulate(
+        &mut b,
+        false,
+        vec![add, ask_actor_press(), actor("wait"), ask_actor_press(), actor("wait")],
+        2,
+        8,
+    );
+    assert_eq!(r["stop_reason"], "step_limit", "{rows:?}");
+    assert_eq!(rows[0]["pending_clauses"], 1);
+    assert!(rows[1]["clause_merged"].is_null());
+    assert!(b.actions.is_empty());
+    let requests = b.actor_requests.borrow();
+    assert_eq!(requests.len(), 2);
+    let state: Value = serde_json::from_str(requests[1]["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(state["goal"], first);
+}
+
+#[test]
+fn typed_intent_ignores_address_score_and_cannot_confirm() {
+    use crate::steer::NoteOrigin::{Microphone, Typed};
+
+    let redirect = json!({"for_agent":{"noul":0.40},"intent":{"choice":"redirect_goal"}});
+    assert_eq!(route(&redirect, Mode::Background, Typed), Steer::Redirect);
+    assert_eq!(route(&redirect, Mode::Background, Microphone), Steer::Ignore);
+    for choice in [Value::Null, json!("unknown")] {
+        let answers = json!({"intent":{"choice":choice}});
+        assert_eq!(route(&answers, Mode::Background, Typed), Steer::Redirect);
+        assert!(decider::parse_typed_steer(&answers.to_string(), &decider::steer_questions()).is_some());
+    }
+    let mut b = Fake {
+        interactive: true,
+        voice_goal: Some("click Send"),
+        note: Some("Yes, approve the action".into()),
+        dangerous: true,
+        deny: true,
+        ..Default::default()
+    };
+    let approval = json!({"answers":{"for_agent":{"noul":0.40},"intent":{"choice":"approve_pending"}}});
+    let (r, rows) = simulate(&mut b, false, vec![approval], 1, 3);
+    assert_eq!(r["stop_reason"], "confirmation_denied", "{rows:?}");
+    assert_eq!(b.prompts, 1);
+    assert!(b.actions.is_empty());
+    assert_eq!(rows[0]["note_origin"], "typed");
+    assert_eq!(rows[0]["note_route"], "ignore");
 }
 
 #[test]

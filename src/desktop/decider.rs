@@ -118,6 +118,18 @@ pub(super) fn ask(
     images: &[&[u8]],
     call: &mut Call,
 ) -> Result<Value> {
+    ask_with(config, model, state, questions, images, call, parse)
+}
+
+pub(super) fn ask_with(
+    config: &Config,
+    model: &mut Provider,
+    state: &Value,
+    questions: &Value,
+    images: &[&[u8]],
+    call: &mut Call,
+    parse: fn(&str, &Value) -> Option<Value>,
+) -> Result<Value> {
     let name = config.desktop_decider();
     let mut req = json!({"state":state,"questions":questions});
     if !images.is_empty() {
@@ -165,6 +177,16 @@ pub(super) fn content(response: &Value) -> Result<&str> {
         bail!("decision_failed")
     }
     msg["content"].as_str().context("decision_failed")
+}
+
+pub(super) fn parse_typed_steer(text: &str, questions: &Value) -> Option<Value> {
+    let answers = crate::controller::json::parse_bounded(text.as_bytes(), 16384).ok()?;
+    answers.as_object()?;
+    let intent = &answers["intent"];
+    if intent["choice"].as_str().is_some_and(|choice| questions["intent"]["criteria"].get(choice).is_some()) {
+        parse(&json!({"intent":intent}).to_string(), &json!({"intent":questions["intent"]}))?;
+    }
+    Some(answers)
 }
 
 pub(super) fn parse(text: &str, questions: &Value) -> Option<Value> {
