@@ -219,16 +219,19 @@ impl Runner<'_> {
 
     pub(super) fn completion_history(&mut self, state: &mut Value, after: &View) -> Result<()> {
         self.record_observation(after, true)?;
-        // A later read or edit can also mask earlier observations.
+        // Call B masks these observations together with the current screen.
         let mut log = json!(self.completion);
         for action in log["actions"].as_array_mut().unwrap() {
             action.as_object_mut().unwrap().remove("value");
         }
-        self.memory.mask(&mut log);
         // The decider keeps seeing other apps only as counts and digests. It
         // already has the current app in after_ax and after_static_text.
         state["recent"] = log["actions"].take();
         state["incomplete"] = json!(self.completion.incomplete.is_some());
+        Ok(())
+    }
+
+    pub(super) fn fit_completion_history(&mut self, state: &mut Value) -> Result<()> {
         if serde_json::to_vec(state)?.len() > 62 * 1024 {
             state["ax"] = json!([state["target"]]);
             state["before_ax_truncated"] = json!(true);

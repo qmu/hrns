@@ -120,6 +120,8 @@ If pressing a save or commit button changes the screen, hrns skips a second pres
 
 If a run stops with `completion_unconfirmed`, check `completion_check` in the last step. For example, `no_evidence` means the fresh observation showed no evidence of an effect. `reground_visual` means the verifier requested another look at the screen.
 
+The verifier sees screen echoes of read values and edits absent from the goal as stable placeholders, with surrounding text preserved. It receives images only when those values cannot be visible. When local evidence shows an effect, an external-block judgment uses one of the three attempts before stopping.
+
 Add `--voice` or type `/voice` in the TUI. Allow Microphone and Speech Recognition. Press Ctrl+T to start recording and again to finish. Type `/voice` to disable it. Recognition runs on the Mac. By default, final transcripts go to the parent model. The Mac speaks short replies. Say “stop stop” or press Esc twice to stop.
 
 The system locale is the default. Set `"voice_locale": "en-US"` to choose US English. With `"voice_mode": "open"`, continuous listening sends final transcripts, including background speech, to the decider except for local controls. Only speech with a `for_agent` probability of at least 0.70 is accepted. Speech cannot approve actions.

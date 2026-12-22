@@ -151,6 +151,8 @@ pub(crate) fn accept(config: &Config, provider: &mut Provider, text: &str) -> Re
             timing: Value::Null,
             run_deadline: None,
         },
+        #[cfg(test)]
+        |_| {},
     )?))
 }
 

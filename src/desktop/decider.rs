@@ -117,6 +117,7 @@ pub(super) fn ask(
     questions: &Value,
     images: &[&[u8]],
     call: &mut Call,
+    #[cfg(test)] inspect: impl FnOnce(&Value),
 ) -> Result<Value> {
     let name = config.desktop_decider();
     let mut req = json!({"state":state,"questions":questions});
@@ -130,6 +131,8 @@ pub(super) fn ask(
     }
     if name != "chat" {
         req["model"] = json!(name);
+        #[cfg(test)]
+        inspect(&req);
         let mut reply = call.send(config, false, |end| model.decide_until(req, Some(end)))?;
         if !reply["error"].is_null() || !reply["answers"].is_object() {
             bail!("decision_failed")
@@ -148,6 +151,8 @@ pub(super) fn ask(
     let options = options(config, 256, true);
     let body = json!({"messages":[{"role":"system","content":PROMPT},
         {"role":"user","content":req.to_string()}],"options":options});
+    #[cfg(test)]
+    inspect(&json!({"body":body,"images":frames}));
     let response = call.send(config, false, |end| {
         model.desktop_chat(body, frames.as_array().unwrap(), end)
     })?;

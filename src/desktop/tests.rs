@@ -188,6 +188,7 @@ fn target_must_still_match() {
 
 #[derive(Default)]
 struct Fake {
+    decision_requests: std::cell::RefCell<Vec<Value>>,
     #[cfg(target_os = "macos")]
     scripted_mac: Option<super::macos::Mac>,
     apps: Option<Vec<String>>,
@@ -310,6 +311,9 @@ impl Backend for Fake {
         &self.choices
     }
     fn inspect_state(&self, phase: &str, state: &Value) {
+        if phase == "decision_request" {
+            self.decision_requests.borrow_mut().push(state.clone());
+        }
         if phase == "actor_gate" {
             self.gate_requests.borrow_mut().push(state.clone());
         }
@@ -2985,7 +2989,8 @@ fn check_ambiguous_press(change: &'static str) {
             vec![decision(), blocked]
         };
         let (r, rows) = simulate(&mut b, false, replies, 1, 2);
-        assert_eq!(r["stop_reason"], "blocked_external", "{change}: {rows:?}");
+        assert_eq!(r["stop_reason"], "step_limit", "{change}: {rows:?}");
+        assert_eq!(rows[0]["outcome"], "continue");
         assert!(rows[0]["effect"].is_null());
         assert!(rows[0]["model_calls"]["B"].is_object());
     }
@@ -3575,7 +3580,7 @@ fn jev_desktop_uses_only_the_granted_decision_route() {
     ).unwrap();
     let mut call = decider::Call { timing: Value::Null, run_deadline: None };
     let reply = decider::ask(&config, &mut provider, &json!("stop"), &decider::steer_questions(),
-        &[], &mut call).unwrap();
+        &[], &mut call, |_| {}).unwrap();
     assert_eq!(reply, answers);
     assert_eq!(provider.request_counts(), (0, 1));
     assert_eq!(provider.budget_status()["decision_tokens"], 15);
@@ -8092,8 +8097,29 @@ fn completion_protected_text_invalid_scores_and_external_blocks_cannot_be_overri
     let mut malformed = low_goal();
     malformed["answers"]["effect_landed"]["noul"] = json!(0.1);
     malformed["answers"]["goal_done"]["noul"] = Value::Null;
+    let mut b = Fake::default();
+    let mut miss = landed();
+    miss["answers"]["effect_landed"]["noul"] = json!(0.2);
+    let (result, rows) = simulate(
+        &mut b,
+        false,
+        vec![
+            decision(),
+            miss,
+            ask_actor_press(),
+            actor(r#"done "actor claim""#),
+            blocked,
+            ask_actor_press(),
+            actor(r#"fail "replanned""#),
+        ],
+        3,
+        8,
+    );
+    assert_eq!(rows[1]["outcome"], "continue");
+    assert_eq!(result["stop_reason"], "actor_stopped");
+    assert!(b.completion_requests.borrow().is_empty());
+
     for (check, expected) in [
-        (blocked, "blocked_external"),
         (malformed, "invalid_goal_score"),
         (landed(), "answered"),
     ] {
@@ -8244,4 +8270,163 @@ fn completion_type_value_stays_out_of_b_gate_and_journal() {
     ] {
         assert!(!v.to_string().contains("private-typed"));
     }
+}
+
+#[test]
+fn decision_requests_mask_numeric_reads_after_acquisition() {
+    for source in ["1,234", "1234", "１，２３４", "１２３４"] {
+        let variants = ["1,234", "1234", "１，２３４", "１２３４"];
+        let mut b = Fake {
+            chat: false,
+            source: Some(source),
+            lines: variants.iter().map(|value| format!("金額{value}円")).collect(),
+            ..mail_fake()
+        };
+        let ask = ask_actor_press();
+        let (_, rows) = simulate(
+            &mut b,
+            false,
+            vec![
+                ask.clone(),
+                actor("read #2"),
+                ask.clone(),
+                actor("app 2"),
+                ask.clone(),
+                actor("set #1 $m1"),
+                review(false),
+                ask,
+                actor(r#"done "checked""#),
+                landed(),
+            ],
+            4,
+            12,
+        );
+        let requests = b.decision_requests.borrow();
+        let phases: Vec<_> = requests.iter().map(|v| v["phase"].as_str().unwrap()).collect();
+        assert_eq!(phases, ["A", "A", "A", "A", "B"], "{rows:?}");
+        for entry in &requests[1..] {
+            let serialized = entry["request"].to_string();
+            for value in variants {
+                assert!(!serialized.contains(value), "{}: {serialized}", entry["phase"]);
+            }
+            assert!(entry["request"].get("images").is_none());
+        }
+        let check = &requests[4]["request"]["state"];
+        assert_eq!(check["after_static_text"], json!(["金額[m1]円", "金額[m1]円", "金額[m1]円", "金額[m1]円"]));
+    }
+}
+
+#[test]
+fn verification_sends_frames_only_when_edits_are_already_in_goal() {
+    for (goal, visible) in [
+        ("Set retries to 3 using the red control", true),
+        ("Set retries to 30 using the red control", false),
+    ] {
+        let mut b = Fake {
+            mode: Some(Mode::Drive),
+            unattended: true,
+            voice_goal: Some(goal),
+            samples: vec!["Retries: 30", "Retries: 3"],
+            ..Default::default()
+        };
+        let (result, rows) = simulate(
+            &mut b,
+            false,
+            vec![ask_actor_press(), actor(r#"type "3""#), review(false), landed()],
+            1,
+            8,
+        );
+        assert_eq!(result["stop_reason"], "answered", "{rows:?}");
+        let requests = b.decision_requests.borrow();
+        let request = &requests.iter().find(|v| v["phase"] == "B").unwrap()["request"];
+        assert_eq!(
+            request["images"].as_array().map_or(0, Vec::len),
+            if visible { 2 } else { 0 },
+            "{request}"
+        );
+        assert_eq!(
+            request["state"]["after_static_text"],
+            json!([if visible { "Retries: 3" } else { "Retries: [typed1]" }])
+        );
+    }
+}
+
+#[test]
+fn external_block_counts_toward_the_miss_limit_with_local_evidence() {
+    for (unchanged, local_proof) in [(false, false), (true, false), (false, true)] {
+        let mut b = Fake {
+            chat: true,
+            apps: Some(vec!["First".into(), "Second".into()]),
+            unchanged,
+            effects: local_proof,
+            ..Default::default()
+        };
+        let plan = actor(if local_proof {
+            r#"["last",0,0,1,1,1,1,0] set #2 "3""#
+        } else {
+            r#"["last",0,0,1,1,1,1,0] press #1"#
+        });
+        let blocked_chat = actor(
+            r#"{"goal_done":{"noul":0},"effect_landed":{"noul":0},"recovery":{"choice":"blocked_external","confidence":1,"probabilities":{"continue":0,"reground_visual":0,"replan_actor":0,"blocked_external":1}}}"#,
+        );
+        let (result, rows) = simulate(
+            &mut b,
+            false,
+            [plan, blocked_chat].into_iter().cycle().take(6).collect(),
+            3,
+            8,
+        );
+        assert_eq!(
+            result["stop_reason"],
+            if unchanged { "blocked_external" } else { "effect_not_observed" },
+            "{rows:?}"
+        );
+        assert_eq!(b.actions.len(), if unchanged { 1 } else { 3 });
+        assert!(b.checks.borrow().iter().all(|state| state["local_effect"] == local_proof));
+    }
+}
+
+#[test]
+fn decision_requests_mask_read_echoes_in_choices_press_review_and_notes() {
+    let label = "金額１，２３４円";
+    let mut b = Fake {
+        apps: Some(vec!["First".into(), "Second".into()]),
+        scopes: Some(serde_json::from_value(json!({
+            "First":[["AXButton", label]], "Second":[]
+        })).unwrap()),
+        controls: Some(vec![Element { label: label.into(), ..element(1) }, element(2)]),
+        source: Some("1,234"),
+        interactive: true,
+        timed_notes: vec![(1, "金額１２３４円")],
+        ..allowed_press()
+    };
+    let ask = ask_actor_press();
+    let (result, rows) = simulate(
+        &mut b,
+        false,
+        vec![
+            ask.clone(), actor("read #2"),
+            ask.clone(), actor("wait"),
+            json!({"answers":{"for_agent":{"noul":0},"intent":{"choice":"ignore"}}}),
+            ask, actor("press #1"), binary_decision(0.1, 1.), landed(),
+        ],
+        3,
+        10,
+    );
+    assert_eq!(result["stop_reason"], "answered", "{rows:?}");
+    let requests = b.decision_requests.borrow();
+    let phases: Vec<_> = requests.iter().map(|v| v["phase"].as_str().unwrap()).collect();
+    assert_eq!(phases, ["A", "A", "C1", "A", "actor_press", "B"], "{rows:?}");
+    for entry in &requests[1..] {
+        let serialized = entry["request"].to_string();
+        for value in ["1,234", "1234", "１，２３４", "１２３４"] {
+            assert!(!serialized.contains(value), "{}: {serialized}", entry["phase"]);
+        }
+    }
+    assert_eq!(requests[2]["request"]["state"]["note"], "金額[m1]円");
+    assert_eq!(
+        requests[3]["request"]["questions"]["pick_action"]["criteria"]["c1"],
+        "press #1 (AXButton 金額[m1]円)"
+    );
+    assert_eq!(requests[4]["request"]["state"]["target"]["label"], "金額[m1]円");
 }
