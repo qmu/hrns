@@ -209,7 +209,7 @@ final class LadderWindow: NSWindow, NSTableViewDataSource, NSTableViewDelegate, 
         }
         add(message, 24, 426, 430, 32)
         center()
-        if activate {
+        if activate || args.contains("--baseline") {
             NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
                 if self.task == "L1-4" && event.keyCode == 3 && event.modifierFlags.contains(.command) {
                     self.keys.append(3)
@@ -218,6 +218,8 @@ final class LadderWindow: NSWindow, NSTableViewDataSource, NSTableViewDelegate, 
                 }
                 return event
             }
+        }
+        if activate {
             makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
         } else {
