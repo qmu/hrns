@@ -37,9 +37,9 @@ app="$PWD/BenchRunner.app"
 client=org.qmu.hrns.BenchRunner
 codesign --verify --strict -R="identifier \"$client\"" "$app"
 grant_services "$app" "$client" 0 kTCCServiceAccessibility kTCCServiceScreenCapture kTCCServiceListenEvent kTCCServicePostEvent
-# L7 alone stages ParityFixture. Bind only Post Event to the standalone
+# L7 and live R1 use hrns drive. Bind only Post Event to the standalone
 # executable by absolute path (client_type 1) and its own code requirement.
-if [[ -d ./ParityFixture.app ]]; then
+if [[ -d ./ParityFixture.app || ( -d ./ReactionFixture.app && -x ./hrns ) ]]; then
     [[ -f ./hrns && -x ./hrns && ! -L ./hrns ]]
     codesign --verify --strict "$PWD/hrns"
     grant_services "$PWD/hrns" "$PWD/hrns" 1 kTCCServicePostEvent

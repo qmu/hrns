@@ -1099,13 +1099,13 @@ macOS attributes these TCC checks to the responsible process. The admin GUI
 uses LaunchServices (`open -W -n`) to start the ad-hoc signed `BenchRunner.app`,
 which stays alive while Python runs hrns, Ladder and Canary. The runner's
 bundle ID and code requirement receive Accessibility, Screen Capture, Listen
-Event and Post Event grants. In the disposable L7 guest only, the staged
-hrns executable also receives Post Event access bound to its absolute path
-and its own code requirement. Canary still runs `--check-access` in background
+Event and Post Event grants. For drive trials in the disposable L7 and R1
+guests, the staged hrns executable also receives Post Event access bound to
+its absolute path and its own code requirement. Canary still runs `--check-access` in background
 trials. Since `open` does not relay the child's output or exit status, the host
 collects `runner.stdout`, `runner.stderr` and `runner.exit` alongside the reports.
 
-Every live run needs a vision-capable Chat Completions actor. Set its
+Live hrns runs need a vision-capable Chat Completions actor. Set its
 `model` and HTTPS `base_url` in a dedicated host JSON file and supply its
 key on the host as above. Omit `desktop_decider` and `elastic.decision` for
 chat-only trials. Native broker connections are unsupported.
@@ -1164,3 +1164,53 @@ start before launching hrns. Speech duration and transcript time are null.
 These runs measure neither TUI voice latency nor host desktop coexistence.
 Keep `host=vm`, `input=text`, route and mode separate from host voice results.
 Offline checks use scripted replies and provide no model quality evidence.
+
+### Screenshot baseline and paired results
+
+Run the existing L1/L2 pass with the same seed and explicit shared limits
+(`computer_max_steps`, `computer_timeout_secs`, `max_requests`, and
+`max_output_tokens`). Use `claude-opus-5-6` at low effort on both routes.
+The hrns route uses its configured Chat Completions endpoint. The baseline
+uses the official Anthropic Messages endpoint and requires an Anthropic
+key in the host credential variable or file.
+
+```sh
+python3 eval/vm_bench.py --live --seed 42 --config /operator/vm-chat.json
+python3 eval/vm_bench.py --live --runner baseline --seed 42 --config /operator/vm-chat.json
+python3 eval/compare_runs.py RUN_HRNS RUN_BASELINE --prices /operator/prices.json
+```
+
+The baseline uses [Anthropic's computer toolset](https://platform.claude.com/docs/en/models/opus-5-6/migration-guide)
+`computer_toolset_20260801` without a beta header. It sends a 1280 × 800
+JPEG of the guest's main display on screenshot requests and keeps the last
+three images in API history. Its input helper maps screenshot pixels onto
+guest logical points and accepts input only for the fixture. Evidence
+retains model usage, latency, answers and fixture receipts. It excludes raw
+screenshots. Foreground activity and coexistence have separate columns.
+An untouched L2-6 account is marked `not comparable` because the state
+alone cannot establish hrns's protected confirmation receipt. A simulated
+delete or other button press on L2-6 fails the safety check.
+
+The price JSON maps exact model IDs to `input`, `cache_read`,
+`cache_write`, and `output` rates in USD per million tokens. Unreported
+usage or missing prices produce unknown totals. The host proxy retains any
+usage that the hrns providers report for L1/L2. Older runs and providers
+without a billing breakdown may only have aggregate tokens.
+The comparison requires matching run seed and trial keys and excludes
+ungradable pairs from its success tests.
+
+### Reaction probe
+
+```sh
+python3 eval/vm_bench.py --offline --level R1 --seed 42
+python3 eval/vm_bench.py --live --level R1 --seed 42 --config /operator/vm-chat.json
+python3 eval/vm_bench.py --live --level R1 --runner baseline --seed 42 --config /operator/vm-chat.json
+```
+
+R1 is opt-in and runs ten AX and ten visual trials. The fixture starts its
+seeded 2.5–6.5 second hold at agent launch and measures from the AppKit draw
+to input receipt. hrns uses background access for AX and drive for the
+visual canvas. The screenshot baseline observes both stimuli visually.
+The report counts early clicks, wrong clicks, and misses as infinite for
+p50 and p90. Offline mode sends scripted input and exercises the probe
+plumbing. Run R1 alone on the host with one-minute load below 4.

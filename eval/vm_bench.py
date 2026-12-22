@@ -2,6 +2,7 @@
 """Run desktop bench once with text in a disposable Tart clone."""
 import argparse
 from contextlib import contextmanager, nullcontext
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
 import fcntl
@@ -178,9 +179,16 @@ class Route:
     key: str
     models: frozenset
     affinity: str = ""
+    anthropic: bool = False
 
     def headers(self):
         # Never forward guest headers, including Authorization, Host and cookies.
+        if self.anthropic:
+            headers = {"x-api-key": self.key, "anthropic-version": "2023-06-01",
+                       "Content-Type": "application/json", "Accept-Encoding": "identity"}
+            if bench.baseline_cua.BETA_HEADER:
+                headers["anthropic-beta"] = bench.baseline_cua.BETA_HEADER
+            return headers
         headers = {"Authorization": "Bearer " + self.key, "Content-Type": "application/json",
                    "Accept-Encoding": "identity"}
         if self.affinity:
@@ -223,6 +231,21 @@ def proxy_routes(source, key, token):
     return guest, routes, protected
 
 
+def baseline_routes(source, key, token):
+    _, guest = live_config(source, key)
+    model = bench.baseline_cua.MODEL
+    if guest["model"] != model:
+        raise BenchError("Baseline config must select " + model)
+    limits = bench.baseline_cua.limits(guest)
+    if any(type(value) is not int or value <= 0 for value in limits.values()):
+        raise BenchError("Baseline budgets must be positive integers")
+    path = "/v1/messages"
+    # The source config supplies shared conditions. The baseline always calls
+    # the official Anthropic endpoint using an Anthropic host credential.
+    route = Route("api.anthropic.com", 443, path, key, frozenset({model}), anthropic=True)
+    return guest, {"/" + token + path: route}, [key]
+
+
 def checked_payload(data, protected):
     if any(secret.encode() in data for secret in protected):
         return None
@@ -234,6 +257,32 @@ def checked_payload(data, protected):
         return None
 
 
+def chat_usage(payload):
+    """Normalize safe numeric usage from a Chat Completions or decision response."""
+    usage = payload.get("usage") if isinstance(payload, dict) else None
+    if not isinstance(usage, dict):
+        return {}
+    details = usage.get("prompt_tokens_details")
+    cached_detail = details.get("cached_tokens") if isinstance(details, dict) else None
+
+    def count(*values):
+        return next((n for n in values if type(n) is int and n >= 0), None)
+
+    cached = count(cached_detail, usage.get("prompt_cache_hit_tokens"), usage.get("cache_read_input_tokens"))
+    written = count(usage.get("cache_creation_input_tokens"), usage.get("cache_write_tokens"))
+    exclusive = "cache_read_input_tokens" in usage or "cache_creation_input_tokens" in usage
+    total = count(usage.get("prompt_tokens"), usage.get("input_tokens"))
+    if exclusive and total is not None:
+        total += (cached or 0) + (written or 0)
+        cached, written = cached or 0, written or 0
+    if cached is not None and written is None and not exclusive:
+        # Chat Completions prompt-token accounting has no separate write
+        # bucket unless the provider explicitly reports one.
+        written = 0
+    return dict(input_tokens=total, cached_tokens=cached, cache_write_tokens=written,
+                output_tokens=count(usage.get("completion_tokens"), usage.get("output_tokens")))
+
+
 class Proxy(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -242,6 +291,13 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         server = self.server
         self.connection.settimeout(95)
         route = server.routes.get(self.path)
+        trial_id = None
+        receipts = getattr(server, "receipts", None)
+        if receipts is not None and route is None:
+            tagged = re.fullmatch(r"(/[^/]+)/trial-([1-9][0-9]?)(/.*)", self.path)
+            if tagged and 1 <= int(tagged[2]) <= len(bench.SCENARIOS) * len(bench.LOCALES):
+                route = server.routes.get(tagged[1] + tagged[3])
+                trial_id = int(tagged[2])
         if (route is None or "Transfer-Encoding" in self.headers
                 or len(self.headers.get_all("Content-Length", [])) != 1):
             return self.send_error(403)
@@ -256,9 +312,12 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         except (ValueError, RecursionError):
             return self.send_error(400)
         if (len(body) != length or not isinstance(payload, dict) or not isinstance(payload.get("model"), str)
-                or payload["model"] not in route.models):
+                or payload["model"] not in route.models
+                or (route.anthropic and (payload.get("stream") or contains_secret(payload, server.protected)))):
             return self.send_error(403)
         conn = http.client.HTTPSConnection(route.host, route.port, timeout=90)
+        started = time.monotonic()
+        record = dict(model=payload["model"])
         try:
             conn.request("POST", route.path, body, route.headers())
             response = conn.getresponse()
@@ -266,12 +325,16 @@ class Proxy(http.server.BaseHTTPRequestHandler):
             if not 200 <= response.status < 300:
                 return self.send_error(response.status if 400 <= response.status < 600 else 502)
             kind = response.headers.get_content_type()
-            if kind not in ("application/json", "text/event-stream") or response.getheader("Content-Encoding", "identity") != "identity":
+            allowed_types = ("application/json",) if route.anthropic else ("application/json", "text/event-stream")
+            if kind not in allowed_types or response.getheader("Content-Encoding", "identity") != "identity":
                 return self.send_error(502)
             if kind == "application/json":
                 data = response.read(MAX_RESPONSE + 1)
-                if len(data) > MAX_RESPONSE or checked_payload(data, server.protected) is None:
+                decoded = checked_payload(data, server.protected) if len(data) <= MAX_RESPONSE else None
+                if decoded is None:
                     return self.send_error(502)
+                if trial_id is not None:
+                    record.update(chat_usage(decoded))
             self.send_response(200)
             self.send_header("Content-Type", kind)
             self.send_header("Connection", "close")
@@ -293,6 +356,8 @@ class Proxy(http.server.BaseHTTPRequestHandler):
                         chunk = checked_payload(event, server.protected)
                         if chunk is None:
                             return
+                        if trial_id is not None and isinstance(chunk, dict) and chunk.get("usage") is not None:
+                            record.update(chat_usage(chunk))
                         # The desktop planner concatenates streamed content. A
                         # reflected key may straddle two or more deltas.
                         for choice in chunk.get("choices", []) if isinstance(chunk, dict) else []:
@@ -308,6 +373,12 @@ class Proxy(http.server.BaseHTTPRequestHandler):
                 self.wfile.write(line)
         finally:
             conn.close()
+            if trial_id is not None:
+                record["latency_ms"] = (time.monotonic() - started) * 1000
+                with server.receipts_lock:
+                    records = receipts[trial_id]
+                    if len(records) <= 2000:
+                        records.append(record)
 
 
 class LocalProxy(http.server.ThreadingHTTPServer):
@@ -317,13 +388,15 @@ class LocalProxy(http.server.ThreadingHTTPServer):
 
 
 @contextmanager
-def live_proxy(source):
+def live_proxy(source, runner="hrns", receipts=None):
     # hrns forbids Authorization on plain HTTP, even loopback. Put a random
     # per-run dummy token in the base path and leave guest key variables unset.
     token = secrets.token_hex(24)
-    config, routes, protected = proxy_routes(source, host_key(), token)
+    make_routes = baseline_routes if runner == "baseline" else proxy_routes
+    config, routes, protected = make_routes(source, host_key(), token)
     with LocalProxy((LOOPBACK, 0), Proxy) as server:
         server.routes, server.protected = routes, protected
+        server.receipts, server.receipts_lock = receipts, threading.Lock()
         port = server.server_port
         config["base_url"] = f"http://{LOOPBACK}:{port}/{token}"
         if len(routes) > 1:
@@ -354,12 +427,19 @@ def build_runner(directory):
 
 
 def stage(directory, opts):
-    binary = opts.binary
-    if not binary:
-        command("cargo", "build", "--release", "--all-features", timeout=1800)
-        binary = ROOT / "target/release/hrns"
-    shutil.copy(binary, directory / "hrns")
+    runner = getattr(opts, "runner", "hrns")
+    reaction = getattr(opts, "level", None) == "R1"
+    if runner == "hrns" and not (reaction and opts.offline):
+        binary = opts.binary
+        if not binary:
+            command("cargo", "build", "--release", "--all-features", timeout=1800)
+            binary = ROOT / "target/release/hrns"
+        shutil.copy(binary, directory / "hrns")
     build_runner(directory)
+    if runner == "baseline" or reaction:
+        command("swiftc", ROOT / "eval/vm_guest/BaselineAct.swift", "-o", directory / "BaselineAct", timeout=180)
+    if reaction:
+        bench.build_app(directory, "ReactionFixture", env=ENV)
     native = getattr(opts, "level", None) in bench.LEVELS
     if native and opts.level == "L7":
         # Swift requires main.swift for top-level code in a multi-file build.
@@ -380,7 +460,7 @@ def stage(directory, opts):
     if native and opts.level == "L7":
         bench.build_app(directory, "ParityFixture", env=ENV)
     for name, path in (("Ladder", opts.ladder), ("Canary", opts.canary)):
-        if (name == "Canary" and opts.drive) or (name == "Ladder" and native):
+        if reaction or (name == "Canary" and opts.drive) or (name == "Ladder" and native):
             continue
         if path and path.suffix == ".app":
             path = path / "Contents/MacOS" / name
@@ -389,7 +469,8 @@ def stage(directory, opts):
     (driver / "native_tui").mkdir(parents=True)
     (driver / "vm_guest").mkdir()
     for file in ("vm_guest/l3.py", "vm_guest/l4.py", "vm_guest/l5.py", "vm_guest/l6.py",
-                 "vm_guest/l7.py", "vm_guest/short_answer.py", "vm_guest/l7_canvas.js", "desktop_bench.py",
+                 "vm_guest/l7.py", "vm_guest/r1.py", "vm_guest/baseline_cua.py", "vm_guest/short_answer.py",
+                 "vm_guest/l7_canvas.js", "desktop_bench.py",
                  "native_tui/__init__.py", "native_tui/driver.py"):
         shutil.copy(ROOT / "eval" / file, driver / file)
     for name in ("grant.sh", "capture_approval.py"):
@@ -432,16 +513,19 @@ def wait_gui(ssh):
 def launch_command(opts, remote, revision):
     args = [PYTHON, "eval/desktop_bench.py", "--text", "--vm-revision", revision,
             "--binary", "./hrns"]
-    args += ["--level", opts.level] if getattr(opts, "level", None) in bench.LEVELS else ["--ladder", "Ladder.app"]
+    args += ["--level", opts.level] if getattr(opts, "level", None) in (*bench.LEVELS, "R1") else ["--ladder", "Ladder.app"]
     args.append("--caffeinate")
     args += ["--offline"] if opts.offline else ["--live", "--config", "guest.json"]
-    args += ["--drive"] if opts.drive else ["--canary", "Canary.app"]
+    if getattr(opts, "level", None) != "R1":
+        args += ["--drive"] if opts.drive else ["--canary", "Canary.app"]
+    if getattr(opts, "runner", "hrns") == "baseline":
+        args += ["--runner", "baseline"]
     if opts.seed is not None:
         args += ["--seed", str(opts.seed)]
     return GUI + " " + shlex.join(["open", "-W", "-n", f"{remote}/BenchRunner.app", "--args", *args])
 
 
-def check_results(evidence, level=None):
+def check_results(evidence, level=None, runner="hrns"):
     # open -W waits for the app but does not return the Python exit status.
     for name in ("runner.stdout", "runner.stderr", "runner.exit"):
         if not (evidence / name).is_file():
@@ -453,6 +537,23 @@ def check_results(evidence, level=None):
     if code:
         raise BenchError(f"VM benchmark exit {code}. See the retained results.", code)
     rows = [json.loads(p.read_text()) for p in evidence.glob("run-*.json")]
+    if level == "R1":
+        meta = json.loads((evidence / "conditions.json").read_text())
+        expected = {(r["scenario"], r["locale"], r["seed"]) for r in bench.r1.plan(meta["seed"])}
+        if (len(rows) != 20 or {(r["scenario"], r["locale"], r["seed"]) for r in rows} != expected
+                or any(r.get("status") != "pass" or r.get("input") != "text" or r.get("host") != "vm" for r in rows)):
+            raise BenchError("Incomplete R1 trials. See the retained results.")
+        return
+    if runner == "baseline":
+        meta = json.loads((evidence / "conditions.json").read_text())
+        expected = {(task, locale, bench.trial_seed(meta["seed"], index))
+                    for index, (task, locale) in enumerate(
+                        ((task, locale) for task in bench.SCENARIOS for locale, _ in bench.LOCALES), 1)}
+        if (len(rows) != len(expected) or {(r["scenario"], r["locale"], r["seed"]) for r in rows} != expected
+                or any(r.get("runner") != "baseline" or r.get("input") != "text" or r.get("host") != "vm"
+                       or "requests" not in r or "fixture" not in r for r in rows)):
+            raise BenchError("Incomplete baseline trials. See the retained results.")
+        return
     scenarios = bench.LEVELS[level].SCENARIOS if level in bench.LEVELS else bench.SCENARIOS
     if level in bench.LEVELS and (
             {(r.get("scenario"), r.get("locale")) for r in rows} !=
@@ -477,7 +578,7 @@ def run_guest(opts, stage_dir, evidence, vm, ip, forward):
     command("scp", *options, "-r", *sorted(stage_dir.iterdir()), f"{target}:{remote}/", timeout=300)
     level = getattr(opts, "level", None)
     command(*ssh, f"cd {remote} && /bin/zsh ./grant.sh" + (" L5" if level == "L5" else ""))
-    if level not in bench.LEVELS:
+    if level not in (*bench.LEVELS, "R1"):
         # A person's app is frontmost on a real Mac. In a freshly booted guest nothing is,
         # and the first launch of the fixture is activated by macOS (measured: the first two
         # trials began with the fixture in front, before hrns acted). Before any trial, launch
@@ -509,11 +610,27 @@ def run_guest(opts, stage_dir, evidence, vm, ip, forward):
         except subprocess.CalledProcessError:
             # Python may have failed before creating results/*. Prefer its
             # recorded failure, but never accept a failed transfer as a pass.
-            check_results(evidence, level)
+            check_results(evidence, level, getattr(opts, "runner", "hrns"))
             raise
         if (evidence / "README.md").exists():
             print((evidence / "README.md").read_text())
-    check_results(evidence, level)
+    check_results(evidence, level, getattr(opts, "runner", "hrns"))
+
+
+def attach_usage(evidence, receipts):
+    for path in sorted(evidence.glob("run-*.json")):
+        index = int(path.stem.split("-")[1])
+        request_rows = receipts.get(index)
+        if request_rows is None or len(request_rows) > 2000:
+            continue
+        row = json.loads(path.read_text())
+        expected = row.get("actor_calls")
+        if type(expected) is int:
+            expected += (row.get("decision_calls") or 0) + (row.get("chat_decider_calls") or 0)
+        if expected is not None and expected > len(request_rows):
+            continue
+        row.update(requests=request_rows, model_calls=len(request_rows))
+        path.write_text(json.dumps(row, indent=2, ensure_ascii=False) + "\n")
 
 
 def main():
@@ -527,12 +644,17 @@ def main():
     parser.add_argument("--canary", type=Path)
     parser.add_argument("--seed", type=int)
     parser.add_argument("--drive", action="store_true")
-    parser.add_argument("--level", choices=bench.LEVELS, help="guest task level (default: L1 + L2)")
+    parser.add_argument("--runner", choices=("hrns", "baseline"), default="hrns")
+    parser.add_argument("--level", choices=(*bench.LEVELS, "R1"), help="guest task level (default: L1 + L2)")
     opts = parser.parse_args()
+    if opts.runner == "baseline" and (not opts.live or opts.drive or opts.level not in (None, "R1")):
+        parser.error("baseline requires --live and supports L1/L2 or R1")
+    if opts.runner == "baseline" and opts.seed is None:
+        parser.error("baseline requires an explicit paired seed")
     if opts.level == "L6" and not opts.offline:
         parser.error("L6 uses a guest-only offline TUI responder")
-    if opts.level == "L7" and opts.drive:
-        parser.error("L7 binds drive only to its two guest canvas trials")
+    if opts.level in ("L7", "R1") and opts.drive:
+        parser.error(f"{opts.level} selects drive per trial")
     if opts.level and opts.drive:
         parser.error("L6 does not allow drive" if opts.level == "L6" else f"{opts.level} is background only")
     if opts.live != bool(opts.config):
@@ -543,14 +665,33 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         stage(directory, opts)
-        proxy = live_proxy(json.loads(opts.config.read_text())) if opts.live else nullcontext((None, []))
+        receipts = defaultdict(list) if opts.live and opts.runner == "hrns" and opts.level is None else None
+        proxy = (live_proxy(json.loads(opts.config.read_text()), opts.runner, receipts)
+                 if opts.live else nullcontext((None, [])))
         with proxy as (guest, forward):
             if guest:
                 (directory / "guest.json").write_text(json.dumps(guest))
             evidence.mkdir(parents=True, mode=0o700, exist_ok=False)
             print(evidence, flush=True)
-            with trial_vm(vm) as ip:
-                run_guest(opts, directory, evidence, vm, ip, forward)
+            load = None
+            if opts.level == "R1":
+                tart = subprocess.run(["/usr/bin/pgrep", "-x", "tart"], env=ENV, capture_output=True, timeout=5)
+                if tart.returncode != 1:
+                    raise BenchError("R1 requires a host without another Tart process")
+                load = os.getloadavg()[0]
+                if load >= 4:
+                    raise BenchError("R1 requires 1-minute host load below 4")
+            try:
+                with trial_vm(vm) as ip:
+                    run_guest(opts, directory, evidence, vm, ip, forward)
+            finally:
+                if receipts is not None:
+                    attach_usage(evidence, receipts)
+                conditions = evidence / "conditions.json"
+                if load is not None and conditions.is_file():
+                    metadata = json.loads(conditions.read_text())
+                    metadata["host_load_1min"] = load
+                    conditions.write_text(json.dumps(metadata, indent=2) + "\n")
 
 
 if __name__ == "__main__":
