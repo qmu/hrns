@@ -3,7 +3,7 @@
 set -euo pipefail
 [[ $PWD == /Users/admin/bench/hrns-trial-<->-<->-<-> && $(id -u) == 501 ]] || exit 2
 if [[ -x ./L3Probe ]]; then
-    if [[ ! -d ./DynamicFixture.app && ! -d ./ParityFixture.app && ! -d ./SteeringFixture.app && ${1:-} != L5 ]]; then
+    if [[ ! -d ./DynamicFixture.app && ! -d ./ParityFixture.app && ! -d ./SteeringFixture.app && ${1:-} != L5 && ${1:-} != heldout_v1 ]]; then
         # Only L3 uses Finder. The probe verifies the actual view and rows.
         /usr/bin/defaults write com.apple.finder FXPreferredViewStyle -string Nlsv
     fi
@@ -37,9 +37,9 @@ app="$PWD/BenchRunner.app"
 client=org.qmu.hrns.BenchRunner
 codesign --verify --strict -R="identifier \"$client\"" "$app"
 grant_services "$app" "$client" 0 kTCCServiceAccessibility kTCCServiceScreenCapture kTCCServiceListenEvent kTCCServicePostEvent
-# L7 alone stages ParityFixture. Bind only Post Event to the standalone
+# L7 and held-out drive rows use HID input. Bind only Post Event to the standalone
 # executable by absolute path (client_type 1) and its own code requirement.
-if [[ -d ./ParityFixture.app ]]; then
+if [[ -d ./ParityFixture.app || ( ${1:-} == heldout_v1 && -x ./HeldoutProbe ) ]]; then
     [[ -f ./hrns && -x ./hrns && ! -L ./hrns ]]
     codesign --verify --strict "$PWD/hrns"
     grant_services "$PWD/hrns" "$PWD/hrns" 1 kTCCServicePostEvent

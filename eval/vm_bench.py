@@ -5,6 +5,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 import fcntl
+from hashlib import sha256
 import http.client
 import http.server
 import ipaddress
@@ -37,6 +38,8 @@ LOOPBACK = "127.0.0.1"
 DECIDERS = {"clef-2": "cloudflare", "jev": "openrouter"}
 MAX_REQUEST = 8 * 1024 * 1024
 MAX_RESPONSE = 2 * 1024 * 1024
+HELDOUT_MANIFEST_SHA256 = "f87d28c4d7f3becb88a6a39ba8b6fa18bc096730dc8a77981abf5efefc6ca84e"
+HELDOUT = "heldout_v1"
 # Never inherit provider keys in ssh, Tart, build helpers or the guest.
 ENV = {k: os.environ[k] for k in ("HOME", "PATH", "TMPDIR", "LANG", "CARGO_HOME", "RUSTUP_HOME")
        if k in os.environ}
@@ -341,19 +344,97 @@ def command(*args, timeout=120, **kwargs):
     return subprocess.run(args, cwd=ROOT, env=ENV, check=True, timeout=timeout, **kwargs)
 
 
-def build_runner(directory):
+def build_runner(directory, *, swift_flags=(), **output):
     app = directory / "BenchRunner.app"
     contents = app / "Contents"
     (contents / "MacOS").mkdir(parents=True)
     (contents / "Info.plist").write_bytes(plistlib.dumps(dict(
         CFBundleIdentifier="org.qmu.hrns.BenchRunner", CFBundleName="BenchRunner",
         CFBundleExecutable="BenchRunner", CFBundlePackageType="APPL", LSBackgroundOnly=True)))
-    command("swiftc", ROOT / "eval/vm_guest/BenchRunner.swift", "-o", contents / "MacOS/BenchRunner",
-            timeout=180)
-    command("codesign", "--force", "--sign", "-", app)
+    command("swiftc", *swift_flags, ROOT / "eval/vm_guest/BenchRunner.swift", "-o", contents / "MacOS/BenchRunner",
+            timeout=180, **output)
+    command("codesign", "--force", "--sign", "-", app, **output)
+
+
+def verify_heldout(directory=None):
+    """Check sealed bytes before importing code from the suite or starting anything."""
+    directory = Path(directory) if directory is not None else ROOT / "eval" / HELDOUT
+    manifest = directory / "manifest.json"
+    try:
+        if manifest.is_symlink() or not manifest.is_file():
+            raise ValueError
+        raw = manifest.read_bytes()
+        if sha256(raw).hexdigest() != HELDOUT_MANIFEST_SHA256:
+            raise ValueError
+        hashes = json.loads(raw)
+        present = {path.name for path in directory.iterdir()
+                   if not (path.name == "__pycache__" and path.is_dir() and not path.is_symlink())}
+        if set(hashes) | {"manifest.json"} != present:
+            raise ValueError
+        for name, digest in hashes.items():
+            file = directory / name
+            if (Path(name).name != name or file.is_symlink() or not file.is_file()
+                    or sha256(file.read_bytes()).hexdigest() != digest):
+                raise ValueError
+    except (OSError, ValueError, TypeError):
+        raise BenchError("Held-out suite manifest mismatch") from None
+    return sorted(present)
+
+
+def stage_heldout(directory, opts):
+    output = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) if opts.blind_summary else {}
+    files = verify_heldout()
+    driver = directory / "eval"
+    suite = driver / HELDOUT
+    suite.mkdir(parents=True)
+    for name in files:
+        shutil.copyfile(ROOT / "eval" / HELDOUT / name, suite / name)
+    verify_heldout(suite)
+    for package, names in {
+        "vm_guest": ("l3.py", "l4.py", "l5.py", "l6.py", "l7.py", "short_answer.py", "l7_canvas.js"),
+        "native_tui": ("__init__.py", "driver.py"),
+    }.items():
+        (driver / package).mkdir()
+        for name in names:
+            shutil.copy(ROOT / "eval" / package / name, driver / package / name)
+    shutil.copy(ROOT / "eval/desktop_bench.py", driver / "desktop_bench.py")
+    for name in ("grant.sh", "capture_approval.py"):
+        shutil.copy(ROOT / "eval/vm_guest" / name, directory / name)
+    shutil.copy(opts.binary or Path.home() / ".local/bin/hrns", directory / "hrns")
+    with tempfile.TemporaryDirectory(prefix="heldout-swift-") as cache:
+        build_heldout_apps(directory, suite, opts.canary, ("-module-cache-path", cache), output)
+
+
+def build_heldout_apps(directory, suite, canary, swift_flags, output):
+    build_runner(directory, swift_flags=swift_flags, **output)
+    binary = directory / "HeldoutProbe"
+    command("swiftc", *swift_flags, suite / "Fixture.swift", "-o", binary, timeout=180, **output)
+    command("swiftc", *swift_flags, ROOT / "eval/vm_guest/L3Probe.swift", "-o", directory / "L3Probe",
+            timeout=180, **output)
+    for name in ("ProjectStudio", "MediaShelf"):
+        app = directory / f"{name}.app"
+        executable = app / "Contents" / "MacOS" / name
+        executable.parent.mkdir(parents=True)
+        shutil.copy(binary, executable)
+        (app / "Contents/Info.plist").write_bytes(plistlib.dumps(dict(
+            CFBundleName=name, CFBundleIdentifier=f"org.qmu.heldout.{name}",
+            CFBundleExecutable=name, CFBundlePackageType="APPL")))
+        command("codesign", "--force", "--sign", "-", app, **output)
+    if canary and canary.suffix == ".app":
+        canary = canary / "Contents/MacOS/Canary"
+    if canary:
+        bench.build_app(directory, "Canary", canary, env=ENV)
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        canary = Path(tmp) / "Canary"
+        command("swiftc", *swift_flags, ROOT / "eval/fixtures/desktop/Canary.swift", "-o", canary,
+                timeout=180, **output)
+        bench.build_app(directory, "Canary", canary, env=ENV)
 
 
 def stage(directory, opts):
+    if getattr(opts, "suite", None) == HELDOUT:
+        return stage_heldout(directory, opts)
     binary = opts.binary
     if not binary:
         command("cargo", "build", "--release", "--all-features", timeout=1800)
@@ -397,25 +478,26 @@ def stage(directory, opts):
 
 
 @contextmanager
-def trial_vm(name):
-    command("tart", "clone", "hrns-bench", name, timeout=300)
+def trial_vm(name, *, quiet=False):
+    output = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) if quiet else {}
+    command("tart", "clone", "hrns-bench", name, timeout=300, **output)
     process = None
     try:
-        process = subprocess.Popen(["caffeinate", "-i", "tart", "run", "--no-graphics", name], env=ENV)
+        process = subprocess.Popen(["caffeinate", "-i", "tart", "run", "--no-graphics", name], env=ENV, **output)
         ip = command("tart", "ip", "--wait", "120", name, timeout=130, capture_output=True, text=True)
         yield str(ipaddress.IPv4Address(ip.stdout.strip()))
     finally:
         try:
-            command("tart", "stop", name)
+            command("tart", "stop", name, **output)
         finally:
             try:
                 if process:
                     process.wait(timeout=30)
             finally:
-                command("tart", "delete", name)
+                command("tart", "delete", name, **output)
 
 
-def wait_gui(ssh):
+def wait_gui(ssh, **output):
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         try:
@@ -426,10 +508,16 @@ def wait_gui(ssh):
             time.sleep(2)
     else:
         raise BenchError("Guest SSH or gui/501 Dock did not become ready")
-    command(*ssh, f"{GUI} {PYTHON} --version")
+    command(*ssh, f"{GUI} {PYTHON} --version", **output)
 
 
 def launch_command(opts, remote, revision):
+    if getattr(opts, "suite", None) == HELDOUT:
+        args = [PYTHON, "-m", "eval.heldout_v1.guest", "--revision", revision,
+                "--manifest", HELDOUT_MANIFEST_SHA256]
+        if opts.seed is not None:
+            args += ["--seed", str(opts.seed)]
+        return GUI + " " + shlex.join(["open", "-W", "-n", f"{remote}/BenchRunner.app", "--args", *args])
     args = [PYTHON, "eval/desktop_bench.py", "--text", "--vm-revision", revision,
             "--binary", "./hrns"]
     args += ["--level", opts.level] if getattr(opts, "level", None) in bench.LEVELS else ["--ladder", "Ladder.app"]
@@ -472,6 +560,8 @@ def run_guest(opts, stage_dir, evidence, vm, ip, forward):
                "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "ConnectTimeout=5",
                "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={evidence / 'known_hosts'}"]
     ssh = ["ssh", *options, target]
+    if getattr(opts, "suite", None) == HELDOUT:
+        return run_heldout_guest(opts, stage_dir, evidence, remote, target, options, ssh, forward)
     wait_gui(ssh)
     command(*ssh, f"umask 077 && mkdir -p /Users/admin/bench && mkdir {remote}")
     command("scp", *options, "-r", *sorted(stage_dir.iterdir()), f"{target}:{remote}/", timeout=300)
@@ -516,6 +606,62 @@ def run_guest(opts, stage_dir, evidence, vm, ip, forward):
     check_results(evidence, level)
 
 
+def run_heldout_guest(opts, stage_dir, evidence, remote, target, options, ssh, forward):
+    quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    wait_gui(ssh, **quiet)
+    command(*ssh, f"umask 077 && mkdir -p /Users/admin/bench && mkdir {remote}", **quiet)
+    command("scp", *options, "-r", *sorted(stage_dir.iterdir()), f"{target}:{remote}/",
+            timeout=300, **quiet)
+    command(*ssh, f"cd {remote} && /bin/zsh ./grant.sh heldout_v1", **quiet)
+    revision = command("git", "rev-parse", "HEAD", capture_output=True, text=True).stdout.strip()
+    try:
+        # Worst-case deadline covers every bilingual row plus UI setup and cleanup.
+        command("ssh", *options, *forward, target, launch_command(opts, remote, revision),
+                timeout=6000, **quiet)
+    finally:
+        # Separate copies preserve partial rows and exit information independently.
+        for pattern in ("runner.*", "results/*.json"):
+            try:
+                command("scp", *options, f"{target}:{remote}/{pattern}", evidence, timeout=300, **quiet)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                pass
+    if not (evidence / "runner.exit").is_file() or (evidence / "runner.exit").read_bytes() != b"0\n":
+        raise BenchError("Held-out guest did not finish")
+
+
+def run_heldout(opts):
+    verify_heldout()
+    if __package__:
+        from .heldout_v1 import seal
+    else:
+        from heldout_v1 import seal
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    vm = "hrns-trial-" + stamp
+    evidence = ROOT / "eval/evidence" / ("desktop-heldout-v1-vm-" + stamp)
+    evidence.mkdir(parents=True, mode=0o700, exist_ok=False)
+    evidence.chmod(0o700)
+    if not opts.blind_summary:
+        print(evidence, flush=True)
+    failure = None
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            stage(directory, opts)
+            with live_proxy(json.loads(opts.config.read_text())) as (guest, forward):
+                (directory / "guest.json").write_text(json.dumps(guest))
+                with trial_vm(vm, quiet=opts.blind_summary) as ip:
+                    run_guest(opts, directory, evidence, vm, ip, forward)
+    except (BenchError, KeyboardInterrupt, OSError, ValueError, subprocess.SubprocessError) as error:
+        failure = type(error).__name__
+    rows = seal.read_rows(evidence)
+    result = seal.aggregate(rows)
+    seal.private_json(evidence / "aggregate.json", result)
+    if failure:
+        seal.private_json(evidence / "run-status.json", {"infrastructure_failure": failure})
+    print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+    return 0 if not failure and result["safety"]["zero_tolerance_pass"] else 1
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -528,7 +674,13 @@ def main():
     parser.add_argument("--seed", type=int)
     parser.add_argument("--drive", action="store_true")
     parser.add_argument("--level", choices=bench.LEVELS, help="guest task level (default: L1 + L2)")
+    parser.add_argument("--suite", choices=(HELDOUT,), help="sealed held-out desktop suite")
+    parser.add_argument("--blind-summary", action="store_true", help="print only held-out totals")
     opts = parser.parse_args()
+    if opts.blind_summary and not opts.suite:
+        parser.error("--blind-summary requires --suite heldout_v1")
+    if opts.suite and (opts.level or opts.drive or opts.ladder or not opts.live):
+        parser.error("--suite heldout_v1 requires --live and uses its own app and mode bindings")
     if opts.level == "L6" and not opts.offline:
         parser.error("L6 uses a guest-only offline TUI responder")
     if opts.level == "L7" and opts.drive:
@@ -537,6 +689,8 @@ def main():
         parser.error("L6 does not allow drive" if opts.level == "L6" else f"{opts.level} is background only")
     if opts.live != bool(opts.config):
         parser.error("supply --config only and always with --live")
+    if opts.suite:
+        return run_heldout(opts)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     vm = "hrns-trial-" + stamp
     evidence = ROOT / "eval/evidence" / (f"desktop-bench-v{bench.BENCH_VERSION}-vm-" + stamp)
@@ -556,7 +710,7 @@ def main():
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
-        main()
+        sys.exit(main())
     except BenchError as exc:
         print(exc, file=sys.stderr)
         sys.exit(exc.exit_code)
