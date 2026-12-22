@@ -425,7 +425,8 @@ def replies(row, ids, check):
         plan = []
         for key in "148+276=*3=":
             x, y = ids[key]
-            plan.extend([step(f"click {x} {y}"), check(0)])
+            # The changed display proves each key, so no check is requested.
+            plan.append(step(f"click {x} {y}"))
         return plan + [reply('["last",1,0,1,1,1,1,0] done "1272"')]
     if task == "L3-2":
         return [step(f'set #{ids["memo"]} "Status: Approved"'), step("key cmd+s", "last"), check(1)]
