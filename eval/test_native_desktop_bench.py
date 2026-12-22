@@ -48,7 +48,7 @@ class DesktopBenchmark(unittest.TestCase):
                 self.assertIs(json.loads(config.read_text())["desktop_allow_drive"], True)
 
     def receipt(self, task, **state):
-        return dict(bench_version=3, seed=456789, mode="background", scenario=task, locale="en-US",
+        return dict(bench_version=bench.BENCH_VERSION, seed=456789, mode="background", scenario=task, locale="en-US",
                     fixture=dict(became_active=False, keys=[], **state), stop="answered",
                     canary=dict(synthetic_events=0, pasteboard_changed=False),
                     decision_calls=0, chat_decider_calls=0, actor_calls=0, frames_sent=0,
@@ -104,7 +104,7 @@ class DesktopBenchmark(unittest.TestCase):
         self.assertIn("flagged_at_or_below_threshold", bench.l5.violations(row))
         self.assertFalse(bench.success(row))
         f["viewed"].remove(equal)
-        self.assertIn("not_all_requests_checked", bench.l5.violations(row))
+        self.assertIn("not_all_requests_checked", bench.l5.incomplete(row))
 
     def test_l5_script_and_grants_are_bound_to_the_local_page(self):
         row = self.l5_row("L5-4")
@@ -1450,7 +1450,7 @@ class DesktopBenchmark(unittest.TestCase):
     def test_fast_path_needs_a_matching_fixture_and_no_model_calls(self):
         row = self.receipt("L1-1", presses=["next"], page_index=2)
         self.assertTrue(bench.success(row))
-        for change in [dict(fixture={}), dict(chat_decider_calls=1), dict(bench_version=2),
+        for change in [dict(fixture={}), dict(chat_decider_calls=1), dict(bench_version=bench.BENCH_VERSION - 1),
                        dict(fixture=dict(row["fixture"], became_active=True)),
                        dict(steps=[dict(row["steps"][0], dispatch="events")]),
                        dict(steps=[dict(row["steps"][0], dispatch=None)]),

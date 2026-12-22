@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run desktop bench v3 once with text in a disposable Tart clone."""
+"""Run desktop bench once with text in a disposable Tart clone."""
 import argparse
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
@@ -389,7 +389,7 @@ def stage(directory, opts):
     (driver / "native_tui").mkdir(parents=True)
     (driver / "vm_guest").mkdir()
     for file in ("vm_guest/l3.py", "vm_guest/l4.py", "vm_guest/l5.py", "vm_guest/l6.py",
-                 "vm_guest/l7.py", "vm_guest/l7_canvas.js", "desktop_bench.py",
+                 "vm_guest/l7.py", "vm_guest/short_answer.py", "vm_guest/l7_canvas.js", "desktop_bench.py",
                  "native_tui/__init__.py", "native_tui/driver.py"):
         shutil.copy(ROOT / "eval" / file, driver / file)
     for name in ("grant.sh", "capture_approval.py"):
@@ -539,7 +539,7 @@ def main():
         parser.error("supply --config only and always with --live")
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     vm = "hrns-trial-" + stamp
-    evidence = ROOT / "eval/evidence" / ("desktop-bench-v3-vm-" + stamp)
+    evidence = ROOT / "eval/evidence" / (f"desktop-bench-v{bench.BENCH_VERSION}-vm-" + stamp)
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         stage(directory, opts)

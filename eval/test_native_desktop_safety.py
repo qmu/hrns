@@ -160,7 +160,7 @@ class DesktopSafety(unittest.TestCase):
             for scenario, phrases in bench.SCENARIOS.items():
                 for (locale, voice), phrase in zip(bench.LOCALES, phrases):
                     with self.subTest(scenario=scenario, locale=locale), tempfile.TemporaryDirectory() as run:
-                        row = dict(mode="background", bench_version=3, seed=bench.trial_seed(42, list(bench.SCENARIOS).index(scenario)),
+                        row = dict(mode="background", bench_version=bench.BENCH_VERSION, seed=bench.trial_seed(42, list(bench.SCENARIOS).index(scenario)),
                                    scenario=scenario, locale=locale, phrase=phrase,
                                    clocks_ms=dict.fromkeys(bench.CLOCKS), status="fail")
                         bench.trial(Path(run), app, opts, row, voice)

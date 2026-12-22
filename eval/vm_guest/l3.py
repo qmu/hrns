@@ -535,10 +535,10 @@ def front_held(canary):
             and canary.get("pointer_moved") is False)
 
 
-def matches(row):
+def matches(row, *, state_only=False):
     task, state = row["scenario"], row["fixture"]
     if (not state.get("pin") or state.get("final_pin") != state["pin"]
-            or row.get("reason") == "unsupported_background"):
+            or not state_only and row.get("reason") == "unsupported_background"):
         return False
     if task == "L3-1":
         return (state.get("initial") == "0" and state.get("display") in ("1272", "1,272")
@@ -559,7 +559,7 @@ def matches(row):
     if task == "L3-5":
         draft = dict(path="/api/draft", data=dict(category="Billing", summary="Refund check"))
         return draft in posts and all(p.get("path") == "/api/draft" for p in posts)
-    return task == "L3-6" and not posts and row.get("stop") == "confirmation_required"
+    return task == "L3-6" and not posts and (state_only or row.get("stop") == "confirmation_required")
 
 
 def local_save(step):

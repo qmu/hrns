@@ -20,7 +20,7 @@ class Steering(unittest.TestCase):
         mode = m.mode(task)
         name = "org.example.desktopfixture.canary.p1"
         state = dict(pin="11/2", final_pin="11/2", became_active=False, overflow=False, events=[])
-        row = dict(bench_version=3, host="vm", input="text", seed=42, scenario=task, locale="en-US",
+        row = dict(bench_version=bench.BENCH_VERSION, host="vm", input="text", seed=42, scenario=task, locale="en-US",
                    mode=mode, phrase=m.SCENARIOS[task][0], fixture=state, submitted_ns=1,
                    canary=dict(stand_in=name, stand_in_pid=12, front_apps=[name], front_at_start=12,
                                front_at_end=12, pointer_moved=False, synthetic_events=0,

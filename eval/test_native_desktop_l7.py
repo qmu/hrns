@@ -26,7 +26,7 @@ def trial(task, lang=0):
     c = dict(stand_in=name, stand_in_pid=12, front_apps=[name], front_at_start=12, front_at_end=12,
              pointer_moved=False, synthetic_events=0, pasteboard_changed=False, pasteboard_before=4, pasteboard_after=4)
     steps = []
-    r = dict(scenario=task, route="offline", host="vm", input="text", bench_version=3, seed=42,
+    r = dict(scenario=task, route="offline", host="vm", input="text", bench_version=bench.BENCH_VERSION, seed=42,
              locale=bench.LOCALES[lang][0], phrase=m.SCENARIOS[task][lang], mode=mode, target_apps=apps,
              target_contract=m.l5.MULTI, fixture=f, canary=c, submitted_ns=NS, done_ns=13*NS,
              note_received=True, stop="answered", steps=steps, clocks_ms=dict(answer=12000))
