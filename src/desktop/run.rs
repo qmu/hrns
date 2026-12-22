@@ -3615,9 +3615,12 @@ impl Runner<'_> {
             }
             return Ok("verify");
         }
+        // A goal spoken in clauses is judged clause by clause: only a judged
+        // action ends the current one and lets the next begin.
         if flow == Some(plan::Flow::Replan)
             && proof.is_none()
             && !saving
+            && !self.series()
             && before.view.window == after.window
             && before.view.surface.frontmost == after.surface.frontmost
             && !before.view.surface.sheet

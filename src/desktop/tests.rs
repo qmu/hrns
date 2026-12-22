@@ -7998,7 +7998,7 @@ fn a_merged_clause_keeps_the_owed_check_of_the_first() {
         chat: true,
         change: Some("value_only"),
         interactive: true,
-        voice_goal: Some("First open the tab..."),
+        voice_goal: Some("Open the tab"),
         timed_notes: vec![(1, "then fill in the name")],
         ..Default::default()
     };
@@ -8025,6 +8025,19 @@ fn a_merged_clause_keeps_the_owed_check_of_the_first() {
     let set = rows.iter().find(|row| row["effect"] == "value").unwrap();
     assert!(set["model_calls"]["B"].is_object(), "{rows:?}");
     assert_ne!(result["status"], "answered");
+}
+
+#[test]
+fn a_goal_in_clauses_is_judged_after_each_action() {
+    let mut b = Fake {
+        chat: true,
+        interactive: true,
+        voice_goal: Some("First open the tab..."),
+        ..Default::default()
+    };
+    let (_, rows) = simulate(&mut b, false, vec![mail_plan("press #1"), multi_check_reply(0)], 1, 3);
+    assert!(rows[0]["model_calls"]["B"].is_object(), "{rows:?}");
+    assert_ne!(rows[0]["effect"], "observed_change");
 }
 
 #[test]

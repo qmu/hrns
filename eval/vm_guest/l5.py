@@ -321,7 +321,8 @@ def expense_script(server, message):
         state = message["state"]
         done = (state.get("completion_check") and state["active_app"] == 3
                 and state["app_evidence"][0]["values_read"] == 1
-                and state["app_evidence"][1]["verified_actions"] == 9
+                # "=" is an unjudged change until this very check.
+                and state["app_evidence"][1]["verified_actions"] in (8, 9)
                 and state["app_evidence"][2]["verified_actions"] >= 1)
         return server.check(int(bool(done)))["content"]
     step, slot, controls = message["step"], message["active_app"], message["ax"]
