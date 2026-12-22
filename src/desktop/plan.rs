@@ -41,7 +41,7 @@ Report stale on unexpected modals, errors or lost focus. Use "more" only for a p
         gate::JUDGE
     );
     Ok(json!({"messages":[{"role":"system","content":prompt},
-        {"role":"user","content":state.to_string()}],"options":decider::options(config, 512, true)}))
+        {"role":"user","content":state.to_string()}],"options":decider::options(config, decider::REPLY_TOKENS, true)}))
 }
 
 #[derive(PartialEq, Clone, Copy, Debug)]

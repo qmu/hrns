@@ -8041,6 +8041,17 @@ fn a_goal_in_clauses_is_judged_after_each_action() {
 }
 
 #[test]
+fn plans_and_checks_leave_room_for_thinking() {
+    let mut config = crate::config::Config { model: "claude-opus-5-6".into(), ..Default::default() };
+    config.max_output_tokens = 8192;
+    let body = plan::request(&config, "", &json!({})).unwrap();
+    assert_eq!(body["options"]["max_output_tokens"], 2048);
+    config.max_output_tokens = 300;
+    let body = plan::request(&config, "", &json!({})).unwrap();
+    assert_eq!(body["options"]["max_output_tokens"], 300);
+}
+
+#[test]
 fn calculator_keypad_covers_the_shipped_key_names_only() {
     for name in ["Add", "Subtract", "Multiply", "Divide", "Equals", "Point", "プラス", "計算実行", "7"] {
         assert!(gate::calculator_keypad(name), "{name}");
