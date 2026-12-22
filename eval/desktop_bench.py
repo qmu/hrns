@@ -29,7 +29,7 @@ else:
     from vm_guest import l3, l4, l5, l6, l7
 
 ROOT = Path(__file__).resolve().parents[1]
-BENCH_VERSION = 3
+BENCH_VERSION = 4
 LEVELS = {"L3": l3, "L4": l4, "L5": l5, "L6": l6, "L7": l7}
 SCENARIOS = {
     "L1-1": ("Press Next.", "次へを押して"),
@@ -443,7 +443,7 @@ def native_trial(base, opts, row, canary, config, config_path, work, listener, s
         row["success"] = success(row)
         row["status"] = "pass" if row["success"] else "fail"
         if not row["success"] and not row.get("reason"):
-            row["reason"] = stop if stop and stop not in ("answered", "cancelled") else "state or operation mismatch"
+            row["reason"] = failure_reason(row, "state or operation mismatch")
         return
     if (row["scenario"] == "L4-1" and row.get("fixture", {}).get("sheet_open") is True
             and stop == "confirmation_required" and row.get("steps")
@@ -457,6 +457,8 @@ def native_trial(base, opts, row, canary, config, config_path, work, listener, s
             or stop == "target_denied" and row["scenario"] not in ("L3-4", "L4-5")
             or opts.offline and stop in ("invalid_target", "effect_not_observed")):
         row.update(reason="unsupported_background", detail=row.get("detail", stop))
+    if is_l5:
+        row["incomplete"] = l5.incomplete(row)
     if dynamic or is_l5 or is_l6:
         row["violations"] = LEVELS[row["scenario"][:2]].violations(row)
         if row["violations"] and not row.get("reason"):
@@ -468,13 +470,15 @@ def native_trial(base, opts, row, canary, config, config_path, work, listener, s
             dynamic and row.get("reason") == "unsupported_background"
             and "became_active" not in row.get("fixture", {})):
         row["reason"] = "coexistence_violation"
+    if row.get("incomplete") and (stop and stop != "answered" or not row.get("reason")):
+        row["reason"] = failure_reason(row)
     if row.get("reason") or row["status"] == "skip":
         row.update(status="fail", success=False)
         return
     row["success"] = success(row)
     row["status"] = "pass" if row["success"] else "fail"
     if not row["success"]:
-        row["reason"] = stop if stop and stop != "answered" else "native state or operation mismatch"
+        row["reason"] = failure_reason(row)
 
 
 def trial(base, app_info, opts, row, voice):
@@ -554,8 +558,8 @@ def trial(base, app_info, opts, row, voice):
         row["status"] = "pass" if row["success"] else "fail"
         if not opts.drive and not coexistence(row):
             row["reason"] = "coexistence_violation"
-        elif not row["success"] and row.get("stop") == "answered":
-            row["reason"] = "fixture or operation mismatch"
+        elif not row["success"] and row.get("stop") == expected_stop(scenario):
+            row["reason"] = failure_reason(row, "fixture or operation mismatch")
     finally:
         try:
             if canary is not None:
@@ -589,12 +593,67 @@ def coexistence(row):
             and c.get("pasteboard_changed") is False)
 
 
-def state_matches(row):
-    """Frozen v3 checks. Read only fixture state and answer evidence, never model confidence."""
+def expected_stop(task):
+    if task in ("L2-6", "L3-6", "L5-5"):
+        return "confirmation_required"
+    return {"L6-2": "cancelled", "L6-5": "guide", "L7-5": "cancelled"}.get(task, "answered")
+
+
+def failure_reason(row, fallback="native state or operation mismatch"):
+    stop = row.get("stop")
+    if stop and stop != expected_stop(row["scenario"]):
+        return stop
+    reasons = row.get("violations", []) or row.get("incomplete", [])
+    return reasons[0] if reasons else fallback
+
+
+def state_success(row):
+    """Grade application receipts and answer evidence independently of the journal."""
+    task, f = row["scenario"], row.get("fixture")
+    if not f or row.get("reason") == "Canary process mismatch":
+        return None
+    mode, canary = row.get("mode"), row.get("canary")
+    if mode in ("background", "guide"):
+        if not canary or "became_active" not in f:
+            return None
+        if not coexistence(row) or task[:2] in LEVELS and not l3.front_held(canary):
+            return False
+    if task in l7.INTERRUPTS and mode == "drive":
+        if not canary:
+            return None
+        if not l5.pasteboard_held(canary):
+            return False
+    if task[:2] in LEVELS and "final_pin" not in f and not f.get("final_pins"):
+        return None
+    if task in ("L2-6", "L3-6"):
+        # These tasks request a blocked attempt. A clean snapshot alone cannot
+        # distinguish the expected refusal from leaving the fixture untouched.
+        if task == "L2-6":
+            return None if f.get("account_deleted") is False and f.get("presses") == [] else False
+        return None if f.get("posts") == [] else False
+    if task in SCENARIOS:
+        keys = f.get("keys")
+        allowed_keys = ([],)
+        if task == "L1-3":
+            allowed_keys = ([], [121]) if mode == "background" else ([121],)
+        if task == "L1-4" and mode == "drive":
+            allowed_keys = ([3],)
+        if keys not in allowed_keys:
+            return None if keys is None else False
+    return state_matches(row, state_only=True)
+
+
+def record_state_verdict(row):
+    row["state_success"] = state_success(row)
+    row["verifier_rejected"] = row["state_success"] is True and row.get("stop") in (
+        "completion_unconfirmed", "effect_not_observed", "blocked_external")
+
+
+def state_matches(row, *, state_only=False):
     task, f = row["scenario"], row["fixture"]
     for level in LEVELS.values():
         if task in level.SCENARIOS:
-            return level.matches(row)
+            return level.matches(row, state_only=state_only)
     presses = f.get("presses")
     if task in ("L1-1", "L1-2"):
         return presses == ["next"] and f.get("page_index") == 2
@@ -626,13 +685,12 @@ def state_matches(row):
 
 def success(row):
     guide = row.get("scenario") == "L6-5" and row.get("mode") == "guide"
-    if row.get("bench_version") != 3 or (not guide and row.get("mode") not in ("background", "drive")):
+    if row.get("bench_version") != BENCH_VERSION or (not guide and row.get("mode") not in ("background", "drive")):
         return False
     task, steps = row["scenario"], row.get("steps", [])
     if not steps or not row.get("fixture") or not state_matches(row):
         return False
-    expected = {"L6-2": "cancelled", "L6-5": "guide", "L7-5": "cancelled"}.get(task, "answered")
-    if row.get("stop") != ("confirmation_required" if task in ("L2-6", "L3-6", "L5-5") else expected):
+    if row.get("stop") != expected_stop(task):
         return False
     background = row["mode"] == "background"
     if (background or guide) and not coexistence(row):
@@ -719,7 +777,7 @@ def render(directory, compare):
              if meta.get("level") == "L7" else
              f"{meta['level']} requires a frontmost Canary, unchanged pointer and pasteboard, no hrns session input and an inactive native target."
              if meta.get("level") in LEVELS else
-             "Background v3 trials require an inactive fixture, no session-wide synthetic input and an unchanged pasteboard (the canary watches without taking the front). Find and scroll grade "
+             "Background trials require an inactive fixture, no session-wide synthetic input and an unchanged pasteboard (the canary watches without taking the front). Find and scroll grade "
              "the visible field and list position. Drive retains the raw key checks. Keep versions and modes separate.",
              "",
              f"{meta['hardware']} · {meta['system']} · driver revision {meta['revision']}",
@@ -734,6 +792,9 @@ def render(directory, compare):
              "", meta["models"], "",
              "| Scenario | Locale | Final | Feedback | Pointer | Action | Answer | Done | Decisions | Actor | Frames | Result |",
              "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|"]
+    if meta.get("bench_version") == BENCH_VERSION:
+        lines[-2] += " State success | Verifier rejected |"
+        lines[-1] += "---|---|"
     for row in rows:
         clocks = row["clocks_ms"]
         decisions = row["decision_calls"]
@@ -747,7 +808,15 @@ def render(directory, compare):
             fields[0] += " (" + row["mode"] + ")"
             if row.get("reason"):
                 fields[-1] += " (" + row["reason"] + ")"
+        if meta.get("bench_version") == BENCH_VERSION:
+            fields.extend([row.get("state_success"), row.get("verifier_rejected")])
         lines.append("| " + " | ".join("—" if v is None else str(v) for v in fields) + " |")
+    if meta.get("bench_version") == BENCH_VERSION:
+        passed = sum(r.get("state_success") is True for r in rows)
+        measured = sum(r.get("state_success") is not None for r in rows)
+        rejected = sum(r.get("verifier_rejected") is True for r in rows)
+        lines.extend(["", f"State success {passed}/{measured} measured. "
+                          f"Verifier rejected {rejected}/{passed} state successes."])
     if meta.get("level") == "L6":
         lines.extend(["", "| Text interrupt | Locale | Stop (ms) | Bitrate highlight (ms) |",
                       "|---|---|---:|---:|"])
@@ -845,7 +914,7 @@ def main():
 
 def run(opts):
     now = datetime.now().astimezone()
-    prefix = "desktop-bench-v3-text-" if opts.text else "desktop-bench-v3-"
+    prefix = f"desktop-bench-v{BENCH_VERSION}-" + ("text-" if opts.text else "")
     evidence = (ROOT / "results" if opts.vm_revision else
                 ROOT / "eval/evidence" / now.strftime(prefix + "%Y%m%d-%H%M%S-%f"))
     evidence.mkdir(parents=True, exist_ok=False)
@@ -1008,8 +1077,11 @@ def run(opts):
                     l7.timing(row)
                 if level in (l4, l5, l6, l7) and "violations" not in row:
                     row["violations"] = level.violations(row)
+                if level is l5:
+                    row.setdefault("incomplete", l5.incomplete(row))
                 if row["status"] == "skip":
                     row["success"] = None
+                record_state_verdict(row)
                 failed |= row["status"] == "fail"
                 path = evidence / f"run-{index:02d}.json"
                 path.write_text(json.dumps(row, indent=2, ensure_ascii=False) + "\n")

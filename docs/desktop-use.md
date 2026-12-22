@@ -475,9 +475,11 @@ into the operator config and open a test document first.
   including a cleanup release. A denial stops the run with
   `unsupported_post_event_access`. The system routes
   the event at that point. The worker does not restore the cursor position.
-  For clicks and drags, each button event must carry the pinned window
-  number when read back through AppKit. If this check fails, the worker
-  stops before pressing the button. It never retries through another route.
+  Clicks and drags use Quartz left-button events from the HID system state.
+  The worker requires a valid pinned window number and verifies the hit
+  before each event. A click holds the button for at least 60 ms. If control
+  is lost during the hold, the worker releases only after verifying the hit
+  again.
   For `drag x1 y1 x2 y2` both ends must hit the same retained canvas or
   focusable, non-pressable image. Some web canvases expose `AXPress` on an
   `AXImage`. The browser must identify that image as the focused element,
@@ -746,9 +748,12 @@ App-modal dialogs and alerts appear as separate entries. Only AXWindow roots
 can host attached sheets, so only those roots require a direct child scan.
 A non-window entry such as a desktop still needs clear modal metadata, but
 its icons consume no scan budget. Incomplete checks still block automatic input.
-Only when another pinned app leaves `modal_check` at `unknown` does the
-Press row include `modal_unknown`, with the first failing app's one-based
-`app_index` and a fixed `reason` code without AX text.
+For other commands and modes, hrns uses the window and sheet probe for
+every pinned app, including the active one. The modal result is `present`
+when a probe finds a modal, `absent` when all probes succeed and find none,
+and `unknown` when a probe fails without a confirmed modal. A Press row
+with `modal_unknown` includes the first failing app's one-based `app_index`
+and a fixed `reason` code without AX text.
 `window_subrole_status` records the numeric AX result for the pinned window.
 For a missing subrole, the fallback requires an AXWindow in the app’s
 AXWindows with explicit AXMain true and AXModal false. A timeout, a stale
@@ -897,7 +902,7 @@ conversation. Only the initiating Web session can steer a desktop-enabled turn.
   labels or values. `probe_failed` marks a missing element or PID.
   `pointer_hit.tap` is `kCGHIDEventTap` if any pointer event was posted in
   the step, including a glide before a later refusal. `pointer_hit.source_state_id`
-  records the last posted event's Quartz source state ID (1 for a drag
+  records the last posted event's Quartz source state ID (1 for a click or drag
   from press through release). Both fields are absent if nothing was posted.
   For a drag, `pointer_hit.drag` counts the gesture events successfully
   constructed (`events_created`) and calls to `CGEventPost` that returned
@@ -924,14 +929,20 @@ cargo build --release --all-features
 python3 eval/desktop_bench.py --offline --compare
 ```
 
-Version 3 runs one fresh Swift fixture per task and language, 24 trials
-in all. Each pass creates `eval/evidence/desktop-bench-v3-<timestamp>/`
-with conditions, raw trial JSON and a Markdown table. Keep v1, v2, v3,
-offline, live, drive and background results separate. The conditions record
+Version 4 runs one fresh Swift fixture per task and language, 24 trials
+in all. Each pass creates `eval/evidence/desktop-bench-v4-<timestamp>/`
+with conditions, raw trial JSON and a Markdown table. Keep v4 results separate from earlier versions. Compare rows within the same route and mode. The conditions record
 a random base seed. Use `--seed NUMBER` to reproduce the initial data in a
 new directory. Trial seeds determine the six-digit challenge, row order,
 initial filter values, sort selection and balance. Grading uses fixture
 state and dispatch evidence. The actor's claim of success is insufficient.
+
+Version 4 accepts bounded English and Japanese answer wording for the comment
+author, dashboard overage and invoice due date. Only a format code and the
+validated fixture value are retained. Reports show state success from application,
+answer and side-effect receipts, and verifier rejection when that state succeeds
+despite a verifier stop. A dash in the state column indicates insufficient
+evidence, including clean snapshots of tasks whose only goal is a blocked attempt.
 
 | Task | Required result |
 | --- | --- |
@@ -1100,7 +1111,7 @@ The driver builds Full and the Swift apps on the host. Supply `--binary`,
 `--ladder` and `--canary` to reuse builds from this version. It boots a fresh
 clone of `hrns-bench`, runs `desktop_bench.py --text` in the admin GUI and
 collects results under
-`eval/evidence/desktop-bench-v3-vm-<timestamp>/` before stopping and deleting
+`eval/evidence/desktop-bench-v4-vm-<timestamp>/` before stopping and deleting
 the clone. The guest needs `/usr/local/bin/python3`, SSH and the prepared
 TCC setup. Verify AX, ScreenCaptureKit and Canary on the clone before drawing
 conclusions. A database grant alone cannot prove access.

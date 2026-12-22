@@ -20,13 +20,7 @@ unsafe extern "C" {
     fn CGEventCreateMouseEvent(source: Ref, kind: u32, point: Location, button: u32) -> Ref;
     fn CGEventCreateKeyboardEvent(source: Ref, key: u16, down: bool) -> Ref;
     fn CGEventKeyboardSetUnicodeString(event: Ref, len: usize, chars: *const u16);
-    fn desktop_create_mouse_event(
-        source: Ref,
-        window: u32,
-        kind: u32,
-        point: Location,
-        number: u16,
-    ) -> Ref;
+    fn CGEventSetDoubleValueField(event: Ref, field: u32, value: f64);
     fn CGEventSetTimestamp(event: Ref, timestamp: u64);
     fn clock_gettime_nsec_np(clock: libc::clockid_t) -> u64;
     fn CGEventSetFlags(event: Ref, flags: u64);
@@ -215,14 +209,9 @@ const HID_SYSTEM_STATE: i32 = 1; // kCGEventSourceStateHIDSystemState
 const SOURCE_STATE_ID: u32 = 45; // kCGEventSourceStateID
 const MOUSE_DELTA_X: u32 = 4;
 const MOUSE_DELTA_Y: u32 = 5;
-const DRAG_HOLD: Duration = Duration::from_millis(60);
+const BUTTON_HOLD: Duration = Duration::from_millis(60);
 const DRAG_MOVES: usize = 8;
 const DRAG_INTERVAL: Duration = Duration::from_millis(12);
-
-// Parallel test workers can crash in AppKit's eventWithCGEvent: conversion.
-// Serialize construction and window-number readback in the test process.
-#[cfg(test)]
-static APPKIT_MOUSE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 // A convex path between the checked endpoints, including short and reverse drags.
 pub(super) fn drag_samples(start: Point, end: Point) -> [(u32, [f64; 2]); DRAG_MOVES + 2] {
@@ -386,32 +375,31 @@ impl Drive {
 impl PointerDispatch {
     fn mouse_events(
         &self,
-        source: Ref,
         nonce: i64,
         window: u32,
         start: Point,
         end: Option<Point>,
     ) -> Result<Vec<Owned>> {
+        if window == 0 {
+            bail!("action_failed")
+        }
         // One positive event number pairs the down, held moves and release.
         use std::sync::atomic::AtomicU16;
         static NEXT: AtomicU16 = AtomicU16::new(0);
-        #[cfg(test)]
-        let _appkit = APPKIT_MOUSE.lock().unwrap();
         let number = NEXT.fetch_add(1, Ordering::Relaxed) % 32767 + 1;
-        // A drag shares the HID button state from down through release.
-        // Keep clicks, keys, scroll and the initial glide on the private source.
-        let drag_source = end
-            .map(|_| Drive::event_source(HID_SYSTEM_STATE, nonce))
-            .transpose()?;
-        let source = drag_source.as_ref().map_or(source, |s| s.0);
+        let source = Drive::event_source(HID_SYSTEM_STATE, nonce)?;
         let mouse = |kind, [x, y]: [f64; 2]| -> Result<Owned> {
-            Drive::event(
+            let event = Drive::event(
                 nonce,
-                unsafe {
-                    desktop_create_mouse_event(source, window, kind, Location { x, y }, number)
-                },
+                unsafe { CGEventCreateMouseEvent(source.0, kind, Location { x, y }, 0) },
                 0,
-            )
+            )?;
+            unsafe {
+                CGEventSetIntegerValueField(event.0, 0, i64::from(number));
+                CGEventSetIntegerValueField(event.0, 1, 1);
+                CGEventSetDoubleValueField(event.0, 2, if kind == 2 { 0. } else { 1. });
+            }
+            Ok(event)
         };
         if let Some(end) = end {
             let mut previous = start.map(i64::from);
@@ -467,11 +455,11 @@ impl Drive {
         let events = match cmd {
             Command::Click(p) => {
                 self.pointer
-                    .mouse_events(source, self.nonce, target.window, *p, None)?
+                    .mouse_events(self.nonce, target.window, *p, None)?
             }
             Command::Drag(p, end) => {
                 self.pointer
-                    .mouse_events(source, self.nonce, target.window, *p, Some(*end))?
+                    .mouse_events(self.nonce, target.window, *p, Some(*end))?
             }
             Command::Scroll([x, y], dx, dy) => {
                 let e = Self::event(
@@ -617,16 +605,20 @@ impl PointerDispatch {
         };
         for (i, event) in events.iter().enumerate() {
             let mut cancelled = false;
-            if drag && i > 0 {
+            if i > 0 {
                 // Match the calibration press interval without delaying takeover.
-                let delay = if i == 1 { DRAG_HOLD } else { DRAG_INTERVAL };
+                let delay = if i == 1 { BUTTON_HOLD } else { DRAG_INTERVAL };
                 let start = Instant::now();
-                while start.elapsed() < delay {
+                loop {
                     if !live() {
                         cancelled = true;
                         break;
                     }
-                    std::thread::sleep(DRAG_INTERVAL.min(delay.saturating_sub(start.elapsed())));
+                    let remaining = delay.saturating_sub(start.elapsed());
+                    if remaining.is_zero() {
+                        break;
+                    }
+                    std::thread::sleep(DRAG_INTERVAL.min(remaining));
                 }
             }
             let check = hit(position(event.0));
@@ -674,7 +666,7 @@ fn pointer_tap_denied_preflight_stops_before_hid_post() {
         let pointer = PointerDispatch::default();
         pointer.begin_drag(true).unwrap();
         let events = pointer
-            .mouse_events(ptr::null(), 12345, 114, [396, 249], Some([538, 357]))
+            .mouse_events(12345, 114, [396, 249], Some([538, 357]))
             .unwrap();
         let mut sent = None;
         let mut posts = 0;
@@ -730,10 +722,10 @@ fn pointer_tap_drive_checks_each_event_before_hid_post() {
     for events in [
         vec![motion],
         PointerDispatch::default()
-            .mouse_events(source, 12345, 114, start, None)
+            .mouse_events(12345, 114, start, None)
             .unwrap(),
         PointerDispatch::default()
-            .mouse_events(source, 12345, 114, start, Some([538, 357]))
+            .mouse_events(12345, 114, start, Some([538, 357]))
             .unwrap(),
         vec![wheel],
     ] {
@@ -781,7 +773,7 @@ fn pointer_tap_drive_checks_each_event_before_hid_post() {
 #[test]
 fn pointer_tap_background_never_posts() {
     let events = PointerDispatch::default()
-        .mouse_events(ptr::null(), 12345, 114, [396, 249], None)
+        .mouse_events(12345, 114, [396, 249], None)
         .unwrap();
     let mut sent = None;
     let result = PointerDispatch::default().post_gesture(
@@ -801,7 +793,7 @@ fn pointer_tap_background_never_posts() {
 #[test]
 fn pointer_tap_failed_hit_never_posts() {
     let events = PointerDispatch::default()
-        .mouse_events(ptr::null(), 12345, 114, [396, 249], Some([538, 357]))
+        .mouse_events(12345, 114, [396, 249], Some([538, 357]))
         .unwrap();
     let mut sent = None;
     let result = PointerDispatch::default().post_gesture(
@@ -892,7 +884,7 @@ impl HitElement for MockHit {
 fn check_ax_click(pid: Option<i32>, inside: Option<bool>, reason: Option<&str>) {
     let pin = MockHit(712, "AXWindow", 114);
     let events = PointerDispatch::default()
-        .mouse_events(ptr::null(), 12345, pin.2, [396, 249], None)
+        .mouse_events(12345, pin.2, [396, 249], None)
         .unwrap();
     let log = PointerDispatch::default();
     let mut sent = None;
@@ -983,7 +975,7 @@ fn drive_hit_records_the_blocker_even_after_cleanup() {
     let other = MockHit(751, "AXButton", 130);
     pointer.begin_drag(true).unwrap();
     let events = pointer
-        .mouse_events(ptr::null(), 12345, pin.2, [396, 249], Some([538, 357]))
+        .mouse_events(12345, pin.2, [396, 249], Some([538, 357]))
         .unwrap();
     let mut checks = vec![];
     let mut posts = vec![];
@@ -1028,33 +1020,84 @@ fn drive_hit_records_the_blocker_even_after_cleanup() {
     assert_eq!(record["role"], "AXButton");
 }
 
+#[cfg(test)]
+fn click_test_events() -> [Owned; 2] {
+    // Exercise dispatch without asking the window server for mouse state.
+    [1, 2].map(|kind| {
+        let event = Drive::event(12345, unsafe { CGEventCreate(ptr::null()) }, 0).unwrap();
+        unsafe {
+            CGEventSetType(event.0, kind);
+            CGEventSetLocation(event.0, Location { x: 396., y: 249. });
+        }
+        event
+    })
+}
+
+#[test]
+fn drive_click_holds_button_for_at_least_60_ms() {
+    let pointer = PointerDispatch::default();
+    let events = click_test_events();
+    let mut posts = Vec::new();
+    pointer
+        .post_gesture(
+            true,
+            &events,
+            &|| true,
+            &mut None,
+            |_| Ok(()),
+            || true,
+            || panic!("click sampled the cursor"),
+            |_, _| posts.push(Instant::now()),
+        )
+        .unwrap();
+    assert_eq!(posts.len(), 2);
+    assert!(posts[1].duration_since(posts[0]) >= Duration::from_millis(60));
+}
+
 #[test]
 fn drive_hit_cancelled_click_releases_only_on_the_verified_pin() {
     use std::cell::Cell;
-    let pin = (712, 114);
-    let events = PointerDispatch::default()
-        .mouse_events(ptr::null(), 12345, pin.1, [396, 249], None)
-        .unwrap();
+    unsafe extern "C" {
+        fn CGEventGetType(event: Ref) -> u32;
+    }
+    let pointer = PointerDispatch::default();
+    let events = click_test_events();
     for covered in [false, true] {
-        let posts = Cell::new(0);
-        let result = PointerDispatch::default().post_gesture(
+        let pressed = Cell::new(false);
+        let polls_while_pressed = Cell::new(0);
+        let mut posts = Vec::new();
+        let result = pointer.post_gesture(
             true,
             &events,
-            &|| posts.get() == 0,
-            &mut None,
-            |_| {
-                if covered && posts.get() > 0 {
-                    Err(err!("unsupported_covered_window"))
-                } else {
-                    Ok(())
+            &|| {
+                if pressed.get() {
+                    polls_while_pressed.set(polls_while_pressed.get() + 1);
+                    return false;
                 }
+                true
+            },
+            &mut None,
+            |point| {
+                assert_eq!(point, [396., 249.]);
+                if pressed.get() {
+                    // The first failed poll exits the hold and goes straight
+                    // to verifying the cleanup release.
+                    assert_eq!(polls_while_pressed.get(), 1);
+                    if covered {
+                        bail!("unsupported_covered_window")
+                    }
+                }
+                Ok(())
             },
             || true,
-            || Ok([401., 250.]),
-            |_, _| posts.set(posts.get() + 1),
+            || panic!("click sampled the cursor"),
+            |_, event| {
+                pressed.set(true);
+                posts.push(unsafe { CGEventGetType(event.0) });
+            },
         );
         assert_eq!(result.unwrap_err().to_string(), "cancelled");
-        assert_eq!(posts.get(), if covered { 1 } else { 2 });
+        assert_eq!(posts.as_slice(), if covered { &[1][..] } else { &[1, 2] });
     }
 }
 
@@ -1072,7 +1115,7 @@ fn covered_pointer_checks_click_release_and_drag_cleanup() {
         (Some([538, 357]), true),
     ] {
         let events = PointerDispatch::default()
-            .mouse_events(ptr::null(), 12345, pin.1, start, end)
+            .mouse_events(12345, pin.1, start, end)
             .unwrap();
         let mut sent = None;
         let down = Cell::new(false);
@@ -1111,7 +1154,7 @@ fn covered_pointer_checks_click_release_and_drag_cleanup() {
 fn covered_pointer_stops_even_after_a_verified_down() {
     let pin = (740, 113);
     let events = PointerDispatch::default()
-        .mouse_events(ptr::null(), 12345, pin.1, [396, 249], Some([538, 357]))
+        .mouse_events(12345, pin.1, [396, 249], Some([538, 357]))
         .unwrap();
     for blocked in [1, 4, DRAG_MOVES + 1, events.len()] {
         let mut sent = None;
@@ -1259,7 +1302,7 @@ fn canvas_drag_is_a_bounded_left_button_sequence() {
         let events = drag_samples([396, 249], end);
         assert!((5..=16).contains(&events.len()), "{}", events.len());
         let last = events.len() - 1;
-        let delay = DRAG_HOLD + DRAG_INTERVAL * (last as u32 - 1);
+        let delay = BUTTON_HOLD + DRAG_INTERVAL * (last as u32 - 1);
         assert!((60..=200).contains(&delay.as_millis()));
         for (i, &(event, [x, y])) in events.iter().enumerate() {
             let kind = match i {
@@ -1276,41 +1319,46 @@ fn canvas_drag_is_a_bounded_left_button_sequence() {
 }
 
 #[test]
+fn drive_rejects_zero_window_for_click_and_drag() {
+    let pointer = PointerDispatch::default();
+    for end in [None, Some([20, 20])] {
+        assert_eq!(
+            pointer.mouse_events(12345, 0, [10, 10], end).err().unwrap().to_string(),
+            "action_failed"
+        );
+    }
+}
+
+#[test]
 fn canvas_drag_native_fields() {
     unsafe extern "C" {
-        fn desktop_mouse_window(event: Ref) -> u32;
         fn CGEventGetType(event: Ref) -> u32;
         fn CGEventGetFlags(event: Ref) -> u64;
         fn CGEventGetDoubleValueField(event: Ref, field: u32) -> f64;
     }
     // Inspect the actual CGEvents, without posting anything on this machine.
-    // A click also permits construction with a null source in headless tests.
-    let private = Owned::new(unsafe { CGEventSourceCreate(-1) });
-    let source = private.as_ref().map_or(ptr::null(), |s| s.0);
     let nonce = 12345;
     let window = 111;
-    assert!(
-        PointerDispatch::default()
-            .mouse_events(source, nonce, 0, [10, 10], None)
-            .is_err()
-    );
     let click = PointerDispatch::default()
-        .mouse_events(source, nonce, window, [10, 10], None)
+        .mouse_events(nonce, window, [10, 10], None)
         .unwrap();
     assert_eq!(click.len(), 2);
+    for (event, kind) in click.iter().zip([1, 2]) {
+        assert_eq!(unsafe { CGEventGetType(event.0) }, kind);
+        assert_eq!(position(event.0), [10., 10.]);
+    }
     let events = PointerDispatch::default()
-        .mouse_events(source, nonce, window, [396, 249], Some([538, 357]))
+        .mouse_events(nonce, window, [396, 249], Some([538, 357]))
         .unwrap();
     assert_eq!(events.len(), DRAG_MOVES + 2);
-    let _appkit = APPKIT_MOUSE.lock().unwrap();
     for gesture in [&events, &click] {
         let number = unsafe { CGEventGetIntegerValueField(gesture[0].0, 0) };
         for event in gesture {
             unsafe {
-                CGEventSetTimestamp(event.0, clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW));
-                assert_eq!(desktop_mouse_window(event.0), window);
-                assert_eq!(CGEventGetIntegerValueField(event.0, 91), i64::from(window));
-                assert_eq!(CGEventGetIntegerValueField(event.0, 92), i64::from(window));
+                assert_eq!(CGEventGetIntegerValueField(event.0, SOURCE_STATE_ID), i64::from(HID_SYSTEM_STATE));
+                assert_eq!(CGEventGetIntegerValueField(event.0, 91), 0);
+                assert_eq!(CGEventGetIntegerValueField(event.0, 92), 0);
+                assert_eq!(CGEventGetFlags(event.0), 0);
                 assert_ne!(number, 0);
                 assert_eq!(CGEventGetIntegerValueField(event.0, 0), number);
                 assert_eq!(CGEventGetIntegerValueField(event.0, 1), 1);
@@ -1343,7 +1391,7 @@ fn canvas_drag_calibration_fields() {
     let start = [396, 249];
     for end in [[538, 357], [367, 248], [396, 250]] {
         let events = PointerDispatch::default()
-            .mouse_events(ptr::null(), 12345, 114, start, Some(end))
+            .mouse_events(12345, 114, start, Some(end))
             .unwrap();
         let mut previous = start.map(i64::from);
         let mut fields = Vec::new();
@@ -1379,7 +1427,7 @@ fn canvas_drag_calibration_post_times_and_source_record() {
     let pointer = PointerDispatch::default();
     pointer.begin_drag(true).unwrap();
     let events = pointer
-        .mouse_events(ptr::null(), 12345, 114, [396, 249], Some([538, 357]))
+        .mouse_events(12345, 114, [396, 249], Some([538, 357]))
         .unwrap();
     let pin = MockHit(712, "AXWindow", 114);
     let mut stamps = Vec::new();

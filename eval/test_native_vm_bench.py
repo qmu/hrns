@@ -23,7 +23,7 @@ class TextTrials(unittest.TestCase):
     def test_phrase_goes_directly_to_desktop_and_clocks_use_submission(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
-            row = dict(bench_version=3, mode="background", input="text", host="vm", scenario="L1-1", seed=456789,
+            row = dict(bench_version=bench.BENCH_VERSION, mode="background", input="text", host="vm", scenario="L1-1", seed=456789,
                        locale="ja-JP", phrase="次へを押して", status="fail", clocks_ms=dict.fromkeys(bench.CLOCKS))
             opts = SimpleNamespace(offline=True, drive=False, binary="hrns")
             (base / "ready").write_text("{}")

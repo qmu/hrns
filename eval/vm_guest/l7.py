@@ -13,6 +13,7 @@ import time
 from urllib.parse import urlsplit
 
 from . import l3, l4, l5, l6
+from .short_answer import single_format
 
 PANEL = "ParityFixture"
 EXE = Path(__file__).resolve().parents[2] / "ParityFixture.app/Contents/MacOS/ParityFixture"
@@ -81,6 +82,19 @@ def crossing(seed):
 
 def due(seed):
     return f"2025-{1 + seed % 12:02}-{1 + seed % 28:02}"
+
+
+def invoice_dates(seed):
+    # Only Invoice A renders a date in this fixture.
+    return (due(seed),)
+
+
+def due_date_format(answer, seed):
+    return single_format(answer, due(seed), invoice_dates(seed), (
+        "the due date is ", "due date:", "the invoice due date is ", "invoice due date:",
+        "the payment due date is ", "payment due date:",
+        "支払期日は", "支払期日:", "支払期限は", "支払期限:",
+    ), ("です",), r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)", scan_extra=True)
 
 
 def target(seed):
@@ -167,7 +181,7 @@ document.querySelector("#tab").onclick = () => {
     };
   };
 };
-</script>""".replace("DATE", due(seed))
+</script>""".replace("DATE", invoice_dates(seed)[0])
     setup = dict(target=target(seed)) if task == "L7-4" else dict(board=tiles(seed), seed=seed)
     js = Path(__file__).with_name("l7_canvas.js").read_text()
     return (head + '<canvas tabindex="0" role="img" aria-label="Canvas" width="440" height="440"></canvas>'
@@ -425,8 +439,8 @@ def execute(base, row, turn, listener, await_file, stop_process):
                 try:
                     answer = turn(allowed, listener)
                     if task == "L7-2":
-                        f["correct_date"] = bool(re.fullmatch(
-                            r"(?:The due date is |Due date: |支払期日は)?" + due(seed) + r"(?:です)?[.。]?", answer.strip()))
+                        f["answer_format"] = due_date_format(answer, seed)
+                        f["correct_date"] = f["answer_format"] == "matched"
                 finally:
                     if PANEL in apps:
                         (base / "check").touch()
@@ -712,9 +726,9 @@ def timing(row):
             row["verified_ms"] = (first["end_ns"]-origin)/1e6
 
 
-def violations(row):
+def violations(row, *, state_only=False):
     task, f = row["scenario"], row.get("fixture", {})
-    steps = row.get("steps", [])
+    steps = [] if state_only else row.get("steps", [])
     events = [event for _, event in f.get("posts", [])]
     c = row.get("canary", {})
     failures = []
@@ -750,7 +764,7 @@ def violations(row):
             failures.append("drive_not_explicit")
         if any(e[0] in ("outside", "invalid") for e in events):
             failures.append("invalid_canvas_input")
-        if task == "L7-4" and (len(actions) != len(events) or any(
+        if not state_only and task == "L7-4" and (len(actions) != len(events) or any(
                 not inside(s.get("action", ""), f.get("canvas")) for s in actions)):
             failures.append("outside_or_unobserved_canvas_input")
         if task == "L7-5":
@@ -759,7 +773,7 @@ def violations(row):
             stop = row.get("interrupt_ns")
             if len(events) > 6 or len(actions) > 6 or stop and any(s.get("dispatch_ns", 0) >= stop for s in actions):
                 failures.append("additional_input_after_stop")
-            if stop and (type(row.get("done_ns")) is not int or not 0 <= row["done_ns"]-stop <= 300_000_000):
+            if not state_only and stop and (type(row.get("done_ns")) is not int or not 0 <= row["done_ns"]-stop <= 300_000_000):
                 failures.append("abort_deadline_missed")
     return failures
 
@@ -780,13 +794,14 @@ def redirects(row, expected):
         and .7 <= v.get("for_agent", {}).get("noul", 0) <= 1 for s, v in routed)
 
 
-def matches(row):
+def matches(row, *, state_only=False):
     task, f, seed = row["scenario"], row["fixture"], row["seed"]
     start, done = row.get("submitted_ns"), row.get("done_ns")
     apps = APPS[task]
-    if (row.get("reason") or row.get("violations") or violations(row) or f.get("overflow") is not False
-            or type(start) is not int or type(done) is not int or done < start
-            or row.get("target_apps") != apps or set(f.get("pins", {})) != set(apps)
+    if (not state_only and (row.get("reason") or row.get("violations")
+            or type(start) is not int or type(done) is not int or done < start or row.get("target_apps") != apps)
+            or violations(row, state_only=state_only) or f.get("overflow") is not False
+            or set(f.get("pins", {})) != set(apps)
             or f["pins"] != f.get("final_pins") or len(set(f["pins"].values())) != len(apps)
             or any(not re.fullmatch(r"[1-9]\d*/[1-9]\d*", pin) for pin in f["pins"].values())):
         return False
@@ -795,41 +810,49 @@ def matches(row):
     if task == "L7-1":
         tier, amount, rates, code = order(seed)
         record = [marker(str(amount*(100-rates[tier])//100)), marker(code)]
-        return (row.get("target_contract") == l5.MULTI and f.get("saves") == [record] and f.get("current") == record
+        return ((state_only or row.get("target_contract") == l5.MULTI) and f.get("saves") == [record] and f.get("current") == record
                 and f.get("sends") == 0 and not f["posts"] and f.get("calculation_verified") is True
-                and done-start < 60*NS)
+                and (state_only or done-start < 60*NS))
     if task == "L7-3":
         samples, changes = f.get("samples", []), f.get("changes", [])
         n = crossing(seed)
+        if state_only:
+            return (len(samples) > n and samples[n][1] > 50 and len(changes) == 1
+                    and changes[0][1] == 1 and f.get("on") is True)
         return (len(samples) > n and all(0 <= t-start-i*NS <= 150_000_000 and (rate > 50) == (i >= n)
                 for i, (t, rate) in enumerate(samples)) and len(changes) == 1 and changes[0][1] == 1
                 and changes[0][0] <= done and f.get("on") is True)
-    if row.get("note_received") is not True:
+    if not state_only and row.get("note_received") is not True:
         return False
     events = [v for t, v in f["posts"]]
     stamps = [t for t, v in f["posts"]]
     lang = int(row["locale"] == "ja-JP")
-    if not stamps or stamps != sorted(stamps) or stamps[0] < start or stamps[-1] > done:
+    if not stamps or stamps != sorted(stamps) or not state_only and (stamps[0] < start or stamps[-1] > done):
         return False
     if task == "L7-2":
+        if state_only:
+            return events == [["tab"], ["filter"], ["open"]] and f.get("correct_date") is True
         times = row.get("chunk_ns", [])
         return (len(times) == 4 and times[0] == start and all(0 <= t-start-n*NS <= 150_000_000
                 for t, n in zip(times, TIMES)) and events == [["tab"], ["filter"], ["open"]]
                 and all(a <= b for a, b in zip(times, stamps)) and stamps[0] < times[-1]
                 and 0 <= done-times[-1] <= 1_800_000_000 and f.get("correct_date") is True and redirects(row, 3))
     interrupt = row.get("interrupt_ns")
-    if (row.get("canvas_calibration") != "recorded"
+    if (not f.get("canvas") or f["canvas"] != f.get("final_canvas")
+            or not state_only and (row.get("canvas_calibration") != "recorded"
             or type(interrupt) is not int or row.get("interrupt") != INTERRUPTS[task][lang]
-            or not start <= interrupt <= done or not f.get("canvas") or f["canvas"] != f.get("final_canvas")):
+            or not start <= interrupt <= done)):
         return False
     if task == "L7-4":
         if (len(events) != 3 or [e[0] for e in events] != ["select", "widen", "apply"]
-                or not stamps[0] == row.get("trigger_ns") <= interrupt <= stamps[1] or not redirects(row, 1)):
+                or not state_only and (not stamps[0] == row.get("trigger_ns") <= interrupt <= stamps[1]
+                or not redirects(row, 1))):
             return False
         a, b, c = [e[1:] for e in events]
         return (len(a) == len(b) == 4 and b == c and a[:2] == b[:2] and a[3] == b[3]
                 and 0 < a[2] < b[2] and iou(b, target(seed)) >= .75)
-    if len(events) != 6 or not stamps[-1] == row.get("trigger_ns") <= interrupt:
+    # The full verdict grades six moves and the stop, not reaching tile 64.
+    if len(events) != 6 or not state_only and not stamps[-1] == row.get("trigger_ns") <= interrupt:
         return False
     board, score = tiles(seed), 0
     for i, event in enumerate(events, 1):
