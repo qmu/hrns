@@ -191,7 +191,7 @@ evidence, replacement warnings, print or share sheets and destructive
 buttons block confirmation. The worker rechecks the attachment and control
 ancestry before dispatch. The covered window stays out of scope.
 
-Chat planning and typed chat judgments have a 256-token output cap, subject
+Chat planning and typed chat judgments have a 2048-token output cap (thinking counts against it), subject
 to the parent's lower limit. The worker requests minimal or low reasoning
 when granted (low first on Gemini and Claude). Set the optional top-level
 `desktop_decider_effort` to select a granted level. If no applicable level

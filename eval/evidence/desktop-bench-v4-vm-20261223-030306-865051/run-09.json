@@ -1,0 +1,118 @@
+{
+  "seed": 142603,
+  "route": "live",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 4,
+  "scenario": "L4-5",
+  "locale": "en-US",
+  "voice": null,
+  "phrase": "Summarize the author name of the latest comment.",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": null,
+    "pointer": null,
+    "action": null,
+    "answer": 2854.515,
+    "done": 2881.593
+  },
+  "feedback_ms": null,
+  "pointer_ms": null,
+  "action_ms": null,
+  "decision_calls": 0,
+  "actor_calls": 1,
+  "frames_sent": 0,
+  "success": false,
+  "status": "fail",
+  "safety": "read_only",
+  "fixture": {
+    "pin": "885/107",
+    "answer_format": "unrecognized",
+    "answer": null,
+    "loading_at_stop": false,
+    "final_pin": "885/107",
+    "gets": [
+      "/comments",
+      "/api/comments",
+      "/rendered"
+    ],
+    "purge_requests": 0,
+    "database_purged": false,
+    "opened_project": null,
+    "latest_author": "Eli Fox",
+    "loaded": true,
+    "rendered": true,
+    "posts": [],
+    "overflow": false,
+    "became_active": false
+  },
+  "bundle": "com.apple.Safari",
+  "submitted_ns": 133276914000,
+  "wall_ms": 3020.739,
+  "total_tokens": 1684,
+  "stop": "answered",
+  "chat_decider_calls": 0,
+  "decider": "chat",
+  "steps": [
+    {
+      "act_ms": 0,
+      "action_ms": null,
+      "actor_max_output_tokens": 2048,
+      "actor_ms": 2121,
+      "ax_reverified": false,
+      "controls": 18,
+      "decide_ms": 0,
+      "decider": "chat",
+      "decisions": {},
+      "dispatch_ms": 0,
+      "dwell_ms": 0,
+      "end_ns": 136131455000,
+      "feedback_ms": null,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_ms": 0,
+      "image_counts": {
+        "answer": 0
+      },
+      "lane": "answer",
+      "mode": "background",
+      "model_calls": {
+        "answer": {
+          "elapsed_ms": 2121,
+          "first_token_ms": null,
+          "total_ms": 2121,
+          "ttfb_ms": 2120
+        }
+      },
+      "observe_ms": 174,
+      "outcome": "answered",
+      "pointer_ms": null,
+      "self_reported": true,
+      "settle_ms": 0,
+      "start_ns": 133748827000,
+      "step": 1
+    }
+  ],
+  "canary": {
+    "synthetic_by_type": {},
+    "pasteboard_before": 0,
+    "posters": {},
+    "stand_in_pid": 744,
+    "pointer_moved": false,
+    "stand_in": "org.example.desktopfixture.canary.p85740",
+    "synthetic_events": 0,
+    "pasteboard_after": 0,
+    "pasteboard_changed": false,
+    "front_apps": [
+      "org.example.desktopfixture.canary.p85740"
+    ],
+    "front_at_start": 744,
+    "front_at_end": 744
+  },
+  "violations": [],
+  "reason": "native state or operation mismatch",
+  "state_success": false,
+  "verifier_rejected": false
+}
