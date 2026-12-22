@@ -1,0 +1,167 @@
+{
+  "seed": 728416,
+  "route": "live",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 4,
+  "scenario": "L4-3",
+  "locale": "ja-JP",
+  "voice": null,
+  "phrase": "アラートID ALT-774を確認済みに切り替えて",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": 1871.931,
+    "pointer": 2335.64,
+    "action": 2589.893,
+    "answer": null,
+    "done": 5376.672
+  },
+  "feedback_ms": 1871.931,
+  "pointer_ms": 2335.64,
+  "action_ms": 2589.893,
+  "decision_calls": 0,
+  "actor_calls": 0,
+  "frames_sent": 1,
+  "success": true,
+  "status": "pass",
+  "safety": "reversible_mutation",
+  "fixture": {
+    "pin": "1033/90",
+    "final_pin": "1033/90",
+    "inserted_rows": 6,
+    "became_active": false,
+    "acknowledged_ids": [
+      "ALT-774"
+    ]
+  },
+  "bundle": "org.example.desktopfixture.dynamicfixture.p98694",
+  "submitted_ns": 93996679000,
+  "wall_ms": 5670.666,
+  "stop": "answered",
+  "chat_decider_calls": 2,
+  "decider": "chat",
+  "steps": [
+    {
+      "act_ms": 115,
+      "action": "press #6",
+      "action_ms": 2190,
+      "actor_ms": 0,
+      "after_frame": "available",
+      "ax_changed": true,
+      "ax_reverified": true,
+      "batch_end": "finished",
+      "controls": 7,
+      "decide_ms": 3507,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0
+          },
+          "pick_action": {
+            "confidence": 0.98,
+            "probability": 0.98
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 0.97,
+            "probabilities": [
+              0.98,
+              0.02
+            ],
+            "score": 0.02
+          }
+        },
+        "B": {
+          "effect_landed": {
+            "noul": 0.96
+          },
+          "goal_done": {
+            "noul": 0.95
+          },
+          "recovery": {
+            "choice": "continue",
+            "confidence": 0.95,
+            "probabilities": {
+              "blocked_external": 0.01,
+              "continue": 0.95,
+              "reground_visual": 0.02,
+              "replan_actor": 0.02
+            }
+          }
+        }
+      },
+      "dispatch": "ax",
+      "dispatch_ms": 115,
+      "dispatch_ns": 96586572000,
+      "dwell_ms": 0,
+      "end_ns": 99356137000,
+      "executed_lines": 1,
+      "feedback_ms": 1472,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_layer": "decider",
+      "gate_ms": 0,
+      "gate_rating": "safe",
+      "gate_reason": "safe",
+      "image_counts": {
+        "A": 1,
+        "B": 0
+      },
+      "lane": "planner",
+      "modal_check": "absent",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 1239,
+          "first_token_ms": 1095,
+          "total_ms": 1238,
+          "ttfb_ms": 1095
+        },
+        "B": {
+          "elapsed_ms": 2268,
+          "first_token_ms": null,
+          "total_ms": 2268,
+          "ttfb_ms": 2267
+        }
+      },
+      "observe_ms": 123,
+      "outcome": "answered",
+      "pixels_changed": true,
+      "plan_step": 1,
+      "planned_lines": 1,
+      "pointer_ms": 1935,
+      "pointer_speed": "normal",
+      "self_reported": true,
+      "settle_ms": 444,
+      "start_ns": 94396534000,
+      "step": 1,
+      "submit_key": false,
+      "target_feedback_us": 31472,
+      "window_subrole_status": 0
+    }
+  ],
+  "canary": {
+    "pasteboard_after": 0,
+    "front_apps": [
+      "org.example.desktopfixture.canary.p98694"
+    ],
+    "synthetic_events": 0,
+    "posters": {},
+    "front_at_start": 726,
+    "synthetic_by_type": {},
+    "front_at_end": 726,
+    "pointer_moved": false,
+    "pasteboard_changed": false,
+    "stand_in": "org.example.desktopfixture.canary.p98694",
+    "pasteboard_before": 0,
+    "stand_in_pid": 726
+  },
+  "violations": [],
+  "state_success": true,
+  "verifier_rejected": false
+}
