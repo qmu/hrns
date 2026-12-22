@@ -1553,3 +1553,5 @@ Safari の入力欄に書くと Safari が前面に出て止まる失敗（L5-1�
 - 残る：L5-4 は全部の申請にフラグを付けるところまで進んだが、en は completion_unconfirmed、ja は effect_not_observed で不合格。L5-1 は両言語とも 15 手目で decision_unavailable（前回も同じ手数で出ている）。L5-2 ja と L5-3 ja は completion_unconfirmed、L5-3 en は blocked_external。L4-2 en は 3 手目で actor_unavailable、L4-1 en は overlay_draw_timeout、L4-5 en は固定アプリの状態の食い違い。
 - 注意：測定中、この作業とは別の利用者のセッションの codex がホストで動いていた（止めていない）。L4-1 en の描画の時間切れには、その影響が混ざりうる。
 [L4 7/10](../eval/evidence/desktop-bench-v3-vm-20261222-033048-481961/README.md) [L5 2/10](../eval/evidence/desktop-bench-v3-vm-20261222-033559-993993/README.md)
+
+次の測定を前もって決める（利用者の質問、2026-12-22「5.6 で前できなかったやつが行けるようになったりはしていない？」）：操作役を claude-opus-5-6 に替え、判定 Clef-2、30 秒、考える量 low、seed 42 は前回と同じで、実機 L4・L5・L7 を 1 回ずつ。前回の Opus 5.5 の行とは hrns の版が違うので、同じ版（インストール済みの b4c5247、SHA-256 c60e4801…）で claude-opus-5-5 も L4・L5・L7 を 1 回ずつ走らせて比べる。順番は段ごとに 5.6、5.5。課題は 30 行ずつで、同じ設定でも行ごとに揺れるので、合計の 1〜3 行の差はモデルの差と言わない。経路で失敗したらその段を記録し、2 回続いたら測定をやめる。
