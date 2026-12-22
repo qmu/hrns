@@ -271,9 +271,17 @@ impl ObservationLoss {
         }
     }
 
+    // Reading an empty AXChildren array from index 0 returns kAXErrorIllegalArgument
+    // (-25201). Every leaf does this, so only a confirmed zero count is complete.
+    fn children(&mut self, code: i32, count: Option<isize>) {
+        if !matches!(code, -25205 | -25212) && !(code == -25201 && count == Some(0)) {
+            self.cause.get_or_insert("tree");
+        }
+    }
+
+    // The attribute reader has already recorded a failed read. No value means no text.
     fn static_line(&mut self, lines: &mut Vec<String>, line: Option<String>) {
         let Some(line) = line else {
-            self.failed_attribute(true);
             return;
         };
         if line.trim().is_empty() {
@@ -320,7 +328,20 @@ fn review_distinguishes_short_labels_from_missing_text_and_attributes() {
     assert_eq!(loss.cause, Some("text"));
     let mut loss = ObservationLoss::default();
     loss.static_line(&mut lines, None);
-    assert_eq!(loss.cause, Some("attribute"));
+    assert_eq!(loss.cause, None);
+    for (code, count, cause) in [
+        (-25201, Some(0), None),
+        (-25205, None, None),
+        (-25212, None, None),
+        (-25201, Some(3), Some("tree")),
+        (-25201, None, Some("tree")),
+        (-25200, Some(0), Some("tree")),
+        (-25204, None, Some("tree")),
+    ] {
+        let mut loss = ObservationLoss::default();
+        loss.children(code, count);
+        assert_eq!(loss.cause, cause, "{code} {count:?}");
+    }
     let mut loss = ObservationLoss::default();
     assert!(loss.keep_control(95));
     assert_eq!(loss.cause, None);
@@ -463,9 +484,13 @@ impl Owned {
                 &mut list,
             );
             if code != 0 {
-                if !matches!(code, -25205 | -25212) {
-                    loss.cause.get_or_insert("tree");
-                }
+                let mut count = -1;
+                let counted = AXUIElementGetAttributeValueCount(
+                    self.0,
+                    Self::string("AXChildren").0,
+                    &mut count,
+                );
+                loss.children(code, (counted == 0).then_some(count));
                 return vec![];
             }
             let Some(list) = Self::new(list) else {
@@ -475,6 +500,10 @@ impl Owned {
             if CFGetTypeID(list.0) != CFArrayGetTypeID() {
                 loss.cause.get_or_insert("tree");
                 return vec![];
+            }
+            // A full batch can hide more children.
+            if CFArrayGetCount(list.0) >= limit as isize {
+                loss.cause.get_or_insert("tree");
             }
             (0..CFArrayGetCount(list.0).min(limit as isize))
                 .filter_map(|i| Self::new(CFRetain(CFArrayGetValueAtIndex(list.0, i))))
