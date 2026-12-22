@@ -522,7 +522,10 @@ def script(row):
             command = order_plan(message)
             server.last = message["active_app"] == 4 and command.startswith("press ")
         elif task == "L7-2":
-            i = chunks.index(message["goal"])
+            # A clause that arrives before the last one was judged joins it.
+            goal = message["goal"]
+            [i] = [n for n in range(4) if any(goal == " ".join(chunks[m:n+1]) for m in range(n+1))]
+            i = next((n for n in range(i) if n not in sent), i)
             if i == 3:
                 [date] = [line for line in message["static_text"] if re.fullmatch(r"\d{4}-\d\d-\d\d", line)]
                 return f'done "{date}"'

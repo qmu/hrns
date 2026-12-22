@@ -58,7 +58,10 @@ impl Runner<'_> {
         self.merged_goal = true;
         self.ui.direct = false;
         self.answer = None;
-        self.before_action = None;
+        // The first clause is still part of the goal. Keep its owed check.
+        if !self.pending_observed_change() {
+            self.before_action = None;
+        }
         self.verification = None;
         self.landed = false;
         self.done_recheck = false;

@@ -643,8 +643,10 @@ pub(super) fn calculator_keypad(label: &str) -> bool {
         "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
             | "." | "," | "+" | "-" | "−" | "×" | "*" | "÷" | "/" | "=" | "%"
             | "±" | "+/-" | "c" | "ac" | "clear" | "all clear"
-            | "decimal point" | "plus" | "minus" | "multiply" | "divide" | "equals" | "percent"
-            | "消去" | "全消去" | "加算" | "減算" | "乗算" | "除算" | "等号" | "小数点" | "パーセント"
+            | "decimal point" | "point" | "plus" | "add" | "minus" | "subtract" | "times"
+            | "multiply" | "multiply by" | "divide" | "divide by" | "equal" | "equals" | "percent"
+            | "消去" | "全消去" | "加算" | "減算" | "乗算" | "除算" | "プラス" | "マイナス"
+            | "掛ける" | "割る" | "等号" | "イコール" | "計算実行" | "小数点" | "パーセント"
     )
 }
 

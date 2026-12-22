@@ -7993,6 +7993,51 @@ fn four_typed_invoice_clauses_reach_the_due_date() {
 }
 
 #[test]
+fn a_merged_clause_keeps_the_owed_check_of_the_first() {
+    let mut b = Fake {
+        chat: true,
+        change: Some("value_only"),
+        interactive: true,
+        voice_goal: Some("First open the tab..."),
+        timed_notes: vec![(1, "then fill in the name")],
+        ..Default::default()
+    };
+    let add = actor(&json!({
+        "for_agent":{"noul":1},
+        "intent":{"choice":"redirect_goal","confidence":1,"probabilities":{
+            "stop_now":0,"redirect_goal":1,"approve_pending":0,"ignore":0}}
+    }).to_string());
+    let (result, rows) = simulate(
+        &mut b,
+        false,
+        vec![
+            mail_plan("press #1"),
+            add,
+            mail_plan("wait"),
+            actor(r#"["last",0,0,1,1,1,1,0] set #2 "sample""#),
+            multi_check_reply(0),
+        ],
+        4,
+        8,
+    );
+    assert_eq!(rows[0]["effect"], "observed_change", "{rows:?}");
+    assert!(rows.iter().any(|row| row["clause_merged"] == true), "{rows:?}");
+    let set = rows.iter().find(|row| row["effect"] == "value").unwrap();
+    assert!(set["model_calls"]["B"].is_object(), "{rows:?}");
+    assert_ne!(result["status"], "answered");
+}
+
+#[test]
+fn calculator_keypad_covers_the_shipped_key_names_only() {
+    for name in ["Add", "Subtract", "Multiply", "Divide", "Equals", "Point", "プラス", "計算実行", "7"] {
+        assert!(gate::calculator_keypad(name), "{name}");
+    }
+    for name in ["", "Delete", "Add Funds", "Send", "Save", "送信", "履歴を消去", "Change Mode"] {
+        assert!(!gate::calculator_keypad(name), "{name}");
+    }
+}
+
+#[test]
 fn unchanged_wait_merges_once_and_keeps_history() {
     let first = "First open the tab...";
     let second = "then inspect the list...";

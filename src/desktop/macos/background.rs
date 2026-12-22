@@ -77,7 +77,15 @@ impl Owned {
     }
 
     fn perform(&self, action: &str) -> Result<()> {
-        if unsafe { AXUIElementPerformAction(self.0, Self::string(action).0) } != 0 {
+        // An application may answer a press only after its animation. At the
+        // usual 0.3 s limit a press that landed was reported as failed.
+        let code = unsafe {
+            AXUIElementSetMessagingTimeout(self.0, 1.);
+            let code = AXUIElementPerformAction(self.0, Self::string(action).0);
+            AXUIElementSetMessagingTimeout(self.0, 0.3);
+            code
+        };
+        if code != 0 {
             bail!("action_failed")
         }
         Ok(())
