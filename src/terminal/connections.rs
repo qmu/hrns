@@ -97,6 +97,21 @@ impl Tui {
             push(&mut self.log,"この実行の接続は親または設定で固定されています。接続元の認証を変更してください。");return Ok(());
         }
         if login {self.show_sign_in_methods(ConnectionPage::Login,resume);return Ok(());}
+        let rows=self.account_rows()?;
+        let cursor=rows.iter().position(|(row,_)|row.current).unwrap_or(0);
+        let (rows,mut choices):(Vec<_>,Vec<_>)=rows.into_iter().unzip();
+        let mut names=aligned_account_rows(&rows);
+        for (name,choice) in [("+ アカウントを追加…",ConnectionChoice::Add),("↻ 現在の接続を認証し直す",ConnectionChoice::Reconnect)] {names.push(name.into());choices.push(choice);}
+        self.connection_choices=choices;self.connection_resume=resume;self.connection_page=ConnectionPage::Accounts;
+        self.connection_view=Some(SessionView{names,selected:cursor});self.dirty=true;Ok(())
+    }
+    /// Whether this run may change its connection at all (not fixed by a parent, broker or setting).
+    pub(super) fn connection_fixed(&self)->bool {
+        let config=&self.conversation.config;
+        self.conversation.args.fixture.is_some() || config.broker_socket.is_some() || config.base_url_explicit || config.fixed_native_broker_policy()
+    }
+    /// Saved accounts and Claude Code, sorted, with the current connection marked.
+    pub(super) fn account_rows(&self)->Result<Vec<(AccountRow,ConnectionChoice)>> {
         let home=home()?;let selected=connection_id(&self.conversation.config,&home)?;
         let mut rows=Vec::new();
         for account in crate::controller::connections::accounts(&home)? {
@@ -107,19 +122,14 @@ impl Tui {
         }
         if let Some(identity)=claude_identity() {rows.push((AccountRow{provider:"Claude Code",name:identity,current:selected=="claude-code",relogin:false},ConnectionChoice::Claude));}
         sort_account_rows(&mut rows);
-        let cursor=rows.iter().position(|(row,_)|row.current).unwrap_or(0);
-        let (rows,mut choices):(Vec<_>,Vec<_>)=rows.into_iter().unzip();
-        let mut names=aligned_account_rows(&rows);
-        for (name,choice) in [("+ アカウントを追加…",ConnectionChoice::Add),("↻ 現在の接続を認証し直す",ConnectionChoice::Reconnect)] {names.push(name.into());choices.push(choice);}
-        self.connection_choices=choices;self.connection_resume=resume;self.connection_page=ConnectionPage::Accounts;
-        self.connection_view=Some(SessionView{names,selected:cursor});self.dirty=true;Ok(())
+        Ok(rows)
     }
     fn show_sign_in_methods(&mut self,page:ConnectionPage,resume:bool) {
         let (names,choices)=SIGN_IN_METHODS.into_iter().map(|(label,choice)|(label.to_owned(),choice)).unzip();
         self.connection_view=Some(SessionView{names,selected:0});
         self.connection_choices=choices;self.connection_resume=resume;self.connection_page=page;self.dirty=true;
     }
-    fn stop_connection_broker(&mut self) {drop(self.conversation.controller.take());self.conversation.worker_config=None;}
+    pub(super) fn stop_connection_broker(&mut self) {drop(self.conversation.controller.take());self.conversation.worker_config=None;}
     fn login_connection(&mut self,command:&str,path:Option<&Path>)->Result<bool> {
         self.stop_connection_broker();drop(self.screen.take());
         let mut process=if command=="claude" {let mut p=Command::new("claude");p.args(["auth","login"]);p.env_remove("CLAUDECODE");p}

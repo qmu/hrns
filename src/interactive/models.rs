@@ -39,6 +39,31 @@ fn gemini_key_stored() -> bool {
     std::env::var_os("HOME").is_some_and(|home| crate::controller::connections::root(std::path::Path::new(&home)).join("gemini.json").is_file())
 }
 
+/// Whether a connection kind (`chatgpt`, `anthropic` API key, or `claude-code`) can run `model`,
+/// by the same rule `connections::validate_model` enforces when the choice is applied.
+pub(crate) fn connection_accepts(provider: &str, model: &str) -> bool {
+    match provider {
+        "chatgpt" => !model.starts_with("claude-"),
+        "anthropic" => model.starts_with("claude-") && model != "claude-default",
+        "claude-code" => model.starts_with("claude-"),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn each_connection_lists_only_the_models_it_can_run() {
+    assert!(connection_accepts("chatgpt", "gpt-6.2-sol"));
+    assert!(connection_accepts("chatgpt", "gemini-4-neon"));
+    assert!(!connection_accepts("chatgpt", "claude-opus-5"));
+    assert!(connection_accepts("anthropic", "claude-opus-5"));
+    assert!(!connection_accepts("anthropic", "claude-default"));
+    assert!(!connection_accepts("anthropic", "gpt-6.2-sol"));
+    assert!(connection_accepts("claude-code", "claude-default"));
+    assert!(!connection_accepts("claude-code", "gpt-6.2-sol"));
+    assert!(!connection_accepts("other", "gpt-6.2-sol"));
+}
+
 pub(crate) fn bundled_model_names(provider: &str) -> Vec<String> {
     let catalog: Value = serde_json::from_str(include_str!("../terminal/model_catalog.json"))
         .expect("bundled model catalog must be valid JSON");
@@ -587,6 +612,43 @@ impl Conversation {
         } else {
             self.allowed_models.clone()
         }
+    }
+
+    /// Models for the connection chosen first in `/model`, kept to what that connection accepts.
+    /// The current connection keeps its live list; another connection uses its offline catalog
+    /// and the models already used with it.
+    pub(crate) fn connection_model_names(&mut self, provider: &str, current: bool) -> Vec<String> {
+        let mut candidates = if current {
+            self.model_names(true)
+        } else {
+            let remembered = self
+                .connection_models
+                .get(if provider == "chatgpt" { "chatgpt" } else { "anthropic" })
+                .cloned();
+            let catalog = match provider {
+                "chatgpt" => {
+                    let names = codex_catalog_names();
+                    let names = if names.is_empty() { bundled_model_names("chatgpt") } else { names };
+                    let gemini = gemini_key_stored().then(|| bundled_model_names("gemini")).unwrap_or_default();
+                    names.into_iter().chain(gemini).collect()
+                }
+                "anthropic" => bundled_model_names("anthropic"),
+                _ => vec!["claude-default".to_owned()],
+            };
+            remembered
+                .into_iter()
+                .chain(self.allowed_models.iter().cloned())
+                .chain(catalog)
+                .collect()
+        };
+        candidates.retain(|name| connection_accepts(provider, name));
+        let mut names = Vec::new();
+        for name in candidates {
+            if !names.contains(&name) && names.len() < 100 {
+                names.push(name);
+            }
+        }
+        names
     }
 
     pub(crate) fn model_info(&mut self) -> Value {

@@ -671,6 +671,9 @@ pub(super) struct Overlays<'a> {
     pub(super) usage: Option<&'a SessionView>,
     pub(super) sessions: Option<&'a SessionView>,
     pub(super) models: Option<&'a SessionView>,
+    /// The connection step of `/model`, and the connection its model list belongs to.
+    pub(super) model_connections: Option<&'a SessionView>,
+    pub(super) model_route: Option<&'a str>,
     pub(super) effort: Option<&'a (String,SessionView,bool)>,
     pub(super) jobs: Option<&'a JobsView>,
     pub(super) detail: Option<&'a DetailView>,
