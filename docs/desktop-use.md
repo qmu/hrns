@@ -808,7 +808,9 @@ conversation. Only the initiating Web session can steer a desktop-enabled turn.
   uses the current goal's in-memory log of dispatched actions, local effects
   and changes to text and controls. Redirection or starting a new clause
   clears the log. The ordinary thresholds remain 0.60 for the effect and
-  0.85 for the goal. Three consecutive misses still stop the run.
+  0.85 for the goal. Three consecutive misses still stop the run. If Call B
+  reports an external block and local evidence shows an effect, hrns counts
+  it as a miss and replans.
 - Only after an explicit actor `done`, if the local checks pass and Call B
   returns `reground_visual`, `effect_unconfirmed`, `goal_unconfirmed` or
   `verify_not_answered`, hrns can spend one remaining actor call per run
@@ -816,10 +818,12 @@ conversation. Only the initiating Web session can steer a desktop-enabled turn.
   same actor model and route receive the goal, app names and host evidence
   in a fresh context with no images or tools. This includes the actual values
   from successful `read`, `set` and `type` commands so the reviewer can compare
-  them. Protected data checks still apply. Call B gets a masked copy without
-  read entries or action values. The review cannot trigger another action or
-  plan. Output is capped at 4,096 tokens for completion and 1,024 for the
-  action gate, subject to the configured limit.
+  them. Protected data checks still apply. Call B omits read entries and raw
+  action values, replacing protected values echoed by the screen with stable
+  placeholders while keeping surrounding text. Images are withheld when a
+  read value or an edit absent from the goal could be visible. The review
+  cannot trigger another action or plan. Output is capped at 4,096 tokens
+  for completion and 1,024 for the action gate, subject to the configured limit.
 - For each app, the log keeps the first view's text and controls, then only
   changed static text. The final view always includes both. Shortened labels
   and optional attribute failures set `labels_clipped` and permit review.
