@@ -35,6 +35,36 @@ fn combine_modals(
     clear
 }
 
+fn record_modal_check(screen: &mut Screen, checks: impl IntoIterator<Item = Probe<bool>>) {
+    match combine_modals(checks) {
+        Ok(clear) => screen.no_modals_without_native = Some(clear),
+        Err(failure) => {
+            screen.modal_check_unknown = true;
+            screen.modal_unknown = Some(failure);
+        }
+    }
+}
+
+#[test]
+fn drive_modal_check_covers_every_pinned_app() {
+    for (checks, expected, failed_app) in [
+        (vec![Ok(true)], "absent", None),
+        (vec![Ok(false)], "present", None),
+        (vec![Err("AXWindows")], "unknown", Some(1)),
+        (vec![Ok(true), Ok(true)], "absent", None),
+        (vec![Ok(false), Ok(true)], "present", None),
+        (vec![Ok(true), Ok(false)], "present", None),
+        (vec![Err("AXWindows"), Ok(true)], "unknown", Some(1)),
+        (vec![Ok(true), Err("AXWindows")], "unknown", Some(2)),
+    ] {
+        let mut screen = Screen::default();
+        record_modal_check(&mut screen, checks);
+        assert_eq!(screen.modal_check(), expected);
+        assert_eq!(screen.modal_check_unknown, failed_app.is_some());
+        assert_eq!(screen.modal_unknown.map(|failure| failure.app_index), failed_app);
+    }
+}
+
 fn is_modal(role: &str) -> bool {
     matches!(role, "AXAlert" | "AXSheet" | "AXDialog" | "AXSystemDialog")
 }
@@ -807,7 +837,7 @@ impl Mac {
             .ok_or("tree.timeout")
     }
 
-    fn other_app_modal_free(&self, slot: &PinnedApp) -> Probe<bool> {
+    fn app_modal_free(&self, slot: &PinnedApp) -> Probe<bool> {
         let pid = slot.target.pid;
         if !slot.app.belongs(pid) {
             return Err("tree.ownership");
@@ -960,7 +990,7 @@ impl Mac {
                                 if i == self.active {
                                     return Ok(true);
                                 }
-                                self.other_app_modal_free(slot)
+                                self.app_modal_free(slot)
                             }));
                         screen.modal_check_unknown = clear.is_err();
                         screen.modal_unknown = clear.err();
@@ -973,6 +1003,11 @@ impl Mac {
                     screen.native_unavailable = Some(reason);
                 }
             }
+        } else {
+            record_modal_check(
+                &mut screen,
+                self.apps.iter().map(|slot| self.app_modal_free(slot)),
+            );
         }
         Ok(screen)
     }

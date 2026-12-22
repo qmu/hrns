@@ -472,9 +472,11 @@ into the operator config and open a test document first.
   including a cleanup release. A denial stops the run with
   `unsupported_post_event_access`. The system routes
   the event at that point. The worker does not restore the cursor position.
-  For clicks and drags, each button event must carry the pinned window
-  number when read back through AppKit. If this check fails, the worker
-  stops before pressing the button. It never retries through another route.
+  Clicks and drags use Quartz left-button events from the HID system state.
+  The worker requires a valid pinned window number and verifies the hit
+  before each event. A click holds the button for at least 60 ms. If control
+  is lost during the hold, the worker releases only after verifying the hit
+  again.
   For `drag x1 y1 x2 y2` both ends must hit the same retained canvas or
   focusable, non-pressable image. Some web canvases expose `AXPress` on an
   `AXImage`. The browser must identify that image as the focused element,
@@ -736,9 +738,12 @@ App-modal dialogs and alerts appear as separate entries. Only AXWindow roots
 can host attached sheets, so only those roots require a direct child scan.
 A non-window entry such as a desktop still needs clear modal metadata, but
 its icons consume no scan budget. Incomplete checks still block automatic input.
-Only when another pinned app leaves `modal_check` at `unknown` does the
-Press row include `modal_unknown`, with the first failing app's one-based
-`app_index` and a fixed `reason` code without AX text.
+For other commands and modes, hrns uses the window and sheet probe for
+every pinned app, including the active one. The modal result is `present`
+when a probe finds a modal, `absent` when all probes succeed and find none,
+and `unknown` when a probe fails without a confirmed modal. A Press row
+with `modal_unknown` includes the first failing app's one-based `app_index`
+and a fixed `reason` code without AX text.
 `window_subrole_status` records the numeric AX result for the pinned window.
 For a missing subrole, the fallback requires an AXWindow in the app’s
 AXWindows with explicit AXMain true and AXModal false. A timeout, a stale
@@ -883,7 +888,7 @@ conversation. Only the initiating Web session can steer a desktop-enabled turn.
   labels or values. `probe_failed` marks a missing element or PID.
   `pointer_hit.tap` is `kCGHIDEventTap` if any pointer event was posted in
   the step, including a glide before a later refusal. `pointer_hit.source_state_id`
-  records the last posted event's Quartz source state ID (1 for a drag
+  records the last posted event's Quartz source state ID (1 for a click or drag
   from press through release). Both fields are absent if nothing was posted.
   For a drag, `pointer_hit.drag` counts the gesture events successfully
   constructed (`events_created`) and calls to `CGEventPost` that returned
