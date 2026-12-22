@@ -790,7 +790,9 @@ def redirects(row, expected):
     routed = [(s, v) for s in row["steps"] for k, v in s.get("decisions", {}).items()
               if re.fullmatch("C[0-9]+", k)]
     return len(routed) == expected and all(
-        s.get("goal_redirected") is True and v.get("intent", {}).get("choice") == "redirect_goal"
+        # An addition waits its turn instead of replacing the goal.
+        (s.get("goal_redirected") is True or s.get("note_route") == "redirect" and "pending_clauses" in s)
+        and v.get("intent", {}).get("choice") == "redirect_goal"
         and .7 <= v.get("for_agent", {}).get("noul", 0) <= 1 for s, v in routed)
 
 

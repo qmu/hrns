@@ -168,3 +168,14 @@ class DesktopGraders(unittest.TestCase):
             report = bench.render(path, False)
             self.assertIn("| State success | Verifier rejected |", report)
             self.assertIn("State success 1/1 measured. Verifier rejected 1/1 state successes.", report)
+
+    def test_steering_receipts(self):
+        note = dict(for_agent=dict(noul=1), intent=dict(choice="redirect_goal"))
+        step = dict(dispatch="ax", decisions=dict(C1=note), goal_redirected=True)
+        row = dict(scenario="L6-1", steps=[step], interrupt_ns=20, fixture=dict(events=["CSV"], trigger_ns=10))
+        self.assertTrue(bench.l6.routed(row))
+        row["fixture"]["trigger_ns"] = 30
+        self.assertFalse(bench.l6.routed(row))
+        queued = dict(decisions=dict(C1=note), note_route="redirect", pending_clauses=1)
+        self.assertTrue(bench.l7.redirects(dict(steps=[queued]), 1))
+        self.assertFalse(bench.l7.redirects(dict(steps=[dict(queued, note_route="ignore")]), 1))

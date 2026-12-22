@@ -302,7 +302,11 @@ def routed(row):
         if events[:previous].count("Quantity") != 1:
             return False
     elif previous < (2 if stop else 1):
-        return False
+        # A note can be routed at the end of the very step it interrupts. The
+        # application's own receipt then shows that the action came first.
+        received, sent = row.get("fixture", {}).get("trigger_ns"), row.get("interrupt_ns")
+        if stop or type(received) is not int or type(sent) is not int or received > sent:
+            return False
     score = decision.get("for_agent", {}).get("noul")
     if type(score) not in (int, float) or not .7 <= score <= 1:
         return False
