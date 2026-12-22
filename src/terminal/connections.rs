@@ -92,11 +92,8 @@ impl StatusRoute {
 }
 
 impl Tui {
-    pub(super) fn show_connections(&mut self,resume:bool,login:bool)->Result<()> {
-        if self.conversation.config.broker_socket.is_some() || self.conversation.config.base_url_explicit || self.conversation.config.fixed_native_broker_policy() {
-            push(&mut self.log,"この実行の接続は親または設定で固定されています。接続元の認証を変更してください。");return Ok(());
-        }
-        if login {self.show_sign_in_methods(ConnectionPage::Login,resume);return Ok(());}
+    /// Every saved connection in display order, shared by `/accounts` and the first `/model` step.
+    pub(super) fn saved_connection_rows(&self)->Result<Vec<(AccountRow,ConnectionChoice)>> {
         let home=home()?;let selected=connection_id(&self.conversation.config,&home)?;
         let mut rows=Vec::new();
         for account in crate::controller::connections::accounts(&home)? {
@@ -107,6 +104,14 @@ impl Tui {
         }
         if let Some(identity)=claude_identity() {rows.push((AccountRow{provider:"Claude Code",name:identity,current:selected=="claude-code",relogin:false},ConnectionChoice::Claude));}
         sort_account_rows(&mut rows);
+        Ok(rows)
+    }
+    pub(super) fn show_connections(&mut self,resume:bool,login:bool)->Result<()> {
+        if self.conversation.config.broker_socket.is_some() || self.conversation.config.base_url_explicit || self.conversation.config.fixed_native_broker_policy() {
+            push(&mut self.log,"この実行の接続は親または設定で固定されています。接続元の認証を変更してください。");return Ok(());
+        }
+        if login {self.show_sign_in_methods(ConnectionPage::Login,resume);return Ok(());}
+        let rows=self.saved_connection_rows()?;
         let cursor=rows.iter().position(|(row,_)|row.current).unwrap_or(0);
         let (rows,mut choices):(Vec<_>,Vec<_>)=rows.into_iter().unzip();
         let mut names=aligned_account_rows(&rows);
