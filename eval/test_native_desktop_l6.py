@@ -64,7 +64,11 @@ class Steering(unittest.TestCase):
             early = [dict(s) for s in r["steps"]]
             early[0].update(decisions=early[-1 if task in ("L6-2", "L6-5") else -2].pop("decisions"),
                             goal_redirected=True)
-            self.assertFalse(bench.success(dict(r, steps=early)))
+            unseen = dict(r["fixture"])
+            if task == "L6-1":
+                # Without the application's earlier receipt this note came first.
+                unseen.pop("trigger_ns")
+            self.assertFalse(bench.success(dict(r, steps=early, fixture=unseen)))
             for change in (dict(interrupt_ns=None), dict(interrupt_ns=1), dict(interrupt="wrong"),
                            dict(mode="drive"), dict(host="local"), dict(input="voice"),
                            dict(canary=dict(r["canary"], pointer_moved=True)),
