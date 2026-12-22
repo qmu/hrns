@@ -1223,9 +1223,10 @@ class DesktopBenchmark(unittest.TestCase):
             self.assertEqual(state["setup_button_ids"]["="], 27)
             self.assertEqual(allowed, [["AXButton", e["label"]] for e in controls])
             replies = bench.replies(dict(scenario="L3-1"), targets)
-            actions = [r["content"].split("] ")[1] for r in replies[:-1]]
+            actions = [r["content"].split("] ")[1] for r in replies[:-2]]
             self.assertEqual(actions, [f"click {i * 50 + 20} 106" for i in (0, 3, 6, 7, 1, 5, 4, 9, 8, 2, 9)])
-            self.assertTrue(replies[-1]["content"].endswith('done "1272"'))
+            self.assertTrue(replies[-2]["content"].endswith('done "1272"'))
+            self.assertEqual(replies[-1], bench.check(1))
             with self.assertRaises(bench.l3.Unsupported):
                 bench.l3.targets("L3-1", controls + [controls[-1]], {})
 
@@ -1514,7 +1515,7 @@ class DesktopBenchmark(unittest.TestCase):
                 messages = bench.replies(row, [200, 300])
                 self.assertEqual(bool(messages), task not in ("L1-1", "L1-3", "L1-4"))
                 if task in ("L1-5", "L2-4"):
-                    self.assertIn("123456", messages[-1]["content"])
+                    self.assertTrue(any("123456" in m["content"] for m in messages))
 
     def test_grade_final_state_and_reject_near_misses(self):
         for task, good, bad in [

@@ -440,7 +440,8 @@ def scripted_reply(server, request):
         return server.plan(server, message)
     verifying = "questions" in message
     state = message["state"] if verifying else message
-    step = state["step"]
+    waits = getattr(server, "waits", 0)
+    step = state["step"] - waits
     if not 1 <= step <= len(server.plan):
         raise ValueError
     label, value = server.plan[step - 1]
@@ -453,6 +454,13 @@ def scripted_reply(server, request):
     capability = "press" if value is None else "set"
     role = "AXTextField" if value is not None else "AXRadioButton" if label == "JSON" else "AXButton"
     hits = [e for e in state["ax"] if e["role"] == role and e["label"] == label and e["enabled"] and e[capability]]
+    if not hits and server.page_state is not None and step > 2 and waits < 2:
+        # This observation predates the results. Look again once they are shown.
+        if not server.page_state.rendered.wait(6):
+            server.failure = "Safari results not rendered after Search"
+            raise ValueError
+        server.waits = waits + 1
+        return '["replan",0,0,1,1,1,1,0] wait'
     if len(hits) != 1:
         server.failure = f"missing or ambiguous AX control ({label})"
         raise ValueError

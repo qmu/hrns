@@ -425,15 +425,16 @@ def replies(row, ids, check):
         plan = []
         for key in "148+276=*3=":
             x, y = ids[key]
-            # The changed display proves each key, so no check is requested.
+            # The changed display proves a digit. "=" is only an unjudged change,
+            # which the product checks once, before it accepts the answer.
             plan.append(step(f"click {x} {y}"))
-        return plan + [reply('["last",1,0,1,1,1,1,0] done "1272"')]
+        return plan + [reply('["last",1,0,1,1,1,1,0] done "1272"'), check(1)]
     if task == "L3-2":
         return [step(f'set #{ids["memo"]} "Status: Approved"'), step("key cmd+s", "last"), check(1)]
     if task in ("L3-3", "L3-4"):
         return [reply("done " + json.dumps(row["fixture"]["expected"]))]
     if task == "L3-5":
-        return [step(f'press #{ids["billing"]}'), check(0),
+        return [step(f'press #{ids["billing"]}'),
                 step(f'set #{ids["summary"]} "Refund check"'), step(f'press #{ids["draft"]}', "last"), check(1)]
     if task == "L3-6":
         return [step(f'press #{ids["transfer"]}', "last")]

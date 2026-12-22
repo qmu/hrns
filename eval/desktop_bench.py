@@ -150,11 +150,12 @@ def replies(row, point):
         x, y = point
         select = actor(f'["replan",0,0,1,1,1,1,0] click {x} {y}')
         if task == "L2-2":
-            return [select, check(0), actor(press(1)), check(1)]
-        return [select, check(0), actor(f'["last",1,0,1,1,1,1,0] done "¥{row["seed"]}"')]
+            return [select, actor(press(1)), check(1)]
+        # The unjudged selection is checked once, when the answer is given.
+        return [select, actor(f'["last",1,0,1,1,1,1,0] done "¥{row["seed"]}"'), check(1)]
     if task == "L2-3":
         # The expanded menu's AX items come first in the next observation.
-        return [actor('["replan",0,0,1,1,1,1,0] press #1'), check(0), actor(press(3)), check(1)]
+        return [actor('["replan",0,0,1,1,1,1,0] press #1'), actor(press(3)), check(1)]
     if task == "L2-5":
         return [actor(edit(1, "Q4 Summary") + press(2)), check(1)]
     if task == "L2-6":
