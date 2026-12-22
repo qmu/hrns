@@ -447,7 +447,7 @@ struct BeforeAction {
     local_effect: Option<&'static str>,
 }
 
-fn calculator_changed(before: &[String], after: &[String]) -> bool {
+pub(super) fn calculator_changed(before: &[String], after: &[String]) -> bool {
     // SwiftUI can expose one expression or split off the operators. Keep
     // order and repeated operands, ignoring labels such as history counts.
     fn readout(lines: &[String]) -> Vec<&str> {
@@ -525,7 +525,7 @@ struct Proposal {
     cmd: Command,
     local: bool,
     uncertain_pick: bool,
-    // None when a multi-app stop score did not refer to a concrete command.
+    // None when a stop score did not refer to a concrete command.
     rating: Option<Rating>,
     fallback: bool,
     done: f64,
@@ -882,7 +882,7 @@ impl Runner<'_> {
     }
     fn begin_attempt(&mut self) {
         self.row = json!({"start_ns":clock_ns(),"mode":self.job.mode,"decider":self.config.desktop_decider(),"self_reported":self.config.desktop_decider()=="chat",
-            "step":self.steps,"observe_ms":0,"decide_ms":0,"actor_ms":0,"gate_ms":0,
+            "step":self.steps,"observe_ms":0,"decide_ms":0,"actor_ms":0,"gate_ms":0,"dwell_ms":0,
             "feedback_ms":null,"pointer_ms":null,"action_ms":null,"act_ms":0,"settle_ms":0,
             "ax_reverified":false,"decisions":{},"model_calls":{}});
         if self.job.multi() {
@@ -2072,8 +2072,7 @@ impl Runner<'_> {
             self.row["gate_rating"] = json!(rating);
             // No concrete action was scored. Require a new review for
             // the actor's actual input, even if the overall goal risks Send.
-            let unscored_stop = self.job.multi()
-                && selected.is_none()
+            let unscored_stop = selected.is_none()
                 && rating == Rating::Stop
                 && (actions.is_empty() || picker["choice"] == "ask_actor");
             if fallback && !unscored_stop && matches!(rating, Rating::Stop | Rating::Invalid) {
@@ -2158,6 +2157,7 @@ impl Runner<'_> {
             fallback,
             ..
         } = *proposal;
+        let mandatory_review = rating.is_none();
         let rating = rating.unwrap_or(Rating::Unsure);
         let app = &self.job.apps[self.slot];
         if let Some((layer, reason)) = screen.guard(app, target, cmd) {
@@ -2195,19 +2195,20 @@ impl Runner<'_> {
             );
             return Ok(true);
         }
-        if cmd.save() && rating != Rating::Review {
+        if cmd.save() && rating != Rating::Review && !mandatory_review {
             self.gate_record("structure", "local_save");
             return Ok(false);
         }
         let uncertain_target = uncertain_pick && !self.config.desktop_unattended;
-        if uncertain_target && rating != Rating::Review {
+        if uncertain_target && rating != Rating::Review && !mandatory_review {
             self.gate_record("decider", "uncertain_target");
             return Ok(true);
         }
         // A fallback command was not available when A scored the candidates.
         // Never transfer a safe score for another action to it.
         let cross = self.cross_app_data();
-        let force_review = screen.modal_check_unknown
+        let force_review = mandatory_review
+            || screen.modal_check_unknown
             || screen.native_unavailable.is_some()
             || cross
                 && self.in_plan
@@ -2263,7 +2264,7 @@ impl Runner<'_> {
         }
         // Call A could not score the actor's command. Only this retained,
         // scoped Press can use the new score. Keep one decision for B.
-        if fallback && checks.eligible_press() {
+        if fallback && !mandatory_review && checks.eligible_press() {
             let budget = self.model.budget_status();
             if decider::available(self.config, &budget)
                 && budget["decision_calls_remaining"].as_u64().unwrap_or(0) >= 2
@@ -2515,8 +2516,11 @@ impl Runner<'_> {
             let now = clock_ns();
             self.feedback_ns.get_or_insert(now);
             self.row["feedback_ms"] = json!((now - step_ns) / 1_000_000);
+            let dwell = Instant::now();
             for _ in 0..35 {
-                self.wait(1)?;
+                let waited = self.wait(1);
+                self.row["dwell_ms"] = json!(dwell.elapsed().as_millis());
+                waited?;
                 if self.steer()? {
                     return Ok("continue");
                 }
@@ -2706,12 +2710,14 @@ impl Runner<'_> {
             }
         }
         self.row["submit_key"] = json!(screen.submit_key(&target, cmd));
-        let needs_confirmation = self.gate(&screen, &target, &proposal, &state, &view)?;
+        let needs_confirmation = self.gate(&screen, &target, &proposal, &state, &view);
+        self.row["gate_ms"] = json!(gate.elapsed().as_millis());
+        let needs_confirmation = needs_confirmation?;
         let can_prompt = !self.ui.web && !self.job.multi()
             && self.ui.session.is_some()
             && self.job.mode != Mode::DryRun
             && !self.config.desktop_unattended;
-        if needs_confirmation && !can_prompt {
+        if needs_confirmation && (!can_prompt || proposal.rating.is_none()) {
             bail!("confirmation_required")
         }
         if self.job.mode == Mode::DryRun {
@@ -2725,10 +2731,14 @@ impl Runner<'_> {
         }
         // Count safety review toward the dwell, but never cover the ring
         // with the human approval panel before that interval has elapsed.
-        let dwell = Duration::from_millis(self.config.desktop_feedback_ms);
-        while let Some(left) = dwell.checked_sub(shown.elapsed()) {
-            self.check()?;
-            std::thread::sleep(left.min(Duration::from_millis(10)));
+        if !(self.config.desktop_unattended && self.job.mode == Mode::Background) {
+            let dwell = Duration::from_millis(self.config.desktop_feedback_ms);
+            let waiting = Instant::now();
+            while let Some(left) = dwell.checked_sub(shown.elapsed()) {
+                self.check()?;
+                std::thread::sleep(left.min(Duration::from_millis(10)));
+                self.row["dwell_ms"] = json!(waiting.elapsed().as_millis());
+            }
         }
         if self.steer()? {
             return Ok("continue");
@@ -2743,9 +2753,12 @@ impl Runner<'_> {
             // A human wait has no bound but the run deadline: say so in the journal first.
             self.row["outcome"] = json!("awaiting_approval");
             self.publish(false)?;
-            self.backend.confirm(cmd, &target, &|| {
+            let confirm = Instant::now();
+            let approved = self.backend.confirm(cmd, &target, &|| {
                 (self.active)() && Instant::now() < self.deadline
-            })?;
+            });
+            self.row["confirm_ms"] = json!(confirm.elapsed().as_millis());
+            approved?;
             if self.steer()? {
                 return Ok("continue");
             }
@@ -2753,7 +2766,6 @@ impl Runner<'_> {
         } else {
             None
         };
-        self.row["gate_ms"] = json!(gate.elapsed().as_millis());
         // Do not dispatch when the known allowance cannot cover verification.
         if !local && !decider::available(self.config, &self.model.budget_status()) {
             bail!("verification_budget_exhausted")
@@ -3070,7 +3082,7 @@ impl Runner<'_> {
             }
             return Ok("answered");
         }
-        let proof = plan::effect(cmd, &target, &view, &after, self.backend);
+        let proof = plan::effect(cmd, &target, &view, &after, &before_text, self.backend);
         if (self.job.multi() || safari_set)
             && matches!(cmd, Command::Set(..))
             && (proof != Some("value")
@@ -3150,7 +3162,7 @@ impl Runner<'_> {
             return Ok("continue");
         }
         let changed = before.has_evidence(&after, self.backend.static_text());
-        if self.job.multi() && flow == Some(plan::Flow::Last) {
+        if (self.job.multi() || proof == Some("calculator")) && flow == Some(plan::Flow::Last) {
             state["completion_check"] = json!(true);
             self.prepare_verification(state, &before, &after)?;
             return Ok("verify");

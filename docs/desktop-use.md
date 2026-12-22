@@ -314,8 +314,11 @@ per-app counts of reads and locally confirmed effects, digests of up to four
 static text lines per app, the dispatched actions, and the latest view of the
 current app. Only the independent review by the actor model also receives the
 text of the other apps and the values read and entered.
-If the goal requires Calculator, Call B must find a locally verified action
-there. Unused optional apps do not count against completion. A local match
+A Calculator key press can be verified locally when the numeric display changes
+in the same window, the window count stays the same, and no sheet is present.
+This skips Call B for that key during the calculation. The final command still
+goes through completion checks. If the goal requires Calculator, Call B must
+find a locally verified action there. Unused optional apps do not count against completion. A local match
 on the last field alone cannot finish the task.
 Before reporting completion hrns checks that every pinned window is still
 present and in the background. When a step stops with `completion_unconfirmed`,
@@ -579,7 +582,8 @@ and give yourself longer to see the highlighted target.
 ```
 
 The minimum highlight time defaults to 250 ms and accepts 0 through 5000 ms.
-Safety review can overlap this time. At 500 points, `slow`, `normal` (default),
+Safety review can overlap this time. With `desktop_unattended` enabled in
+`background`, hrns skips the remaining highlight wait. At 500 points, `slow`, `normal` (default),
 `fast` and `instant` take approximately 600, 350, 150 and 0 ms to glide.
 For a nonzero distance, the duration scales between half and 1.5 times
 these values. Even `instant` keeps the highlight and ripple.
@@ -657,7 +661,10 @@ rating in `gate_rating`. The model estimates the probability that the
 action is consequential and reports its confidence separately.
 
 - At 0.75 or above with confidence of at least 0.50, the rating is `stop`.
-  Both `stop` and `invalid` block input without a separate review.
+  A `stop` on a concrete candidate or an `invalid` score blocks input.
+  When `stop` applies before a command has been chosen, the actor may propose
+  one. The command must pass the deterministic checks and receive a safe
+  `actor_gate` review before input.
 - At 0.50 or above, any other valid score is `review`. The independent
   `actor_gate` reviewer must check the action, even for an allowed Press
   or a local Save. An unattended run stops with `confirmation_required`
@@ -784,9 +791,10 @@ conversation. Only the initiating Web session can steer a desktop-enabled turn.
 - The worker compares a set value locally and checks focus. A button becoming
   disabled with a changed frame or a single new non-modal standard window
   alongside the pinned window can establish a button effect. Sheets, dialogs
-  and unidentified new windows require verification or replanning. Changes
-  to static text and pixels alone cannot skip Call B. A landed action alone does not
-  verify the user's goal. The worker reserves room for verification before
+  and unidentified new windows require verification or replanning. For Calculator,
+  the same window's changed numeric display can establish a keypad effect under
+  the conditions above. Elsewhere, changes to static text and pixels alone
+  require Call B. The goal still needs its own completion check. The worker reserves room for verification before
   input. Clef and Jev keep action selection and actor review separate.
   When the actor reports `done` after input, the worker observes the window
   again. With evidence of a change or a locally confirmed effect, Call B
@@ -879,7 +887,10 @@ conversation. Only the initiating Web session can steer a desktop-enabled turn.
   Each step measures `feedback_ms` at the acknowledged target highlight,
   `pointer_ms` at the end of the glide and `action_ms` at the first successful
   AX action or posted input. These are elapsed milliseconds since step start.
-  A null value means the step never reached that point. `dispatch_ms` measures
+  A null value means the step never reached that point. `gate_ms` measures safety
+  screening before the highlight wait. `dwell_ms` measures the remaining wait,
+  and `confirm_ms` records time spent asking for human approval when requested.
+  `dispatch_ms` measures
   the dispatch duration separately. For drive pointer checks, `pointer_hit`
   records the first rejected point, or the first checked point if all passed.
   It includes the hit element's `pid` and AX `role` when available, without

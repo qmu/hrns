@@ -777,8 +777,12 @@ impl Backend for Fake {
             // AXPress succeeded and both the button and the image changed,
             // but Calculator never updated the entry.
             ax[0].label = "1".into();
-            let changed = self.change != Some("calculator_stale") && !self.actions.is_empty();
-            self.lines = vec![if changed { "Input, 1" } else { "Input, 0" }.into()];
+            let presses = if self.change == Some("calculator_stale") {
+                0
+            } else {
+                self.actions.len()
+            };
+            self.lines = vec![format!("Input, {presses}")];
             if !self.actions.is_empty() {
                 self.lines.push("History 1".into());
             }
@@ -915,9 +919,15 @@ impl Backend for Fake {
             ax.clear();
         }
         let (frame, jpeg) = self.frame();
+        let x = if self.change == Some("calculator_other_window") && !self.actions.is_empty() {
+            surface.generation += 1;
+            10.
+        } else {
+            0.
+        };
         Ok(View {
             surface,
-            window: [0., 0., 800., 600.],
+            window: [x, 0., 800., 600.],
             ax,
             frame,
             jpeg,
@@ -2874,6 +2884,38 @@ fn every_acting_lane_shows_destination_before_glide_and_input() {
 }
 
 #[test]
+fn feedback_dwell_is_separate_and_only_skipped_in_unattended_background() {
+    for mode in [Mode::Background, Mode::Drive, Mode::Guide] {
+        for unattended in [false, true] {
+            let mut b = Fake {
+                mode: Some(mode),
+                unattended,
+                dwell: 100,
+                ..Default::default()
+            };
+            let (result, rows) = simulate(&mut b, false, vec![decision(), landed()], 1, 3);
+            let row = &rows[0];
+            assert!(row.get("confirm_ms").is_none());
+            if mode == Mode::Guide {
+                assert_eq!(result["status"], "guide");
+                assert_eq!(b.ticks.get(), 35);
+                assert!(row["dwell_ms"].is_number());
+            } else {
+                assert_eq!(result["status"], "answered", "{rows:?}");
+                let gate = row["gate_ms"].as_u64().unwrap();
+                let dwell = row["dwell_ms"].as_u64().unwrap();
+                if mode == Mode::Background && unattended {
+                    assert_eq!(dwell, 0);
+                } else {
+                    assert!(dwell > 0 && gate < 100, "{rows:?}");
+                    assert!(row["pointer_ms"].as_u64().unwrap() >= row["feedback_ms"].as_u64().unwrap() + 100);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn takeover_during_motion_has_no_arrival_or_input_stamp() {
     let mut b = Fake {
         mode: Some(Mode::Drive),
@@ -3504,9 +3546,11 @@ fn approval_wait_is_journaled_with_the_decisions() {
         interactive: true,
         ..Default::default()
     };
-    let (r, _) = simulate(&mut b, false, vec![a, review(true), landed()], 1, 2);
+    let (r, rows) = simulate(&mut b, false, vec![a, review(true), landed()], 1, 2);
     assert_eq!(r["status"], "answered");
+    assert!(rows[0]["confirm_ms"].is_u64());
     let row = b.awaiting.expect("journal row during approval");
+    assert!(row.get("confirm_ms").is_none());
     assert_eq!(row["outcome"], "awaiting_approval");
     assert!(row["decisions"]["A"]["risk_level"].is_object());
     assert!(row["feedback_ms"].is_u64());
@@ -4927,6 +4971,59 @@ fn other_app_modal_failure_is_only_in_the_press_row() {
     assert_eq!(rows[0]["gate_reason"], "modal_check_unknown");
     assert_eq!(result["stop_reason"], "confirmation_required");
     assert!(b.actions.is_empty());
+}
+
+#[test]
+fn unscored_stop_requires_review_of_the_actual_single_app_input() {
+    for (label, reply, reason, reviewed) in [
+        ("1", review(false), "answered", true),
+        ("1", review(true), "confirmation_required", true),
+        ("1", json!({"error":{"kind":"transport"}}), "confirmation_required", true),
+        ("Send", review(false), "confirmation_required", false),
+        ("Delete", review(false), "confirmation_required", false),
+    ] {
+        let mut b = allowed_press();
+        b.controls.as_mut().unwrap()[0].label = label.into();
+        b.ax_targets.as_mut().unwrap()[0][1] = label.into();
+        b.interactive = true;
+        b.unattended = false;
+        let mut ask = binary_decision(0.9, 1.);
+        ask["answers"]["pick_action"] =
+            json!({"choice":"ask_actor","confidence":1,"probabilities":{"ask_actor":1}});
+        let (result, rows) = simulate(
+            &mut b, false, vec![ask, actor("press #1"), reply, landed()], 1, 4,
+        );
+        assert_eq!(result["stop_reason"], reason, "{label}: {rows:?}");
+        assert_eq!(b.actor_requests.borrow().len(), 1);
+        assert_eq!(b.gate_requests.borrow().len(), usize::from(reviewed));
+        assert_eq!(b.actions.len(), usize::from(reason == "answered"));
+        assert_eq!(b.prompts, 0);
+    }
+}
+
+#[test]
+fn unscored_stop_without_candidates_reviews_the_actual_field_edit() {
+    let mut b = Fake {
+        controls: Some(vec![Element {
+            label: "Draft".into(),
+            role: "AXTextField".into(),
+            focused: true,
+            press: false,
+            set: true,
+            ..element(1)
+        }]),
+        ..Default::default()
+    };
+    let (result, rows) = simulate(
+        &mut b,
+        false,
+        vec![binary_decision(0.9, 1.), actor(r#"set #1 "sample""#), review(false), landed()],
+        1,
+        4,
+    );
+    assert_eq!(result["stop_reason"], "answered", "{rows:?}");
+    assert_eq!(rows[0]["gate_layer"], "actor_gate");
+    assert_eq!(b.actions, [Command::Set(1, "sample".into())]);
 }
 
 #[test]
@@ -7030,6 +7127,41 @@ fn expense_fake() -> Fake {
         ]),
         source: Some("12\n25\n39"),
         ..mail_fake()
+    }
+}
+
+#[test]
+fn l5_calculator_keys_prove_effect_without_call_b_until_completion() {
+    let mut b = Fake {
+        effects: false,
+        ..expense_fake()
+    };
+    let mut replies = vec![mail_plan("app 2")];
+    replies.extend((0..8).map(|_| mail_plan("press #1")));
+    replies.push(actor(r#"["last",0,0,1,1,1,1,0] press #1"#));
+    replies.push(multi_check_reply(1));
+    let (result, rows) = simulate(&mut b, false, replies, 10, 20);
+    assert_eq!(result["stop_reason"], "answered", "{rows:?}");
+    assert_eq!(b.actions, vec![Command::Press(1); 9]);
+    assert!(rows[1..].iter().all(|row| row["effect"] == "calculator"));
+    let checks = b.checks.borrow();
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0]["completion_check"], true);
+    assert_eq!(checks[0]["app_evidence"][1]["verified_actions"], 9);
+}
+
+#[test]
+fn calculator_display_change_needs_the_same_window_without_a_sheet() {
+    for change in ["calculator_stale", "sheet", "unknown_window", "calculator_other_window"] {
+        let mut b = Fake {
+            apps: Some(vec!["Calculator".into(), "TextEdit".into()]),
+            change: Some(change),
+            chat: true,
+            ..Default::default()
+        };
+        let (_, rows) = simulate(&mut b, false, vec![mail_plan("press #1")], 1, 4);
+        assert_eq!(b.actions, [Command::Press(1)], "{change}: {rows:?}");
+        assert!(rows[0]["effect"].is_null(), "{change}: {rows:?}");
     }
 }
 

@@ -206,6 +206,7 @@ pub(super) fn effect(
     target: &Element,
     before: &View,
     after: &View,
+    before_text: &[String],
     backend: &dyn super::run::Backend,
 ) -> Option<&'static str> {
     let same = before.surface.generation == after.surface.generation;
@@ -227,6 +228,19 @@ pub(super) fn effect(
                 && after.ax.iter().any(|e| e.id == target.id && e.focused) =>
         {
             Some("focus")
+        }
+        Command::Press(_) | Command::Click(_)
+            if target.role == "AXButton"
+                && backend.calculator()
+                && same
+                && before.window == after.window
+                && before.surface.windows.is_some()
+                && before.surface.windows == after.surface.windows
+                && !before.surface.sheet
+                && !after.surface.sheet
+                && super::run::calculator_changed(before_text, backend.static_text()) =>
+        {
+            Some("calculator")
         }
         Command::Press(_) | Command::Click(_) if target.press => {
             // AXSheet also hosts alerts. A count alone cannot distinguish a
