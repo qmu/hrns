@@ -545,6 +545,7 @@ impl Owned {
             false,
             false,
             &mut ObservationLoss::default(),
+            None,
         )
     }
     fn describe_for_read(
@@ -555,6 +556,7 @@ impl Owned {
         multi: bool,
         background: bool,
         loss: &mut ObservationLoss,
+        dialog: Option<&mut bool>,
     ) -> Option<Element> {
         let attr = |key: &str, loss: &mut ObservationLoss, required: bool| {
             self.attr_status(key).inspect_err(|&code| {
@@ -575,6 +577,9 @@ impl Owned {
             loss.failed_attribute(true);
             return None;
         };
+        if let Some(dialog) = dialog {
+            *dialog |= matches!(role.as_str(), "AXAlert" | "AXDialog" | "AXSystemDialog");
+        }
         // Never include editable AXValue in an observation. Secure fields have AXTextField role and
         // AXSecureTextField subrole. Fail closed on a failed subrole query.
         let mut sub = ptr::null();
@@ -1019,6 +1024,7 @@ pub(super) struct Mac {
     overlay_lost: Option<&'static str>,
     live_markers: Option<super::live::Markers>,
     restricted: bool,
+    chat_planner: bool,
     unattended_background: bool,
     prepared: Option<Owned>,
     prepared_screen: Option<super::gate::Screen>,
@@ -1180,6 +1186,7 @@ impl Mac {
             overlay_lost: None,
             live_markers: None,
             restricted: config.desktop_ax_targets.is_some(),
+            chat_planner: config.desktop_decider() == "chat",
             unattended_background: config.desktop_unattended && job.mode == Mode::Background,
             prepared: None,
             prepared_screen: None,
@@ -1324,6 +1331,7 @@ impl Mac {
             false,
             self.mode == Mode::Background,
             &mut ObservationLoss::default(),
+            None,
         );
         let Command::Set(n, _) = cmd else {
             return unchanged(expected, current.as_ref(), owned)
@@ -1790,6 +1798,39 @@ impl Backend for Mac {
     fn complete_tree(&self) -> bool {
         self.complete
     }
+    fn batch_controls(&self, view: &View) -> Vec<super::plan::ControlState> {
+        use sha2::{Digest, Sha256};
+
+        let mut parents: Vec<Owned> = Vec::new();
+        view.ax.iter().zip(&self.elements).zip(&self.field_ids)
+            .map(|((element, handle), field)| {
+                let group = if matches!(element.role.as_str(), "AXRadioButton" | "AXTab") {
+                    handle.attr("AXParent").filter(|node| node.belongs(self.target.pid)).map(|parent| {
+                        if let Some(index) = parents.iter().position(|seen| seen.same(&parent)) {
+                            index
+                        } else {
+                            parents.push(parent);
+                            parents.len() - 1
+                        }
+                    })
+                } else {
+                    None
+                };
+                let value = if element.set && field.is_ok() {
+                    match handle.attr_status("AXValue") {
+                        Ok(value) => value.as_text()
+                            .filter(|text| value.same(&Owned::string(text)))
+                            .map(|text| Sha256::digest(text.as_bytes()).into()),
+                        Err(-25212) => Some([0; 32]), // kAXErrorNoValue
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                super::plan::ControlState { group, value }
+            })
+            .collect()
+    }
     fn observation_loss(&self) -> ObservationLoss {
         self.loss
     }
@@ -1920,6 +1961,9 @@ impl Backend for Mac {
         let mut traversed = false;
         let mut ax = Vec::new();
         let mut scroll = Vec::new();
+        let chat_planner = self.chat_planner;
+        let mut dialog = chat_planner
+            && self.window.as_ref().is_some_and(|window| window.modal_role().is_some());
         let start = Instant::now();
         for visited in 1..=512 {
             let Some(e) = queue.pop_front() else {
@@ -1942,6 +1986,7 @@ impl Backend for Mac {
                 multi,
                 self.mode == Mode::Background,
                 &mut slot.loss,
+                chat_planner.then_some(&mut dialog),
             ) {
                 if !slot.loss.keep_control(ax.len()) {
                     if slot.read_choices.is_none() {
@@ -2061,9 +2106,16 @@ impl Backend for Mac {
             windows: self.app.attr("AXWindows").and_then(|v| unsafe {
                 (CFGetTypeID(v.0) == CFArrayGetTypeID()).then(|| CFArrayGetCount(v.0) as usize)
             }),
+            dialog,
+            scroll: if chat_planner {
+                Sha256::digest(serde_json::to_vec(&scroll)?).into()
+            } else {
+                [0; 32]
+            },
             content: Sha256::digest(serde_json::to_vec(&(&self.lines, scroll))?).into(),
         };
         Ok(View {
+            batch_controls: Vec::new(),
             ax,
             frame,
             jpeg,

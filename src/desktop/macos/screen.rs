@@ -93,7 +93,7 @@ pub(super) fn control_label(
 }
 
 impl Owned {
-    fn modal_role(&self) -> Option<String> {
+    pub(super) fn modal_role(&self) -> Option<String> {
         [self.text("AXRole"), self.text("AXSubrole")]
             .into_iter()
             .flatten()

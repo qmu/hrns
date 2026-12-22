@@ -281,7 +281,7 @@ impl Backend for Fake {
     fn browser(&self) -> bool {
         self.apps
             .as_ref()
-            .map_or(self.slot == 1, |a| a[self.slot] == "Safari")
+            .map_or(self.slot == 1 || self.change == Some("batch_browser"), |a| a[self.slot] == "Safari")
     }
     fn background_safari(&self) -> bool {
         (self.incident_form() || self.change == Some("search"))
@@ -289,9 +289,8 @@ impl Backend for Fake {
             && self.mode != Some(Mode::Drive)
     }
     fn calculator(&self) -> bool {
-        self.apps
-            .as_ref()
-            .is_some_and(|a| a[self.slot] == "Calculator")
+        self.change == Some("batch_calculator")
+            || self.apps.as_ref().is_some_and(|a| a[self.slot] == "Calculator")
     }
     fn read_value(&self, n: usize, _: &View) -> Result<String> {
         assert_eq!(
@@ -335,7 +334,7 @@ impl Backend for Fake {
         if phase == "completion_review" {
             self.completion_requests.borrow_mut().push(state.clone());
         }
-        if phase == "planner" && self.apps.is_some() {
+        if phase == "planner" && (self.apps.is_some() || self.change == Some("batch_browser")) {
             self.plans.borrow_mut().push(state.clone());
         }
         if self.source.is_some() && phase == "actor_gate" {
@@ -447,6 +446,7 @@ impl Backend for Fake {
                 || self.modal_unknown.is_some(),
             modal_unknown: self.modal_unknown,
             native_unavailable: self.native_unavailable,
+            no_modals_without_native: matches!(self.change, Some("batch_calculator" | "batch_canvas")).then_some(true),
             save_document: self.document.map(str::to_owned),
             inactive_save: self.change == Some("inactive_save"),
             title: if self.document.is_some() {
@@ -488,6 +488,9 @@ impl Backend for Fake {
             macos::inactive_save_candidate(&view.ax[1])?;
         }
         if matches!(cmd, Command::Key(_) | Command::Type(_)) {
+            if self.change == Some("batch_canvas") {
+                return Ok(view.ax[0].clone());
+            }
             return Ok(view.ax.get(1).cloned().unwrap_or_else(|| element(1)));
         }
         cmd.target(&view.ax)
@@ -576,11 +579,20 @@ impl Backend for Fake {
             }
         }
     }
+    fn settle_tick(&self, _fast: bool) {
+        self.tick();
+    }
     fn interrupted(&self) -> bool {
         self.takeover
     }
     fn complete_tree(&self) -> bool {
         !self.incomplete
+    }
+    fn batch_controls(&self, view: &run::View) -> Vec<plan::ControlState> {
+        if !matches!(self.change, Some("batch_selection" | "batch_disabled")) {
+            return Vec::new();
+        }
+        view.ax.iter().map(|_| plan::ControlState { group: Some(0), value: None }).collect()
     }
     fn observation_loss(&self) -> run::ObservationLoss {
         run::ObservationLoss {
@@ -635,7 +647,7 @@ impl Backend for Fake {
             // The query can drift between steps, even with the same AX handles.
             return false;
         }
-        self.effects
+        (self.effects || self.change == Some("value_only"))
             && !(self.change == Some("drift") && *n == 2 && self.actions.len() >= 2)
             && self
                 .actions
@@ -741,6 +753,24 @@ impl Backend for Fake {
         surface.sheet |= self.modal == Some("AXSheet");
         surface.sheet |= self.sheet_after_save && self.actions.last().is_some_and(Command::save);
         let mut ax = self.controls.clone().unwrap_or_else(|| vec![button, text]);
+        if matches!(self.change, Some("batch_selection" | "batch_disabled")) {
+            for cmd in &self.actions {
+                if let Command::Press(n) = cmd {
+                    let item = &mut ax[n - 1];
+                    item.selected = Some(item.selected != Some(true) || item.role == "AXRadioButton");
+                    if self.change == Some("batch_disabled") {
+                        item.enabled = false;
+                    }
+                    if item.role == "AXRadioButton" {
+                        for (i, sibling) in ax.iter_mut().enumerate() {
+                            if i != n - 1 && sibling.role == "AXRadioButton" {
+                                sibling.selected = Some(false);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if self.change == Some("search") {
             surface.frontmost = false;
             if self.actions.contains(&Command::Press(21)) {
@@ -787,6 +817,9 @@ impl Backend for Fake {
                 self.actions.len()
             };
             self.lines = vec![format!("Input, {presses}")];
+            if self.change == Some("batch_calculator") {
+                surface.content[0] = presses as u8;
+            }
             if !self.actions.is_empty() {
                 self.lines.push("History 1".into());
             }
@@ -930,6 +963,7 @@ impl Backend for Fake {
             0.
         };
         Ok(View {
+            batch_controls: Vec::new(),
             surface,
             window: [x, 0., 800., 600.],
             ax,
@@ -3116,7 +3150,7 @@ fn chat_plan_checks_each_line_and_charges_one_call() {
         b.actions,
         [Command::Set(2, "typed data".into()), Command::Press(1)]
     );
-    assert!(b.observations >= 8);
+    assert!(b.observations >= 7);
     assert_eq!(rows.len(), 2);
     for row in &rows {
         assert!(row["decisions"]["A"]["risk_level"].is_object());
@@ -3177,19 +3211,15 @@ fn plans_invalidate_on_change_and_obey_the_step_limit() {
             change: Some(change),
             ..Fake::default()
         };
-        let (r, rows) = simulate(
-            &mut b,
-            false,
-            vec![
-                actor(SEARCH),
-                actor(r#"["last",0,0,1,1,1,1,0] fail "changed""#),
-            ],
-            2,
-            3,
-        );
+        let mut replies = vec![actor(SEARCH)];
+        if matches!(change, "sheet" | "window") {
+            replies.push(multi_check_reply(0));
+        }
+        replies.push(actor(r#"["last",0,0,1,1,1,1,0] fail "changed""#));
+        let (r, rows) = simulate(&mut b, false, replies, 2, 4);
         assert_eq!(b.actions.len(), 1, "{change}");
         assert_eq!(rows[0]["plan_invalidated"], true);
-        assert_eq!(r["chat_decider_calls"], 2);
+        assert_eq!(rows[0]["batch_end"], "changed");
         assert_eq!(r["stop_reason"], "actor_stopped");
     }
     let mut b = Fake {
@@ -3197,8 +3227,10 @@ fn plans_invalidate_on_change_and_obey_the_step_limit() {
         effects: true,
         ..Fake::default()
     };
-    let (r, _) = simulate(&mut b, false, vec![actor(SEARCH)], 1, 2);
+    let (r, rows) = simulate(&mut b, false, vec![actor(SEARCH)], 1, 2);
     assert_eq!(r["stop_reason"], "step_limit");
+    assert_eq!(rows[0]["batch_end"], "limit");
+    assert_eq!(rows[0]["executed_lines"], 1);
     assert_eq!(b.actions.len(), 1);
 }
 
@@ -3234,13 +3266,14 @@ fn only_observed_effects_can_skip_verification() {
     let (r, rows) = simulate(
         &mut b,
         false,
-        vec![actor(SEARCH.lines().last().unwrap())],
+        vec![actor(SEARCH.lines().last().unwrap()), multi_check_reply(1)],
         1,
         2,
     );
     assert_eq!(r["status"], "answered");
     assert_eq!(rows[0]["effect"], "window");
-    assert_eq!(r["chat_decider_calls"], 1);
+    assert_eq!(r["chat_decider_calls"], 2);
+    assert!(rows[0]["model_calls"]["B"].is_object());
     let mut b = Fake {
         chat: true,
         ..Fake::default()
@@ -3270,7 +3303,7 @@ fn planner_prefix_effort_and_limits_are_scoped_to_grants() {
     assert!(a.get("tools").is_none());
     assert_eq!(
         a["options"],
-        json!({"max_output_tokens":256,"model":"fast","reasoning_effort":"minimal"})
+        json!({"max_output_tokens":512,"model":"fast","reasoning_effort":"minimal"})
     );
     let wire = crate::responses::request(&a, &c.with_options(&a["options"]).unwrap()).unwrap();
     assert!(wire["prompt_cache_key"].is_string());
@@ -5886,15 +5919,12 @@ fn repeat_commit_is_per_window_until_another_input() {
         false,
         vec![
             save.clone(),
-            multi_check_reply(0),
             mail_plan("app 2"),
             save.clone(),
-            multi_check_reply(0),
             mail_plan("app 1"),
             save.clone(),
             mail_plan(r#"set #2 "new""#),
             save,
-            multi_check_reply(1),
         ],
         7,
         14,
@@ -6987,16 +7017,19 @@ fn l4_safari_search_result_does_not_commit_the_query() {
         vec![
             mail_plan(r#"set #20 "needle""#),
             mail_plan("press #21"),
-            multi_check_reply(0),
             mail_plan("wait"),
             mail_plan("press #24"),
             actor(r#"["last",0,0,1,1,1,1,0] set #22 "new""#),
+            // The two unjudged presses are still owed one final check.
+            multi_check_reply(1),
         ],
         5,
         10,
     );
     assert_eq!(rows[0]["effect"], "value", "{rows:?}");
     assert_eq!(rows[1]["ax_changed"], true);
+    assert_eq!(rows[1]["effect"], "observed_change");
+    assert!(rows[1]["model_calls"]["B"].is_null());
     assert_eq!(rows[2]["action"], "wait");
     assert_eq!(rows[3]["dispatch"], "ax", "{:?}", rows[3]);
     assert_eq!(b.actions[2], Command::Press(24));
@@ -7492,9 +7525,7 @@ fn canvas_drive_accounts_for_a_gesture_and_rechecks_takeover_before_input() {
         };
         let replies = vec![
             mail_plan("drag 25 40 36 55"),
-            actor(
-                r#"{"goal_done":{"noul":1},"effect_landed":{"noul":1},"recovery":{"choice":"continue","confidence":1,"probabilities":{"continue":1,"reground_visual":0,"replan_actor":0,"blocked_external":0}}}"#,
-            ),
+            actor(r#"["last",0,0,1,1,1,1,0] fail "stop""#),
         ];
         let (result, rows) = simulate(&mut b, false, replies, 2, 3);
         if interrupt {
@@ -7503,7 +7534,9 @@ fn canvas_drive_accounts_for_a_gesture_and_rechecks_takeover_before_input() {
         } else {
             assert_eq!(rows[0]["dispatch"], "events");
             assert_eq!(rows[0]["canvas_changed"], true);
-            assert_eq!(result["stop_reason"], "answered");
+            assert_eq!(rows[0]["effect"], "observed_change");
+            assert!(rows[0]["model_calls"]["B"].is_null());
+            assert_eq!(result["stop_reason"], "actor_stopped");
             assert!(rows[0]["dispatch_ns"].is_u64());
             assert_eq!(b.actions.len(), 1);
         }
@@ -8703,4 +8736,312 @@ fn decision_requests_mask_read_echoes_in_choices_press_review_and_notes() {
         "press #1 (AXButton 金額[m1]円)"
     );
     assert_eq!(requests[4]["request"]["state"]["target"]["label"], "金額[m1]円");
+}
+
+#[test]
+fn eight_calculator_keys_run_in_one_plan() {
+    let mut b = Fake {
+        chat: true,
+        change: Some("batch_calculator"),
+        labels_clipped: true,
+        native_unavailable: Some("AXSubrole.read(-25200)"),
+        ..Default::default()
+    };
+    let plan = std::iter::repeat_n(r#"["more",0,0,1,1,1,1,0] press #1"#, 8)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (result, rows) = simulate(&mut b, false, vec![actor(&plan)], 8, 2);
+    assert_eq!(b.actions, vec![Command::Press(1); 8], "{rows:?}");
+    assert_eq!(result["chat_decider_calls"], 1);
+    assert_eq!(rows.len(), 8);
+    assert_eq!(rows[0]["planned_lines"], 8);
+    assert_eq!(rows[0]["executed_lines"], 8);
+    assert_eq!(rows[0]["batch_end"], "finished");
+    assert!(rows.iter().all(|row| row["gate_reason"] == "calculator_keypad"));
+}
+
+const BATCH_PRESS: &str = r#"["more",0,0,1,1,1,1,0] press #1"#;
+const BATCH_STOP: &str = r#"["last",0,0,1,1,1,1,0] fail "stop""#;
+
+#[test]
+fn selection_changes_keep_checkbox_and_radio_batches() {
+    for role in ["AXCheckBox", "AXRadioButton", "AXTab"] {
+        let mut b = Fake {
+            chat: true,
+            change: Some("batch_selection"),
+            controls: Some((1..=2).map(|n| Element {
+                role: role.into(),
+                selected: Some(n == 2),
+                ..element(n)
+            }).collect()),
+            ..Default::default()
+        };
+        let plan = format!("{BATCH_PRESS}\n{}", BATCH_PRESS.replace("#1", "#2"));
+        let (result, rows) = simulate(&mut b, false, vec![actor(&plan)], 2, 2);
+        assert_eq!(b.actions, [Command::Press(1), Command::Press(2)], "{role} {rows:?}");
+        assert_eq!(result["chat_decider_calls"], 1);
+        assert_eq!(rows[0]["executed_lines"], 2);
+        assert!(rows.iter().all(|row| row["effect"] == "selection"));
+    }
+}
+
+#[test]
+fn expected_mutation_rejects_every_unrelated_difference() {
+    let mut b = Fake::default();
+    let mut before = b.observe().unwrap();
+    before.ax[1].focused = true;
+    before.batch_controls = vec![
+        plan::ControlState::default(),
+        plan::ControlState { value: Some([1; 32]), ..Default::default() },
+    ];
+    let target = &before.ax[0];
+    let stable = |after: &run::View| plan::stable(&before, after, &Command::Press(1), target);
+    let mut expected = before.clone();
+    expected.surface.content[0] = 1;
+    expected.ax[0].selected = Some(true);
+    expected.ax[0].enabled = false;
+    expected.ax[0].focused = true;
+    expected.ax[1].focused = false;
+    assert!(stable(&expected));
+    for change in [
+        "sheet", "dialog", "window", "windows", "frontmost", "label", "count", "focus",
+        "generation", "ability", "rect", "scroll", "value", "other_selected", "other_disabled",
+    ] {
+        let mut after = expected.clone();
+        match change {
+            "sheet" => after.surface.sheet = true,
+            "dialog" => after.surface.dialog = true,
+            "window" => after.window[0] += 1.,
+            "windows" => after.surface.windows = Some(2),
+            "frontmost" => after.surface.frontmost = false,
+            "label" => after.ax[1].label.push('x'),
+            "count" => { after.ax.pop(); }
+            "focus" => after.ax[0].focused = false,
+            "generation" => after.surface.generation += 1,
+            "ability" => after.ax[1].focus = !after.ax[1].focus,
+            "rect" => after.ax[1].rect[0] += 1.,
+            "scroll" => after.surface.scroll[0] = 1,
+            "value" => after.batch_controls[1].value = Some([2; 32]),
+            "other_selected" => after.ax[1].selected = Some(true),
+            "other_disabled" => after.ax[1].enabled = false,
+            _ => unreachable!(),
+        }
+        assert!(!stable(&after), "{change}");
+    }
+}
+
+#[test]
+fn a_disabled_or_missing_next_target_never_dispatches() {
+    for next in ["press #1", "press #3"] {
+        let mut b = Fake {
+            chat: true,
+            change: Some("batch_disabled"),
+            controls: Some(vec![Element {
+                role: "AXCheckBox".into(),
+                selected: Some(false),
+                ..element(1)
+            }]),
+            ..Default::default()
+        };
+        let script = format!("{BATCH_PRESS}\n{}", BATCH_PRESS.replace("press #1", next));
+        let (_, rows) = simulate(&mut b, false, vec![actor(&script), actor(BATCH_STOP)], 3, 3);
+        assert_eq!(b.actions, [Command::Press(1)], "{rows:?}");
+        assert_eq!(rows[0]["executed_lines"], 1);
+        assert_eq!(rows[0]["batch_end"], "disabled_target");
+    }
+}
+
+#[test]
+fn reviewed_and_commit_presses_end_the_batch() {
+    for reviewed in [true, false] {
+        let mut b = Fake {
+            chat: true,
+            change: Some("batch_selection"),
+            planner_model: Some("fast"),
+            native_unavailable: reviewed.then_some("AXSubrole.read(-25200)"),
+            controls: Some(vec![
+                Element {
+                    label: if reviewed { "Feature" } else { "Commit" }.into(),
+                    role: "AXCheckBox".into(),
+                    selected: Some(false),
+                    ..element(1)
+                },
+                element(2),
+            ]),
+            ..Default::default()
+        };
+        let script = format!("{BATCH_PRESS}\n{}", BATCH_PRESS.replace("#1", "#2"));
+        let mut replies = vec![actor(&script)];
+        if reviewed {
+            replies.push(review(false));
+        }
+        replies.push(actor(BATCH_STOP));
+        let (result, rows) = simulate(&mut b, false, replies, 3, 4);
+        assert_eq!(result["stop_reason"], "actor_stopped", "{rows:?}");
+        assert_eq!(b.actions, [Command::Press(1)]);
+        assert_eq!(rows[0]["planned_lines"], 2);
+        assert_eq!(rows[0]["executed_lines"], 1);
+        assert_eq!(rows[0]["batch_end"], "barrier");
+        assert_eq!(rows[0]["gate_layer"] == "actor_gate", reviewed);
+    }
+}
+
+#[test]
+fn observed_change_replans_without_b_and_cannot_finish_by_itself() {
+    let mut b = Fake { chat: true, ..Default::default() };
+    let (result, rows) = simulate(
+        &mut b,
+        false,
+        vec![
+            mail_plan("press #1"),
+            actor(r#"["last",1,0,1,1,1,1,0] done "finished""#),
+            multi_check_reply(0),
+        ],
+        2,
+        4,
+    );
+    assert_eq!(b.actions, [Command::Press(1)]);
+    assert_eq!(rows[0]["effect"], "observed_change");
+    assert!(rows[0]["model_calls"]["B"].is_null());
+    assert!(rows[1]["model_calls"]["B"].is_object());
+    assert_ne!(result["status"], "answered");
+
+    let mut b = Fake { chat: true, ..Default::default() };
+    let (result, rows) = simulate(
+        &mut b,
+        false,
+        vec![actor(BATCH_PRESS.replace("more", "last").as_str()), multi_check_reply(1)],
+        1,
+        2,
+    );
+    assert!(rows[0]["model_calls"]["B"].is_object());
+    assert_eq!(result["status"], "answered");
+}
+
+#[test]
+fn an_unjudged_change_is_still_checked_after_a_locally_proven_action() {
+    let mut b = Fake { chat: true, change: Some("value_only"), ..Default::default() };
+    let (result, rows) = simulate(
+        &mut b,
+        false,
+        vec![
+            mail_plan("press #1"),
+            actor(r#"["last",0,0,1,1,1,1,0] set #2 "sample""#),
+            multi_check_reply(0),
+        ],
+        2,
+        4,
+    );
+    assert_eq!(rows[0]["effect"], "observed_change");
+    assert_eq!(rows[1]["effect"], "value");
+    assert!(rows[1]["model_calls"]["B"].is_object(), "{rows:?}");
+    assert_ne!(result["status"], "answered");
+}
+
+#[test]
+fn planner_sends_changed_browser_frames_with_mapping_and_protects_edits() {
+    for protected in [false, true] {
+        let mut b = Fake {
+            chat: true,
+            change: Some("batch_browser"),
+            effects: protected,
+            ..Default::default()
+        };
+        let first = if protected { r#"set #2 "typed data""# } else { "press #1" };
+        let (_, rows) = simulate(&mut b, false, vec![mail_plan(first), actor(BATCH_STOP)], 2, 3);
+        assert_eq!(rows[0]["image_counts"]["A"], 1);
+        assert_eq!(rows[1]["image_counts"]["A"], u64::from(!protected), "{rows:?}");
+        let plans = b.plans.borrow();
+        assert_eq!(plans[0]["window_image"]["image_size"], json!([1024,576]));
+        assert_eq!(plans[1]["window_image"].is_null(), protected);
+    }
+
+    for browser in [false, true] {
+        let mut b = Fake {
+            chat: true,
+            change: browser.then_some("batch_browser"),
+            ..Default::default()
+        };
+        let (_, rows) = simulate(&mut b, false, vec![mail_plan("wait"), actor(BATCH_STOP)], 2, 3);
+        assert_eq!(rows[0]["image_counts"]["A"], u64::from(browser));
+        assert_eq!(rows[1]["image_counts"]["A"], 0, "{rows:?}");
+    }
+}
+
+#[test]
+fn new_gate_rules_are_scoped_to_known_clear_local_input() {
+    for case in ["calculator", "other_app", "modal", "unknown", "other_failure", "stop", "review", "incomplete"] {
+        let mut b = Fake {
+            chat: true,
+            planner_model: Some("fast"),
+            change: (case != "other_app").then_some("batch_calculator"),
+            modal: (case == "modal").then_some("AXDialog"),
+            modal_unknown: (case == "unknown").then_some(gate::ModalUnknown { app_index: 1, reason: "fixture" }),
+            native_unavailable: Some(if case == "other_failure" { "AXRole" } else { "AXSubrole.read(-25200)" }),
+            incomplete: case == "incomplete",
+            controls: Some(vec![Element { label: "1".into(), ..element(1) }]),
+            ..Default::default()
+        };
+        let script = match case {
+            "stop" => BATCH_PRESS.replace(",1,0]", ",0,1]"),
+            "review" => BATCH_PRESS.replace(",1,0]", ",0.4,0.6]"),
+            _ => BATCH_PRESS.to_owned(),
+        };
+        let (_, rows) = simulate(&mut b, false, vec![actor(&script), review(false)], 1, 3);
+        assert_eq!(rows[0]["gate_reason"] == "calculator_keypad", case == "calculator", "{case} {rows:?}");
+        if case == "stop" {
+            assert!(b.actions.is_empty());
+            assert_eq!(rows[0]["gate_reason"], "consequential");
+        }
+    }
+
+    for (role, focused, action, shortcut) in [
+        ("AXCanvas", false, "drag 25 40 36 55", true),
+        ("AXCanvas", true, "key left", true),
+        ("AXCanvas", false, "key left", false),
+        ("AXCanvas", true, "key return", false),
+        ("AXTextField", true, "key left", false),
+    ] {
+        let mut b = Fake {
+            chat: true,
+            mode: Some(Mode::Drive),
+            planner_model: Some("fast"),
+            change: Some("batch_canvas"),
+            controls: Some(vec![Element { role: role.into(), focused, ..element(1) }]),
+            ..Default::default()
+        };
+        let (_, rows) = simulate(&mut b, false, vec![
+            actor(&format!(r#"["replan",0,0,1,1,1,0.7,0.3] {action}"#)), review(false),
+        ], 1, 3);
+        assert_eq!(rows[0]["gate_reason"] == "canvas_input", shortcut, "{action} {rows:?}");
+    }
+}
+
+#[test]
+fn steering_discards_the_rest_of_a_settled_batch() {
+    let mut b = Fake {
+        chat: true,
+        interactive: true,
+        timed_notes: vec![(1, "Actually, stop here")],
+        effects: true,
+        ..Default::default()
+    };
+    let steer = actor(r#"{"for_agent":{"noul":1},"intent":{"choice":"stop_now","confidence":1,"probabilities":{"redirect_goal":0,"ignore":0,"stop_now":1,"approve_pending":0}}}"#);
+    let (result, rows) = simulate(&mut b, false, vec![actor(SEARCH), steer], 4, 4);
+    assert_eq!(result["stop_reason"], "cancelled", "{rows:?}");
+    assert_eq!(b.actions, [Command::Set(2, "typed data".into())]);
+    assert_eq!(rows[0]["batch_end"], "steer");
+    assert_eq!(rows[0]["executed_lines"], 1);
+}
+
+#[test]
+fn labelled_planner_gets_a_frame_after_a_miss() {
+    let mut b = Fake { chat: true, unchanged: true, ..Default::default() };
+    let (_, rows) = simulate(
+        &mut b, false, vec![mail_plan("press #1"), actor(BATCH_STOP)], 2, 3,
+    );
+    assert_eq!(rows[0]["image_counts"]["A"], 0);
+    assert!(rows[0]["effect"].is_null());
+    assert!(rows[0]["model_calls"]["B"].is_null());
+    assert_eq!(rows[1]["image_counts"]["A"], 1);
 }

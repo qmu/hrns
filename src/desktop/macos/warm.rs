@@ -108,6 +108,7 @@ pub(super) fn first(mac: &mut Mac) -> Option<View> {
     }
     mac.window = Some(w);
     Some(View {
+        batch_controls: Vec::new(),
         window: frame.bounds,
         surface: frame.surface,
         ax: frame.ax,
