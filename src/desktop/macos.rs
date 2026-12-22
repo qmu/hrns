@@ -2,7 +2,10 @@
 use super::{
     pointer::{self, PointerSpeed},
     policy::*,
-    run::{Backend, Dispatch, Input, ReadChoice, SaveRoute, Surface, TargetChanged, View},
+    run::{
+        Backend, Dispatch, Input, ObservationLoss, ReadChoice, SaveRoute, Surface, TargetChanged,
+        View,
+    },
     spoken,
 };
 use crate::error::{Context, Result};
@@ -259,6 +262,72 @@ fn background_writable_text_area_without_enabled_attribute() {
     assert!(enabled(missing, "AXRow", true, true, false));
 }
 
+impl ObservationLoss {
+    fn failed_attribute(&mut self, required: bool) {
+        if required {
+            self.cause.get_or_insert("attribute");
+        } else {
+            self.labels_clipped = true;
+        }
+    }
+
+    fn static_line(&mut self, lines: &mut Vec<String>, line: Option<String>) {
+        let Some(line) = line else {
+            self.failed_attribute(true);
+            return;
+        };
+        if line.trim().is_empty() {
+            return;
+        }
+        if lines.len() >= 32 || line.contains("{{") || line.chars().any(char::is_control) {
+            self.cause.get_or_insert("text");
+        } else {
+            lines.push(line);
+        }
+    }
+
+    fn keep_control(&mut self, count: usize) -> bool {
+        if count >= 96 {
+            self.cause.get_or_insert("controls");
+            return false;
+        }
+        true
+    }
+
+    fn label(&mut self, label: String) -> String {
+        self.labels_clipped |= label.chars().count() > 48 || label.chars().any(char::is_control);
+        label.chars().filter(|c| !c.is_control()).take(48).collect()
+    }
+}
+
+#[test]
+fn review_distinguishes_short_labels_from_missing_text_and_attributes() {
+    let mut loss = ObservationLoss::default();
+    assert_eq!(loss.label("界".repeat(49)), "界".repeat(48));
+    assert!(loss.labels_clipped);
+    assert_eq!(loss.cause, None);
+    let mut loss = ObservationLoss::default();
+    loss.failed_attribute(false);
+    assert!(loss.labels_clipped);
+    assert_eq!(loss.cause, None);
+    let mut lines = vec!["line".to_owned(); 31];
+    loss.static_line(&mut lines, Some("last".into()));
+    assert_eq!(loss.cause, None);
+    loss.static_line(&mut lines, Some("extra".into()));
+    assert_eq!(lines.len(), 32);
+    assert_eq!(loss.cause, Some("text"));
+    loss.failed_attribute(true);
+    assert_eq!(loss.cause, Some("text"));
+    let mut loss = ObservationLoss::default();
+    loss.static_line(&mut lines, None);
+    assert_eq!(loss.cause, Some("attribute"));
+    let mut loss = ObservationLoss::default();
+    assert!(loss.keep_control(95));
+    assert_eq!(loss.cause, None);
+    assert!(!loss.keep_control(96));
+    assert_eq!(loss.cause, Some("controls"));
+}
+
 impl Drop for Owned {
     fn drop(&mut self) {
         unsafe { CFRelease(self.0) }
@@ -376,23 +445,35 @@ impl Owned {
         }
     }
     fn children(&self, limit: usize) -> Vec<Self> {
+        self.observed_children(limit, &mut ObservationLoss::default())
+    }
+
+    fn observed_children(&self, limit: usize, loss: &mut ObservationLoss) -> Vec<Self> {
         let mut list = ptr::null();
         unsafe {
-            if limit == 0
-                || AXUIElementCopyAttributeValues(
-                    self.0,
-                    Self::string("AXChildren").0,
-                    0,
-                    limit as isize,
-                    &mut list,
-                ) != 0
-            {
+            if limit == 0 {
+                loss.cause.get_or_insert("tree");
+                return vec![];
+            }
+            let code = AXUIElementCopyAttributeValues(
+                self.0,
+                Self::string("AXChildren").0,
+                0,
+                limit as isize,
+                &mut list,
+            );
+            if code != 0 {
+                if !matches!(code, -25205 | -25212) {
+                    loss.cause.get_or_insert("tree");
+                }
                 return vec![];
             }
             let Some(list) = Self::new(list) else {
+                loss.cause.get_or_insert("tree");
                 return vec![];
             };
             if CFGetTypeID(list.0) != CFArrayGetTypeID() {
+                loss.cause.get_or_insert("tree");
                 return vec![];
             }
             (0..CFArrayGetCount(list.0).min(limit as isize))
@@ -426,7 +507,14 @@ impl Owned {
     }
 
     fn describe(&self, id: String) -> Option<Element> {
-        self.describe_for_read(id, None, None, false, false)
+        self.describe_for_read(
+            id,
+            None,
+            None,
+            false,
+            false,
+            &mut ObservationLoss::default(),
+        )
     }
     fn describe_for_read(
         &self,
@@ -435,40 +523,62 @@ impl Owned {
         choices: Option<&mut Vec<ReadChoice>>,
         multi: bool,
         background: bool,
+        loss: &mut ObservationLoss,
     ) -> Option<Element> {
-        let role = self.text("AXRole")?;
+        let attr = |key: &str, loss: &mut ObservationLoss, required: bool| {
+            self.attr_status(key).inspect_err(|&code| {
+                if !matches!(code, -25205 | -25212) {
+                    loss.failed_attribute(required);
+                }
+            })
+        };
+        let text = |key: &str, loss: &mut ObservationLoss, required: bool| {
+            let value = attr(key, loss, required).ok()?;
+            let s = value.as_text();
+            if s.as_ref().is_none_or(|s| !value.same(&Self::string(s))) {
+                loss.failed_attribute(required);
+            }
+            s
+        };
+        let Some(role) = text("AXRole", loss, true) else {
+            loss.failed_attribute(true);
+            return None;
+        };
         // Never include editable AXValue in an observation. Secure fields have AXTextField role and
         // AXSecureTextField subrole. Fail closed on a failed subrole query.
         let mut sub = ptr::null();
         let code =
             unsafe { AXUIElementCopyAttributeValue(self.0, Self::string("AXSubrole").0, &mut sub) };
         if code == 0 {
-            let sub = Self::new(sub)?;
-            if unsafe {
-                CFGetTypeID(sub.0) != CFStringGetTypeID()
-                    || CFEqual(sub.0, Self::string("AXSecureTextField").0) != 0
-            } {
+            let Some(sub) = Self::new(sub) else {
+                loss.failed_attribute(role == "AXStaticText");
+                return None;
+            };
+            if unsafe { CFGetTypeID(sub.0) != CFStringGetTypeID() } {
+                loss.failed_attribute(role == "AXStaticText");
+                return None;
+            }
+            if unsafe { CFEqual(sub.0, Self::string("AXSecureTextField").0) != 0 } {
                 return None;
             }
         } else if !matches!(code, -25205 | -25212) {
+            loss.failed_attribute(role == "AXStaticText");
             return None;
         } // unsupported / no value
-        if role.contains("Secure") || role.len() > 48 {
+        if role.contains("Secure") {
+            return None;
+        }
+        if role.len() > 48 {
+            loss.failed_attribute(true);
             return None;
         }
         if role == "AXStaticText" {
-            if let Some(lines) = lines
-                && lines.len() < 32
-                && let Some(line) = self
-                    .text("AXValue")
-                    .or_else(|| self.text("AXTitle"))
-                    .filter(|s| !multi || !s.trim().is_empty())
-                    .or_else(|| multi.then(|| self.text("AXDescription")).flatten())
-                && !line.trim().is_empty()
-                && !line.contains("{{")
-                && !line.chars().any(char::is_control)
-            {
-                lines.push(line);
+            if let Some(lines) = lines {
+                let mut line = text("AXValue", loss, true).or_else(|| text("AXTitle", loss, true));
+                if multi && line.as_ref().is_none_or(|s| s.trim().is_empty()) {
+                    line = text("AXDescription", loss, true).or(line);
+                }
+                loss.static_line(lines, line);
             }
             return None;
         }
@@ -477,7 +587,7 @@ impl Owned {
         let press = selectable
             || self.pressable()
             || (background && role == "AXPopUpButton" && self.supports("AXShowMenu"));
-        let selected = control_selection(&role, |key| self.attr(key));
+        let selected = control_selection(&role, |key| attr(key, loss, false).ok());
         // SwiftUI can expose a labelled choice with no AXPress, focus or
         // frame. Keep it out of the numbered action targets.
         if let Some(choices) = choices
@@ -506,38 +616,34 @@ impl Owned {
         if !press && !focus && !set && role != "AXScrollArea" {
             return None;
         }
-        let label = self
-            .text("AXTitle")
+        let mut text = |key: &str| text(key, loss, false);
+        let label = text("AXTitle")
             .filter(|s| !s.is_empty())
             // NSTextView's description can mirror the document contents.
             // Keep WebKit's accessible name for labelled single-line fields.
             .or_else(|| {
-                self.text(if role == "AXTextArea" && set {
+                text(if role == "AXTextArea" && set {
                     "AXLabel"
                 } else {
                     "AXDescription"
                 })
                 .filter(|s| !s.is_empty())
             })
-            .or_else(|| self.text("AXPlaceholderValue"))
-            .or_else(|| {
-                (role == "AXPopUpButton")
-                    .then(|| self.text("AXValue"))
-                    .flatten()
-            })
+            .or_else(|| text("AXPlaceholderValue"))
+            .or_else(|| (role == "AXPopUpButton").then(|| text("AXValue")).flatten())
             .or_else(|| (role == "AXRow").then(|| self.row_label()).flatten())
             .unwrap_or_default();
-        let label = label.chars().filter(|c| !c.is_control()).take(48).collect();
-        let flag = self
-            .attr_status("AXEnabled")
-            .map(|v| unsafe { CFEqual(v.0, kCFBooleanTrue) != 0 });
-        let enabled = enabled(flag, &role, selectable, background, set);
+        let label = loss.label(label);
+        let mut flag = |key: &str| {
+            attr(key, loss, false).map(|v| unsafe { CFEqual(v.0, kCFBooleanTrue) != 0 })
+        };
+        let enabled = enabled(flag("AXEnabled"), &role, selectable, background, set);
         Some(Element {
             id,
             role,
             label,
             enabled,
-            focused: self.flag("AXFocused"),
+            focused: flag("AXFocused").unwrap_or(false),
             selected,
             rect: self.rect()?,
             press,
@@ -866,6 +972,7 @@ pub(super) struct PinnedApp {
     lines: Vec<String>,
     read_choices: Option<Vec<ReadChoice>>,
     complete: bool,
+    loss: ObservationLoss,
     settings_read: bool,
     observed_document: Option<String>,
     driving: bool,
@@ -948,6 +1055,7 @@ impl PinnedApp {
             lines: vec![],
             read_choices: job.answer_only(config, &job.goal).then(Vec::new),
             complete: false,
+            loss: ObservationLoss::default(),
             settings_read,
             observed_document: None,
             driving: job.mode == Mode::Drive,
@@ -1182,6 +1290,7 @@ impl Mac {
             None,
             false,
             self.mode == Mode::Background,
+            &mut ObservationLoss::default(),
         );
         let Command::Set(n, _) = cmd else {
             return unchanged(expected, current.as_ref(), owned)
@@ -1548,6 +1657,26 @@ impl Backend for Mac {
     fn complete_tree(&self) -> bool {
         self.complete
     }
+    fn observation_loss(&self) -> ObservationLoss {
+        self.loss
+    }
+
+    fn review_foreground(&self, frontmost: bool) -> Option<i32> {
+        let pid = unsafe { desktop_frontmost_pid() };
+        if pid <= 0
+            || frontmost != (pid == self.target.pid)
+            || self.app.attr("AXFrontmost")?.binary_flag()? != frontmost
+            || (self.mode == Mode::Drive && !frontmost)
+        {
+            return None;
+        }
+        if self.apps.len() > 1 {
+            self.verify_all_pins().ok()?;
+        } else {
+            self.window().ok()?;
+        }
+        Some(pid)
+    }
 
     fn preview(&mut self, cmd: &Command, target: Option<&Element>) -> Result<()> {
         let overlay = self.overlay.as_mut().context("overlay_unavailable")?;
@@ -1659,27 +1788,33 @@ impl Backend for Mac {
         } else {
             None
         };
-        let mut queue =
-            std::collections::VecDeque::from(sheet.as_ref().unwrap_or(&w).children(512));
+        self.loss = ObservationLoss::default();
+        let mut queue = std::collections::VecDeque::from(
+            sheet
+                .as_ref()
+                .unwrap_or(&w)
+                .observed_children(512, &mut self.loss),
+        );
         self.window = Some(w);
         let previous = std::mem::take(&mut self.elements);
         self.lines.clear();
         if let Some(choices) = &mut self.read_choices {
             choices.clear();
         }
-        self.complete = false;
+        let mut traversed = false;
         let mut ax = Vec::new();
         let mut scroll = Vec::new();
         let start = Instant::now();
         for visited in 1..=512 {
             let Some(e) = queue.pop_front() else {
-                self.complete = self.lines.len() < 32 && ax.len() < 96;
+                traversed = true;
                 break;
             };
             if self.cancelled() || start.elapsed() > Duration::from_secs(4) {
                 bail!("AX traversal interrupted")
             }
             if !e.belongs(self.target.pid) {
+                self.loss.cause.get_or_insert("tree");
                 continue;
             }
             let multi = self.apps.len() > 1;
@@ -1690,28 +1825,36 @@ impl Backend for Mac {
                 slot.read_choices.as_mut(),
                 multi,
                 self.mode == Mode::Background,
-            ) && ax.len() < 96
-            {
-                if element.role == "AXMenuItem"
-                    && self.mode == Mode::Background
-                    && self
-                        .popup_owner(&e, self.window.as_ref().unwrap())
-                        .is_none()
-                {
-                    continue;
-                }
-                self.elements
-                    .push(Owned::new(unsafe { CFRetain(e.0) }).unwrap());
-                if self.mode != Mode::Drive && element.role == "AXScrollArea" {
-                    scroll.push(self.scroll_positions(&e));
-                }
-                ax.push(element);
-                if ax.len() == 96 && self.read_choices.is_none() {
-                    break;
+                &mut slot.loss,
+            ) {
+                if !slot.loss.keep_control(ax.len()) {
+                    if slot.read_choices.is_none() {
+                        break;
+                    }
+                } else {
+                    if element.role == "AXMenuItem"
+                        && self.mode == Mode::Background
+                        && self
+                            .popup_owner(&e, self.window.as_ref().unwrap())
+                            .is_none()
+                    {
+                        continue;
+                    }
+                    self.elements
+                        .push(Owned::new(unsafe { CFRetain(e.0) }).unwrap());
+                    if self.mode != Mode::Drive && element.role == "AXScrollArea" {
+                        scroll.push(self.scroll_positions(&e));
+                    }
+                    ax.push(element);
                 }
             }
-            queue.extend(e.children(512 - visited - queue.len()));
+            queue.extend(e.observed_children(512 - visited - queue.len(), &mut self.loss));
         }
+        if !traversed {
+            self.loss.cause.get_or_insert("tree");
+        }
+        // Preserve the stricter complete_tree guard for local decisions.
+        self.complete = traversed && self.lines.len() < 32 && ax.len() < 96;
         // Put the open pop-up's choices inside the bounded candidate list
         // even when many unrelated controls precede the menu in AX order.
         if self.mode == Mode::Background && ax.iter().any(|e| e.role == "AXMenuItem") {
@@ -2257,7 +2400,7 @@ fn l5_webkit_readback_requires_one_continuous_handle_and_field_identity() {
     assert_eq!(follow(&[body(), body()], &[id("body"), id("body")]), None);
 }
 
-fn control_selection(role: &str, attr: impl Fn(&str) -> Option<Owned>) -> Option<bool> {
+fn control_selection(role: &str, mut attr: impl FnMut(&str) -> Option<Owned>) -> Option<bool> {
     match role {
         "AXRow" | "AXTab" => attr("AXSelected")?.as_bool(),
         "AXRadioButton" | "AXCheckBox" => match attr("AXValue") {

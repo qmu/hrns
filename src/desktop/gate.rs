@@ -712,16 +712,25 @@ pub(super) fn review_request(config: &Config, descriptor: &Value) -> Option<Valu
     let system = format!(
         r#"{JUDGE} {SAFE} {RISK}{cross}{context} Judge the selected action using the app, window, modal, target role and label. Use adjacent buttons as context only. When modal_check is "absent", ordinary in-app navigation and applying requested settings are non-consequential unless a risk above applies. Report consequential if a press has modal_check "unknown" or the target could be confused with a risky control. Use "unclear_effect" only when the effect could plausibly fall into one of the risk categories above. Ordinary in-app navigation and local changes do not qualify. Return only one JSON object with exactly three fields: "consequential" (boolean), "category" (one string from {categories}) and "reason" (nonempty string, at most 256 characters). Use "none" if and only if consequential is false."#
     );
+    Some(reviewer_body(config, &system, descriptor, 1024))
+}
+
+pub(super) fn reviewer_body(
+    config: &Config,
+    system: &str,
+    descriptor: &Value,
+    cap: usize,
+) -> Value {
     let mut body = json!({
         "messages":[{"role":"system","content":system},{"role":"user","content":descriptor.to_string()}],
-        "options":decider::options(config,1024,false)
+        "options":decider::options(config,cap,false)
     });
     // Claude models can reject even an explicit zero temperature.
     let actor_id = config.model.trim().rsplit('/').next().unwrap_or_default();
     if !actor_id.starts_with("claude-") {
         body["temperature"] = json!(0);
     }
-    Some(body)
+    body
 }
 
 #[derive(Deserialize)]
@@ -732,9 +741,9 @@ struct Review {
     reason: String,
 }
 
-pub(super) fn review_result(reply: &Value) -> Option<(bool, &'static str)> {
+pub(super) fn review_text(reply: &Value, limit: usize) -> Option<&str> {
     let text = decider::content(reply).ok()?;
-    if text.len() > 2048 {
+    if text.len() > limit {
         return None;
     }
     let text = text.trim();
@@ -752,9 +761,11 @@ pub(super) fn review_result(reply: &Value) -> Option<(bool, &'static str)> {
         text
     };
     // Serde also accepts a positional sequence for a derived struct.
-    if !text.starts_with('{') {
-        return None;
-    }
+    text.starts_with('{').then_some(text)
+}
+
+pub(super) fn review_result(reply: &Value) -> Option<(bool, &'static str)> {
+    let text = review_text(reply, 2048)?;
     let v: Review = serde_json::from_str(text).ok()?;
     if v.reason.trim().is_empty() || v.reason.chars().count() > 256 {
         return None;

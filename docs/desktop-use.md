@@ -256,7 +256,7 @@ which apps are read-only or restricted to listed targets. For a restricted app,
 `allowed_press_ids` lists the current enabled, pressable IDs in scope. The actor can
 read a nonsecure field with `read #2` and copy it with `set #1 $m1`. Values stay
 in run memory (eight slots, 2,048 bytes each, 4,096 bytes total). No pasteboard
-is used. The step log and independent review omit the copied text. Screen data
+is used. The step log, action gate and Call B omit the copied text. Screen data
 and window images may still go to the selected models. Browser address bars and
 implicit form submission are blocked. A draft save can proceed, while a proposed
 Send stops with `confirmation_required` if the control is in scope. An out-of-scope
@@ -297,9 +297,14 @@ draft. Allow reading in TextEdit, the required keypad buttons in Calculator,
 and the total field and draft button in Safari. The actor can use Calculator's
 display when entering the total. In a multi-app run, if hrns cannot observe
 the Calculator display change after a keypad press, it stops with
-`effect_not_observed` before transferring the total. The completion check receives per-app read
-and verified action counts, the last effect, and digests of up to four static
-text lines. A local match on the last field alone cannot finish the task.
+`effect_not_observed` before transferring the total. The completion check receives
+per-app counts of reads and locally confirmed effects, digests of up to four
+static text lines per app, the dispatched actions, and the latest view of the
+current app. Only the independent review by the actor model also receives the
+text of the other apps and the values read and entered.
+If the goal requires Calculator, Call B must find a locally verified action
+there. Unused optional apps do not count against completion. A local match
+on the last field alone cannot finish the task.
 Before reporting completion hrns checks that every pinned window is still
 present and in the background. When a step stops with `completion_unconfirmed`,
 its `completion_check` field records a fixed reason code without screen or model
@@ -744,7 +749,7 @@ conversation. Only the initiating Web session can steer a desktop-enabled turn.
 ## Data and budgets
 
 - The decider receives the goal, control labels and relevant actions or notes.
-  The actor and decider see the last five dispatched steps for one app or
+  The actor and Call A see the last five dispatched steps for one app or
   the last twelve with app names and indices for multiple apps. Each entry includes
   the command name, target, observed changes and source of the effect.
   Local proof, model judgment and unverified changes are distinct. This history
@@ -769,8 +774,41 @@ conversation. Only the initiating Web session can steer a desktop-enabled turn.
   When the actor reports `done` after input, the worker observes the window
   again. With evidence of a change or a locally confirmed effect, Call B
   compares this observation with the one before the last input. The actor's
-  answer is excluded from the check. Both the effect and the goal must pass.
-  An inconclusive check stops with `completion_unconfirmed`.
+  answer and Call B's previous judgments are excluded. The completion check
+  uses the current goal's in-memory log of dispatched actions, local effects
+  and changes to text and controls. Redirection or starting a new clause
+  clears the log. The ordinary thresholds remain 0.60 for the effect and
+  0.85 for the goal. Three consecutive misses still stop the run.
+- Only after an explicit actor `done`, if the local checks pass and Call B
+  returns `reground_visual`, `effect_unconfirmed`, `goal_unconfirmed` or
+  `verify_not_answered`, hrns can spend one remaining actor call per run
+  on an independent review. It requires a separate decision route. The
+  same actor model and route receive the goal, app names and host evidence
+  in a fresh context with no images or tools. This includes the actual values
+  from successful `read`, `set` and `type` commands so the reviewer can compare
+  them. Protected data checks still apply. Call B gets a masked copy without
+  read entries or action values. The review cannot trigger another action or
+  plan. Output is capped at 4,096 tokens for completion and 1,024 for the
+  action gate, subject to the configured limit.
+- For each app, the log keeps the first view's text and controls, then only
+  changed static text. The final view always includes both. Shortened labels
+  and optional attribute failures set `labels_clipped` and permit review.
+  Missing evidence still cannot support completion. External blocks, save
+  and watch guards, permission checks and budget limits still apply.
+- The reviewer must cover all requirements, including exclusions, and cite
+  existing evidence for each. The citations must include a dispatch and the
+  fresh final observation. A success message alone proves nothing. hrns checks
+  the reply structure and references, then checks the window pins, foreground
+  app and final observation again. The model judges the meaning of the evidence.
+  Agreement returns `answered` with `verified: false` and no actor claim.
+  Otherwise completion stays unconfirmed. The journal retains Call B's reason
+  in `completion_check` and a fixed outcome such as `supported` or `unknown_ref`
+  in `completion_review`. For `incomplete`, `completion_incomplete` records
+  the first cause. Codes are `tree` (cut traversal), `text` (dropped lines or
+  text beyond 32 lines or 4 KiB), `controls` (over 96), `attribute` (unreadable
+  role or static text), `log` (missing actions or exceeding 128 items or 48 KiB)
+  and `request` (truncated verification input). The journal omits evidence
+  and reviewer text.
 - The existing `computer_max_steps` and `computer_timeout_secs` limits apply
   (defaults 30 steps and 300 seconds). Use `max_steps` to lower the step
   limit. No call can increase the parent grant.

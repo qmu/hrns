@@ -60,6 +60,7 @@ impl Runner<'_> {
             }
             if let Some(next) = self.pending.pop_front() {
                 self.goal = next;
+                self.completion = completion::Log::default();
                 self.ui.direct = false;
                 self.before_action = None;
                 self.verification = None;

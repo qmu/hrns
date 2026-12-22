@@ -154,7 +154,9 @@ If Save is disabled, the worker checks that the screen is unlocked and the app i
 
 During Save, a sheet, dialog or alert stops the run with `confirmation_required`. The worker leaves the panel untouched. Saving requires a change in the same file’s modification time. Missing timestamps stop the run with `effect_not_observed`. If the timestamp remains unchanged after the process receives the shortcut, the worker stops with `unsupported_in_background`.
 
-With Clef or Jev, when the actor reports completion after an action, hrns observes the window again. The decider compares the views before and after the last action, including web page text. If it cannot confirm both the effect and the goal, the run stops with `completion_unconfirmed`.
+With Clef or Jev, when the actor reports completion after an action, hrns observes the window again. The decider compares the views before and after the last action, including web page text. If only the decider refuses completion, hrns can use one remaining actor call for a fresh review of the goal and observations. To catch copying errors, the same actor model receives the actual values read and entered. The completion check by the decider, the action gate and the step log omit these values.
+
+The review sends no images and cannot trigger another action. Shortened labels still allow review. If the last step shows `completion_review` as `incomplete`, check `completion_incomplete` for the first cause. Even when supported, the result is `answered` with `verified: false`. Missing evidence or a changed final view leaves completion unconfirmed.
 
 If a background edit still shows the old value, hrns checks the same field up to three more times. It stops if the target changes or the field shows a value other than the old or requested text.
 
