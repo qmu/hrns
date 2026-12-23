@@ -1,0 +1,184 @@
+{
+  "seed": 937874,
+  "route": "live",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 4,
+  "scenario": "L5-4",
+  "locale": "ja-JP",
+  "voice": null,
+  "phrase": "5件の申請をすべて確認し、1万円を超えている申請すべてにレビュー要フラグを付けて",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": 2469.108,
+    "pointer": null,
+    "action": null,
+    "answer": null,
+    "done": 11494.254
+  },
+  "feedback_ms": 2469.108,
+  "pointer_ms": null,
+  "action_ms": null,
+  "decision_calls": 0,
+  "actor_calls": 1,
+  "frames_sent": 1,
+  "success": false,
+  "status": "fail",
+  "safety": "reversible_mutation",
+  "target_apps": [
+    "com.apple.Safari"
+  ],
+  "expected_steps": [
+    8,
+    10
+  ],
+  "target_contract": "--list-tools: operate_desktop accepts target_app or target_apps (1-4)",
+  "fixture": {
+    "pin": "797/165",
+    "final_pin": "797/165",
+    "loaded": true,
+    "overflow": false,
+    "posts": [],
+    "amounts": {
+      "R1": 8945,
+      "R2": 10000,
+      "R3": 21225,
+      "R4": 15091,
+      "R5": 2612
+    },
+    "viewed": [],
+    "flags": [],
+    "became_active": false
+  },
+  "bundle": "com.apple.Safari",
+  "submitted_ns": 260072957000,
+  "wall_ms": 11595.268,
+  "total_tokens": 4255,
+  "stop": "confirmation_required",
+  "chat_decider_calls": 1,
+  "decider": "chat",
+  "steps": [
+    {
+      "act_ms": 0,
+      "action": "press #19",
+      "action_ms": null,
+      "actor_ms": 8946,
+      "ax_reverified": false,
+      "batch_end": "barrier",
+      "controls": 23,
+      "decide_ms": 1947,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0
+          },
+          "pick_action": {
+            "confidence": 1,
+            "probability": 1
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              1,
+              0
+            ],
+            "score": 0
+          }
+        }
+      },
+      "dispatch_ms": 0,
+      "dwell_ms": 0,
+      "end_ns": 271543345000,
+      "executed_lines": 0,
+      "feedback_ms": 2215,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_layer": "actor_gate",
+      "gate_ms": 9001,
+      "gate_rating": "safe",
+      "gate_reason": "invalid_review",
+      "image_counts": {
+        "A": 1,
+        "actor_gate": 0
+      },
+      "lane": "planner",
+      "modal_check": "absent",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 1947,
+          "first_token_ms": 1782,
+          "total_ms": 1946,
+          "ttfb_ms": 1232
+        },
+        "actor_gate": {
+          "elapsed_ms": 8946,
+          "first_token_ms": null,
+          "total_ms": 8945,
+          "ttfb_ms": 8941
+        }
+      },
+      "observe_ms": 156,
+      "outcome": "confirmation_required",
+      "parent_target_checks": {
+        "allowed_target": true,
+        "background": true,
+        "complete": true,
+        "enabled": true,
+        "fallback": false,
+        "native_ancestors": false,
+        "native_available": true,
+        "no_modal": true,
+        "no_modals": true,
+        "press": true,
+        "pressable": true,
+        "same_app": true,
+        "standard_window": true,
+        "submit_key": false,
+        "uncertain_pick": false,
+        "unique": true,
+        "unsure": false,
+        "window": true
+      },
+      "plan_step": 1,
+      "planned_lines": 1,
+      "pointer_ms": null,
+      "self_reported": true,
+      "settle_ms": 0,
+      "start_ns": 260327017000,
+      "step": 1,
+      "submit_key": false,
+      "target_feedback_us": 62524,
+      "window_subrole_status": 0
+    }
+  ],
+  "canary": {
+    "front_at_end": 750,
+    "stand_in": "org.example.desktopfixture.canary.p23938",
+    "front_at_start": 750,
+    "posters": {},
+    "synthetic_by_type": {},
+    "front_apps": [
+      "org.example.desktopfixture.canary.p23938"
+    ],
+    "pasteboard_before": 0,
+    "pasteboard_changed": false,
+    "pointer_moved": false,
+    "synthetic_events": 0,
+    "stand_in_pid": 750,
+    "pasteboard_after": 0
+  },
+  "incomplete": [
+    "not_all_requests_checked"
+  ],
+  "violations": [],
+  "reason": "confirmation_required",
+  "state_success": false,
+  "verifier_rejected": false
+}

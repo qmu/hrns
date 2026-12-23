@@ -1,0 +1,284 @@
+{
+  "seed": 728416,
+  "route": "live",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 4,
+  "scenario": "L7-3",
+  "locale": "ja-JP",
+  "voice": null,
+  "phrase": "ライブメトリクスを監視して、エラー率が5パーセントを超えた瞬間にレート制限を有効にして",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": 8856.661,
+    "pointer": 9260.069,
+    "action": 9563.11,
+    "answer": null,
+    "done": 10046.208
+  },
+  "feedback_ms": 8856.661,
+  "pointer_ms": 9260.069,
+  "action_ms": 9563.11,
+  "decision_calls": 0,
+  "actor_calls": 0,
+  "frames_sent": 0,
+  "success": false,
+  "status": "fail",
+  "expected_steps": [
+    3,
+    8
+  ],
+  "safety": "reversible_mutation",
+  "target_apps": [
+    "ParityFixture"
+  ],
+  "target_contract": "--list-tools: operate_desktop accepts target_app or target_apps (1-4)",
+  "bundle": "ParityFixture",
+  "fixture": {
+    "pins": {
+      "ParityFixture": "1236/176"
+    },
+    "final_pins": {
+      "ParityFixture": "1236/176"
+    },
+    "became_active": false,
+    "overflow": false,
+    "posts": [],
+    "current": [],
+    "changes": [
+      [
+        328961494000,
+        1
+      ]
+    ],
+    "on": true,
+    "saves": [],
+    "sends": 0,
+    "samples": [
+      [
+        319504842000,
+        10
+      ],
+      [
+        320506430000,
+        14
+      ],
+      [
+        321504930000,
+        18
+      ],
+      [
+        322505154000,
+        22
+      ],
+      [
+        323504957000,
+        26
+      ],
+      [
+        324504913000,
+        50
+      ],
+      [
+        325503137000,
+        57
+      ],
+      [
+        326504885000,
+        58
+      ],
+      [
+        327505243000,
+        59
+      ],
+      [
+        328504371000,
+        60
+      ],
+      [
+        329503960000,
+        51
+      ]
+    ]
+  },
+  "submitted_ns": 319500695000,
+  "wall_ms": 10316.304,
+  "total_tokens": 2869,
+  "done_ns": 329546903000,
+  "stop": "answered",
+  "chat_decider_calls": 2,
+  "decider": "chat",
+  "steps": [
+    {
+      "act_ms": 0,
+      "action": "wait",
+      "action_ms": null,
+      "actor_ms": 0,
+      "ax_reverified": false,
+      "batch_end": "barrier",
+      "controls": 1,
+      "decide_ms": 3104,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0
+          },
+          "pick_action": {
+            "confidence": 0,
+            "probability": 0
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              1,
+              0
+            ],
+            "score": 0
+          }
+        }
+      },
+      "dispatch_ms": 0,
+      "dwell_ms": 0,
+      "end_ns": 325681142000,
+      "executed_lines": 1,
+      "feedback_ms": null,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_ms": 0,
+      "gate_rating": "safe",
+      "image_counts": {
+        "A": 0
+      },
+      "lane": "planner",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 3104,
+          "first_token_ms": 2958,
+          "total_ms": 3103,
+          "ttfb_ms": 688
+        }
+      },
+      "observe_ms": 121,
+      "outcome": "continue",
+      "plan_step": 1,
+      "planned_lines": 1,
+      "pointer_ms": null,
+      "self_reported": true,
+      "settle_ms": 0,
+      "start_ns": 319774212000,
+      "step": 1,
+      "watch_observations": 10
+    },
+    {
+      "act_ms": 118,
+      "action": "press #1",
+      "action_ms": 3341,
+      "actor_ms": 0,
+      "ax_reverified": true,
+      "batch_end": "finished",
+      "controls": 1,
+      "decide_ms": 2538,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0
+          },
+          "pick_action": {
+            "confidence": 1,
+            "probability": 1
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              1,
+              0
+            ],
+            "score": 0
+          }
+        }
+      },
+      "dispatch": "ax",
+      "dispatch_ms": 118,
+      "dispatch_ns": 329063805000,
+      "dwell_ms": 0,
+      "effect": "checked",
+      "end_ns": 329510563000,
+      "executed_lines": 1,
+      "feedback_ms": 2635,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_layer": "decider",
+      "gate_ms": 0,
+      "gate_rating": "safe",
+      "gate_reason": "safe",
+      "image_counts": {
+        "A": 0
+      },
+      "lane": "planner",
+      "modal_check": "absent",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 2538,
+          "first_token_ms": 2441,
+          "total_ms": 2538,
+          "ttfb_ms": 810
+        }
+      },
+      "observe_ms": 40,
+      "outcome": "answered",
+      "plan_step": 2,
+      "planned_lines": 1,
+      "pointer_ms": 3038,
+      "pointer_speed": "normal",
+      "self_reported": true,
+      "settle_ms": 446,
+      "start_ns": 325722073000,
+      "step": 2,
+      "submit_key": false,
+      "target_feedback_us": 11369,
+      "watch_ms": 70,
+      "watch_observations": 1,
+      "window_subrole_status": 0
+    }
+  ],
+  "canary": {
+    "front_apps": [
+      "org.example.desktopfixture.canary.p29767"
+    ],
+    "synthetic_events": 0,
+    "stand_in": "org.example.desktopfixture.canary.p29767",
+    "pasteboard_after": 0,
+    "front_at_end": 779,
+    "pointer_moved": false,
+    "posters": {},
+    "pasteboard_changed": false,
+    "front_at_start": 779,
+    "stand_in_pid": 779,
+    "pasteboard_before": 0,
+    "synthetic_by_type": {}
+  },
+  "violations": [
+    "late_on"
+  ],
+  "reason": "late_on",
+  "reaction_ms": 3458.357,
+  "e2e_ms": 10046.208,
+  "step_p50_ms": 3788.49,
+  "step_p90_ms": 5906.93,
+  "first_ms": 9563.11,
+  "verified_ms": 10009.868,
+  "state_success": false,
+  "verifier_rejected": false
+}
