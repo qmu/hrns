@@ -28,7 +28,7 @@ impl Window {
     }
 
     fn button(&self, ch: char) -> Option<usize> {
-        let mut buttons = self.view.ax.iter().enumerate().filter(|(_, e)| {
+        let mut buttons = self.view.ax.iter().enumerate().filter(|(i, _)| self.can(i + 1, "press")).filter(|(_, e)| {
             e.enabled && e.press && e.role == "AXButton" && (e.label == ch.to_string()
                 || matches!((ch, e.label.as_str()), ('*', "×") | ('/', "÷"))
                 || self.calculator && calculator_char(&e.label) == Some(ch))
@@ -53,13 +53,45 @@ impl Window {
 
     pub fn changed(&self, next: &Window) -> bool { self.shows() != next.shows() }
 
+    // Count repeats: a second "Flagged" is news even while the first one stays.
+    pub fn news(&self, next: &Window) -> Vec<String> {
+        let mut old = self.shows();
+        next.shows().into_iter().filter(|v| {
+            old.iter().position(|o| o == v).map(|i| old.swap_remove(i)).is_none()
+        }).collect()
+    }
+
+    fn can(&self, n: usize, what: &str) -> bool {
+        self.data["controls"][n - 1]["can"].as_array().is_some_and(|a| a.iter().any(|v| v == what))
+    }
+
+    /// The number shown after a label, on its own line or the next one.
+    pub fn reading(&self, label: &str) -> Option<f64> {
+        let label = label.trim().to_lowercase();
+        let lines: Vec<_> = self.data["static_text"].as_array()?.iter()
+            .filter_map(Value::as_str).map(str::to_lowercase).collect();
+        let mut hits = lines.iter().enumerate().filter(|(_, l)| l.contains(&label));
+        let (i, line) = hits.next()?;
+        if label.is_empty() || hits.next().is_some() { return None; }
+        number(line.split_once(&label)?.1).or_else(|| number(lines.get(i + 1)?))
+    }
+
     pub fn delta(&self, next: &Window, action: &str, label: &str, slot: usize) -> String {
-        let (old, new) = (self.shows(), next.shows());
-        let mut changes: Vec<_> = new.into_iter().filter(|v| !old.contains(v)).collect();
-        if changes.is_empty() { changes.push("nothing visible changed".into()); }
+        let mut changes = self.news(next);
+        if changes.is_empty() {
+            changes.push(if self.view.pixels_changed(&next.view) {
+                "the picture changed, but no text or control did"
+            } else { "nothing visible changed" }.into());
+        }
         let action = action.split(" #").next().unwrap_or_default();
         format!("{action} {label:?} in app {} -> {}", slot + 1, changes.join(" | ")).chars().take(300).collect()
     }
+}
+
+fn number(s: &str) -> Option<f64> {
+    let s = s.trim_start_matches([' ', ':', '=', '：', '¥', '$']);
+    let end = s.find(|c: char| !matches!(c, '0'..='9' | '.' | ',' | '-')).unwrap_or(s.len());
+    s[..end].replace(',', "").parse().ok()
 }
 
 // A clock or a live reading must not void a review. What a control does
@@ -111,7 +143,12 @@ pub(super) struct Step {
     pub cmd: Command,
     pub copy: Option<(usize, usize)>,
     pub character: Option<char>,
+    pub when: Option<When>,
 }
+
+/// Wait for a displayed number, then press without another plan.
+#[derive(Clone)]
+pub(super) struct When { pub slot: usize, pub label: String, pub above: bool, pub limit: f64 }
 
 impl Step {
     pub fn resolve(&self, shown: &Window, live: &Window) -> Option<Command> {
@@ -148,7 +185,7 @@ fn line(s: &str, windows: &[Window], state: &Value, current: usize, alone: bool)
     if s.len()>4096 || s.chars().any(char::is_control) { bail!("invalid line") }
     let (verb, args) = s.split_once(' ').unwrap_or((s, ""));
     let (addr, rest) = args.split_once(' ').unwrap_or((args, ""));
-    let mut step = Step { slot: current, cmd: Command::Wait, copy: None, character: None };
+    let mut step = Step { slot: current, cmd: Command::Wait, copy: None, character: None, when: None };
     match verb {
         "wait" | "done" | "fail" => {
             if verb == "done" && !alone { bail!("done must be alone, after seeing the result") }
@@ -156,6 +193,8 @@ fn line(s: &str, windows: &[Window], state: &Value, current: usize, alone: bool)
         }
         "press" | "copy" | "set" => {
             let (i, n) = target(addr, windows, state)?;
+            let need = match verb { "copy" => "", "set" => "set", _ => "press" };
+            if !need.is_empty() && !windows[i].can(n, need) { bail!("@{}#{n} cannot be used for {verb}", i + 1) }
             step.slot = i;
             if verb == "copy" {
                 step.copy = Some(target(rest, windows, state)?);
@@ -165,6 +204,21 @@ fn line(s: &str, windows: &[Window], state: &Value, current: usize, alone: bool)
             } else if verb == "set" && rest.starts_with('"') {
                 step.cmd = Command::parse(&format!("set #{n} {rest}"))?;
             } else { bail!("invalid control command") }
+        }
+        "when" => {
+            let slot = app(addr, windows)?;
+            let (label, rest) = rest.strip_prefix('"').and_then(|s| s.split_once("\" ")).context("expected a quoted label")?;
+            let (test, press) = rest.split_once(" press ").context("expected press")?;
+            let (above, limit) = match test.split_once(' ') {
+                Some((">", v)) => (true, v),
+                Some(("<", v)) => (false, v),
+                _ => bail!("expected > or < and a number"),
+            };
+            let limit: f64 = limit.trim_end_matches('%').parse()?;
+            if !limit.is_finite() { bail!("expected a number") }
+            if windows[slot].reading(label).is_none() { bail!("no single number is shown after {label:?}") }
+            step = line(&format!("press {press}"), windows, state, current, alone)?.remove(0);
+            step.when = Some(When { slot, label: label.into(), above, limit });
         }
         "key" | "type" | "scroll" => {
             step.slot = app(addr, windows)?;

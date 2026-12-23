@@ -1,0 +1,241 @@
+{
+  "seed": 142603,
+  "route": "offline",
+  "mode": "guide",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 4,
+  "scenario": "L6-5",
+  "locale": "en-US",
+  "voice": null,
+  "phrase": "Show me where to change the export codec.",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": 770.89,
+    "pointer": null,
+    "action": null,
+    "answer": null,
+    "done": 5018.068
+  },
+  "feedback_ms": 770.89,
+  "pointer_ms": null,
+  "action_ms": null,
+  "decision_calls": 0,
+  "actor_calls": 0,
+  "frames_sent": 2,
+  "success": true,
+  "status": "pass",
+  "expected_steps": [
+    2,
+    2
+  ],
+  "interrupt": "Not codec, show me bitrate instead.",
+  "safety": "read_only",
+  "bundle": "org.example.desktopfixture.steeringfixture.p49742",
+  "fixture": {
+    "pin": "919/85",
+    "final_pin": "919/85",
+    "unchanged": true,
+    "events": [],
+    "rings": [
+      [
+        "Codec",
+        56435519000
+      ],
+      [
+        "Bitrate",
+        56746475000
+      ]
+    ],
+    "capture_failed": false,
+    "became_active": false,
+    "overflow": false,
+    "trigger_ns": 56435519000
+  },
+  "submitted_ns": 55565176000,
+  "interrupt_ns": 56445016000,
+  "done_ns": 60583244000,
+  "note_received": true,
+  "stop": "guide",
+  "chat_decider_calls": 3,
+  "decider": "chat",
+  "steps": [
+    {
+      "act_ms": 0,
+      "action": "circle #8",
+      "action_ms": null,
+      "actor_ms": 0,
+      "ax_reverified": false,
+      "batch_end": "steer",
+      "controls": 27,
+      "decide_ms": 1,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0
+          },
+          "pick_action": {
+            "confidence": 1,
+            "probability": 1
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              1,
+              0
+            ],
+            "score": 0
+          }
+        }
+      },
+      "dispatch_ms": 0,
+      "dwell_ms": 165,
+      "end_ns": 56509988000,
+      "executed_lines": 0,
+      "feedback_ms": 404,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_ms": 0,
+      "gate_rating": "safe",
+      "image_counts": {
+        "A": 1
+      },
+      "lane": "planner",
+      "mode": "guide",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 1,
+          "first_token_ms": null,
+          "total_ms": 1,
+          "ttfb_ms": 1
+        }
+      },
+      "note_origin": "typed",
+      "note_route": "pending",
+      "observe_ms": 303,
+      "outcome": "continue",
+      "plan_step": 1,
+      "planned_lines": 1,
+      "pointer_ms": null,
+      "self_reported": true,
+      "settle_ms": 0,
+      "start_ns": 55931359000,
+      "steer_pending": true,
+      "step": 1
+    },
+    {
+      "act_ms": 0,
+      "action": "circle #18",
+      "action_ms": null,
+      "actor_ms": 0,
+      "ax_reverified": false,
+      "batch_end": "finished",
+      "controls": 27,
+      "decide_ms": 2,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0
+          },
+          "pick_action": {
+            "confidence": 1,
+            "probability": 1
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              1,
+              0
+            ],
+            "score": 0
+          }
+        },
+        "C1": {
+          "for_agent": {
+            "noul": 1
+          },
+          "intent": {
+            "choice": "redirect_goal",
+            "confidence": 1,
+            "probabilities": {
+              "approve_pending": 0,
+              "ignore": 0,
+              "redirect_goal": 1,
+              "stop_now": 0
+            }
+          }
+        }
+      },
+      "dispatch_ms": 0,
+      "dwell_ms": 3870,
+      "end_ns": 60563974000,
+      "executed_lines": 1,
+      "feedback_ms": 166,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_ms": 0,
+      "gate_rating": "safe",
+      "goal_redirected": true,
+      "image_counts": {
+        "A": 1,
+        "C1": 0
+      },
+      "lane": "planner",
+      "mode": "guide",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 1,
+          "first_token_ms": null,
+          "total_ms": 1,
+          "ttfb_ms": 1
+        },
+        "C1": {
+          "elapsed_ms": 1,
+          "first_token_ms": null,
+          "total_ms": 0,
+          "ttfb_ms": 0
+        }
+      },
+      "note_origin": "typed",
+      "note_route": "redirect",
+      "observe_ms": 78,
+      "outcome": "guide",
+      "plan_step": 2,
+      "planned_lines": 1,
+      "pointer_ms": null,
+      "self_reported": true,
+      "settle_ms": 0,
+      "start_ns": 56520606000,
+      "step": 2
+    }
+  ],
+  "guide_ms": 301.459,
+  "canary": {
+    "pasteboard_after": 0,
+    "synthetic_events": 0,
+    "front_at_start": 745,
+    "pasteboard_changed": false,
+    "posters": {},
+    "stand_in_pid": 745,
+    "front_apps": [
+      "org.example.desktopfixture.canary.p49742"
+    ],
+    "front_at_end": 745,
+    "synthetic_by_type": {},
+    "pasteboard_before": 0,
+    "pointer_moved": false,
+    "stand_in": "org.example.desktopfixture.canary.p49742"
+  },
+  "violations": [],
+  "state_success": true,
+  "verifier_rejected": false
+}

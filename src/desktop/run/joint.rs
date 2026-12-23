@@ -1,6 +1,6 @@
 //! A queued command costs one normal runner step. A switch or copy read gets its own row.
 use super::*;
-use super::super::joint::{self, Step, Window};
+use super::super::joint::{self, Step, When, Window};
 use std::collections::VecDeque;
 
 // Plans in a row that neither acted nor saw the screen change.
@@ -25,6 +25,8 @@ pub(super) struct Session {
     problem: Option<String>,
     idle: usize,
     refused: bool,
+    // The last change could not be read, so the next request carries the picture.
+    look: bool,
     plan_step: u64,
 }
 
@@ -57,6 +59,10 @@ impl Runner<'_> {
         for (i, e) in view.ax.iter().enumerate() {
             self.check()?;
             let mut c = json!({"id": i + 1, "role": e.role, "label": e.label, "enabled": e.enabled});
+            let scope = self.config.ax_pairs(&self.job.apps[self.slot]).is_none_or(|p| gate::allowed_target(p, e));
+            let can: Vec<_> = [("press", e.press), ("set", e.set)].into_iter()
+                .filter(|(_, on)| *on && scope && e.enabled).map(|(v, _)| v).collect();
+            if !can.is_empty() { c["can"] = json!(can); }
             if let Some(on) = e.selected { c["selected"] = json!(on); }
             if e.focused { c["focused"] = json!(true); }
             if let Some((_, v)) = view.popup_values.iter().find(|(n, _)| *n == i) {
@@ -108,7 +114,7 @@ impl Runner<'_> {
                     // Read it anyway, so that the refusal is recorded.
                     Err(e) => e.to_string() == "value_too_large",
                 } {
-                    s.queue.push_back(Step { slot, cmd: Command::Read(i + 1), copy: None, character: None });
+                    s.queue.push_back(Step { slot, cmd: Command::Read(i + 1), copy: None, character: None, when: None });
                 }
             }
             s.windows.push(self.snapshot(view, 0, true)?);
@@ -122,10 +128,7 @@ impl Runner<'_> {
 
     fn joint_request(&mut self, s: &mut Session) -> Result<()> {
         let mut state = joint::state(&self.goal, &s.windows, &s.history, s.problem.take().as_deref())?;
-        let view = &s.windows[self.slot].view;
-        let digest = frame_digest(&view.jpeg);
-        let frame = self.planning_frame(view, true, digest);
-        let frames = encode(frame.filter(|_| self.memory.reads.is_empty() && self.memory.edits.is_empty()));
+        let frames = self.joint_frames(s);
         let config = self.config;
         let mut body = gate::reviewer_body(config, PLAN, &state, decider::REPLY_TOKENS);
         body["options"] = decider::options(config, decider::REPLY_TOKENS, true);
@@ -162,6 +165,33 @@ impl Runner<'_> {
         unreachable!()
     }
 
+    // Text and controls usually say enough. Send the picture when they do not.
+    fn joint_frames(&self, s: &Session) -> Vec<Value> {
+        let w = &s.windows[self.slot];
+        let silent = w.data["static_text"].as_array().is_none_or(Vec::is_empty);
+        encode((!w.view.jpeg.is_empty() && (s.look || silent)
+            && self.memory.reads.is_empty() && self.memory.edits.is_empty()).then_some(&w.view.jpeg[..]))
+    }
+
+    /// True once the reading passes the limit. False if a note arrived first.
+    fn joint_when(&mut self, s: &mut Session, when: &When) -> Result<bool> {
+        self.select_window(when.slot)?;
+        for count in 1..=200 {
+            let view = self.observe()?;
+            let next = self.snapshot(view, self.steps, false)?;
+            self.row["watch_observations"] = json!(count);
+            let Some(v) = next.reading(&when.label) else { bail!("missing_metric") };
+            s.windows[when.slot] = next;
+            if self.steer(Notes::Defer)? { return Ok(false); }
+            if (when.above && v > when.limit) || (!when.above && v < when.limit) {
+                s.remember(format!("{:?} in app {} reached {v}", when.label, when.slot + 1));
+                return Ok(true);
+            }
+            self.wait(2)?;
+        }
+        bail!("condition_not_met")
+    }
+
     fn joint_done(&mut self, s: &mut Session, answer: String) -> Result<&'static str> {
         let last = self.slot;
         for i in 0..s.windows.len() {
@@ -170,7 +200,9 @@ impl Runner<'_> {
             s.windows[i] = self.snapshot(view, s.windows[i].recent, false)?;
         }
         self.select_window(last)?;
-        let state = joint::state(&self.goal, &s.windows, &s.history, None)?;
+        let mut state = joint::state(&self.goal, &s.windows, &s.history, None)?;
+        state["answer"] = json!(answer);
+        let frames = self.joint_frames(s);
         let config = self.config;
         let mut body = gate::reviewer_body(config, CHECK, &state, decider::REPLY_TOKENS);
         let ceilings = config.ceilings();
@@ -189,8 +221,8 @@ impl Runner<'_> {
         self.clean(&body.to_string())?;
         #[cfg(test)]
         self.backend.inspect_state("completion_review", &body);
-        let reply = self.model_call("joint_check", 0, |model, call|
-            call.send(config, false, |end| model.desktop_chat(body, &[], end)))?;
+        let reply = self.model_call("joint_check", frames.len(), |model, call|
+            call.send(config, false, |end| model.desktop_chat(body, &frames, end)))?;
         if self.steer(Notes::Defer)? { return Ok("continue"); }
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -229,6 +261,12 @@ impl Runner<'_> {
         self.row["plan_step"] = json!(s.plan_step);
         if self.steer(Notes::Defer)? { s.queue.clear(); return Ok("continue"); }
         let step = s.queue.front().context("decision_failed")?.clone();
+        if let Some(when) = &step.when {
+            self.row["action"] = json!("wait");
+            if !self.joint_when(s, when)? { s.queue.clear(); return Ok("continue"); }
+            self.select_window(step.slot)?;
+            s.queue.front_mut().unwrap().when = None;
+        }
         let slot = step.slot;
         self.last_action_step = self.steps;
         if slot != self.slot {
@@ -271,7 +309,7 @@ impl Runner<'_> {
             let label = &live.view.ax[n - 1].label;
             s.remember(format!("read {label:?} in app {}: {value}", slot + 1).chars().take(300).collect());
             if let Some((dest, id)) = step.copy {
-                s.queue.push_front(Step {slot: dest, cmd: Command::Set(id, value.clone()), copy: None, character: None});
+                s.queue.push_front(Step {slot: dest, cmd: Command::Set(id, value.clone()), copy: None, character: None, when: None});
             }
             s.windows[slot] = live;
             return Ok("continue");
@@ -284,15 +322,21 @@ impl Runner<'_> {
             let outcome = self.apply(clock_ns(), &mut Wait::default(), &mut false,
                 s.windows[slot].view.clone(), json!({}), proposal);
             if let Err(e) = outcome {
-                if e.to_string() != "target_changed" || !self.row["dispatch"].is_null() { return Err(e); }
+                let problem = match e.to_string().as_str() {
+                    "target_changed" => "The target changed.",
+                    "unsupported_in_background" => "That command does not work on this window. Use another way.",
+                    _ => return Err(e),
+                };
+                if !self.row["dispatch"].is_null() { return Err(e); }
                 let fresh = self.observe()?;
                 s.windows[slot] = self.snapshot(fresh, self.steps, false)?;
-                s.stop_list("The target changed.");
+                s.stop_list(problem);
             } else if let Some((after, label)) = self.joint.as_mut().unwrap().after.take() {
                 let next = self.snapshot(after, self.steps, false)?;
                 let entry = s.windows[slot].delta(&next, &cmd.action(), &label, slot);
                 self.clean(&entry)?;
                 s.remember(entry);
+                s.look = s.windows[slot].view.pixels_changed(&next.view) && s.windows[slot].news(&next).is_empty();
                 s.windows[slot] = next;
                 s.idle = 0;
             } else if matches!(cmd, Command::Wait) {

@@ -305,6 +305,64 @@ fn memory_ignores_renumbered_controls() {
     let (old, new) = (window(&["A", "B"], "one"), window(&["Flag", "A", "B"], "two"));
     assert_eq!(old.delta(&new, "press #1", "A", 0), r#"press "A" in app 1 -> two | Button "Flag""#);
     assert!(!old.changed(&window(&["A", "B"], "one")));
+    // A repeated label is still news, and a silent picture change is said as such.
+    let twice = window(&["A", "B", "B"], "one");
+    assert!(old.delta(&twice, "press #2", "B", 0).ends_with(r#"-> Button "B""#));
+    let mut other = window(&["A", "B"], "one");
+    assert!(old.delta(&other, "press #1", "A", 0).ends_with("nothing visible changed"));
+    other.view.jpeg = vec![1];
+    let mut before = window(&["A", "B"], "one");
+    before.view.jpeg = vec![2];
+    assert!(before.delta(&other, "press #1", "A", 0).contains("the picture changed"));
+}
+
+#[test]
+fn a_reading_needs_one_label_and_a_number() {
+    let window = |lines: &[&str]| super::super::joint::Window {
+        view: element_view(), ids: vec![], recent: 0, calculator: false,
+        data: json!({"static_text": lines, "controls": []}),
+    };
+    for (lines, value) in [(&["Error rate: 4.5%"][..], Some(4.5)), (&["Error rate", "1,200"], Some(1200.)),
+        (&["Error rate 4", "Error rate 5"], None), (&["Error rate high"], None), (&["Queue 3"], None)] {
+        assert_eq!(window(lines).reading("error rate"), value, "{lines:?}");
+    }
+}
+
+#[test]
+fn when_presses_in_the_same_step_as_the_reading() {
+    let mut b = Fake { change: Some("ticks"), ..fake() };
+    let (r, rows) = simulate(&mut b, false, vec![actor(r#"when @1 "error rate" > 5% press @1#1"#), safe(), done(), pass()], 4, 6);
+    assert_eq!(r["status"], "answered", "{r}");
+    assert_eq!(b.actions, [Command::Press(1)]);
+    assert_eq!(rows[0]["action"], "press #1");
+    assert!(rows[0]["watch_observations"].as_u64().unwrap() > 1);
+    // Send stays stopped however the condition is written.
+    let mut b = Fake { change: Some("ticks"), dangerous: true, ..fake() };
+    let (r, _) = simulate(&mut b, false, vec![actor(r#"when @1 "error rate" > 5 press @1#1"#)], 3, 6);
+    assert_eq!(r["reason"], "confirmation_required");
+    assert!(b.actions.is_empty());
+    for bad in [r#"when @1 "queue" > 5 press @1#1"#, r#"when @1 "error rate" >= 5 press @1#1"#, r#"when @1 "error rate" > NaN press @1#1"#] {
+        let mut b = Fake { change: Some("ticks"), ..fake() };
+        simulate(&mut b, false, vec![actor(bad), actor("fail \"end\"")], 3, 6);
+        assert!(b.actions.is_empty(), "{bad}");
+    }
+}
+
+#[test]
+fn a_control_without_the_ability_is_planned_again() {
+    let mut b = fake();
+    let (r, _) = simulate(&mut b, false, vec![actor("press @1#2"), actor("press @1#1"), safe(), done(), pass()], 5, 8);
+    assert_eq!(r["status"], "answered", "{r}");
+    assert_eq!(b.actions, [Command::Press(1)]);
+    assert_eq!(b.plans.borrow()[0]["windows"][0]["controls"][1]["can"], json!(["set"]));
+    assert!(b.plans.borrow()[1]["last_problem"].as_str().unwrap().contains("cannot be used"));
+}
+
+#[test]
+fn the_check_sees_the_answer() {
+    let mut b = fake();
+    simulate(&mut b, false, vec![actor("press @1#1"), safe(), actor(r#"done "the balance is 42""#), pass()], 5, 8);
+    assert!(b.completion_requests.borrow()[0].to_string().contains("the balance is 42"));
 }
 
 #[test]

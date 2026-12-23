@@ -865,9 +865,7 @@ impl Runner<'_> {
             self.observations[self.slot].last_image = frame_digest(&after.jpeg);
         }
         if let Some(joint) = &mut self.joint {
-            if matches!(cmd, Command::Set(..)) && proof != Some("value")
-                || self.job.multi() && self.backend.calculator() && press && proof != Some("calculator")
-            {
+            if matches!(cmd, Command::Set(..)) && proof != Some("value") {
                 bail!("effect_not_observed")
             }
             if receipt.first_input.is_none() { bail!("action_failed") }
