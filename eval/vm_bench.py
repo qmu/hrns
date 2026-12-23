@@ -130,11 +130,20 @@ def contains_secret(value, protected):
     return isinstance(value, str) and any(secret in value for secret in protected)
 
 
+def decision_model(source):
+    # The joint planner keeps the chat decider and reviews controls with Clef-2.
+    decider = source.get("desktop_decider", "chat")
+    return decider if decider != "chat" else "clef-2" if source.get("desktop_planner") == "joint" else None
+
+
 def live_config(source, key):
     unsupported = "VM live requires an HTTPS chat actor and a matching chat or clef-2 decider grant"
     if not isinstance(source, dict) or source.get("desktop_decider", "chat") not in ("chat", *DECIDERS):
         raise BenchError(unsupported)
     decider = source.get("desktop_decider", "chat")
+    if source.get("desktop_planner", "screen") not in ("screen", "joint"):
+        raise BenchError(unsupported)
+    grant = decision_model(source)
     base = source.get("base_url")
     if not isinstance(base, str) or not base.startswith("https://") or any(
             c in base for c in "@?#\\") or any(ord(c) <= 32 for c in base):
@@ -142,7 +151,7 @@ def live_config(source, key):
     upstream = urlsplit(base)
     if not upstream.hostname or not isinstance(source.get("model"), str) or not source["model"] or upstream.port == 0:
         raise BenchError(unsupported)
-    allowed = {"base_url", "model", "desktop_decider", "desktop_decider_model", "desktop_decider_effort",
+    allowed = {"base_url", "model", "desktop_planner", "desktop_decider", "desktop_decider_model", "desktop_decider_effort",
                "desktop_pointer_speed", "desktop_feedback_ms", "desktop_call_timeout_ms",
                "desktop_allow_drive", "desktop_unattended", "max_requests", "max_turns", "max_total_tokens",
                "max_output_tokens", "max_tokens_parameter", "max_retries", "retry_delay_ms", "http_timeout_secs",
@@ -158,8 +167,8 @@ def live_config(source, key):
             raise BenchError(unsupported)
         for name, v in obj.items():
             if name == "decision":
-                if (decider == "chat" or not isinstance(v, dict) or v.keys() != {"models", "max_calls"}
-                        or v["models"] != {decider: DECIDERS[decider]}
+                if (grant is None or not isinstance(v, dict) or v.keys() != {"models", "max_calls"}
+                        or v["models"] != {grant: DECIDERS[grant]}
                         or type(v["max_calls"]) is not int or not 1 <= v["max_calls"] <= 256):
                     raise BenchError(unsupported)
             elif name in ("models", "efforts"):
@@ -220,12 +229,13 @@ def proxy_routes(source, key, token):
         protected.append(account)
     routes = {prefix + "/chat/completions": Route(
         upstream.hostname, upstream.port, chat_path, key, frozenset(models))}
-    if decider != "chat":
-        decision_key, account = decision_credentials(decider)
+    decision = decision_model(guest)
+    if decision and "decision" in guest.get("elastic", {}):
+        decision_key, account = decision_credentials(decision)
         protected.extend([decision_key, account])
         path = "/client/v4/accounts/dummy/ai/run/%40cf/cloudflare/clef-2"
         routes[prefix + path] = Route("api.cloudflare.com", 443, path.replace("/dummy/", f"/{account}/"),
-                                      decision_key, frozenset({decider}), secrets.token_hex(16))
+                                      decision_key, frozenset({decision}), secrets.token_hex(16))
         if contains_secret(source, protected):
             raise BenchError("Host credential in config")
     return guest, routes, protected

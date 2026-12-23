@@ -1006,6 +1006,8 @@ pub struct Config {
     #[cfg(feature = "full")]
     pub desktop_feedback_ms: u64,
     #[cfg(feature = "full")]
+    pub desktop_planner: String,
+    #[cfg(feature = "full")]
     pub desktop_decider: Option<String>,
     #[cfg(all(feature = "full", feature = "http"))]
     pub decision_base_url: Option<String>,
@@ -1144,6 +1146,8 @@ impl Default for Config {
             desktop_call_timeout_ms: DEFAULT_DESKTOP_CALL_TIMEOUT_MS,
             #[cfg(feature = "full")]
             desktop_feedback_ms: crate::desktop::pointer::DEFAULT_FEEDBACK_MS,
+            #[cfg(feature = "full")]
+            desktop_planner: "screen".into(),
             #[cfg(feature = "full")]
             desktop_decider: None,
             #[cfg(all(feature = "full", feature = "http"))]
@@ -1558,6 +1562,10 @@ impl Config {
                     "desktop_feedback_ms" => c.desktop_feedback_ms = value.as_u64()
                         .filter(|n| *n <= 5000).context("desktop_feedback_ms must be 0..5000")?,
                     #[cfg(feature = "full")]
+                    "desktop_planner" => c.desktop_planner = value.as_str()
+                        .filter(|s| matches!(*s, "joint" | "screen"))
+                        .context("desktop_planner must be joint or screen")?.into(),
+                    #[cfg(feature = "full")]
                     "desktop_decider" if value == "jev" => bail!("jev is no longer supported. Choose chat, clef-2, clef or clef-flash"),
                     #[cfg(feature = "full")]
                     "desktop_decider" => c.desktop_decider = Some(value.as_str()
@@ -1781,6 +1789,9 @@ impl Config {
             }
             if self.desktop_feedback_ms != crate::desktop::pointer::DEFAULT_FEEDBACK_MS {
                 value["desktop_feedback_ms"] = json!(self.desktop_feedback_ms);
+            }
+            if self.desktop_planner != "screen" {
+                value["desktop_planner"] = json!(self.desktop_planner);
             }
             if let Some(name) = &self.desktop_decider && name != self.default_desktop_decider() {
                 value["desktop_decider"] = json!(name);

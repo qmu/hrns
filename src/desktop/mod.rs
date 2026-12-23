@@ -20,6 +20,8 @@ pub(crate) use macos::overlay_main;
 #[cfg(any(target_os = "macos", test))]
 mod decider;
 #[cfg(any(target_os = "macos", test))]
+mod joint;
+#[cfg(any(target_os = "macos", test))]
 mod gate;
 #[cfg(any(target_os = "macos", test))]
 mod plan;

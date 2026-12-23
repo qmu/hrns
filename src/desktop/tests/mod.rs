@@ -11,6 +11,7 @@ mod dsl_and_scope;
 mod multi_app_and_memory;
 mod planner_and_batch;
 mod safety_gate;
+mod joint;
 mod save;
 mod steer_voice_and_drive;
 
@@ -31,6 +32,7 @@ pub(super) fn element(n: usize) -> Element {
 
 #[derive(Default)]
 struct Fake {
+    joint: bool,
     decision_requests: std::cell::RefCell<Vec<Value>>,
     #[cfg(target_os = "macos")]
     scripted_mac: Option<super::macos::Mac>,
@@ -145,6 +147,15 @@ impl Backend for Fake {
             || self.apps.as_ref().is_some_and(|a| a[self.slot] == "Calculator")
     }
     fn read_value(&self, n: usize, _: &View) -> Result<String> {
+        if self.joint {
+            if let Some(value) = self.actions.iter().rev().find_map(|cmd| match cmd {
+                Command::Set(id, value) if *id == n => Some(value),
+                _ => None,
+            }) {
+                return Ok(value.clone());
+            }
+            return Ok(if self.slot == 0 { self.source.unwrap_or("") } else { "" }.into());
+        }
         assert_eq!(
             (self.slot, n),
             (
@@ -162,6 +173,7 @@ impl Backend for Fake {
         &self.choices
     }
     fn inspect_state(&self, phase: &str, state: &Value) {
+        if phase == "joint" { self.plans.borrow_mut().push(state.clone()); }
         if phase == "decision_request" {
             self.decision_requests.borrow_mut().push(state.clone());
         }
@@ -184,6 +196,9 @@ impl Backend for Fake {
             self.checks.borrow_mut().push(state.clone());
         }
         if phase == "completion_review" {
+            if self.change==Some("note_in_check") && self.completion_requests.borrow().is_empty() {
+                crate::steer::append(self.root.as_ref().unwrap(),"test","verify totals").unwrap();
+            }
             self.completion_requests.borrow_mut().push(state.clone());
         }
         if phase == "planner" && (self.apps.is_some() || matches!(self.change, Some("batch_browser" | "popup_choice"))) {
@@ -298,7 +313,7 @@ impl Backend for Fake {
                 || self.modal_unknown.is_some(),
             modal_unknown: self.modal_unknown,
             native_unavailable: self.native_unavailable,
-            no_modals_without_native: matches!(self.change, Some("batch_calculator" | "batch_canvas")).then_some(true),
+            no_modals_without_native: (self.joint && self.calculator() || matches!(self.change, Some("batch_calculator" | "batch_canvas"))).then_some(true),
             save_document: self.document.map(str::to_owned),
             inactive_save: self.change == Some("inactive_save"),
             title: if self.document.is_some() {
@@ -843,6 +858,41 @@ impl Backend for Fake {
         if self.change == Some("review_change") && !self.completion_requests.borrow().is_empty() {
             self.lines = vec!["changed during review".into()];
         }
+        if self.change == Some("sum") {
+            self.lines.clear();
+            if self.slot == 0 {
+                ax[1].role = "AXTextArea".into();
+            } else if self.calculator() {
+                ax = ["1","2","3","plus","="].iter().enumerate().map(|(i,l)|
+                    Element { label: l.to_string(), ..element(i+1) }).collect();
+                self.lines.push(["0","1","1+","1+2","1+2+","1+2+3","6"][self.actions.len().min(6)].into());
+            }
+        }
+        if self.change == Some("ticks") {
+            self.lines = vec![format!("Error rate {}%", self.observations)];
+        }
+        if self.change == Some("areas") {
+            ax[1].role = "AXTextArea".into();
+            ax.push(Element {id:"#3".into(),label:"Other".into(),..ax[1].clone()});
+        }
+        if self.change == Some("during_review") && !self.decision_requests.borrow().is_empty() {
+            self.lines = vec!["A different form".into()];
+        }
+        if self.change == Some("items") {
+            ax = (1..=5).map(|n| Element { label: format!("Item {n}"), ..element(n) }).collect();
+            let n = self.actions.iter().rev().find_map(|a| match a { Command::Press(i @ 1..=5) => Some(*i), _ => None }).unwrap_or(0);
+            self.lines = vec![format!("Detail {n}")];
+            ax.push(Element { role:"AXCheckBox".into(), label:"Flag".into(),
+                selected:Some(self.actions.last()==Some(&Command::Press(6))), ..element(6) });
+        }
+        if !self.actions.is_empty() {
+            match self.change {
+                Some("duplicate") => ax.push(Element { ..element(3) }),
+                Some("sibling") => ax[1].label = "Unrelated".into(),
+                Some("modal_change") => self.modal = Some("AXDialog"),
+                _ => {}
+            }
+        }
         if self.change == Some("no_controls") {
             ax.clear();
         }
@@ -1011,6 +1061,9 @@ fn simulate(
         config.desktop_ax_targets = backend.scopes.clone();
     } else if backend.source.is_some() {
         config = mail_config();
+    }
+    if backend.joint {
+        config.desktop_planner = "joint".into();
     }
     config.desktop_feedback_ms = backend.dwell;
     config.desktop_unattended = backend.unattended;

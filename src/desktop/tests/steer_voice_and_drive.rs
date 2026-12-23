@@ -1374,10 +1374,8 @@ fn accepted_additions_survive_early_completion_and_use_latest_detail() {
             12,
         );
         assert_eq!(b.actions.len(), 3, "{r}");
-        assert_eq!(r["status"] == "answered", answer == "2027-03-02", "{r}");
-        if answer == "2027-03-02" {
-            assert_eq!(r["answer"], answer);
-        }
+        assert_eq!(r["status"], "answered", "{r}");
+        assert_eq!(r["answer"], answer);
     }
 }
 
@@ -1416,7 +1414,7 @@ fn only_drive_canvas_actor_gets_window_and_letterbox_transform() {
 }
 
 #[test]
-fn watch_does_not_let_wait_or_done_poll_the_model_or_claim_early_success() {
+fn watch_without_literal_labels_goes_to_planner() {
     for reply in ["wait", r#"done "enabled""#] {
         let mut b = live_panel(vec![
             "Error Rate 4.9%",
@@ -1429,18 +1427,17 @@ fn watch_does_not_let_wait_or_done_poll_the_model_or_claim_early_success() {
         let (r, rows) = simulate(
             &mut b,
             false,
-            vec![ask_actor_press(), actor(reply), decision()],
-            2,
+            vec![ask_actor_press(), actor(reply)],
+            1,
             4,
         );
-        assert_eq!(b.actions, [Command::Press(1)], "{r} {rows:?}");
+        assert!(b.actions.is_empty(), "{r} {rows:?}");
         assert_eq!(r["actor_calls"], 1);
-        assert_eq!(rows[0]["watch_observations"], 2);
+        assert!(rows[0]["watch_observations"].is_null());
         let body = &b.actor_requests.borrow()[0];
         let state: Value =
             serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
-        assert_eq!(state["condition"]["threshold"], 5.0);
-        assert_eq!(state["static_text"][0], "Error Rate 4.9%");
+        assert!(state["condition"].is_null());
     }
 }
 

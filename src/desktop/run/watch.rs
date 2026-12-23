@@ -99,6 +99,13 @@ impl Condition {
         None
     }
 
+    pub(super) fn visible(goal: &str, view: &View, lines: &[String]) -> Option<Self> {
+        Self::parse(goal).filter(|c| {
+            view.ax.iter().any(|e| spoken::normalized(&e.label) == c.target)
+                && lines.iter().any(|s| spoken::normalized(s).rsplit_once(' ').is_some_and(|(label,_)| label == c.metric))
+        })
+    }
+
     fn holds(&self, lines: &[String]) -> Result<bool> {
         let mut reading = None;
         for raw in lines {
@@ -106,7 +113,7 @@ impl Condition {
             let Some((label, value)) = line.rsplit_once(' ') else {
                 continue;
             };
-            if label != self.metric && !(self.metric == "エラー率" && label == "error rate") {
+            if label != self.metric {
                 continue;
             }
             if reading.is_some() {
@@ -135,7 +142,7 @@ impl Condition {
         let label = spoken::normalized(&e.label);
         if e.role != "AXCheckBox"
             || e.selected != Some(false)
-            || (label != self.target && !(self.target == "レート制限" && label == "rate limiting"))
+            || label != self.target
             || view
                 .ax
                 .iter()

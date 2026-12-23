@@ -106,35 +106,3 @@ impl Runner<'_> {
         bail!("continuation_missing")
     }
 }
-
-// A date elsewhere on an invoice is not evidence for the due date. AX can
-// expose the label and value as separate adjacent static text nodes.
-pub(super) fn grounded(goal: &str, lines: &[String], answer: &str) -> bool {
-    let goal = spoken::normalized(goal);
-    if !(goal.contains("due date") || goal.contains("支払期日")) {
-        return lines.iter().any(|line| line.trim() == answer.trim());
-    }
-    let mut fields = lines.iter().enumerate().filter_map(|(i, line)| {
-        let label = spoken::normalized(line);
-        let prefix = ["due date", "支払期日", "期日"]
-            .into_iter()
-            .find(|p| label.starts_with(p))?;
-        let rest = label.strip_prefix(prefix)?;
-        if !rest.is_empty() && !rest.starts_with([' ', ':']) {
-            return None;
-        }
-        let value = rest.trim_start_matches([' ', ':']);
-        Some(if value.is_empty() {
-            lines
-                .get(i + 1)
-                .map(|s| spoken::normalized(s))
-                .unwrap_or_default()
-        } else {
-            value.to_owned()
-        })
-    });
-    fields
-        .next()
-        .is_some_and(|value| !value.is_empty() && value == spoken::normalized(answer))
-        && fields.next().is_none()
-}

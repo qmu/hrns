@@ -29,7 +29,7 @@ impl Runner<'_> {
         if !matches!(cmd, Command::Done(_)) {
             self.progress.last_landed_goal = None;
         }
-        let condition = watch::Condition::parse(&self.goal);
+        let condition = watch::Condition::visible(&self.goal, &view, self.backend.static_text());
         if let Some(condition) = &condition
             && !matches!(cmd, Command::Fail(_))
         {
@@ -526,7 +526,7 @@ impl Runner<'_> {
         let Proposal { ref cmd, local, image_window, .. } = *proposal;
         let press = matches!(cmd, Command::Press(_) | Command::Click(_));
         // Do not dispatch when the known allowance cannot cover verification.
-        if !local && !decider::available(self.config, &self.model.budget_status()) {
+        if !local && !self.verification_available() {
             bail!("verification_budget_exhausted")
         }
         self.check()?;
@@ -616,6 +616,12 @@ impl Runner<'_> {
             }
             if let Some(window) = image_window {
                 self.backend.verify_image_window(window)?;
+            }
+            if self.joint.is_some() && matches!(self.row["gate_layer"].as_str(),Some("actor_gate"|"decider")) {
+                self.recheck_surface(view)?;
+            }
+            if self.joint.is_some() && self.steer(Notes::Defer)? {
+                return Ok(None);
             }
             let start = Instant::now();
             let result = if inactive_save {
@@ -749,7 +755,7 @@ impl Runner<'_> {
             }
             self.row["effect"] = json!("checked");
             self.progress.landed = true;
-            return Ok("answered");
+            if self.joint.is_none() { return Ok("answered"); }
         }
         let save_after = if saving {
             self.check_saved(&target, screen, save_before, pressed_save, &mut after, start)?
@@ -857,6 +863,16 @@ impl Runner<'_> {
             }
             self.progress.landed = true;
             self.observations[self.slot].last_image = frame_digest(&after.jpeg);
+        }
+        if let Some(joint) = &mut self.joint {
+            if matches!(cmd, Command::Set(..)) && proof != Some("value")
+                || self.job.multi() && self.backend.calculator() && press && proof != Some("calculator")
+            {
+                bail!("effect_not_observed")
+            }
+            if receipt.first_input.is_none() { bail!("action_failed") }
+            joint.after = Some((after, target.label));
+            return Ok("continue");
         }
         let before = Rc::new(BeforeAction {
             action: cmd.action(), step: self.steps, slot: self.slot, view, text: before_text,

@@ -1,4 +1,5 @@
 mod apply;
+mod joint;
 mod clauses;
 mod command;
 mod completion;
@@ -207,6 +208,9 @@ pub(super) trait Backend: std::any::Any {
         None
     }
     fn switch_app(&mut self, index: usize) -> Result<()>;
+    fn window_name(&self) -> String { String::new() }
+    fn joint_ids(&mut self) -> Vec<u64> { Vec::new() }
+    fn candidate_screen(&self, _: usize, e: &Element) -> Result<gate::Screen> { self.gate_screen(e) }
     fn read_value(&self, n: usize, view: &View) -> Result<String>;
     fn verify_all_pins(&self) -> Result<()>;
     fn verify_image_window(&self, _window: [f64; 4]) -> Result<()> {
@@ -1044,6 +1048,7 @@ fn empty_frames_are_absent_and_only_identical_frames_match() {
 }
 
 struct Runner<'a> {
+    joint: Option<joint::Gate>,
     slot: usize,
     visited: [bool; 4],
     written: [bool; 4],
@@ -1106,7 +1111,7 @@ impl Runner<'_> {
     }
 
     fn cross_app_data(&self) -> bool {
-        self.memory.cross_app(self.slot) || self.static_sources().next().is_some()
+        self.joint.is_some() && self.job.multi() || self.memory.cross_app(self.slot) || self.static_sources().next().is_some()
     }
 
     fn resolve(&mut self, cmd: Command) -> Result<Command> {
@@ -1137,7 +1142,7 @@ impl Runner<'_> {
     }
 
     fn memory_action(&mut self, cmd: &Command, view: &View) -> Result<&'static str> {
-        if !self.job.multi() {
+        if !self.job.multi() && self.joint.is_none() {
             self.row["actor_failure"] = json!("not_multi_app");
             bail!("invalid_actor_command")
         }
@@ -1380,7 +1385,7 @@ impl Runner<'_> {
 
     fn reserve_reask(&mut self, reason: decider::Reask) -> Result<bool> {
         self.check()?;
-        if self.model_reasks >= 3 || !decider::available(self.config, &self.model.budget_status()) {
+        if self.model_reasks >= 3 || !self.verification_available() {
             return Ok(false);
         }
         self.record_reask(reason);
@@ -2201,7 +2206,12 @@ impl Runner<'_> {
                 NoteOrigin::Microphone => "microphone",
             });
             self.row["note_route"] = json!("pending");
-            if let Some(faster) = spoken::speed_change(&text) {
+            if self.joint.is_some() && matches!(notes_policy, Notes::Defer) {
+                self.notes -= 1;
+                self.row["steer_pending"] = json!(true);
+                return Ok(true);
+            }
+            if self.joint.is_none() && let Some(faster) = spoken::speed_change(&text) {
                 self.row["note_route"] = json!("speed");
                 self.speed = self.speed.adjust(faster);
                 self.row["pointer_speed"] = json!(self.speed);
@@ -2214,7 +2224,11 @@ impl Runner<'_> {
                 self.row["steer_pending"] = json!(true);
                 return Ok(true);
             }
-            let route = self.classify_note(self.notes, origin, &text)?;
+            let route = if self.joint.is_some() && matches!(origin, NoteOrigin::Typed) {
+                Steer::Redirect
+            } else {
+                self.classify_note(self.notes, origin, &text)?
+            };
             self.row["note_route"] = json!(route.label());
             match route {
                 Steer::Stop => bail!("cancelled"),
@@ -2225,6 +2239,14 @@ impl Runner<'_> {
                     crate::steer::accept_redirect(self.root, session, self.notes - 1, &text)
                         .ok()
                         .context("steer_unavailable")?;
+                    if self.joint.is_some() {
+                        let goal = format!("{}\nUser added: {text}", self.goal);
+                        if goal.len() > 4096 { bail!("invalid_redirect") }
+                        self.clean(&goal)?;
+                        self.goal = goal;
+                        redirected = true;
+                        continue;
+                    }
                     if self.job.mode == Mode::Background
                         && !self.job.multi()
                         && (!matches!(notes_policy, Notes::AfterWait) || clauses::unfinished(&self.job.goal))
@@ -2330,7 +2352,7 @@ impl Runner<'_> {
                 || !self.backend.complete_tree()
                 || fresh.ax != view.ax
                 || state["static_text"] != json!(self.backend.static_text())
-                || !clauses::grounded(&self.goal, self.backend.static_text(), &answer)
+                || !self.backend.static_text().iter().any(|s| s.trim() == answer.trim())
             {
                 self.row["actor_failure"] = json!("ungrounded_answer");
                 return self.unconfirmed("detail_ungrounded");
@@ -2347,6 +2369,10 @@ impl Runner<'_> {
             return self.unconfirmed("tab_ungrounded");
         }
         self.check()?;
+        self.show_answer(answer)
+    }
+
+    fn show_answer(&mut self, answer: String) -> Result<&'static str> {
         // Written feedback uses the same acknowledged overlay path as guide.
         if self.job.mode != Mode::DryRun {
             self.backend.preview(&Command::Say(answer.clone()), None)?;
@@ -2525,13 +2551,12 @@ impl Runner<'_> {
             }
             return self.read(&view, &mut state);
         }
-        if let Some(condition) = watch::Condition::parse(&self.goal) {
-            if self.job.multi()
-                || self.job.mode != Mode::Background
-                || !self.backend.complete_tree()
-            {
-                bail!("unsupported_condition")
-            }
+        if watch::Condition::parse(&self.goal).is_some()
+            && (self.job.multi() || self.job.mode != Mode::Background || !self.backend.complete_tree())
+        {
+            bail!("unsupported_condition")
+        }
+        if let Some(condition) = watch::Condition::visible(&self.goal, &view, self.backend.static_text()) {
             let lines = self.backend.static_text();
             if serde_json::to_vec(lines)?.len() > 4096 {
                 bail!("unsupported_condition")
@@ -2884,7 +2909,7 @@ impl Runner<'_> {
                 && screen.in_web_area
                 && matches!(cmd, Command::Press(_) | Command::Click(_))
                 && gate::independent_reviewer(self.config);
-        let safe = !force_review
+        let safe = self.joint.is_none() && !force_review
             && rating == Rating::Safe
             && !fallback
             && !uncertain_pick
@@ -2936,6 +2961,12 @@ impl Runner<'_> {
         if !force_review && !self_rated && checks.eligible() {
             self.gate_record("parent_target", "allowlisted_unsure");
             return Ok(false);
+        }
+        if self.joint.is_some() && !screen.modal_check_unknown {
+            if self.joint_clear(screen, target, cmd, view)? {
+                return Ok(false);
+            }
+            return self.review_action(screen, target, proposal, destination, &checks, true, self.written[self.slot]);
         }
         // Call A could not score the actor's command. Only this retained,
         // scoped Press can use the new score. Keep one decision for B.
@@ -3100,7 +3131,7 @@ impl Runner<'_> {
                     if !consequential {
                         ("safe", false)
                     } else if category == "unclear_effect"
-                        && proposal.rating.is_some()
+                        && self.joint.is_none() && proposal.rating.is_some()
                         && checks.press
                         && !checks.submit_key
                         && checks.no_modals
@@ -3497,6 +3528,7 @@ fn execute_inner(
     let counts = provider.request_counts();
     let before = provider.budget_status();
     let mut r = Runner {
+        joint: None,
         slot: 0,
         visited: [false; 4],
         written: [false; 4],
@@ -3546,14 +3578,22 @@ fn execute_inner(
     };
     let mut reason = String::from("step_limit");
     let mut wait = Wait::default();
+    let mut session = joint::Session::default();
     while r.steps < r.limit() {
         r.begin();
         let outcome = loop {
             let result = r
                 .clean(&job.goal)
                 .and_then(|_| job.apps.iter().try_for_each(|app| r.clean(app)))
-                .and_then(|_| r.step(&mut wait))
-                .and_then(|code| r.finish_clause(code, &wait))
+                .and_then(|_| {
+                    if r.joint.is_some() || (r.steps == 1 && config.desktop_planner == "joint"
+                        && job.mode == Mode::Background && r.start_joint(&mut session)?)
+                    {
+                        r.joint_step(&mut session)
+                    } else {
+                        r.step(&mut wait).and_then(|code| r.finish_clause(code, &wait))
+                    }
+                })
                 .and_then(|code| {
                     if job.multi() && code == "answered" {
                         r.backend.verify_all_pins()?;
@@ -3577,14 +3617,14 @@ fn execute_inner(
                 }
             };
             r.record_pointer_hit();
-            if outcome != "target_changed" || !r.recover_press() {
+            if outcome != "target_changed" || r.joint.is_some() || !r.recover_press() {
                 break outcome;
             }
         };
         // A stop during post-action settling ends that action without
         // claiming an effect. Keep Call C on its own step, with no new
         // observation, no plan and no authority to override the local stop.
-        if outcome == "cancelled"
+        if outcome == "cancelled" && r.joint.is_none()
             && r.row["dispatch"].is_string()
             && r.row["interrupted_call"].is_null()
             && r.steps < r.limit()
@@ -3628,7 +3668,7 @@ fn execute_inner(
             break;
         }
     }
-    if r.job.multi() && (!r.memory.reads.is_empty() || !r.memory.edits.is_empty()) {
+    if r.joint.is_none() && r.job.multi() && (!r.memory.reads.is_empty() || !r.memory.edits.is_empty()) {
         r.answer = None;
     }
     let steps = r.steps;

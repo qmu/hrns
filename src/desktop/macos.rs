@@ -1036,6 +1036,8 @@ pub(super) struct Mac {
     live_markers: Option<super::live::Markers>,
     restricted: bool,
     chat_planner: bool,
+    joint_handles: [Vec<(Owned,u64)>;4],
+    joint_serial: u64,
     unattended_background: bool,
     prepared: Option<Owned>,
     item_drag: Option<item_drag::ItemDrag>,
@@ -1195,7 +1197,9 @@ impl Mac {
             overlay_lost: None,
             live_markers: None,
             restricted: config.desktop_ax_targets.is_some(),
-            chat_planner: config.desktop_decider() == "chat",
+            chat_planner: config.desktop_decider() == "chat" || config.desktop_planner == "joint",
+            joint_handles: Default::default(),
+            joint_serial: 0,
             unattended_background: config.desktop_unattended && job.mode == Mode::Background,
             prepared: None,
             item_drag: None,
@@ -1710,6 +1714,26 @@ impl Backend for Mac {
         }
         self.active = index;
         Ok(())
+    }
+
+    fn window_name(&self) -> String {
+        self.window.as_ref().and_then(|w| w.text("AXTitle")).unwrap_or_default()
+    }
+    fn joint_ids(&mut self) -> Vec<u64> {
+        let old = &mut self.joint_handles[self.active];
+        let mut next = Vec::new();
+        for e in &self.apps[self.active].elements {
+            let id = old.iter().find(|(h,_)| h.same(e)).map(|(_,id)| *id).unwrap_or_else(|| {
+                self.joint_serial += 1;
+                self.joint_serial
+            });
+            next.push((Owned::new(unsafe { CFRetain(e.0) }).unwrap(),id));
+        }
+        *old = next;
+        old.iter().map(|(_,id)| *id).collect()
+    }
+    fn candidate_screen(&self, i: usize, e: &Element) -> Result<super::gate::Screen> {
+        self.screen_for(self.elements.get(i).context("invalid_target")?, e, self.browser())
     }
 
     fn read_value(&self, n: usize, view: &View) -> Result<String> {

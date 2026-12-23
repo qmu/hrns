@@ -164,6 +164,28 @@ For example, open a test document in TextEdit and request a preview.
 {"target_app":"com.apple.TextEdit","goal":"Focus the document text area","mode":"dry-run","max_steps":1}
 ```
 
+### Plan across pinned windows
+
+Set `"desktop_planner":"joint"` in the parent config for background goals.
+The default is `"screen"`. Other modes, visual tasks, read-only questions
+and local shortcuts keep their existing routes.
+
+The chat planner (optionally `desktop_decider_model`) receives the goal,
+typed additions, all pinned window names, controls, field values and text,
+up to 40 recent actions with visible changes and at most one window image.
+Text areas are read on first view. Share only suitable windows.
+A list can span apps. Each keypad press, read and action switch costs a step.
+Notes interrupt the list. Speech still goes through the configured classifier.
+
+When granted, Clef-2 reviews controls together using window text, labels,
+modal context and cross-app write status without the goal. Scores below
+0.25 can clear a control. Missing or uncertain results go to the existing
+goal-free chat reviewer. Local safety checks and scope restrictions still apply.
+After a separate `done`, the session chat model checks the goal, additions,
+action record and fresh windows. It needs at least 0.85 to confirm completion.
+A second refusal or unreadable verdict gives `completion_unconfirmed`.
+Joint steps have `plan_kind: "joint"` in the journal.
+
 ## Work across apps
 
 Open the source and destination first and leave both windows in the background.
