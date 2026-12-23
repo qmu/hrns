@@ -1438,6 +1438,9 @@ impl Runner<'_> {
             self.row.as_object_mut().unwrap().remove("decision_failure");
             self.row["planned_lines"] = json!(0);
             decider::Reask::remind(&mut body);
+            if matches!(reason, decider::Reask::Length) && decider::least_effort(config, &mut body) {
+                self.row["reask_effort"] = json!("minimal");
+            }
             phase = "A_reask";
         };
         let journal_start = self.journal.len();

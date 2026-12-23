@@ -36,6 +36,21 @@ impl Reask {
     }
 }
 
+// A planner that spent the whole cap on thinking tends to do it again. Ask for
+// the least effort the parent allows. Only the planner may use this: its plan
+// still meets the gate, the reviewer and the checker, which keep their effort.
+pub(super) fn least_effort(config: &Config, body: &mut Value) -> bool {
+    let options = &mut body["options"];
+    let model = options["model"].as_str().unwrap_or(&config.model);
+    let least = !model.starts_with("claude-")
+        && !model.starts_with("gemini-")
+        && config.ceilings()["efforts"].as_array().is_some_and(|e| e.iter().any(|v| v == "minimal"));
+    if least {
+        options["reasoning_effort"] = json!("minimal");
+    }
+    least
+}
+
 pub(super) enum Reply<T> {
     Read(T),
     Unreadable(Reask),

@@ -9659,6 +9659,25 @@ fn desktop_planner_reasks_before_dispatch() {
 }
 
 #[test]
+fn a_planner_cut_off_at_the_cap_is_asked_again_with_the_least_allowed_effort() {
+    let mut config = Config::default();
+    config.model = "fixture-planner".into();
+    config.desktop_decider_effort = Some("low".into());
+    let ask = |config: &Config| {
+        let mut body = json!({"options":decider::options(config, 2048, true)});
+        let changed = decider::least_effort(config, &mut body);
+        (changed, body["options"]["reasoning_effort"].clone())
+    };
+    // An effort the parent did not grant is never used.
+    config.elastic = json!({"efforts":["low"]});
+    assert_eq!(ask(&config), (false, json!("low")));
+    config.elastic = json!({"efforts":["low","minimal"]});
+    assert_eq!(ask(&config), (true, json!("minimal")));
+    config.model = "claude-fixture".into();
+    assert_eq!(ask(&config), (false, json!("low")));
+}
+
+#[test]
 fn desktop_checker_reasks_unreadable_reply() {
     let good = json!({"goal_done":{"noul":0.9},"effect_landed":{"noul":0.8},
         "recovery":{"choice":"continue","confidence":0.8,"probabilities":{
