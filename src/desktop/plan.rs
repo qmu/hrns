@@ -47,7 +47,7 @@ Plan only the user's goal. Return up to eight newline-separated commands. Each l
 Numbers are probabilities from 0 to 1. The final two sum to 1. Assess each command independently. {} {}{cross} {}
 Keep repeated safe local actions together, such as keypad presses, form edits and checkbox toggles. End the batch at any commit, save, submit, app switch, read, wait or point where new content must be inspected.
 {coordinates}
-Do not solve the whole goal now. If you are not sure how the app will respond, return only the first useful step with "replan"; you will see the result. Think briefly and return only the required format.
+Do not solve the whole goal now. In a game or puzzle, do not simulate or compare moves: return one plausible move with "replan". To adjust something you drew, choose reasonable coordinates once and return that single drag; small errors can be corrected later. If you are not sure how the app will respond, return only the first useful step with "replan"; you will see the result. Think briefly and return only the required format.
 Report stale on unexpected modals, errors or lost focus. Use "more" only for a predictable next step with unchanged controls, "last" if this effect would finish the goal, "replan" to inspect new content. Prefer AX IDs. Never repeat a landed action.
 ["more",0,0,1,1,1,1,0] set #1 "sample"
 ["last",0,0,1,1,1,1,0] press #2

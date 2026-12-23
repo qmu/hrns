@@ -9432,7 +9432,7 @@ fn planner_image_prompt_and_state_have_only_image_positions() {
     assert!(serialized.contains("Every rect, the window and every coordinate you return are pixels of the attached 1024x576 image. A rect is [left,top,width,height]; aim at its center."));
     for request in [plain, request] {
         assert!(request["messages"][0]["content"].as_str().unwrap().contains(
-            r#"Do not solve the whole goal now. If you are not sure how the app will respond, return only the first useful step with "replan"; you will see the result. Think briefly and return only the required format."#
+            r#"Do not solve the whole goal now. In a game or puzzle, do not simulate or compare moves: return one plausible move with "replan". To adjust something you drew, choose reasonable coordinates once and return that single drag; small errors can be corrected later. If you are not sure how the app will respond, return only the first useful step with "replan"; you will see the result. Think briefly and return only the required format."#
         ));
     }
 }
