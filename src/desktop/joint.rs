@@ -37,6 +37,9 @@ impl Window {
         buttons.next().is_none().then_some(i + 1)
     }
 
+    /// Every character that `type` can enter here.
+    pub fn keypad(&self) -> String { ('!'..='~').filter(|c| self.button(*c).is_some()).collect() }
+
     // Ids and focus move whenever a control appears. They are not news.
     fn shows(&self) -> Vec<String> {
         let list = |field: &str| self.data[field].as_array().into_iter().flatten();
@@ -266,7 +269,7 @@ fn line(s: &str, windows: &[Window], state: &Value, current: usize, alone: bool)
                     let Command::Type(text) = Command::parse(&format!("type {rest}"))? else { unreachable!() };
                     return text.chars().map(|c| {
                         let Some(n) = w.button(c) else {
-                            let have: String = ('!'..='~').filter(|c| w.button(*c).is_some()).collect();
+                            let have = w.keypad();
                             bail!("no usable button for {c:?} in app {}; there are buttons for {have:?}", step.slot + 1)
                         };
                         if state["windows"][step.slot]["controls"].get(n - 1).is_none() { bail!("button not shown") }

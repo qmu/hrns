@@ -80,7 +80,9 @@ impl Runner<'_> {
         }
         let data = json!({"app": self.slot + 1, "name": self.job.apps[self.slot], "window": title,
             "static_text": lines, "controls": controls, "sheet": view.surface.sheet, "dialog": view.surface.dialog});
-        Ok(Window { view, ids: self.backend.joint_ids(), data, recent, calculator: self.backend.calculator() })
+        let mut w = Window { view, ids: self.backend.joint_ids(), data, recent, calculator: self.backend.calculator() };
+        if w.calculator { w.data["keypad"] = json!(w.keypad()); }
+        Ok(w)
     }
 
     fn select_window(&mut self, slot: usize) -> Result<()> {

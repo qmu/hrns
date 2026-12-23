@@ -421,3 +421,15 @@ fn a_sum_with_an_unusable_key_is_not_started() {
         assert!(problem.unwrap().contains("cannot be used"));
     }
 }
+
+#[test]
+fn a_calculator_shows_only_the_keys_in_scope() {
+    use super::super::joint::Window;
+    let mut view = element_view();
+    let key = |label: &str| Element { id: String::new(), role: "AXButton".into(), label: label.into(), enabled: true,
+        focused: false, selected: None, rect: [0.; 4], press: true, focus: false, set: false };
+    view.ax = vec![key("7"), key("Subtract"), key("Percent")];
+    let can = json!({"can": ["press"]});
+    let w = Window { view, ids: vec![], recent: 0, calculator: true, data: json!({"controls": [can, can, {}]}) };
+    assert_eq!(w.keypad(), "-7");
+}
