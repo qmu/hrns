@@ -234,3 +234,18 @@ impl ItemDrag {
         self.recheck(mac, &self.destination, &self.target, point)
     }
 }
+
+#[test]
+fn edges_item_url_requires_local_file() {
+    for (url, expected) in [
+        ("file://fileserver/share/doc.txt", None),
+        ("https://example.com/doc.txt", None),
+        ("file://localhost/tmp/a%20b/", Some("/tmp/a b")),
+        ("file:///tmp/doc.txt", Some("/tmp/doc.txt")),
+    ] {
+        let text = Owned::string(url);
+        let value = Owned::new(unsafe { CFURLCreateWithString(ptr::null(), text.0, ptr::null()) }).unwrap();
+        assert_eq!(Owned::local_file_path(value).as_deref(), expected);
+        assert_eq!(Owned::local_file_path(text).as_deref(), expected);
+    }
+}

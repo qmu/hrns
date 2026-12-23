@@ -12,25 +12,6 @@ struct Fake(Option<Value>);
 impl Provider for Fake {
     fn access(&mut self, _: &Store) -> Result<String> { panic!("main credential requested") }
     fn complete(&mut self, _: &str, _: &Value) -> Result<Outcome> { panic!("main request") }
-    fn openrouter_decision(&self, url: &str, key: &str, body: &Value) -> Result<Value> {
-        assert_eq!(url, "https://openrouter.ai/api/v1/decisions");
-        assert!(key == ROUTER_KEY);
-        let session = body["session_id"].as_str().unwrap();
-        assert_eq!(session.len(), 64);
-        let original = jev_request();
-        let images = &original["images"];
-        assert_eq!(body, &json!({
-            "model":"typesafe/jev-1.14","session_id":session,"questions":original["questions"],
-            "state":[original["state"],
-                {"type":"image_url","image_url":{"url":format!("data:image/jpeg;base64,{}", images[0].as_str().unwrap())}},
-                {"type":"image_url","image_url":{"url":images[1]}}]
-        }));
-        match &self.0 {
-            None => panic!("refusal reached OpenRouter"),
-            Some(Value::Null) => bail!("simulated disconnect {ROUTER_KEY}"),
-            Some(value) => Ok(value.clone()),
-        }
-    }
     fn workers_ai(&self, url: &str, token: &str, session: &str, body: &Value) -> Result<Value> {
         assert_eq!(url, format!("https://api.cloudflare.com/client/v4/accounts/{ID}/ai/run/%40cf/cloudflare/clef-2"));
         assert!(token == TOKEN);
@@ -66,10 +47,7 @@ impl Tree {
         Self(path)
     }
     fn open(&self, calls: u64, tokens: u64) -> Mutex<Ledger> {
-        self.open_for("clef-2", calls, tokens)
-    }
-    fn open_for(&self, model: &str, calls: u64, tokens: u64) -> Mutex<Ledger> {
-        let grant = json!({"models":[model],"max_calls":calls}).to_string();
+        let grant = json!({"models":["clef-2"],"max_calls":calls}).to_string();
         let (_,_,policy,_,_,_) = options(["--run-dir","unused","--model","main","--decision",&grant,
             "--max-tokens",&tokens.to_string()].into_iter().map(str::to_owned)).unwrap();
         let broker = Broker::new(Store::open(&self.0.join("run")).unwrap(), self.0.join("auth"), policy, Fake(None)).unwrap();
@@ -183,87 +161,4 @@ fn invalid_envelopes_are_free_and_reflections_or_failed_results_have_no_answers(
         let response = exchange(&ledger,request(),Some(fixture));
         assert!(response.get("answers").is_none() && response["error"].is_object());
     }
-}
-
-const ROUTER_KEY: &str = "fixture-openrouter-never-export";
-
-fn png_header(width: u32, height: u32) -> String {
-    let mut header = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
-    header.extend(width.to_be_bytes());
-    header.extend(height.to_be_bytes());
-    base64::engine::general_purpose::STANDARD.encode(header)
-}
-
-fn jev_request() -> Value {
-    // JPEG header with an APP0 segment and a 1024 x 576 frame, like desktop capture.
-    let jpeg = base64::engine::general_purpose::STANDARD.encode(
-        [0xff,0xd8,0xff,0xe0,0,4,1,2,0xff,0xc0,0,11,8,2,64,4,0,1,1,17,0]);
-    json!({"hrns_control":"decide","model":"jev","state":{"goal":"private-state"},
-        "questions":{"done":{"type":"noul","instructions":"Done?"},
-            "pick":{"type":"choice","instructions":"Pick","criteria":{"a":"first","b":"second"}},
-            "risk":{"type":"score","instructions":"Risk?","criteria":["low","medium","high"]}},
-        "images":[jpeg,format!("data:image/png;base64,{}",png_header(280,280))]})
-}
-
-#[test]
-fn jev_needs_its_own_grant_and_credentials_and_charges_both_token_counts() {
-    let denied = Tree::new();
-    let ledger = denied.open(1, 500);
-    let error = exchange(&ledger, jev_request(), None);
-    assert_eq!(error["error"]["message"], "decision model not granted");
-    assert_eq!(error["error"]["admitted"], false);
-
-    let tree = Tree::new();
-    let ledger = tree.open_for("jev", 1, 500);
-    let error = exchange(&ledger, jev_request(), None);
-    assert_eq!(error["error"]["message"], "OpenRouter credentials unavailable");
-    assert_eq!(error["error"]["admitted"], false);
-    assert_eq!(lock(&ledger).budget_status()["decision_calls_remaining"], 1);
-    Store::open(&tree.0.join("auth")).unwrap().save("openrouter.json", &json!({"api_key":ROUTER_KEY})).unwrap();
-    let answers = json!({"done":{"type":"noul","noul":0.1},
-        "pick":{"type":"choice","choice":"b","confidence":0.8,"probabilities":{"a":0.1,"b":0.9}},
-        "risk":{"type":"score","score":0.3,"confidence":0.8,"probabilities":{"0":0.8,"1":0.1,"2":0.1}}});
-    let usage = json!({"input_tokens":41,"output_tokens":7,"cost":0.001});
-    let reply = exchange(&ledger, jev_request(), Some(json!({"id":"private-id","provider":"TypeSafe",
-        "model":"typesafe/jev-1.14","answers":answers,"usage":usage})));
-    assert_eq!(reply, json!({"answers":answers,"usage":usage}));
-    let budget = lock(&ledger).budget().clone();
-    assert_eq!(budget["tokens"], 48);
-    assert_eq!(budget["decision_tokens"], 48);
-    assert_eq!(budget["estimated"], false);
-    assert_eq!(budget["requests"], 0);
-    assert_eq!(exchange(&ledger, jev_request(), None)["error"]["kind"], "budget");
-    for entry in fs::read_dir(tree.0.join("run")).unwrap().flatten() {
-        let data = fs::read_to_string(entry.path()).unwrap();
-        for secret in [ROUTER_KEY, "private-state", &png_header(280,280)] { assert!(!data.contains(secret)); }
-    }
-}
-
-#[test]
-fn jev_rejects_invalid_frames_before_admission_and_suppresses_reflections() {
-    let tree = Tree::new();
-    Store::open(&tree.0.join("auth")).unwrap().save("openrouter.json", &json!({"api_key":ROUTER_KEY})).unwrap();
-    let ledger = tree.open_for("jev", 5, 5000);
-    for image in [png_header(255, 1024), png_header(256, 256), png_header(1569, 512),
-        png_header(u32::MAX,u32::MAX), "UklGRgAAAABXRUJQ".into(), "/9j/".into()] {
-        let mut body = jev_request();
-        body["images"] = json!([image]);
-        assert_eq!(exchange(&ledger, body, None)["error"]["kind"], "policy");
-    }
-    let mut body = jev_request();
-    body["state"] = json!([{"type":"image_url","image_url":{"url":"https://example.invalid/img"}}]);
-    assert_eq!(exchange(&ledger, body, None)["error"]["kind"], "policy");
-    assert_eq!(lock(&ledger).budget_status()["decision_calls_remaining"], 5);
-    let payload = png_header(280, 280);
-    for fixture in [json!({"answers":{"reflected":ROUTER_KEY}}),
-        json!({"answers":{"done":true},"usage":{(ROUTER_KEY):5}}),
-        json!({"answers":{"reflected":payload}}),
-        json!({"error":{"code":429,"message":ROUTER_KEY},"answers":{"done":true}}), Value::Null] {
-        let response = exchange(&ledger, jev_request(), Some(fixture));
-        assert!(response.get("answers").is_none());
-        assert_eq!(response["error"]["retryable"], false);
-        assert!(!response.to_string().contains(ROUTER_KEY));
-        assert!(!response.to_string().contains(&payload));
-    }
-    assert_eq!(lock(&ledger).budget_status()["decision_calls_remaining"], 0);
 }

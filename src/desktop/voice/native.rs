@@ -16,21 +16,10 @@ unsafe extern "C" {
 }
 
 pub(crate) fn helper_main() {
-    use std::os::unix::fs::MetadataExt;
-    unsafe extern "C" {
-        fn proc_pidpath(pid: i32, buffer: *mut libc::c_void, size: u32) -> i32;
-    }
     let pid = unsafe { libc::getppid() };
-    let mut path = [0u8; 4096];
-    let n = unsafe { proc_pidpath(pid, path.as_mut_ptr().cast(), 4096) };
-    if pid > 1
-        && n > 0
-        && std::env::var_os(crate::spawn::LAUNCHED).is_some()
+    if std::env::var_os(crate::spawn::LAUNCHED).is_some()
         && std::env::args().nth(2) == Some(pid.to_string())
-        && let Ok(path) = std::str::from_utf8(&path[..n as usize])
-        && let Ok(parent) = std::fs::metadata(path.trim_end_matches('\0'))
-        && let Ok(own) = std::env::current_exe().and_then(std::fs::metadata)
-        && (parent.dev(), parent.ino()) == (own.dev(), own.ino())
+        && crate::spawn::same_binary(pid)
     {
         unsafe { desktop_voice(pid) }
     }

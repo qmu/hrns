@@ -156,9 +156,9 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn web_desktop_grant_is_bound_to_the_live_pipe_and_prompt() {
-        assert!(WorkerContext::channel(libc::S_IFIFO, (1,2), (1,2)));
-        assert!(!WorkerContext::channel(libc::S_IFREG, (1,2), (1,2)));
-        assert!(!WorkerContext::channel(libc::S_IFIFO, (1,3), (1,2)));
+        assert!(WorkerContext::channel(libc::S_IFIFO, true));
+        assert!(!WorkerContext::channel(libc::S_IFREG, true));
+        assert!(!WorkerContext::channel(libc::S_IFIFO, false));
         let a = crate::config::Args::parse_from(["--access","full","--preset","full","-p","test"]
             .map(str::to_owned).into_iter()).unwrap().unwrap();
         let pid = unsafe { libc::getppid() };
@@ -273,8 +273,8 @@ pub(crate) struct WorkerContext {
     pub followup_ids: Vec<String>,
 }
 impl WorkerContext {
-    fn channel(mode: libc::mode_t, parent: (u64, u64), own: (u64, u64)) -> bool {
-        mode & libc::S_IFMT == libc::S_IFIFO && parent == own
+    fn channel(mode: libc::mode_t, same_binary: bool) -> bool {
+        mode & libc::S_IFMT == libc::S_IFIFO && same_binary
     }
 
     fn validate(&self, a: &crate::config::Args, _pid: i32) -> Result<&'static str> {
@@ -319,27 +319,11 @@ impl WorkerContext {
     }
 
     pub fn receive(a: &mut crate::config::Args) -> Result<()> {
-        use std::os::unix::fs::MetadataExt;
         let pid = unsafe { libc::getppid() };
-        #[cfg(target_os = "macos")]
-        let parent = {
-            unsafe extern "C" {
-                fn proc_pidpath(pid: i32, buffer: *mut libc::c_void, size: u32) -> i32;
-            }
-            let mut path = [0u8; 4096];
-            let n = unsafe { proc_pidpath(pid, path.as_mut_ptr().cast(), 4096) };
-            if n <= 0 {
-                bail!("missing worker parent")
-            }
-            std::fs::metadata(std::str::from_utf8(&path[..n as usize])?.trim_end_matches('\0'))?
-        };
-        #[cfg(not(target_os = "macos"))]
-        let parent = std::fs::metadata(format!("/proc/{pid}/exe"))?;
-        let own = std::fs::metadata(std::env::current_exe()?)?;
         let mut stat = std::mem::MaybeUninit::uninit();
         if unsafe { libc::fstat(0, stat.as_mut_ptr()) } != 0
             || !Self::channel(unsafe { stat.assume_init() }.st_mode,
-                (parent.dev(), parent.ino()), (own.dev(), own.ino()))
+                crate::spawn::same_binary(pid))
             || !a.launched_by_hrns
             || a.task.is_some()
             || a.rpc

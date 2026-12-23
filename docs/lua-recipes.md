@@ -225,8 +225,8 @@ spend the shared worker token threshold. An input-only or missing usage receipt
 is estimated, so a daemon token reservation is not refunded. With
 `hrns.decision.clef_model` set,
 `h.decide` asks a Clef `choice` question and returns the chosen id with its probability
-and confidence (`min_confidence` falls back when unsure). Other decision services (for
-example Jev) plug in the same way: grant the endpoint, shape the payload in Lua.
+and confidence (`min_confidence` falls back when unsure). For other decision services,
+grant the HTTPS endpoint and shape the payload in Lua.
 
 ### Full: `h.flow` (visual workflows)
 

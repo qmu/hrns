@@ -696,7 +696,6 @@ pub(super) fn independent_reviewer(config: &Config) -> bool {
         || actor_id.is_empty()
         || decision_id.is_empty()
         || actor_id == decision_id
-        || (decision_id == "jev" && actor_id.starts_with("jev-"))
         || (name != "chat"
             && config.elastic["decision"]["models"][name]
                 .as_str()

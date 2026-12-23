@@ -37,7 +37,7 @@ ROOT = bench.ROOT
 GUI = "sudo -n launchctl asuser 501 sudo -n -u admin"
 PYTHON = "/usr/local/bin/python3"
 LOOPBACK = "127.0.0.1"
-DECIDERS = {"clef-2": "cloudflare", "jev": "openrouter"}
+DECIDERS = {"clef-2": "cloudflare"}
 MAX_REQUEST = 8 * 1024 * 1024
 MAX_RESPONSE = 2 * 1024 * 1024
 HELDOUT_MANIFEST_SHA256 = "f87d28c4d7f3becb88a6a39ba8b6fa18bc096730dc8a77981abf5efefc6ca84e"
@@ -113,11 +113,9 @@ def decision_credentials(decider):
     record = json.loads(data.decode("utf-8"), object_pairs_hook=unique_fields)
     if not isinstance(record, dict):
         raise BenchError(invalid)
-    key = record.get("api_key" if decider == "jev" else "api_token")
+    key = record.get("api_token")
     if not isinstance(key, str) or not re.fullmatch(r"[!-~]{1,512}", key):
         raise BenchError(invalid)
-    if decider == "jev":
-        return key, None
     account = record.get("account_id")
     if not isinstance(account, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", account):
         raise BenchError(invalid)
@@ -133,7 +131,7 @@ def contains_secret(value, protected):
 
 
 def live_config(source, key):
-    unsupported = "VM live requires an HTTPS chat actor and a matching chat, clef-2 or jev decider grant"
+    unsupported = "VM live requires an HTTPS chat actor and a matching chat or clef-2 decider grant"
     if not isinstance(source, dict) or source.get("desktop_decider", "chat") not in ("chat", *DECIDERS):
         raise BenchError(unsupported)
     decider = source.get("desktop_decider", "chat")
@@ -224,15 +222,10 @@ def proxy_routes(source, key, token):
         upstream.hostname, upstream.port, chat_path, key, frozenset(models))}
     if decider != "chat":
         decision_key, account = decision_credentials(decider)
-        protected.append(decision_key)
-        if decider == "jev":
-            path = "/api/v1/decisions"
-            routes[prefix + path] = Route("openrouter.ai", 443, path, decision_key, frozenset({"typesafe/jev-1.14"}))
-        else:
-            protected.append(account)
-            path = "/client/v4/accounts/dummy/ai/run/%40cf/cloudflare/clef-2"
-            routes[prefix + path] = Route("api.cloudflare.com", 443, path.replace("/dummy/", f"/{account}/"),
-                                          decision_key, frozenset({decider}), secrets.token_hex(16))
+        protected.extend([decision_key, account])
+        path = "/client/v4/accounts/dummy/ai/run/%40cf/cloudflare/clef-2"
+        routes[prefix + path] = Route("api.cloudflare.com", 443, path.replace("/dummy/", f"/{account}/"),
+                                      decision_key, frozenset({decider}), secrets.token_hex(16))
         if contains_secret(source, protected):
             raise BenchError("Host credential in config")
     return guest, routes, protected
@@ -814,7 +807,7 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--offline", action="store_true")
     mode.add_argument("--live", action="store_true")
-    parser.add_argument("--config", type=Path, help="host-only HTTPS chat actor and chat/clef-2/jev decider JSON")
+    parser.add_argument("--config", type=Path, help="host-only HTTPS chat actor and chat/clef-2 decider JSON")
     parser.add_argument("--binary", type=Path)
     parser.add_argument("--ladder", type=Path)
     parser.add_argument("--canary", type=Path)
