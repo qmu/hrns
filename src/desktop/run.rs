@@ -988,7 +988,7 @@ struct Runner<'a> {
     before_action: Option<BeforeAction>,
     unjudged_dispatch: Option<BeforeAction>,
     fresh_done_used: bool,
-    // One choice of a control that does not exist is planned again.
+    // One command that cannot be sent as chosen is planned again.
     target_retry: Option<bool>,
     steps: u64,
     last_action_step: u64,
@@ -1324,7 +1324,7 @@ impl Runner<'_> {
         state["replan"] = json!(self.replan);
         if self.target_retry == Some(true) {
             self.target_retry = Some(false);
-            state["rejected_command"] = json!("The last command was not sent. Its ID, control or coordinates do not exist or do not accept it. Choose again from ax and the window.");
+            state["rejected_command"] = json!("The last command was not sent. Its ID, control or coordinates do not exist or do not accept it, or this mode does not support it there. Choose a different command from ax and the window.");
         }
         state["sheet"] = json!(view.surface.sheet);
         let protected = !self.memory.reads.is_empty()
@@ -1646,7 +1646,11 @@ impl Runner<'_> {
             && self.steps < self.limit()
             && self.row["gate_layer"].is_null()
             && self.row["dispatch"].is_null()
-            && fed.as_ref().is_err_and(|error| error.to_string() == "invalid_target")
+            && fed.as_ref().is_err_and(|error| {
+                // An app that came to the front reports the second reason too.
+                // The next observation and dispatch check that again and stop.
+                matches!(error.to_string().as_str(), "invalid_target" | "unsupported_in_background")
+            })
         {
             self.target_retry = Some(true);
             self.row["target_retry"] = json!(true);

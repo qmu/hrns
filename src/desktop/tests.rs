@@ -496,6 +496,9 @@ impl Backend for Fake {
         if self.change == Some("insert_row") && self.observations == 1 {
             return Err(Box::new(run::TargetChanged("pid_or_window")));
         }
+        if self.change == Some("no_keys") && matches!(cmd, Command::Key(_)) {
+            bail!("unsupported_in_background")
+        }
         if self.change == Some("memo_frame") {
             return Err(Box::new(run::TargetChanged("frame")));
         }
@@ -9886,6 +9889,31 @@ fn a_missing_target_is_planned_again_only_once() {
         assert_eq!(rows[0]["outcome"], "continue");
         assert_eq!(rows.len(), 2, "{rows:?}");
         let expected = if again { "invalid_target" } else { "confirmation_required" };
+        assert_eq!(result["stop_reason"], expected, "{rows:?}");
+        assert!(b.actions.is_empty());
+        assert_eq!(b.gate_requests.borrow().len(), usize::from(!again));
+    }
+}
+
+#[test]
+fn a_command_this_mode_cannot_send_is_planned_again_only_once() {
+    for again in [false, true] {
+        let mut b = Fake {
+            planner_model: Some("fixture-planner"),
+            chat: true,
+            change: Some("no_keys"),
+            ..Default::default()
+        };
+        let mut replies = vec![mail_plan("key escape")];
+        if again {
+            replies.push(mail_plan("key escape"));
+        } else {
+            replies.extend([mail_plan("press #1"), review(true)]);
+        }
+        let (result, rows) = simulate(&mut b, false, replies, 4, 8);
+        assert_eq!(rows[0]["target_retry"], true, "{rows:?}");
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        let expected = if again { "unsupported_in_background" } else { "confirmation_required" };
         assert_eq!(result["stop_reason"], expected, "{rows:?}");
         assert!(b.actions.is_empty());
         assert_eq!(b.gate_requests.borrow().len(), usize::from(!again));
