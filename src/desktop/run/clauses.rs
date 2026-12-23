@@ -62,7 +62,6 @@ impl Runner<'_> {
         if !self.pending_observed_change() {
             self.before_action = None;
         }
-        self.unjudged_dispatch = None;
         self.verification = None;
         self.landed = false;
         self.done_recheck = false;
@@ -98,6 +97,7 @@ impl Runner<'_> {
                 self.ui.direct = false;
                 self.before_action = None;
                 self.unjudged_dispatch = None;
+                self.fresh_done_used = false;
                 self.verification = None;
                 self.landed = false;
                 self.replan = false;

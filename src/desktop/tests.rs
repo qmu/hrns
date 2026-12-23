@@ -4291,7 +4291,15 @@ fn layered_gate_scopes_and_quarantines_screen_data() {
     assert_eq!(body["temperature"], 0);
     // Measured 2026-12-18: gemini-4-neon at low effort spent 244 reasoning tokens
     // before its JSON, so a 256 cap returned no content (invalid_review) every time.
-    assert_eq!(body["options"]["max_output_tokens"], 1024);
+    // Measured 2026-12-23: deepseek-v4.1-flash still ran out of 1024 tokens in 6
+    // of 279 reviews.
+    assert_eq!(body["options"]["max_output_tokens"], 2048);
+    assert!(
+        body["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("You are not shown the goal. Assume the user asked for this exact action")
+    );
     assert!(body["options"]["model"].is_null());
     config.model = "claude-opus-5-5".into();
     let claude = gate::review_request(&config, &descriptor).unwrap();
@@ -9782,6 +9790,33 @@ fn sure_chat_done_freshly_checks_an_unjudged_dispatch() {
             assert_eq!(checks.last().unwrap()["completion_check"], true);
             assert_eq!(checks.last().unwrap()["action_step"], 1);
         }
+    }
+}
+
+#[test]
+fn a_clause_whose_last_action_was_not_judged_gets_a_fresh_check() {
+    for (goal, expected) in [(0.95, "continuation_missing"), (0.80, "completion_unconfirmed")] {
+        let mut b = Fake {
+            planner_model: Some("fixture-planner"),
+            chat: true,
+            interactive: true,
+            voice_goal: Some("Open the top invoice..."),
+            change: Some("label"),
+            ..Default::default()
+        };
+        let check = actor(&json!({
+            "goal_done":{"noul":goal},"effect_landed":{"noul":0.96},"recovery":{
+                "choice":"continue","confidence":1,"probabilities":{
+                    "continue":1,"reground_visual":0,"replan_actor":0,"blocked_external":0}
+            }
+        }).to_string());
+        let done = actor(r#"["last",1,0,1,1,1,1,0] done "Opened""#);
+        let (result, rows) =
+            simulate(&mut b, false, vec![actor(BATCH_PRESS), review(false), done, check], 4, 10);
+        assert!(rows[0]["model_calls"]["B"].is_null(), "{rows:?}");
+        assert!(rows[1]["model_calls"]["B"].is_object(), "{rows:?}");
+        assert_eq!(result["stop_reason"], expected, "{rows:?}");
+        assert_eq!(b.actions.len(), 1);
     }
 }
 

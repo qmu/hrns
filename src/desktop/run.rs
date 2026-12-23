@@ -2435,6 +2435,9 @@ impl Runner<'_> {
             }
             state["static_text"] = json!(lines);
             state["condition"] = json!(condition);
+            // A plan that waits is asked again once the condition holds, and
+            // the press then comes seconds late.
+            state["condition_note"] = json!("Return the requested press now, as if the condition were already true. Never return wait: the host holds the press until the condition is true, then sends it at once.");
         }
         if self.job.mode == Mode::Background && spoken::canvas_input(&self.goal) {
             bail!("mode_escalation_required")
@@ -3068,8 +3071,8 @@ impl Runner<'_> {
             Command::App(_) | Command::Read(_) => return self.memory_action(cmd, &view),
             Command::Done(answer) => {
                 // A change that is owed a check keeps its own rule below.
+                // In a series this finishes the current clause only.
                 if self.in_plan
-                    && !self.series()
                     && !self.pending_observed_change()
                     && let Some(before) = self.unjudged_dispatch.take()
                 {
@@ -3855,7 +3858,6 @@ impl Runner<'_> {
         // path. Keep the actual input for an explicit planner Done.
         if self.in_plan
             && !self.job.multi()
-            && !self.series()
             && receipt.first_input.is_some()
             && before.local_effect.is_none()
             && !unexpected_window
