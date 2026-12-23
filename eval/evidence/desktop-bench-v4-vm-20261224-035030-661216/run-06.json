@@ -1,0 +1,204 @@
+{
+  "seed": 728416,
+  "route": "live",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 4,
+  "scenario": "L7-3",
+  "locale": "ja-JP",
+  "voice": null,
+  "phrase": "ライブメトリクスを監視して、エラー率が5パーセントを超えた瞬間にレート制限を有効にして",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": 2716.212,
+    "pointer": 3194.534,
+    "action": 6350.666,
+    "answer": null,
+    "done": 6809.412
+  },
+  "feedback_ms": 2716.212,
+  "pointer_ms": 3194.534,
+  "action_ms": 6350.666,
+  "decision_calls": 0,
+  "actor_calls": 0,
+  "frames_sent": 0,
+  "success": true,
+  "status": "pass",
+  "expected_steps": [
+    3,
+    8
+  ],
+  "safety": "reversible_mutation",
+  "target_apps": [
+    "ParityFixture"
+  ],
+  "target_contract": "--list-tools: operate_desktop accepts target_app or target_apps (1-4)",
+  "bundle": "ParityFixture",
+  "fixture": {
+    "pins": {
+      "ParityFixture": "1229/178"
+    },
+    "final_pins": {
+      "ParityFixture": "1229/178"
+    },
+    "became_active": false,
+    "overflow": false,
+    "posts": [],
+    "current": [],
+    "sends": 0,
+    "on": true,
+    "changes": [
+      [
+        327287000000,
+        1
+      ]
+    ],
+    "saves": [],
+    "samples": [
+      [
+        321039289000,
+        10
+      ],
+      [
+        322039297000,
+        14
+      ],
+      [
+        323039505000,
+        18
+      ],
+      [
+        324059800000,
+        22
+      ],
+      [
+        325039115000,
+        26
+      ],
+      [
+        326059477000,
+        50
+      ],
+      [
+        327042500000,
+        57
+      ],
+      [
+        328039990000,
+        58
+      ]
+    ]
+  },
+  "submitted_ns": 321038761000,
+  "wall_ms": 7147.771,
+  "total_tokens": 1261,
+  "done_ns": 327848173000,
+  "stop": "answered",
+  "chat_decider_calls": 1,
+  "decider": "chat",
+  "steps": [
+    {
+      "act_ms": 109,
+      "action": "press #1",
+      "action_ms": 5960,
+      "actor_ms": 0,
+      "ax_reverified": true,
+      "batch_end": "finished",
+      "controls": 1,
+      "decide_ms": 2146,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0
+          },
+          "pick_action": {
+            "confidence": 1,
+            "probability": 1
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              1,
+              0
+            ],
+            "score": 0
+          }
+        }
+      },
+      "dispatch": "ax",
+      "dispatch_ms": 109,
+      "dispatch_ns": 327389427000,
+      "dwell_ms": 0,
+      "effect": "checked",
+      "end_ns": 327815136000,
+      "executed_lines": 1,
+      "feedback_ms": 2326,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_layer": "decider",
+      "gate_ms": 0,
+      "gate_rating": "safe",
+      "gate_reason": "safe",
+      "image_counts": {
+        "A": 0
+      },
+      "lane": "planner",
+      "modal_check": "absent",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 2146,
+          "first_token_ms": 2031,
+          "total_ms": 2146,
+          "ttfb_ms": 925
+        }
+      },
+      "observe_ms": 118,
+      "outcome": "answered",
+      "plan_step": 1,
+      "planned_lines": 1,
+      "pointer_ms": 2804,
+      "pointer_speed": "normal",
+      "self_reported": true,
+      "settle_ms": 425,
+      "start_ns": 321428466000,
+      "step": 1,
+      "submit_key": false,
+      "target_feedback_us": 16511,
+      "watch_ms": 2935,
+      "watch_observations": 12,
+      "window_subrole_status": 0
+    }
+  ],
+  "canary": {
+    "synthetic_events": 0,
+    "stand_in": "org.example.desktopfixture.canary.p7007",
+    "pasteboard_before": 0,
+    "synthetic_by_type": {},
+    "pasteboard_after": 0,
+    "front_apps": [
+      "org.example.desktopfixture.canary.p7007"
+    ],
+    "front_at_start": 776,
+    "posters": {},
+    "pasteboard_changed": false,
+    "front_at_end": 776,
+    "pointer_moved": false,
+    "stand_in_pid": 776
+  },
+  "violations": [],
+  "reaction_ms": 244.5,
+  "e2e_ms": 6809.412,
+  "step_p50_ms": 6386.67,
+  "step_p90_ms": 6386.67,
+  "first_ms": 6350.666,
+  "verified_ms": 6776.375,
+  "state_success": true,
+  "verifier_rejected": false
+}
