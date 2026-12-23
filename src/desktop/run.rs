@@ -449,8 +449,9 @@ fn scores(answers: &Value, questions: &Value) -> Value {
     log
 }
 
-// Keep one pre-dispatch observation for a later actor completion check.
-// No command payload, answer text or additional history is retained.
+// Keep a pre-dispatch observation for completion checks.
+// No command payload or answer text is retained.
+#[derive(Clone)]
 struct BeforeAction {
     view: View,
     text: Vec<String>,
@@ -961,6 +962,8 @@ struct Runner<'a> {
     stopping: bool,
     verification: Option<Verification>,
     before_action: Option<BeforeAction>,
+    unjudged_dispatch: Option<BeforeAction>,
+    fresh_done_used: bool,
     steps: u64,
     last_action_step: u64,
     journal: Vec<u8>,
@@ -1606,7 +1609,7 @@ impl Runner<'_> {
         })?;
         match outcome {
             "verify" => {
-                let outcome = match self.verify(None)? {
+                let outcome = match self.verify(None, false)? {
                     "owed_landed" | "owed_unfinished" => "continue",
                     outcome => outcome,
                 };
@@ -2099,6 +2102,7 @@ impl Runner<'_> {
                     self.replan = false;
                     self.done_recheck = false;
                     self.before_action = None;
+                    self.unjudged_dispatch = None;
                     self.recent = History::default();
                     self.completion = completion::Log::default();
                     for slot in &mut self.observations {
@@ -3002,6 +3006,23 @@ impl Runner<'_> {
             }
             Command::App(_) | Command::Read(_) => return self.memory_action(cmd, &view),
             Command::Done(answer) => {
+                // A change that is owed a check keeps its own rule below.
+                if self.in_plan
+                    && !self.series()
+                    && !self.pending_observed_change()
+                    && let Some(before) = self.unjudged_dispatch.take()
+                {
+                    if done < 0.85 || self.fresh_done_used {
+                        return self.unconfirmed("done_unconfirmed");
+                    }
+                    self.fresh_done_used = true;
+                    let outcome = self.confirm_dispatch(before, false, true)?;
+                    if outcome != "answered" {
+                        return self.unconfirmed("done_unconfirmed");
+                    }
+                    self.answer = Some(answer.clone());
+                    return Ok("answered");
+                }
                 if (proposal.fallback || self.job.multi() || self.pending_observed_change())
                     && let Some(before) = self.before_action.take()
                 {
@@ -3475,6 +3496,9 @@ impl Runner<'_> {
             self.check_save(false)?;
         }
         result?;
+        if receipt.first_input.is_some() {
+            self.unjudged_dispatch = None;
+        }
         if self.job.multi()
             && matches!(cmd, Command::Set(..) | Command::Type(_))
             && self.cross_app_data()
@@ -3732,6 +3756,19 @@ impl Runner<'_> {
             observed_change: owed,
         };
         self.record_action(cmd, &before, &after)?;
+        // A reviewed barrier may end the batch before B or the owed-action
+        // path. Keep the actual input for an explicit planner Done.
+        if self.in_plan
+            && !self.job.multi()
+            && !self.series()
+            && receipt.first_input.is_some()
+            && before.local_effect.is_none()
+            && !unexpected_window
+            && !before.view.surface.sheet
+            && !before.view.surface.dialog
+        {
+            self.unjudged_dispatch = Some(before.clone());
+        }
         if flow == Some(plan::Flow::More)
             && (!complete
                 || !self.planner_tree_complete()
@@ -3820,7 +3857,7 @@ impl Runner<'_> {
         if self.in_plan {
             return Ok("verify");
         }
-        self.verify(None)
+        self.verify(None, false)
     }
 
     // The actor already read this text. Return it so that the parent can check the
@@ -3842,6 +3879,15 @@ impl Runner<'_> {
     }
 
     fn confirm_previous(&mut self, before: BeforeAction, actor_done: bool) -> Result<&'static str> {
+        self.confirm_dispatch(before, actor_done, false)
+    }
+
+    fn confirm_dispatch(
+        &mut self,
+        before: BeforeAction,
+        actor_done: bool,
+        fresh_done: bool,
+    ) -> Result<&'static str> {
         // A scored the observation before the actor replied. B compares
         // the last actual input with a fresh observation, never with
         // the actor's description of what it accomplished.
@@ -3849,6 +3895,13 @@ impl Runner<'_> {
             bail!("verification_budget_exhausted")
         }
         let after = self.observe()?;
+        if fresh_done
+            && (after.surface.sheet
+                || after.surface.dialog
+                || before.view.surface.windows != after.surface.windows)
+        {
+            return self.unconfirmed("done_unconfirmed");
+        }
         if !before.has_evidence(&after, self.backend.static_text()) {
             return self.unconfirmed("no_evidence");
         }
@@ -3867,13 +3920,13 @@ impl Runner<'_> {
             "target":before.target, "proposed_action":before.action,
             "completion_check":true
         });
-        let owed = before.observed_change && !actor_done;
+        let owed = before.observed_change && !actor_done && !fresh_done;
         self.prepare_verification(evidence, &before, &after)?;
         if let Some(check) = &mut self.verification {
             check.owed = owed;
         }
         let misses = self.misses;
-        let outcome = self.verify(actor_done.then_some(&after))?;
+        let outcome = self.verify(actor_done.then_some(&after), fresh_done)?;
         if outcome == "answered" || outcome == "owed_landed" || self.misses > misses {
             return Ok(outcome);
         }
@@ -3965,7 +4018,11 @@ impl Runner<'_> {
         Ok(())
     }
 
-    fn verify(&mut self, actor_final: Option<&View>) -> Result<&'static str> {
+    fn verify(
+        &mut self,
+        actor_final: Option<&View>,
+        fresh_done: bool,
+    ) -> Result<&'static str> {
         let Verification {
             state,
             before,
@@ -3979,7 +4036,21 @@ impl Runner<'_> {
         } else {
             vec![]
         };
-        let b = self.decide("B", &state, verification(self.job.multi()), &images, decider::parse)?;
+        let mut questions = verification(self.job.multi());
+        if state.get("prior_set_readbacks").is_some() {
+            let instructions = &mut questions["goal_done"]["instructions"];
+            *instructions = json!(format!(
+                "{} Prior set readbacks report values observed at the listed steps. They do not establish that the values still hold.",
+                instructions.as_str().unwrap()
+            ));
+        }
+        let b = self.decide(
+            "B",
+            &state,
+            questions,
+            &images,
+            decider::parse,
+        )?;
         if self.watch_save {
             self.check_save(false)?;
         }
@@ -3994,6 +4065,9 @@ impl Runner<'_> {
             .context("invalid_recovery")?;
         match recovery {
             "blocked_external" => {
+                if fresh_done {
+                    return self.unconfirmed("effect_unconfirmed");
+                }
                 if state["effect_evidence"] != true {
                     bail!("blocked_external")
                 }
@@ -4024,6 +4098,10 @@ impl Runner<'_> {
             return self.miss();
         }
         let goal = probability(&b["goal_done"]["noul"]).context("invalid_goal_score")?;
+        if self.unjudged_dispatch.as_ref().is_some_and(|before| state["action_step"] == before.step)
+        {
+            self.unjudged_dispatch = None;
+        }
         let done = goal >= 0.85;
         // One application, and the check was only owed for an unjudged change.
         // The change is judged now. Go on as after any judged action: this
@@ -4168,6 +4246,8 @@ fn execute_inner(
         journal: vec![],
         verification: None,
         before_action: None,
+        unjudged_dispatch: None,
+        fresh_done_used: false,
         backend,
         broker,
         active,

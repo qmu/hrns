@@ -62,6 +62,7 @@ impl Runner<'_> {
         if !self.pending_observed_change() {
             self.before_action = None;
         }
+        self.unjudged_dispatch = None;
         self.verification = None;
         self.landed = false;
         self.done_recheck = false;
@@ -96,6 +97,7 @@ impl Runner<'_> {
                 self.completion = completion::Log::default();
                 self.ui.direct = false;
                 self.before_action = None;
+                self.unjudged_dispatch = None;
                 self.verification = None;
                 self.landed = false;
                 self.replan = false;

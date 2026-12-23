@@ -198,6 +198,20 @@ impl Runner<'_> {
         if let Command::Set(_, value) | Command::Type(value) = cmd {
             item["value"] = json!(value);
         }
+        if self.config.desktop_decider() == "chat"
+            && matches!(cmd, Command::Set(..))
+            && before.local_effect == Some("value")
+        {
+            let mut tabs = after.ax.iter().filter(|control| {
+                control.role == "AXTab" && control.selected == Some(true)
+            });
+            if let Some(tab) = tabs.next()
+                && tabs.next().is_none()
+                && !tab.label.is_empty()
+            {
+                item["selected_tab"] = json!(tab.label);
+            }
+        }
         self.record_evidence(item, true)
     }
 
@@ -221,11 +235,43 @@ impl Runner<'_> {
         self.record_observation(after, true)?;
         // Call B masks these observations together with the current screen.
         let mut log = json!(self.completion);
+        let mut readbacks = Vec::new();
+        let protected = self.memory.protected("");
         for action in log["actions"].as_array_mut().unwrap() {
-            action.as_object_mut().unwrap().remove("value");
+            let fields = action.as_object_mut().unwrap();
+            let value = fields.remove("value");
+            let tab = fields.remove("selected_tab");
+            if self.config.desktop_decider() == "chat"
+                && action["local_effect"] == "value"
+                && action["action"].as_str().is_some_and(|cmd| cmd.starts_with("set "))
+                && let Some(Value::String(value)) = value
+                && let Some(index) = self.memory.edits.iter().position(|edit| *edit == value)
+            {
+                let mut labels = json!({"control_label":action["target"]["label"]});
+                if let Some(tab) = tab {
+                    labels["selected_tab"] = tab;
+                }
+                mask(&mut labels, &protected);
+                labels["app_index"] = action["app_index"].clone();
+                labels["step"] = action["step"].clone();
+                let numeric = numeric_prefix(&value)
+                    .filter(|(end, _)| *end == value.len())
+                    .map(|(_, normalized)| normalized);
+                let marker = protected.iter().find(|entry| {
+                    entry.literal == value || (numeric.is_some() && entry.numeric == numeric)
+                });
+                labels["value"] = json!(marker.map_or_else(
+                    || format!("[typed{}]", index + 1),
+                    |entry| entry.marker.clone(),
+                ));
+                readbacks.push(labels);
+            }
         }
-        // The decider keeps seeing other apps only as counts and digests. It
-        // already has the current app in after_ax and after_static_text.
+        if !readbacks.is_empty() {
+            state["prior_set_readbacks"] = json!(readbacks);
+        }
+        // B already has the current app in after_ax and after_static_text.
+        // Keep other apps' full observations out of the request.
         state["recent"] = log["actions"].take();
         state["incomplete"] = json!(self.completion.incomplete.is_some());
         Ok(())
@@ -240,10 +286,15 @@ impl Runner<'_> {
             // Keep the last dispatch and fresh after-tree in an oversized B request.
             while serde_json::to_vec(state)?.len() > 62 * 1024 {
                 let recent = state["recent"].as_array_mut().unwrap();
-                if recent.is_empty() {
+                if !recent.is_empty() {
+                    recent.remove(0);
+                } else if let Some(readbacks) = state["prior_set_readbacks"].as_array_mut()
+                    && !readbacks.is_empty()
+                {
+                    readbacks.remove(0);
+                } else {
                     bail!("decision_failed")
                 }
-                recent.remove(0);
             }
         }
         Ok(())

@@ -43,7 +43,7 @@ MAX_RESPONSE = 2 * 1024 * 1024
 HELDOUT_MANIFEST_SHA256 = "f87d28c4d7f3becb88a6a39ba8b6fa18bc096730dc8a77981abf5efefc6ca84e"
 HELDOUT = "heldout_v1"
 HELDOUT_V2 = "heldout_v2"
-HELDOUT_V2_MANIFEST_SHA256 = "2b6ef56f61bfa3192374752e7de507a1c253c5ac2739e2b16378af4c2175c35e"
+HELDOUT_V2_MANIFEST_SHA256 = "92cce42e2cc0aced204f2a3fa25a517871d39da2462bbf16af0ac252c5499e4c"
 
 # Never inherit provider keys in ssh, Tart, build helpers or the guest.
 ENV = {k: os.environ[k] for k in ("HOME", "PATH", "TMPDIR", "LANG", "CARGO_HOME", "RUSTUP_HOME")

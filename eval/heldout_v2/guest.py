@@ -353,10 +353,8 @@ def run_row(trial, binary, source, canary):
     verdict = suite.grade(trial, evidence)
     development = {}
     if trial.id == "H01":
-        development["steps"] = [
-            {key: step[key] for key in ("step", "outcome") if key in step}
-            for step in bench.published_steps(directory / "work")
-        ]
+        # An opened task: its redacted step log is a development aid.
+        development["steps"] = bench.published_steps(directory / "work")
     return dict(task=trial.id, locale=trial.locale, prompt=suite.goal(trial)[0], infra=infra,
                 mode=task.mode, bundles=task.bundles, time_limit=task.seconds, step_limit=task.steps,
                 elapsed=elapsed, stop=evidence["stop"], answer=evidence["answer"],

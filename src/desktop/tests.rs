@@ -9509,3 +9509,87 @@ fn desktop_planner_does_not_reask_after_dispatch_or_blocked_submit() {
         assert_eq!(b.actions.len(), actions);
     }
 }
+
+#[test]
+fn sure_chat_done_freshly_checks_an_unjudged_dispatch() {
+    for (prior_b, unchanged, claim, effect, goal, expected, fresh) in [
+        (false, false, 1., 0.96, 0.95, "answered", true),
+        (true, false, 1., 0.96, 0.95, "answered", true),
+        (false, false, 1., 0.96, 0.80, "completion_unconfirmed", true),
+        (true, false, 1., 0.32, 0.18, "completion_unconfirmed", true),
+        (false, false, 1., 0.59, 0.95, "completion_unconfirmed", true),
+        (false, true, 1., 0.96, 0.95, "completion_unconfirmed", false),
+        (false, false, 0.8, 0.96, 0.95, "completion_unconfirmed", false),
+    ] {
+        let mut b = Fake {
+            planner_model: Some("fixture-planner"),
+            chat: true,
+            unchanged,
+            change: (!unchanged).then_some("label"),
+            ..Default::default()
+        };
+        let first = if prior_b {
+            BATCH_PRESS.replace("more", "last")
+        } else {
+            BATCH_PRESS.into()
+        };
+        let check = |effect, goal| actor(&json!({
+            "goal_done":{"noul":goal},"effect_landed":{"noul":effect},"recovery":{
+                "choice":"continue","confidence":1,"probabilities":{
+                    "continue":1,"reground_visual":0,"replan_actor":0,"blocked_external":0}
+            }
+        }).to_string());
+        let done = actor(&format!(r#"["last",{claim},0,1,1,1,1,0] done "Finished""#));
+        let mut replies = vec![actor(&first), review(false)];
+        if prior_b {
+            replies.push(check(0.32, 0.18));
+        }
+        replies.extend([done.clone(), check(effect, goal), done, multi_check_reply(1)]);
+        let (result, rows) = simulate(&mut b, false, replies, 4, 10);
+        assert_eq!(rows[0]["batch_end"], "barrier", "{rows:?}");
+        assert_eq!(rows[0]["model_calls"]["B"].is_object(), prior_b, "{rows:?}");
+        assert_eq!(result["stop_reason"], expected, "{rows:?}");
+        assert_eq!(b.actions, [Command::Press(1)]);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        if unchanged {
+            assert_eq!(rows[1]["completion_check"], "no_evidence");
+        }
+        let checks = b.checks.borrow();
+        assert_eq!(checks.len(), usize::from(prior_b) + usize::from(fresh), "{rows:?}");
+        if fresh {
+            assert_eq!(checks.last().unwrap()["completion_check"], true);
+            assert_eq!(checks.last().unwrap()["action_step"], 1);
+        }
+    }
+}
+
+#[test]
+fn sure_chat_done_completion_b_carries_historical_set_readbacks() {
+    let mut b = Fake { source: None, ..expense_fake() };
+    let mut tab = element(3);
+    tab.role = "AXTab".into();
+    tab.label = "Expenses".into();
+    tab.selected = Some(true);
+    b.controls = Some(vec![element(1), Element {
+        role: "AXTextField".into(),
+        label: "Amount".into(),
+        press: false,
+        set: true,
+        ..element(2)
+    }, tab]);
+    let (result, rows) = simulate(&mut b, false, vec![
+        mail_plan("app 3"),
+        mail_plan(r#"set #2 "private-edit""#),
+        mail_plan("app 1"),
+        actor(r#"["last",0,0,1,1,1,1,0] press #1"#),
+        review(false),
+        multi_check_reply(1),
+    ], 4, 8);
+    assert_eq!(result["stop_reason"], "answered", "{rows:?}");
+    let checks = b.checks.borrow();
+    assert_eq!(checks[0]["prior_set_readbacks"], json!([{
+        "app_index":3,"step":2,"control_label":"Amount",
+        "value":"[typed1]","selected_tab":"Expenses"
+    }]));
+    assert!(!checks[0].to_string().contains("private-edit"));
+}
