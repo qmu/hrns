@@ -1237,7 +1237,7 @@ impl Runner<'_> {
             self.frames += images;
             let key = if matches!(
                 phase,
-                "actor" | "actor_reask" | "answer" | "answer_reask" | "actor_gate" | "completion_review"
+                "actor" | "actor_reask" | "answer" | "answer_reask" | "actor_gate" | "actor_gate_reask" | "completion_review"
             ) {
                 "actor_ms"
             } else {
@@ -2948,7 +2948,7 @@ impl Runner<'_> {
             (self_rated || destination.is_some() || inline_rename_return || rename)
                 .then(|| gate::review_body(config, &descriptor))
         });
-        let Some(body) = body else {
+        let Some(mut body) = body else {
             self.gate_record("actor_gate", "review_unavailable");
             return Ok(true);
         };
@@ -2957,9 +2957,22 @@ impl Runner<'_> {
         }
         #[cfg(test)]
         self.backend.inspect_state("actor_gate", &body);
-        let reply = self.model_call("actor_gate", 0, |model, call| {
-            call.send(config, true, |end| model.desktop_chat(body, &[], end))
+        let mut reply = self.model_call("actor_gate", 0, |model, call| {
+            call.send(config, true, |end| model.desktop_chat(body.clone(), &[], end))
         });
+        // Cut off at the cap, the reviewer gave no verdict. Any verdict stands.
+        if reply.as_ref().is_ok_and(|r| {
+            matches!(
+                decider::text_reply(r),
+                Ok(decider::Reply::Unreadable(decider::Reask::Length))
+            )
+        }) && self.reserve_reask(decider::Reask::Length)?
+        {
+            decider::Reask::remind(&mut body);
+            reply = self.model_call("actor_gate_reask", 0, |model, call| {
+                call.send(config, true, |end| model.desktop_chat(body, &[], end))
+            });
+        }
         self.check()?;
         let (reason, stop) = match reply {
             Ok(r) if !r["error"].is_null() => ("review_failed", true),
@@ -3102,6 +3115,14 @@ impl Runner<'_> {
                     && !self.pending_observed_change()
                     && let Some(before) = self.unjudged_dispatch.take()
                 {
+                    // A done that denies the goal contradicts itself. Ask once
+                    // more, as below, and keep the owed check.
+                    if done < 0.5 && !self.done_recheck && !self.fresh_done_used {
+                        self.unjudged_dispatch = Some(before);
+                        self.done_recheck = true;
+                        self.replan = true;
+                        return Ok("continue");
+                    }
                     if done < 0.85 || self.fresh_done_used {
                         return self.unconfirmed("done_unconfirmed");
                     }

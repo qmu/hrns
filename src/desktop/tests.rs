@@ -9794,6 +9794,61 @@ fn sure_chat_done_freshly_checks_an_unjudged_dispatch() {
 }
 
 #[test]
+fn a_review_cut_off_at_the_cap_is_asked_once_more() {
+    let cut = || {
+        let mut reply = actor("");
+        reply["choices"][0]["finish_reason"] = json!("length");
+        reply
+    };
+    for (second, stop) in [(review(true), "consequential"), (cut(), "invalid_review")] {
+        let mut b = Fake {
+            planner_model: Some("fixture-planner"),
+            chat: true,
+            ..Default::default()
+        };
+        let (result, rows) =
+            simulate(&mut b, false, vec![actor(BATCH_PRESS), cut(), second], 2, 6);
+        assert_eq!(result["stop_reason"], "confirmation_required", "{rows:?}");
+        assert_eq!(rows[0]["gate_reason"], stop, "{rows:?}");
+        assert_eq!(rows[0]["reask_reasons"], json!(["length"]));
+        assert!(rows[0]["model_calls"]["actor_gate_reask"].is_object());
+        assert!(b.actions.is_empty());
+    }
+    // A verdict, even one that cannot be parsed, is never asked again.
+    let mut b = Fake { planner_model: Some("fixture-planner"), chat: true, ..Default::default() };
+    let (result, rows) =
+        simulate(&mut b, false, vec![actor(BATCH_PRESS), actor("broken"), review(false)], 2, 6);
+    assert_eq!(result["stop_reason"], "confirmation_required");
+    assert!(rows[0]["model_calls"]["actor_gate_reask"].is_null());
+}
+
+#[test]
+fn a_done_that_denies_the_goal_is_asked_once_more_and_still_checked() {
+    let done = |claim: f64| actor(&format!(r#"["last",{claim},0,1,1,1,1,0] done "Finished""#));
+    let check = actor(&json!({
+        "goal_done":{"noul":0.95},"effect_landed":{"noul":0.96},"recovery":{
+            "choice":"continue","confidence":1,"probabilities":{
+                "continue":1,"reground_visual":0,"replan_actor":0,"blocked_external":0}
+        }
+    }).to_string());
+    for (second, expected) in [(1., "answered"), (0., "completion_unconfirmed")] {
+        let mut b = Fake {
+            planner_model: Some("fixture-planner"),
+            chat: true,
+            change: Some("label"),
+            ..Default::default()
+        };
+        let replies =
+            vec![actor(BATCH_PRESS), review(false), done(0.), done(second), check.clone()];
+        let (result, rows) = simulate(&mut b, false, replies, 5, 10);
+        assert_eq!(result["stop_reason"], expected, "{rows:?}");
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert_eq!(rows[2]["model_calls"]["B"].is_object(), second == 1.);
+        assert_eq!(b.actions.len(), 1);
+    }
+}
+
+#[test]
 fn a_missing_target_is_planned_again_only_once() {
     for again in [false, true] {
         let mut b = Fake {
