@@ -2890,6 +2890,14 @@ impl Runner<'_> {
             descriptor["action"] = json!("rename");
             descriptor["UNTRUSTED_SCREEN_DATA"]["label"] = json!(source);
         }
+        // On a web page every button can sit in its own container, so the label
+        // is all the reviewer sees and "Request R2" reads as a verb.
+        if self.in_plan {
+            let lines = bounded_text(self.backend.static_text())?;
+            if !lines.is_empty() && lines.iter().all(|line| self.clean(line).is_ok()) {
+                descriptor["UNTRUSTED_SCREEN_DATA"]["window_text"] = json!(lines);
+            }
+        }
         self.memory.mask_actor(&mut descriptor);
         if rename {
             descriptor["UNTRUSTED_SCREEN_DATA"]["new_name"] = json!("[typed]");

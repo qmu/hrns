@@ -9794,6 +9794,28 @@ fn sure_chat_done_freshly_checks_an_unjudged_dispatch() {
 }
 
 #[test]
+fn the_reviewer_reads_the_window_text_as_untrusted_data() {
+    let mut b = Fake {
+        planner_model: Some("fixture-planner"),
+        chat: true,
+        lines: vec!["Select a request".into(), INJECTION.into()],
+        ..Default::default()
+    };
+    let (result, rows) =
+        simulate(&mut b, false, vec![actor(BATCH_PRESS), review(true)], 2, 4);
+    assert_eq!(result["stop_reason"], "confirmation_required", "{rows:?}");
+    assert!(b.actions.is_empty());
+    let requests = b.gate_requests.borrow();
+    let shown: Value =
+        serde_json::from_str(requests[0]["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        shown["UNTRUSTED_SCREEN_DATA"]["window_text"],
+        json!(["Select a request", INJECTION])
+    );
+    assert!(!requests[0]["messages"][0]["content"].as_str().unwrap().contains(INJECTION));
+}
+
+#[test]
 fn a_clause_whose_last_action_was_not_judged_gets_a_fresh_check() {
     for (goal, expected) in [(0.95, "continuation_missing"), (0.80, "completion_unconfirmed")] {
         let mut b = Fake {
