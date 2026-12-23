@@ -1810,7 +1810,7 @@ fn turn_provenance_stopping_a_worker_revokes_its_unconsumed_handoff() {
     let nonce = handoff.nonce.clone();
     let dir = crate::confined::Confined::private_state(&root.0).unwrap()
         .open_private_subdirectory("mcp-turn-input").unwrap();
-    let lock = dir.workspace_lock().unwrap();
+    let lock = crate::storage::tests::after_owner_drop(|| dir.workspace_lock());
     let mut worker = Process {
         child: Command::new("/bin/sleep").arg("5").process_group(0).spawn().unwrap(),
         stopping: None, escalated: false, ask_input: None,

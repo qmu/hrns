@@ -2757,8 +2757,10 @@ fn web_desktop_is_registered_only_in_the_granted_parent_runtime() {
         parent: unsafe { libc::getppid() }, tailnet: false, deadline_ns: crate::desktop::clock_ns() + 10_000_000_000,
     });
     let config = Config { desktop_live_view:true, desktop_web_use:true, ..Default::default() };
-    let tools = |a: &Args, only, image| {
-        let runtime = Runtime::build(a, config.clone(), &STOP, only, image, RuntimeStartup::default()).unwrap();
+    let tools = |a: &Args, only, image: Option<String>| {
+        // Each build reopens the workspace the previous one just released.
+        let runtime = crate::storage::tests::after_owner_drop(||
+            Runtime::build(a, config.clone(), &STOP, only, image.clone(), RuntimeStartup::default()));
         runtime.tools().unwrap().to_string()
     };
     let web = tools(&args, false, None);

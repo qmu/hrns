@@ -479,7 +479,7 @@ pub(crate) mod tests {
     pub(crate) fn reopen(root:&std::path::Path)->Storage {
         after_owner_drop(||Storage::open(root))
     }
-    fn after_owner_drop<T>(mut open:impl FnMut()->crate::error::Result<T>)->T {
+    pub(crate) fn after_owner_drop<T>(mut open:impl FnMut()->crate::error::Result<T>)->T {
         let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
         loop {
             match open() {
