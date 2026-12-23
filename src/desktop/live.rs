@@ -3,7 +3,6 @@
 use crate::error::{Context, Result};
 use std::{
     ffi::c_void,
-    fs,
     io::{Read, Write},
     net::Shutdown,
     os::{
@@ -55,8 +54,7 @@ pub(crate) fn check_peer(io: &UnixStream) -> Result<u32> {
     let fd = io.as_raw_fd();
     let (mut uid, mut gid, mut pid) = (0, 0, 0i32);
     let mut len = size_of::<i32>() as libc::socklen_t;
-    let mut path = [0u8; 4096];
-    let n = unsafe {
+    unsafe {
         if libc::getpeereid(fd, &mut uid, &mut gid) != 0
             || uid != libc::geteuid()
             || libc::getsockopt(
@@ -70,14 +68,8 @@ pub(crate) fn check_peer(io: &UnixStream) -> Result<u32> {
         {
             bail!("unknown live peer")
         }
-        libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32)
-    };
-    if n <= 0 {
-        bail!("missing live executable")
     }
-    let peer = fs::metadata(std::str::from_utf8(&path[..n as usize])?.trim_end_matches('\0'))?;
-    let own = fs::metadata(std::env::current_exe()?)?;
-    if (own.dev(), own.ino()) != (peer.dev(), peer.ino()) {
+    if !crate::spawn::same_binary(pid) {
         bail!("different live executable")
     }
     Ok(pid as u32)
@@ -226,6 +218,19 @@ pub(super) fn publish(
     Ok(run)
 }
 
+fn lock_due(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|at| now.duration_since(at) >= Duration::from_millis(250))
+}
+
+#[test]
+fn edges_lock_poll_interval() {
+    let start = Instant::now();
+    assert!(lock_due(None, start));
+    for ms in [25, 100, 249, 250, 275] {
+        assert_eq!(lock_due(Some(start), start + Duration::from_millis(ms)), ms >= 250);
+    }
+}
+
 fn connect(path: &Path, link: &Arc<Link>, escape: &Arc<AtomicBool>) -> Result<Connection> {
     let node = socket_identity(path)?;
     let io = crate::unix_transport::connect(path)?;
@@ -254,11 +259,16 @@ fn connect(path: &Path, link: &Arc<Link>, escape: &Arc<AtomicBool>) -> Result<Co
                 finished.store(true, Ordering::Release);
                 return;
             }
+            let mut last = None;
             while !finished.load(Ordering::Acquire)
                 && !escape.load(Ordering::Acquire)
                 && !crate::CANCELLED.load(Ordering::Relaxed)
-                && !super::macos::locked()
             {
+                let now = Instant::now();
+                if lock_due(last, now) {
+                    last = Some(now);
+                    if super::macos::locked() { break; }
+                }
                 let mut poll = libc::pollfd {
                     fd: monitor.0.as_raw_fd(),
                     events: 0,

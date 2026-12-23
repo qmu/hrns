@@ -1,13 +1,11 @@
 //! Decision models have a separate call allowance on the same durable token ledger.
 //! No request, provider diagnostic, URL or credential is written to the run store.
 use super::{Ledger, Provider, Store, contains_secret, failure};
-use crate::controller::{cloudflare_credentials, openrouter_key};
+use crate::controller::cloudflare_credentials;
 use crate::error::{Context, Result};
 use crate::token_usage::decision_usage;
 use serde_json::{Value, json};
 use std::{io::Read, path::Path, sync::Mutex};
-
-const JEV_PATH: &str = "/api/v1/decisions";
 
 fn workers_path(id: &str, model: &str) -> String {
     format!("/client/v4/accounts/{id}/ai/run/%40cf/cloudflare/{model}")
@@ -26,50 +24,23 @@ pub(crate) fn grant(policy: &mut Value, grant: Value) -> Result<()> {
     Ok(())
 }
 
-enum Credentials {
-    Cloudflare { id: String, token: String },
-    OpenRouter(String),
-}
-
-fn credentials(auth: &Path, jev: bool) -> Result<Credentials> {
+fn credentials(auth: &Path) -> Result<(String, String)> {
     // A selected connection has its own directory beside the shared login store.
     let shared = auth.parent().filter(|p| p.file_name().is_some_and(|n| n == "connections"))
         .and_then(Path::parent).map(|p| p.join("auth"));
     for path in std::iter::once(auth).chain(shared.as_deref()) {
         if !path.is_dir() { continue; }
         let store = Store::open(path)?;
-        if jev {
-            if let Some(value) = store.load("openrouter.json")? {
-                return Ok(Credentials::OpenRouter(openrouter_key(&value)?.to_owned()));
-            }
-        } else if let Some(value) = store.load("cloudflare.json")? {
+        if let Some(value) = store.load("cloudflare.json")? {
             let (id, token) = cloudflare_credentials(&value)?;
-            return Ok(Credentials::Cloudflare { id: id.to_owned(), token: token.to_owned() });
+            return Ok((id.to_owned(), token.to_owned()));
         }
     }
     bail!("decision credentials unavailable")
 }
 
-fn jev_body(mut body: Value, session: &str) -> Value {
-    body["model"] = json!("typesafe/jev-1.14");
-    body["session_id"] = json!(session);
-    if let Some(Value::Array(images)) = body.as_object_mut().unwrap().remove("images")
-        && !images.is_empty()
-    {
-        let mut parts = match body["state"].take() {
-            Value::Array(items) => items,
-            state => vec![state],
-        };
-        parts.extend(images.into_iter().map(|url| json!({"type":"image_url","image_url":{"url":url}})));
-        body["state"] = Value::Array(parts);
-    }
-    body
-}
-
-pub(super) fn post(request: ureq::RequestBuilder<ureq::typestate::WithBody>, token: &str, session: Option<&str>, body: &Value) -> Result<Value> {
-    let mut request = request.header("Authorization", format!("Bearer {token}"));
-    if let Some(session) = session { request = request.header("x-session-affinity", session); }
-    send(request, body)
+pub(super) fn post(request: ureq::RequestBuilder<ureq::typestate::WithBody>, token: &str, session: &str, body: &Value) -> Result<Value> {
+    send(request.header("Authorization", format!("Bearer {token}")).header("x-session-affinity", session), body)
 }
 
 fn send(request: ureq::RequestBuilder<ureq::typestate::WithBody>, body: &Value) -> Result<Value> {
@@ -89,10 +60,9 @@ fn image_secrets(body: &Value) -> Vec<String> {
 }
 
 #[cfg(feature = "http")]
-fn proxy_request(base: &str, body: Value, session: &str) -> Result<(String, Value)> {
+fn proxy_request(base: &str, body: Value) -> Result<(String, Value)> {
     let model = body["model"].as_str().context("missing decision model")?;
     let (path, body) = match crate::decision::backend(model) {
-        Some("openrouter") => (JEV_PATH.to_owned(), jev_body(body, session)),
         Some("cloudflare") => (workers_path("dummy", model), body),
         _ => bail!("unsupported decision backend"),
     };
@@ -103,11 +73,10 @@ fn proxy_request(base: &str, body: Value, session: &str) -> Result<(String, Valu
 // either the worker's chat key or a controller store for an override.
 #[cfg(feature = "http")]
 #[allow(dead_code)] // shared module in the standalone controller
-pub(crate) fn proxy(base: &str, body: Value, session: &str, timeout: u64,
+pub(crate) fn proxy(base: &str, body: Value, timeout: u64,
     deadline: Option<std::time::Instant>) -> Result<Value> {
     let protected = image_secrets(&body);
-    let jev = body["model"] == "jev";
-    let (url, body) = proxy_request(base, body, session)?;
+    let (url, body) = proxy_request(base, body)?;
     let agent = crate::controller::idle_transport::agent_with_total(timeout, timeout);
     let mut request = agent.post(&url);
     if let Some(end) = deadline {
@@ -116,17 +85,15 @@ pub(crate) fn proxy(base: &str, body: Value, session: &str, timeout: u64,
     }
     let response = send(request, &body)
         .map_err(|_| crate::err!("decision proxy request failed"))?;
-    Ok(project(response, &protected, jev))
+    Ok(project(response, &protected))
 }
 
-fn project(mut response: Value, secrets: &[String], jev: bool) -> Value {
+fn project(mut response: Value, secrets: &[String]) -> Value {
     let failed = response.get("success").is_some_and(|v| v != true)
         || response.get("error").is_some_and(|e| !e.is_null());
-    let mut result = if jev { response } else {
-        response.get_mut("result").map(Value::take).unwrap_or(response)
-    };
+    let mut result = response.get_mut("result").map(Value::take).unwrap_or(response);
     let mut reply = if failed || !result["error"].is_null() || !result["answers"].is_object() {
-        failure("provider", if jev { "OpenRouter decision failed" } else { "Workers AI decision failed" })
+        failure("provider", "Workers AI decision failed")
     } else {
         json!({"answers":result["answers"].take()})
     };
@@ -159,8 +126,7 @@ pub(crate) fn dispatch(ledger: &Mutex<Ledger>, provider: &impl Provider, mut bod
     let model = body["model"].as_str().context("missing decision model")?;
     let estimate = decision_usage(&Value::Null, size).0 as u64;
     let lock = || ledger.lock().unwrap_or_else(|p| p.into_inner());
-    let jev = model == "jev";
-    let (credentials, session) = {
+    let ((id, token), session) = {
         let mut ledger = lock();
         let grant = &ledger.policy["decision"];
         if crate::decision::backend(model).is_none()
@@ -179,8 +145,8 @@ pub(crate) fn dispatch(ledger: &Mutex<Ledger>, provider: &impl Provider, mut bod
             reply["error"]["code"] = json!("tokens");
             return Ok(reply);
         }
-        let Ok(credentials) = credentials(&ledger.auth, jev) else {
-            return Ok(refused("auth", if jev { "OpenRouter credentials unavailable" } else { "Cloudflare credentials unavailable" }));
+        let Ok(credentials) = credentials(&ledger.auth) else {
+            return Ok(refused("auth", "Cloudflare credentials unavailable"));
         };
         let prior = ledger.usage.get("decision_tokens").map_or(Some(0), Value::as_u64)
             .context("invalid decision token accounting")?;
@@ -196,27 +162,14 @@ pub(crate) fn dispatch(ledger: &Mutex<Ledger>, provider: &impl Provider, mut bod
         (credentials, ledger.ledger_id.clone())
     };
 
-    // Protect bare payloads before moving the images into OpenRouter state.
     let mut protected = image_secrets(&body);
     let started = std::time::Instant::now();
-    let response = match credentials {
-        Credentials::Cloudflare { id, token } => {
-            let url = format!("https://api.cloudflare.com{}", workers_path(&id, model));
-            let response = provider.workers_ai(&url, &token, &session, &body);
-            protected.extend([id, token]);
-            response
-        }
-        Credentials::OpenRouter(key) => {
-            let body = jev_body(body, &session);
-            let response = provider.openrouter_decision(&format!("https://openrouter.ai{JEV_PATH}"), &key, &body);
-            protected.push(key);
-            response
-        }
-    };
+    let url = format!("https://api.cloudflare.com{}", workers_path(&id, model));
+    let response = provider.workers_ai(&url, &token, &session, &body);
+    protected.extend([id, token]);
     let mut reply = match response {
-        Ok(response) => project(response, &protected, jev),
-        Err(_) => failure("transport", if jev { "OpenRouter decision failed; not retried" }
-            else { "Workers AI decision failed; not retried" }),
+        Ok(response) => project(response, &protected),
+        Err(_) => failure("transport", "Workers AI decision failed; not retried"),
     };
     if let Some(first) = crate::controller::idle_transport::first_byte(started) {
         if reply["usage"].is_null() {reply["usage"] = json!({});}
@@ -246,26 +199,9 @@ pub(crate) fn dispatch(ledger: &Mutex<Ledger>, provider: &impl Provider, mut bod
 fn decision_proxy_preserves_paths_and_native_image_envelopes() {
     let base = "http://127.0.0.1:3456/run/";
     let image = "data:image/png;base64,AAAA";
-    let mut body = json!({"model":"clef-2","state":"pick","questions":{},"images":[image]});
-    let (url, sent) = proxy_request(base, body.clone(), "test").unwrap();
+    let body = json!({"model":"clef-2","state":"pick","questions":{},"images":[image]});
+    let (url, sent) = proxy_request(base, body.clone()).unwrap();
     assert_eq!(url, format!("{base}client/v4/accounts/dummy/ai/run/%40cf/cloudflare/clef-2"));
     assert_eq!(sent, body);
-    body["model"] = json!("jev");
-    let (url, sent) = proxy_request(base, body, "test").unwrap();
-    assert_eq!(url, format!("{base}api/v1/decisions"));
-    assert_eq!(sent, json!({"model":"typesafe/jev-1.14","session_id":"test","questions":{},
-        "state":["pick",{"type":"image_url","image_url":{"url":image}}]}));
-    assert!(proxy_request(base, json!({"model":"../other"}), "test").is_err());
-}
-
-#[cfg(test)]
-#[test]
-fn jev_text_only_keeps_the_original_state_and_omits_empty_images() {
-    for state in [json!("stop"), json!({"note":"stop"}), json!(["stop", {"step":1}])] {
-        let mut request = json!({"model":"jev","state":state,"questions":{},"images":[]});
-        crate::decision::validate(&mut request, true).unwrap();
-        assert_eq!(jev_body(request, "session"), json!({
-            "model":"typesafe/jev-1.14","state":state,"session_id":"session","questions":{}
-        }));
-    }
+    assert!(proxy_request(base, json!({"model":"../other"})).is_err());
 }

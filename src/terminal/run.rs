@@ -1761,6 +1761,7 @@ impl Tui {
 
     fn push_help(&mut self) {
         push(&mut self.log, "操作");
+        #[cfg(target_os="macos")]
         push(&mut self.log, "  /voice 音声入力オン・オフ（macOS） · Ctrl+T 録音開始・終了 · Esc 2回で停止");
         push(&mut self.log, "  Enter 送信 · Ctrl+J / Shift+Enter 改行 · ↑↓ または Ctrl+P/N 入力履歴 · Tab コマンド補完・@ファイル補完");
         push(&mut self.log, "  Ctrl+A/E 行頭/行末 · Ctrl+W 単語削除 · Ctrl+U/K 行頭/行末まで削除 · Ctrl+Y 貼り戻し · Ctrl+G エディタで書く");

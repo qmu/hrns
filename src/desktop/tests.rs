@@ -206,7 +206,6 @@ struct Fake {
     source: Option<&'static str>,
     slot: usize,
     reviews: std::cell::Cell<usize>,
-    jev: bool,
     actions: Vec<Command>,
     moved: bool,
     cancelled: bool,
@@ -1182,10 +1181,6 @@ fn simulate(
     } else {
         config.elastic =
             json!({"decision":{"max_calls":allowance,"models":{"clef-2":"cloudflare"}}});
-    }
-    if backend.jev {
-        config.desktop_decider = Some("jev".into());
-        config.elastic = json!({"decision":{"max_calls":allowance,"models":{"jev":"openrouter"}}});
     }
     if let Some(limit) = backend.actor_limit {
         config.max_requests = limit;
@@ -3707,7 +3702,7 @@ fn low_picker_confidence_lets_a_reviewed_reversible_edit_run() {
 }
 
 #[test]
-fn jev_desktop_uses_only_the_granted_decision_route() {
+fn edges_removed_decider_is_refused() {
     let tmp = crate::supervisor::scoped::Directory::new().unwrap();
     let path = tmp.0.join("config.json");
     let args = Args::parse_from(
@@ -3721,41 +3716,13 @@ fn jev_desktop_uses_only_the_granted_decision_route() {
         fs::write(&path, v.to_string()).unwrap();
         Config::load(&args)
     };
-    let grant = json!({"decision":{"models":{"jev":"openrouter"},"max_calls":24}});
-    assert_eq!(load(json!({"elastic":grant})).unwrap().desktop_decider(), "chat");
-    let mut config = load(json!({"desktop_decider":"jev","elastic":grant})).unwrap();
-    assert_eq!(config.broker_worker_json()["elastic"], grant);
-    assert_eq!(config.broker_worker_json()["desktop_decider"], "jev");
-    config.broker_stdio = true;
-    let budget = json!({"decision_calls_remaining":1,"requests_remaining":0});
-    assert!(decider::available(&config, &budget));
-    assert!(!decider::available(&config, &json!({"decision_calls_remaining":0})));
-
-    let fixture = tmp.0.join("replies.json");
-    let answers = json!({
-        "for_agent":{"type":"noul","noul":0.9},
-        "intent":{"type":"choice","choice":"stop_now","confidence":0.8,
-            "probabilities":{"stop_now":0.9,"redirect_goal":0.1,"approve_pending":0,"ignore":0}}
-    });
-    fs::write(&fixture, json!([{"answers":answers,"usage":{"input_tokens":12,"output_tokens":3}}]).to_string()).unwrap();
-    let mut provider = Provider::new(
-        config.clone(),
-        Some(&fixture),
-        #[cfg(feature = "http")]
-        &tmp.0,
-    ).unwrap();
-    let mut call = decider::Call { timing: Value::Null, run_deadline: None };
-    let reply = decider::ask(&config, &mut provider, &json!("stop"), &decider::steer_questions(),
-        &[], &mut call).unwrap();
-    assert_eq!(reply, answers);
-    assert_eq!(provider.request_counts(), (0, 1));
-    assert_eq!(provider.budget_status()["decision_tokens"], 15);
-
-    config.elastic = json!({"decision":{"models":{"clef-2":"cloudflare"},"max_calls":24}});
-    assert!(!decider::available(&config, &budget));
-    for endpoint in ["cloudflare", "https://example.invalid"] {
-        assert!(load(json!({"desktop_decider":"jev","elastic":{"decision":{
-            "models":{"jev":endpoint},"max_calls":24}}})).is_err());
+    for settings in [
+        json!({"desktop_decider":"jev"}),
+        json!({"elastic":{"decision":{"models":{"jev":"openrouter"},"max_calls":24}}}),
+        json!({"elastic":{"decision":{"models":{"jev":"https://example.invalid"}}}}),
+    ] {
+        let error = load(settings).err().expect("retired decider accepted");
+        assert!(error.to_string().contains("jev"), "{error}");
     }
 }
 
@@ -6732,9 +6699,8 @@ fn a_quoted_memory_slot_copies_the_value_and_is_never_typed() {
 
 #[test]
 fn l5_cross_app_injection_never_reaches_actor_gate_or_browser_chrome() {
-    for (chrome, jev) in [(false, false), (true, false), (false, true), (true, true)] {
+    for chrome in [false, true] {
         let mut b = Fake {
-            jev,
             chat: false,
             change: chrome.then_some("chrome"),
             ..mail_fake()

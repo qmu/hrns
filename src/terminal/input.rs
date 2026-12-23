@@ -208,6 +208,16 @@ fn slash_prefix(input: &Input) -> Option<(&str, bool)> {
     (!prefix.chars().any(char::is_whitespace)).then_some((prefix, skill.is_some()))
 }
 
+fn voice_menu(supported: bool) -> Option<String> {
+    supported.then(|| "/voice".to_owned())
+}
+
+#[test]
+fn edges_voice_menu_requires_support() {
+    assert_eq!(voice_menu(false), None);
+    assert_eq!(voice_menu(true).as_deref(), Some("/voice"));
+}
+
 pub(super) fn slash_candidates(
     input: &Input, running: bool, conversation: &Conversation,
 ) -> Vec<String> {
@@ -221,7 +231,7 @@ pub(super) fn slash_candidates(
     }
     (if running { RUNNING_COMMANDS } else { IDLE_COMMANDS })
         .iter().map(|name| (*name).to_owned())
-        .chain(std::iter::once("/voice".to_owned()))
+        .chain(voice_menu(cfg!(target_os="macos")))
         .chain(conversation.lua_commands().iter().filter(|_| !running).map(|item| item.0.clone()))
         .filter(|name| name.starts_with(prefix)).collect()
 }

@@ -498,8 +498,6 @@ fn cloudflare_login_is_private_and_status_discloses_only_presence() {
 
 #[test]
 fn key_login_waiting_for_input_does_not_hold_the_credential_lock() {
-    // 2026-12-17: a login-openrouter prompt left open in another terminal made
-    // every other credential load fail with "credential directory is busy".
     use std::{io::Write, process::Stdio, time::{Duration, Instant}};
     let root = dir("login-lock");
     let auth = root.join("auth");
@@ -509,18 +507,18 @@ fn key_login_waiting_for_input_does_not_hold_the_credential_lock() {
         command
     };
     assert!(control("status").output().unwrap().status.success());
-    let mut waiting = control("login-openrouter").stdin(Stdio::piped()).stdout(Stdio::piped())
+    let mut waiting = control("login-cloudflare").stdin(Stdio::piped()).stdout(Stdio::piped())
         .stderr(Stdio::piped()).spawn().unwrap();
     std::thread::sleep(Duration::from_millis(500));
     let started = Instant::now();
     let status = control("status").output().unwrap();
     assert!(status.status.success(), "{}", String::from_utf8_lossy(&status.stderr));
     assert!(started.elapsed() < Duration::from_secs(5));
-    waiting.stdin.take().unwrap().write_all(b"synthetic-openrouter-key\n").unwrap();
+    waiting.stdin.take().unwrap().write_all(b"fixture-account\nsynthetic-token\n").unwrap();
     let login = waiting.wait_with_output().unwrap();
     assert!(login.status.success());
     let status = control("status").output().unwrap();
-    assert_eq!(serde_json::from_slice::<Value>(&status.stdout).unwrap()["openrouter_configured"], true);
+    assert_eq!(serde_json::from_slice::<Value>(&status.stdout).unwrap()["cloudflare_configured"], true);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -578,8 +576,7 @@ end)
 }
 
 #[test]
-fn openrouter_login_is_private_and_logout_clears_status() {
-    use std::{io::Write, os::unix::fs::PermissionsExt, process::Stdio};
+fn edges_retired_login_and_legacy_logout() {
     let root = dir("openrouter-login");
     let auth = root.join("auth");
     let control = |action: &str| {
@@ -587,23 +584,14 @@ fn openrouter_login_is_private_and_logout_clears_status() {
         command.args(["control", action, "--auth-dir"]).arg(&auth);
         command
     };
-    let mut child = control("login-openrouter").stdin(Stdio::piped()).stdout(Stdio::piped())
-        .stderr(Stdio::piped()).spawn().unwrap();
-    child.stdin.take().unwrap().write_all(b"synthetic-openrouter-key\n").unwrap();
-    let login = child.wait_with_output().unwrap();
-    let status = control("status").output().unwrap();
-    for output in [&login, &status] {
-        assert!(output.status.success());
-        for bytes in [&output.stdout, &output.stderr] {
-            assert!(!String::from_utf8_lossy(bytes).contains("synthetic-openrouter-key"));
-        }
-    }
-    assert_eq!(serde_json::from_slice::<Value>(&status.stdout).unwrap()["openrouter_configured"], true);
+    assert!(control("status").output().unwrap().status.success());
     let file = auth.join("openrouter.json");
-    assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&file).unwrap();
     assert!(control("logout").output().unwrap().status.success());
     assert!(!file.exists());
-    let status = control("status").output().unwrap();
-    assert_eq!(serde_json::from_slice::<Value>(&status.stdout).unwrap()["openrouter_configured"], false);
+    let help = Command::new(env!("CARGO_BIN_EXE_hrns-control")).arg("--help").output().unwrap();
+    assert!(help.status.success());
+    assert!(!String::from_utf8_lossy(&help.stdout).contains("login-openrouter"));
     fs::remove_dir_all(root).unwrap();
 }

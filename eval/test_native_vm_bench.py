@@ -752,13 +752,19 @@ class HostOnlyProxy(unittest.TestCase):
         return dict(model="chat-model", base_url="https://example.invalid/v1", desktop_decider=model,
                     elastic={"decision": {"models": {model: vm.DECIDERS[model]}, "max_calls": 12}})
 
+    def test_removed_decider_is_refused_even_with_old_grant(self):
+        with self.assertRaises(vm.BenchError):
+            vm.live_config(dict(model="chat-model", base_url="https://example.invalid/v1",
+                                desktop_decider="jev", elastic={"decision": {
+                                    "models": {"jev": "openrouter"}, "max_calls": 12}}), "host-only")
+
     def test_only_one_matching_named_grant_and_no_operator_proxy_override(self):
-        source = self.decision_config("jev")
-        for grant in [{"models": {"jev": backend}, "max_calls": 1}
-                      for backend in ("cloudflare", "https://other.invalid")] + [
-                {"models": {"jev": "openrouter", "clef-2": "cloudflare"}, "max_calls": 2},
-                {"models": {"jev": "openrouter"}, "max_calls": 1, "api_key": "secret"},
-                *[{"models": {"jev": "openrouter"}, "max_calls": n} for n in (0, True, 257)]]:
+        source = self.decision_config("clef-2")
+        for grant in [{"models": {"clef-2": backend}, "max_calls": 1}
+                      for backend in ("other", "https://other.invalid")] + [
+                {"models": {"clef-2": "cloudflare", "clef": "cloudflare"}, "max_calls": 2},
+                {"models": {"clef-2": "cloudflare"}, "max_calls": 1, "api_key": "secret"},
+                *[{"models": {"clef-2": "cloudflare"}, "max_calls": n} for n in (0, True, 257)]]:
             with self.assertRaises(vm.BenchError):
                 vm.live_config(dict(source, elastic={"decision": grant}), "host-only")
         with self.assertRaises(vm.BenchError):
@@ -769,21 +775,21 @@ class HostOnlyProxy(unittest.TestCase):
             auth = Path(tmp) / ".local/share/hrns-control/auth"
             auth.mkdir(parents=True, mode=0o700)
             (auth / "lock").touch(mode=0o600)
-            for model, record, expected in [
-                    ("clef-2", dict(account_id="account-A", api_token="cf-test"), ("cf-test", "account-A")),
-                    ("jev", dict(api_key="or-test"), ("or-test", None))]:
-                path = auth / (vm.DECIDERS[model] + ".json")
-                path.touch(mode=0o600)
-                path.write_text(json.dumps(record))
-                self.assertEqual(vm.decision_credentials(model), expected)
-                path.chmod(0o644)
+            model = "clef-2"
+            record = dict(account_id="account-A", api_token="cf-test")
+            expected = ("cf-test", "account-A")
+            path = auth / (vm.DECIDERS[model] + ".json")
+            path.touch(mode=0o600)
+            path.write_text(json.dumps(record))
+            self.assertEqual(vm.decision_credentials(model), expected)
+            path.chmod(0o644)
+            with self.assertRaises(vm.BenchError):
+                vm.decision_credentials(model)
+            path.chmod(0o600)
+            for field in record:
+                path.write_text(json.dumps(dict(record, **{field: "invalid value"})))
                 with self.assertRaises(vm.BenchError):
                     vm.decision_credentials(model)
-                path.chmod(0o600)
-                for field in record:
-                    path.write_text(json.dumps(dict(record, **{field: "invalid value"})))
-                    with self.assertRaises(vm.BenchError):
-                        vm.decision_credentials(model)
 
     @staticmethod
     def handler(server, path, body):
@@ -854,58 +860,52 @@ class HostOnlyProxy(unittest.TestCase):
     def test_decision_proxy_exact_routes_rewrite_headers_and_bound_bodies(self, connect, credentials, key, proxy):
         server = proxy.return_value.__enter__.return_value
         server.server_port = 12345
-        cf = "/client/v4/accounts/dummy/ai/run/%40cf/cloudflare/clef-2"
-        jev = "/api/v1/decisions"
-        for decider, model, path, host, account in [
-                ("clef-2", "clef-2", cf, "api.cloudflare.com", "account-A"),
-                ("jev", "typesafe/jev-1.14", jev, "openrouter.ai", None)]:
-            connect.reset_mock()
-            credentials.return_value = ("decision-secret", account)
-            source = self.decision_config(decider)
-            with vm.live_proxy(source) as (guest, _):
-                self.assertEqual(guest["decision_base_url"], guest["base_url"])
-                self.assertTrue(guest["base_url"].startswith("http://127.0.0.1:12345/"))
-                for secret in ("decision-secret", "actor-secret", "account-A", "example.invalid"):
-                    self.assertNotIn(secret, json.dumps(guest))
-                prefix = vm.urlsplit(guest["base_url"]).path
-                body = json.dumps({"model": model, "state": "x" * 700000}).encode()
-                for bad in (path, prefix + (jev if path == cf else cf), prefix + path + "?q",
-                            prefix + "/../" + path, "https://other.invalid" + path, prefix + "/chat/completions"):
-                    self.handler(server, bad, body).do_POST()
-                self.handler(server, prefix + path, b'{"model":"other"}').do_POST()
-                self.handler(server, prefix + path, b'{"model":"other","model":"clef-2"}').do_POST()
-                for name, value in [("Transfer-Encoding", "chunked"), ("Content-Length", str(vm.MAX_REQUEST + 1))]:
-                    bad = self.handler(server, prefix + path, body)
-                    del bad.headers[name]
-                    bad.headers[name] = value
-                    bad.do_POST()
-                    self.assertEqual(bad.rfile.tell(), 0)
-                connect.assert_not_called()
-                response = connect.return_value.getresponse.return_value
-                response.status = 200
-                response.headers.get_content_type.return_value = "application/json"
-                response.getheader.return_value = "identity"
-                response.read.return_value = b'{"answers":{}}'
+        path = "/client/v4/accounts/dummy/ai/run/%40cf/cloudflare/clef-2"
+        credentials.return_value = ("decision-secret", "account-A")
+        source = self.decision_config("clef-2")
+        with vm.live_proxy(source) as (guest, _):
+            self.assertEqual(guest["decision_base_url"], guest["base_url"])
+            self.assertTrue(guest["base_url"].startswith("http://127.0.0.1:12345/"))
+            for secret in ("decision-secret", "actor-secret", "account-A", "example.invalid"):
+                self.assertNotIn(secret, json.dumps(guest))
+            prefix = vm.urlsplit(guest["base_url"]).path
+            body = json.dumps({"model": "clef-2", "state": "x" * 700000}).encode()
+            for bad in (path, prefix + "/api/v1/decisions", prefix + path + "?q",
+                        prefix + "/../" + path, "https://other.invalid" + path, prefix + "/chat/completions"):
+                self.handler(server, bad, body).do_POST()
+            self.handler(server, prefix + path, b'{"model":"other"}').do_POST()
+            self.handler(server, prefix + path, b'{"model":"other","model":"clef-2"}').do_POST()
+            for name, value in [("Transfer-Encoding", "chunked"), ("Content-Length", str(vm.MAX_REQUEST + 1))]:
+                bad = self.handler(server, prefix + path, body)
+                del bad.headers[name]
+                bad.headers[name] = value
+                bad.do_POST()
+                self.assertEqual(bad.rfile.tell(), 0)
+            connect.assert_not_called()
+            response = connect.return_value.getresponse.return_value
+            response.status = 200
+            response.headers.get_content_type.return_value = "application/json"
+            response.getheader.return_value = "identity"
+            response.read.return_value = b'{"answers":{}}'
+            handler = self.handler(server, prefix + path, body)
+            handler.do_POST()
+            self.assertEqual(handler.wfile.getvalue(), response.read.return_value)
+            connect.assert_called_once_with("api.cloudflare.com", 443, timeout=90)
+            method, target, sent, headers = connect.return_value.request.call_args.args
+            self.assertEqual((method, target, sent), ("POST", path.replace("/dummy/", "/account-A/"), body))
+            self.assertNotEqual(headers.pop("x-session-affinity"), "untrusted")
+            self.assertEqual(headers, {"Authorization": "Bearer decision-secret", "Content-Type": "application/json",
+                                       "Accept-Encoding": "identity"})
+            for echo in [b'{"key":"decision-secret"}', br'{"key":"decision\u002dsecret"}',
+                         b'{"key":"actor-secret"}', b" " * vm.MAX_RESPONSE + b"{}",
+                         b'{"key":"account-A"}']:
+                response.read.return_value = echo
                 handler = self.handler(server, prefix + path, body)
                 handler.do_POST()
-                self.assertEqual(handler.wfile.getvalue(), response.read.return_value)
-                connect.assert_called_once_with(host, 443, timeout=90)
-                method, target, sent, headers = connect.return_value.request.call_args.args
-                self.assertEqual((method, target, sent), ("POST", path.replace("/dummy/", "/account-A/"), body))
-                if account:
-                    self.assertNotEqual(headers.pop("x-session-affinity"), "untrusted")
-                self.assertEqual(headers, {"Authorization": "Bearer decision-secret", "Content-Type": "application/json",
-                                           "Accept-Encoding": "identity"})
-                for echo in [b'{"key":"decision-secret"}', br'{"key":"decision\u002dsecret"}',
-                             b'{"key":"actor-secret"}', b" " * vm.MAX_RESPONSE + b"{}"] + (
-                                 [b'{"key":"account-A"}'] if account else []):
-                    response.read.return_value = echo
-                    handler = self.handler(server, prefix + path, body)
-                    handler.do_POST()
-                    handler.send_error.assert_called_once_with(502)
-                    self.assertFalse(handler.wfile.getvalue())
-                with self.assertRaises(vm.BenchError):
-                    vm.proxy_routes(dict(source, model="decision-secret"), "actor-secret", "dummy")
+                handler.send_error.assert_called_once_with(502)
+                self.assertFalse(handler.wfile.getvalue())
+            with self.assertRaises(vm.BenchError):
+                vm.proxy_routes(dict(source, model="decision-secret"), "actor-secret", "dummy")
 
     @patch.object(vm.subprocess, "Popen")
     @patch.object(vm, "command")

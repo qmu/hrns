@@ -256,7 +256,7 @@ impl Provider {
             let mut request = request;
             #[cfg(feature = "http")]
             let brokered = brokered || (self.config.decision_base_url.is_some()
-                && matches!(url, "cloudflare" | "openrouter"));
+                && url == "cloudflare");
             let size = crate::decision::validate(&mut request, brokered)?;
             (request, size)
         };
@@ -292,14 +292,14 @@ impl Provider {
                 bail!("{}", reply["error"]["message"].as_str().unwrap_or("decision refused"));
             }
             response
-        } else if matches!(url, "cloudflare" | "openrouter") {
+        } else if url == "cloudflare" {
             #[cfg(all(feature = "full", feature = "http"))]
             {
                 let base = self.config.decision_base_url.as_deref()
                     .filter(|_| crate::decision::backend(&model) == Some(url))
                     .context("named decisions require a broker or matching decision proxy")?;
                 crate::controller::inference::decision::proxy(
-                    base, request, crate::responses::cache_key(), self.config.http_timeout_secs, deadline)
+                    base, request, self.config.http_timeout_secs, deadline)
             }
             #[cfg(not(all(feature = "full", feature = "http")))]
             bail!("named decisions require a broker")

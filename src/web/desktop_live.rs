@@ -242,7 +242,40 @@ pub(super) struct Server {
     path: PathBuf,
     node: (u64, u64),
     _lock: fs::File,
+    _wake: UnixStream,
 }
+// Closing the server's end of the pair wakes poll even with no publishers.
+fn idle_wait(listener: i32, wake: i32) -> bool {
+    let mut fds = [listener, wake].map(|fd| libc::pollfd {
+        fd, events: libc::POLLIN, revents: 0,
+    });
+    loop {
+        if unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } >= 0 {
+            return fds[1].revents == 0 && fds[0].revents & libc::POLLIN != 0;
+        }
+        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return false;
+        }
+    }
+}
+
+#[test]
+fn edges_idle_wait_does_not_wake_on_timer() {
+    let (listener, _peer) = UnixStream::pair().unwrap();
+    let (wake, stop) = UnixStream::pair().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(idle_wait(listener.as_raw_fd(), wake.as_raw_fd()));
+    });
+    assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+    drop(stop);
+    assert!(!rx.recv_timeout(Duration::from_secs(1)).unwrap());
+    let (listener, mut peer) = UnixStream::pair().unwrap();
+    let (wake, _stop) = UnixStream::pair().unwrap();
+    peer.write_all(&[1]).unwrap();
+    assert!(idle_wait(listener.as_raw_fd(), wake.as_raw_fd()));
+}
+
 impl Drop for Server {
     fn drop(&mut self) {
         self.hub.closed.store(true, Ordering::Release);
@@ -279,7 +312,9 @@ impl Server {
         let node = socket_identity(&path)?;
         listener.set_nonblocking(true)?;
         let hub = Arc::new(Hub::default());
+        let (wake, stop) = UnixStream::pair()?;
         let server = Self {
+            _wake: stop,
             hub: hub.clone(),
             turn: None,
             last: None,
@@ -290,7 +325,7 @@ impl Server {
         thread::Builder::new()
             .name("live-receiver".into())
             .spawn(move || {
-                while !hub.closed.load(Ordering::Acquire) {
+                while idle_wait(listener.as_raw_fd(), wake.as_raw_fd()) && !hub.closed.load(Ordering::Acquire) {
                     match listener.accept() {
                         Ok((io, _)) => {
                             if io.set_nonblocking(false).is_ok() && let Ok(pid) = check_peer(&io) {
@@ -298,7 +333,9 @@ impl Server {
                                 hub.end();
                             }
                         }
-                        Err(_) => thread::sleep(Duration::from_millis(25)),
+                        Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                            | io::ErrorKind::ConnectionAborted) => continue,
+                        Err(_) => break,
                     }
                 }
             })?;
@@ -423,6 +460,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn edges_idle_receiver_wakes_on_drop() {
+        let directory = crate::supervisor::scoped::Directory::new().unwrap();
+        let state = Confined::private_state(&directory.0).unwrap();
+        let server = Server::open(&directory.0, &state).unwrap();
+        let hub = Arc::downgrade(&server.hub);
+        let path = server.path.clone();
+        drop(server);
+        assert!(!path.exists());
+        let start = Instant::now();
+        while hub.upgrade().is_some() {
+            assert!(start.elapsed() < Duration::from_secs(1));
+            thread::yield_now();
+        }
+    }
+
+    #[test]
     fn web_desktop_stop_and_exit_revoke_the_feed_before_the_next_turn() {
         let directory = crate::supervisor::scoped::Directory::new().unwrap();
         let mut server = Server {
@@ -432,6 +485,7 @@ mod tests {
             path: directory.0.join("unused"),
             node: (0, 0),
             _lock: fs::File::open(&directory.0).unwrap(),
+            _wake: UnixStream::pair().unwrap().0,
         };
         let mut auth = WebAuth::default();
         let owner = super::super::tests::desktop_session(&mut auth);

@@ -12,11 +12,24 @@ unsafe extern "C" {
     fn desktop_overlay(parent: i32);
 }
 
+fn overlay_parent(parent: i32, actual: i32) -> bool {
+    parent == actual && crate::spawn::same_binary(parent)
+}
+
+#[test]
+fn edges_overlay_requires_same_executable() {
+    let pid = std::process::id() as i32;
+    assert!(overlay_parent(pid, pid));
+    assert!(!overlay_parent(pid, 1));
+    for other in [-1, 0, 1, unsafe { libc::getppid() }] {
+        assert!(!overlay_parent(other, other));
+    }
+}
+
 pub(crate) fn overlay_main() {
     if std::env::var_os(crate::spawn::LAUNCHED).is_some()
         && let Some(parent) = std::env::args().nth(2).and_then(|v| v.parse::<i32>().ok())
-        && parent > 1
-        && parent == unsafe { libc::getppid() }
+        && overlay_parent(parent, unsafe { libc::getppid() })
     {
         unsafe { desktop_overlay(parent) }
     }
@@ -40,9 +53,6 @@ pub(super) fn decision_label(config: &crate::config::Config, provider: &str) -> 
                 .take(96)
                 .collect::<String>()
         );
-    }
-    if name == "jev" {
-        return "OpenRouter (jev)".into();
     }
     let endpoint = config.elastic["decision"]["models"][name]
         .as_str()

@@ -4,6 +4,25 @@ use std::{ffi::OsStr,process::Command};
 
 pub(crate) const LAUNCHED: &str = "HRNS_LAUNCHED_BY_HRNS";
 
+#[cfg(feature = "full")]
+pub(crate) fn same_binary(pid: i32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    if pid <= 1 { return false; }
+    #[cfg(target_os = "macos")]
+    let peer = {
+        let mut path = [0u8; 4096];
+        let n = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+        if n <= 0 { return false; }
+        let Ok(path) = std::str::from_utf8(&path[..n as usize]) else { return false };
+        std::fs::metadata(path.trim_end_matches('\0'))
+    };
+    #[cfg(not(target_os = "macos"))]
+    let peer = std::fs::metadata(format!("/proc/{pid}/exe"));
+    let Ok(peer) = peer else { return false };
+    let Ok(own) = std::env::current_exe().and_then(std::fs::metadata) else { return false };
+    (peer.dev(), peer.ino()) == (own.dev(), own.ino())
+}
+
 pub(crate) fn agent(parent:Access,requested:Access)->Result<Command> {
     agent_executable(std::env::current_exe()?,parent,requested)
 }

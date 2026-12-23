@@ -148,17 +148,10 @@ fn status(store: &Store) -> Result<Value> {
     }
     let cloudflare_configured = store.load("cloudflare.json")?.as_ref()
         .map(cloudflare_credentials).transpose()?.is_some();
-    let openrouter_configured = store.load("openrouter.json")?.as_ref()
-        .map(openrouter_key).transpose()?.is_some();
     Ok(
-        json!({"openrouter_configured":openrouter_configured,"cloudflare_configured":cloudflare_configured,"signed_in":signed_in,"reauthentication_required":reauthentication_required,
+        json!({"cloudflare_configured":cloudflare_configured,"signed_in":signed_in,"reauthentication_required":reauthentication_required,
         "refresh_needed":refresh_needed,"inference_scope":inference_scope,"usage_paused":usage_paused}),
     )
-}
-
-fn openrouter_key(value: &Value) -> Result<&str> {
-    value["api_key"].as_str().filter(|key| !key.is_empty() && key.len() <= 512
-        && key.bytes().all(|b| b.is_ascii_graphic())).context("invalid OpenRouter API key")
 }
 
 fn cloudflare_credentials(value: &Value) -> Result<(&str, &str)> {
@@ -200,11 +193,11 @@ pub fn entry(mut args: impl Iterator<Item = String>) -> Result<()> {
     if command == "--help" || command == "-h" {
         if cfg!(feature = "native-oauth") {
             if !cfg!(feature = "evaluation-compat") {
-                println!("hrns-control <status|resume-usage|refresh|login|login-anthropic|login-gemini|login-openai|login-cloudflare|login-openrouter> [--auth-dir PATH]\nhrns-control serve --run-dir PATH --model MODEL [--budget-dir PATH] [--models JSON_ARRAY] [--efforts JSON_ARRAY] [--decision JSON_OBJECT] [--auth-dir PATH] [--effort default|low|medium|high|xhigh|max] [--reasoning-summary auto] [--verbosity low|medium|high] [--max-requests N] [--max-tokens N] [--max-output-tokens N] [--input-token-bound N] [--anthropic-thinking adaptive|disabled] [--timeout SECONDS] [--total-timeout SECONDS] [--recover-stale-socket]\nLogin, refresh and inference run natively. Login prints a browser authorization URL. Evaluation gateway requires evaluation-compat.");
+                println!("hrns-control <status|resume-usage|refresh|login|login-anthropic|login-gemini|login-openai|login-cloudflare> [--auth-dir PATH]\nhrns-control serve --run-dir PATH --model MODEL [--budget-dir PATH] [--models JSON_ARRAY] [--efforts JSON_ARRAY] [--decision JSON_OBJECT] [--auth-dir PATH] [--effort default|low|medium|high|xhigh|max] [--reasoning-summary auto] [--verbosity low|medium|high] [--max-requests N] [--max-tokens N] [--max-output-tokens N] [--input-token-bound N] [--anthropic-thinking adaptive|disabled] [--timeout SECONDS] [--total-timeout SECONDS] [--recover-stale-socket]\nLogin, refresh and inference run natively. Login prints a browser authorization URL. Evaluation gateway requires evaluation-compat.");
                 return Ok(());
             }
             println!(
-                "hrns-control <status|resume-usage|refresh|login|login-anthropic|login-gemini|login-openai|login-cloudflare|login-openrouter> [--auth-dir PATH]\nhrns-control serve --run-dir PATH --model MODEL [--budget-dir PATH] [--models JSON_ARRAY] [--efforts JSON_ARRAY] [--decision JSON_OBJECT] [--auth-dir PATH] [--effort default|low|medium|high|xhigh|max] [--reasoning-summary auto] [--verbosity low|medium|high] [--max-requests N] [--max-tokens N] [--max-output-tokens N] [--input-token-bound N] [--anthropic-thinking adaptive|disabled] [--timeout SECONDS] [--total-timeout SECONDS] [--recover-stale-socket] [--request-profile hrns-strict-v1|opencode-mcp-v2|opencode-native-v1|codex-native-v1|codex-common-mcp-v1|codex-anthropic-text-mcp-v1|pi-anthropic-text-v1|opencode-anthropic-text-v1|claude-messages-v1]\nhrns-control gateway accepts the same model/budget options as serve and writes a private http-access.json (strict hrns by default; explicit client profiles; buffered validated client SSE events). Native claude-messages-v1 requires gateway, explicit thinking/input bound and exact optional --messages-beta / --messages-browser-access true grants; preserves original native JSON/SSE with a 256 KiB response buffer.\nPortable codex-anthropic-text-mcp-v1 requires one Claude model, disabled thinking and explicit input/output bounds; rejects opaque history and returns text/tool-only Responses.\n--input-token-bound freezes a parent-proved input allowance for a single direct Anthropic model; reserves input plus unchanged output and halts on unknown usage.\nLogin, refresh and inference run natively. Login prints a browser authorization URL."
+                "hrns-control <status|resume-usage|refresh|login|login-anthropic|login-gemini|login-openai|login-cloudflare> [--auth-dir PATH]\nhrns-control serve --run-dir PATH --model MODEL [--budget-dir PATH] [--models JSON_ARRAY] [--efforts JSON_ARRAY] [--decision JSON_OBJECT] [--auth-dir PATH] [--effort default|low|medium|high|xhigh|max] [--reasoning-summary auto] [--verbosity low|medium|high] [--max-requests N] [--max-tokens N] [--max-output-tokens N] [--input-token-bound N] [--anthropic-thinking adaptive|disabled] [--timeout SECONDS] [--total-timeout SECONDS] [--recover-stale-socket] [--request-profile hrns-strict-v1|opencode-mcp-v2|opencode-native-v1|codex-native-v1|codex-common-mcp-v1|codex-anthropic-text-mcp-v1|pi-anthropic-text-v1|opencode-anthropic-text-v1|claude-messages-v1]\nhrns-control gateway accepts the same model/budget options as serve and writes a private http-access.json (strict hrns by default; explicit client profiles; buffered validated client SSE events). Native claude-messages-v1 requires gateway, explicit thinking/input bound and exact optional --messages-beta / --messages-browser-access true grants; preserves original native JSON/SSE with a 256 KiB response buffer.\nPortable codex-anthropic-text-mcp-v1 requires one Claude model, disabled thinking and explicit input/output bounds; rejects opaque history and returns text/tool-only Responses.\n--input-token-bound freezes a parent-proved input allowance for a single direct Anthropic model; reserves input plus unchanged output and halts on unknown usage.\nLogin, refresh and inference run natively. Login prints a browser authorization URL."
             );
         } else {
             println!(
@@ -215,12 +208,12 @@ pub fn entry(mut args: impl Iterator<Item = String>) -> Result<()> {
     }
     if !matches!(
         command.as_str(),
-        "status" | "resume-usage" | "refresh" | "login" | "login-anthropic" | "login-gemini" | "login-openai" | "login-cloudflare" | "login-openrouter" | "logout"
+        "status" | "resume-usage" | "refresh" | "login" | "login-anthropic" | "login-gemini" | "login-openai" | "login-cloudflare" | "logout"
     ) {
         bail!("unsupported native controller command");
     }
     let mut args = args.peekable();
-    if matches!(command.as_str(), "login" | "login-anthropic" | "login-gemini" | "login-openai" | "login-cloudflare" | "login-openrouter")
+    if matches!(command.as_str(), "login" | "login-anthropic" | "login-gemini" | "login-openai" | "login-cloudflare")
         && matches!(args.peek().map(String::as_str), Some("--help" | "-h"))
     {
         args.next();
@@ -228,8 +221,6 @@ pub fn entry(mut args: impl Iterator<Item = String>) -> Result<()> {
         println!("hrns control {command} [--auth-dir PATH]");
         if command == "login" {
             println!("ChatGPT アカウントをブラウザで認証します。期限が切れたら同じコマンドで新しい認証を開始できます。");
-        } else if command == "login-openrouter" {
-            println!("Jev の判定に使う OpenRouter API キーを標準入力から読み込みます。対話端末では入力を表示しません。");
         } else if command == "login-cloudflare" {
             println!("Cloudflare のアカウント ID と API トークンを標準入力から順に 1 行ずつ読み込みます。対話端末では入力を表示しません。");
         } else if command == "login-gemini" {
@@ -240,13 +231,13 @@ pub fn entry(mut args: impl Iterator<Item = String>) -> Result<()> {
             println!("Anthropic API キーを標準入力から読み込みます。対話端末では入力は表示されません。");
         }
         println!("既定の保存先は ~/.local/share/hrns-control/auth です。");
-        if cfg!(feature = "full") && !matches!(command.as_str(), "login-cloudflare" | "login-openrouter") {
+        if cfg!(feature = "full") && command != "login-cloudflare" {
             println!("セッション画面では /login で接続先を追加し、/accounts で切り替えられます。");
         }
         if !cfg!(feature = "native-oauth") { println!("この接続には native-oauth 機能が必要です。"); }
         return Ok(());
     }
-    if matches!(command.as_str(), "refresh" | "login" | "login-anthropic" | "login-gemini" | "login-openai" | "login-cloudflare" | "login-openrouter") && !cfg!(feature = "native-oauth") {
+    if matches!(command.as_str(), "refresh" | "login" | "login-anthropic" | "login-gemini" | "login-openai" | "login-cloudflare") && !cfg!(feature = "native-oauth") {
         bail!("native OAuth is not compiled in");
     }
     let mut directory = None;
@@ -268,8 +259,7 @@ pub fn entry(mut args: impl Iterator<Item = String>) -> Result<()> {
             .context("set HOME or --auth-dir")?
             .join(".local/share/hrns-control/auth"),
     };
-    if matches!(command.as_str(), "login-anthropic" | "login-gemini" | "login-openai" | "login-cloudflare" | "login-openrouter") {
-        let openrouter = command == "login-openrouter";
+    if matches!(command.as_str(), "login-anthropic" | "login-gemini" | "login-openai" | "login-cloudflare") {
         let cloudflare = command == "login-cloudflare";
         let gemini = command == "login-gemini";
         let openai = command == "login-openai";
@@ -298,7 +288,7 @@ pub fn entry(mut args: impl Iterator<Item = String>) -> Result<()> {
         let result = if cloudflare {
             read("Cloudflare account ID").and_then(|id| read("Cloudflare API token").map(|token| (Some(id), token)))
         } else {
-            read(if openrouter { "OpenRouter API key" } else if gemini { "Gemini API key" } else if openai { "OpenAI API key" } else { "Anthropic API key" })
+            read(if gemini { "Gemini API key" } else if openai { "OpenAI API key" } else { "Anthropic API key" })
                 .map(|key| (None, key))
         };
         if tty { unsafe { libc::tcsetattr(0, libc::TCSANOW, &saved); } }
@@ -311,13 +301,6 @@ pub fn entry(mut args: impl Iterator<Item = String>) -> Result<()> {
             cloudflare_credentials(&value)?;
             store.save("cloudflare.json", &value)?;
             println!("Cloudflare credentials stored.");
-            return Ok(());
-        }
-        if openrouter {
-            let value = json!({"api_key":key});
-            openrouter_key(&value)?;
-            store.save("openrouter.json", &value)?;
-            println!("OpenRouter API key stored.");
             return Ok(());
         }
         if openai {

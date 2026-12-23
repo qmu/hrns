@@ -96,9 +96,7 @@ Check the app named by hrns against System Settings, grant access and retry. mac
 
 By default, without a Clef-2 grant, the session chat model handles decisions. Choose a vision-capable model. No Cloudflare key is needed. See [configuration and budgets](https://github.com/qmu/hrns/blob/main/docs/desktop-use.md).
 
-To use TypeSafe Jev, store your key with `hrns control login-openrouter`. In the parent config, set `"desktop_decider":"jev"`, grant `{"jev":"openrouter"}` in `elastic.decision.models` and set a positive `elastic.decision.max_calls` limit. OpenRouter receives the questions and any window images needed for the decision.
-
-For [VM trials with Clef-2 or Jev](https://github.com/qmu/hrns/blob/main/docs/desktop-use.md#vm-text-benchmark), sign in on the host. The driver sets the guest's `decision_base_url` and the host proxy adds credentials. Keep keys and account IDs out of the config file.
+For [VM trials with Clef-2](https://github.com/qmu/hrns/blob/main/docs/desktop-use.md#vm-text-benchmark), sign in on the host. The driver sets the guest's `decision_base_url` and the host proxy adds credentials. Keep keys and account IDs out of the config file.
 
 ```sh
 hrns --preset full --access full --config /operator/hrns.json --extensions +desktop_use
@@ -122,7 +120,7 @@ If a run stops with `completion_unconfirmed`, check `completion_check` in the la
 
 The verifier sees screen echoes of read values and edits absent from the goal as stable placeholders, with surrounding text preserved. It receives images only when those values cannot be visible. When local evidence shows an effect, an external-block judgment uses one of the three attempts before stopping.
 
-Add `--voice` or type `/voice` in the TUI. Allow Microphone and Speech Recognition. Press Ctrl+T to start recording and again to finish. Type `/voice` to disable it. Recognition runs on the Mac. By default, final transcripts go to the parent model. The Mac speaks short replies. Say “stop stop” or press Esc twice to stop.
+On macOS, enable `--voice` or type `/voice` in the Full TUI before starting the turn. Allow Microphone and Speech Recognition. Press Ctrl+T to start recording and again to finish. Type `/voice` to disable it. Recognition runs on the Mac. By default, final transcripts go to the parent model. The Mac speaks short replies. Say “stop stop” or press Esc twice to stop.
 
 The system locale is the default. Set `"voice_locale": "en-US"` to choose US English. With `"voice_mode": "open"`, continuous listening sends final transcripts, including background speech, to the decider except for local controls. Only speech with a `for_agent` probability of at least 0.70 is accepted. Speech cannot approve actions.
 
@@ -156,13 +154,13 @@ If Save is disabled, the worker checks that the screen is unlocked and the app i
 
 During Save, a sheet, dialog or alert stops the run with `confirmation_required`. The worker leaves the panel untouched. Saving requires a change in the same file’s modification time. Missing timestamps stop the run with `effect_not_observed`. If the timestamp remains unchanged after the process receives the shortcut, the worker stops with `unsupported_in_background`.
 
-With Clef or Jev, when the actor reports completion after an action, hrns observes the window again. The decider compares the views before and after the last action, including web page text. If only the decider refuses completion, hrns can use one remaining actor call for a fresh review of the goal and observations. To catch copying errors, the same actor model receives the actual values read and entered. The completion check by the decider, the action gate and the step log omit these values.
+With Clef, when the actor reports completion after an action, hrns observes the window again. The decider compares the views before and after the last action, including web page text. If only the decider refuses completion, hrns can use one remaining actor call for a fresh review of the goal and observations. To catch copying errors, the same actor model receives the actual values read and entered. The completion check by the decider, the action gate and the step log omit these values.
 
 The review sends no images and cannot trigger another action. Shortened labels still allow review. If the last step shows `completion_review` as `incomplete`, check `completion_incomplete` for the first cause. Even when supported, the result is `answered` with `verified: false`. Missing evidence or a changed final view leaves completion unconfirmed.
 
 If a background edit still shows the old value, hrns checks the same field up to three more times. It stops if the target changes or the field shows a value other than the old or requested text.
 
-With Clef or Jev, try “Switch to the Billing tab and tell me the current balance.” After the action, hrns checks that the named tab is selected and returns a line of text from the current view. For failed answers, check `actor_failure` in the step log. After the helper starts, a draw failure disables the overlay in background mode and records the reason as `overlay_lost` in the affected step. Guide and drive stop on draw failures.
+With Clef, try “Switch to the Billing tab and tell me the current balance.” After the action, hrns checks that the named tab is selected and returns a line of text from the current view. For failed answers, check `actor_failure` in the step log. After the helper starts, a draw failure disables the overlay in background mode and records the reason as `overlay_lost` in the affected step. Guide and drive stop on draw failures.
 
 “Scroll down”, “find” and “undo” use background scroll areas and menu items by default. With `"desktop_allow_drive": true` they send keys to a focused target in front. Back, forward, reload and new tab are restricted to supported browsers. Open listening filters these commands first.
 

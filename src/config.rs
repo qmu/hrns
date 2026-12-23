@@ -1558,9 +1558,11 @@ impl Config {
                     "desktop_feedback_ms" => c.desktop_feedback_ms = value.as_u64()
                         .filter(|n| *n <= 5000).context("desktop_feedback_ms must be 0..5000")?,
                     #[cfg(feature = "full")]
+                    "desktop_decider" if value == "jev" => bail!("jev is no longer supported. Choose chat, clef-2, clef or clef-flash"),
+                    #[cfg(feature = "full")]
                     "desktop_decider" => c.desktop_decider = Some(value.as_str()
                         .filter(|s| *s == "chat" || crate::decision::backend(s).is_some())
-                        .context("desktop_decider must be clef-2, clef, clef-flash, jev or chat")?.into()),
+                        .context("desktop_decider must be clef-2, clef, clef-flash or chat")?.into()),
                     #[cfg(all(feature = "full", feature = "http"))]
                     "decision_base_url" => c.decision_base_url = Some(value.as_str()
                         .context("decision_base_url must be a string")?.into()),
@@ -1870,7 +1872,6 @@ impl Config {
         if let Some(models) = value.pointer_mut("/elastic/decision/models").and_then(Value::as_object_mut) {
             models.retain(|name, endpoint| {
                 let Some(backend) = crate::decision::backend(name) else { return false };
-                if name == "jev" && *endpoint != backend { return false; }
                 *endpoint = json!(backend);
                 true
             });
@@ -1917,10 +1918,7 @@ impl Config {
 
     pub(crate) fn decision_route(&self, model: &str) -> bool {
         if self.parent_stdio { return false; }
-        if model == "jev" {
-            return cfg!(feature = "full") && self.elastic["decision"]["models"][model] == "openrouter"
-                && self.elastic["decision"]["max_calls"].as_u64().unwrap_or(0) > 0;
-        }
+        if model == "jev" { return false; }
         if !self.brokered() { return true; }
         #[cfg(feature = "full")]
         { crate::decision::backend(model).is_some() }
@@ -2155,17 +2153,14 @@ impl Config {
             for (key, value) in object {
                 let valid = match key.as_str() {
                     "max_output_tokens" => value.as_u64().is_some_and(|n| (1..=32768).contains(&n)),
+                    "decision" if value["models"].get("jev").is_some() => bail!("jev is no longer supported. Remove the decision grant"),
                     "decision" => value.get("models").and_then(Value::as_object).is_some_and(|models| {
                         value.as_object().is_some_and(|o| o.keys().all(|k| k == "models" || k == "max_calls"))
                             && value.get("max_calls").is_none_or(|n| n.as_u64().is_some_and(|n| n <= 256))
                             && models.len() <= 8
                             && models.iter().all(|(name, url)| !name.is_empty() && name.len() <= 64
-                                && if name == "jev" {
-                                    cfg!(feature = "full") && url == "openrouter"
-                                } else {
-                                    url.as_str().is_some_and(|u| (u.starts_with("https://") && u.len() <= 512)
-                                        || (cfg!(feature = "full") && u == "cloudflare"))
-                                })
+                                && url.as_str().is_some_and(|u| (u.starts_with("https://") && u.len() <= 512)
+                                    || (cfg!(feature = "full") && u == "cloudflare")))
                     }),
                     "efforts" => value.as_array().is_some_and(|items| {
                         items.len() <= 8 && items.iter().all(|i| i.as_str().is_some_and(|t| !t.is_empty() && t.len() <= 128))

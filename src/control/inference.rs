@@ -302,10 +302,6 @@ pub trait Provider {
     fn workers_ai(&self, _url: &str, _token: &str, _session: &str, _body: &Value) -> Result<Value> {
         bail!("Workers AI unavailable")
     }
-    #[cfg(feature = "full")]
-    fn openrouter_decision(&self, _url: &str, _key: &str, _body: &Value) -> Result<Value> {
-        bail!("OpenRouter unavailable")
-    }
     #[cfg(all(feature = "full", target_os = "macos"))]
     fn warm(&self, _endpoint: &'static str) {}
     fn computer_mode(&mut self) {}
@@ -400,11 +396,7 @@ impl Provider for HttpProvider {
     fn desktop_deadline(&mut self, end: std::time::Instant) { self.desktop_deadline = Some(end); }
     #[cfg(feature = "full")]
     fn workers_ai(&self, url: &str, token: &str, session: &str, body: &Value) -> Result<Value> {
-        decision::post(self.post(url)?, token, Some(session), body)
-    }
-    #[cfg(feature = "full")]
-    fn openrouter_decision(&self, url: &str, key: &str, body: &Value) -> Result<Value> {
-        decision::post(self.post(url)?, key, None, body)
+        decision::post(self.post(url)?, token, session, body)
     }
     #[cfg(all(feature = "full", target_os = "macos"))]
     fn warm(&self, endpoint: &'static str) {

@@ -319,6 +319,25 @@ pub(crate) enum TurnMode {
     McpRefresh,
 }
 
+#[cfg(target_os="macos")]
+fn needs_voice_key(args: &Args, compact: bool, plugins: &[String]) -> bool {
+    args.voice && args.preset == "full" && !args.web && !compact && plugins.iter().any(|s| s == "desktop_use")
+}
+
+#[cfg(target_os="macos")]
+#[test]
+fn edges_voice_key_requires_active_source() {
+    let mut args = Args::parse_from(["--preset".to_owned(), "full".to_owned()].into_iter()).unwrap().unwrap();
+    let plugins = ["desktop_use".to_owned()];
+    assert!(!needs_voice_key(&args, false, &plugins));
+    args.voice = true;
+    assert!(needs_voice_key(&args, false, &plugins));
+    assert!(!needs_voice_key(&args, true, &plugins));
+    assert!(!needs_voice_key(&args, false, &[]));
+    args.web = true;
+    assert!(!needs_voice_key(&args, false, &plugins));
+}
+
 pub(super) fn start_with_queue_delivery(args:&Args,parent_config:&Config,config:Option<&PathBuf>,prompt:&str,mode:TurnMode,
     queue_config:Option<&Config>,delivery:Option<&[String]>,deferred:Option<DeferredTurn>,
     #[cfg(target_os="macos")] desktop: Option<crate::desktop::WebGrant>) -> Result<(Process,Receiver<WorkerMessage>)> {
@@ -416,7 +435,7 @@ pub(super) fn start_with_queue_delivery(args:&Args,parent_config:&Config,config:
         #[cfg(target_os="macos")]
         voice,
         #[cfg(target_os="macos")]
-        voice_key: (args.preset=="full" && !args.web && !compact && plan.plugins.iter().any(|s|s=="desktop_use"))
+        voice_key: needs_voice_key(args, compact, &plan.plugins)
             .then(crate::desktop::voice::spool::start).transpose()?,
         session:args.session.clone(),operation:match mode{TurnMode::Prompt=>"prompt",TurnMode::Resume=>"resume",TurnMode::Compact=>"compact",TurnMode::McpRefresh=>"refresh"}.into(),
         surface:if args.web{"web"}else{"tui"}.into(),nonce:handoff.as_ref().map(|h|h.nonce.clone()),
@@ -846,15 +865,6 @@ pub(crate) fn broker_with_budget(config:&Config,model:&str,budget:Option<&Path>,
 mod broker_route_tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
-
-    #[test]
-    fn jev_grant_passes_only_the_alias_and_allowance() {
-        let mut config = Config { elastic:json!({"decision":{"models":{"jev":"openrouter"},
-            "max_calls":24}}), ..Config::default() };
-        assert_eq!(decision_grant(&config), Some(json!({"models":["jev"],"max_calls":24})));
-        config.elastic["decision"]["max_calls"] = json!(0);
-        assert_eq!(decision_grant(&config), None);
-    }
 
     #[test]
     fn selected_account_is_passed_to_broker_command() {

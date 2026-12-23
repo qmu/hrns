@@ -11,7 +11,8 @@ pub(super) struct Voice {
 }
 
 impl Voice {
-    fn off(&mut self) {
+    fn off(&mut self, args: &mut Args) {
+        args.voice = false;
         self.source = None;
         self.pending.clear();
     }
@@ -41,13 +42,14 @@ impl Voice {
 impl Tui {
     pub(super) fn toggle_voice(&mut self) {
         if self.voice.source.is_some() {
-            self.voice.off();
+            self.voice.off(&mut self.conversation.args);
             push(&mut self.log, "音声入力をオフにしました。");
         } else {
-            let c = &self.conversation;
+            let c = &mut self.conversation;
             match Session::new(&c.args, &c.config) {
                 Ok(source) => {
                     self.voice.source = Some(source);
+                    c.args.voice = true;
                     push(
                         &mut self.log,
                         if c.config.voice_open {
@@ -64,7 +66,7 @@ impl Tui {
     }
 
     fn voice_error(&mut self, reason: String) {
-        self.voice.off();
+        self.voice.off(&mut self.conversation.args);
         push(
             &mut self.log,
             format!("音声入力を停止しました。{reason} テキスト入力は引き続き使えます。"),
@@ -73,7 +75,7 @@ impl Tui {
     }
 
     fn voice_stop(&mut self) {
-        self.voice.off();
+        self.voice.off(&mut self.conversation.args);
         self.conversation.pending_submission = None;
         self.send_now = false;
         if let Some((process, _)) = &mut self.worker {
@@ -176,7 +178,7 @@ impl Tui {
         };
         let args = &self.conversation.args;
         if source.session != args.session {
-            self.voice.off();
+            self.voice.off(&mut self.conversation.args);
             push(
                 &mut self.log,
                 "セッション切り替えのため音声入力を停止しました。",
