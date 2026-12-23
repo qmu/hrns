@@ -9794,6 +9794,31 @@ fn sure_chat_done_freshly_checks_an_unjudged_dispatch() {
 }
 
 #[test]
+fn a_missing_target_is_planned_again_only_once() {
+    for again in [false, true] {
+        let mut b = Fake {
+            planner_model: Some("fixture-planner"),
+            chat: true,
+            ..Default::default()
+        };
+        let mut replies = vec![mail_plan("press #9")];
+        if again {
+            replies.push(mail_plan("press #8"));
+        } else {
+            replies.extend([mail_plan("press #1"), review(true)]);
+        }
+        let (result, rows) = simulate(&mut b, false, replies, 4, 8);
+        assert_eq!(rows[0]["target_retry"], true, "{rows:?}");
+        assert_eq!(rows[0]["outcome"], "continue");
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        let expected = if again { "invalid_target" } else { "confirmation_required" };
+        assert_eq!(result["stop_reason"], expected, "{rows:?}");
+        assert!(b.actions.is_empty());
+        assert_eq!(b.gate_requests.borrow().len(), usize::from(!again));
+    }
+}
+
+#[test]
 fn the_reviewer_reads_the_window_text_as_untrusted_data() {
     let mut b = Fake {
         planner_model: Some("fixture-planner"),

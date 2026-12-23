@@ -988,6 +988,8 @@ struct Runner<'a> {
     before_action: Option<BeforeAction>,
     unjudged_dispatch: Option<BeforeAction>,
     fresh_done_used: bool,
+    // One choice of a control that does not exist is planned again.
+    target_retry: Option<bool>,
     steps: u64,
     last_action_step: u64,
     journal: Vec<u8>,
@@ -1320,6 +1322,10 @@ impl Runner<'_> {
         let first = self.steps;
         state["steps_remaining"] = json!((self.limit() - first + 1).min(plan::MAX_LINES as u64));
         state["replan"] = json!(self.replan);
+        if self.target_retry == Some(true) {
+            self.target_retry = Some(false);
+            state["rejected_command"] = json!("The last command was not sent. Its ID, control or coordinates do not exist or do not accept it. Choose again from ax and the window.");
+        }
         state["sheet"] = json!(view.surface.sheet);
         let protected = !self.memory.reads.is_empty()
             || !self.memory.protected(&self.goal).is_empty()
@@ -1632,6 +1638,18 @@ impl Runner<'_> {
         }
         self.record_plan_totals(journal_start, executed, batch_end)?;
         self.check()?;
+        // Before the gate nothing was approved, previewed or sent.
+        if self.target_retry.is_none()
+            && self.steps < self.limit()
+            && self.row["gate_layer"].is_null()
+            && self.row["dispatch"].is_null()
+            && fed.as_ref().is_err_and(|error| error.to_string() == "invalid_target")
+        {
+            self.target_retry = Some(true);
+            self.row["target_retry"] = json!(true);
+            self.replan = true;
+            return Ok("continue");
+        }
         fed.inspect_err(|error| {
             if error.to_string() == "decision_failed" {
                 self.plan_failure("invalid_plan");
@@ -4387,6 +4405,7 @@ fn execute_inner(
         before_action: None,
         unjudged_dispatch: None,
         fresh_done_used: false,
+        target_retry: None,
         backend,
         broker,
         active,
