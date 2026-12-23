@@ -3,8 +3,8 @@ use super::{
     pointer::{self, PointerSpeed},
     policy::*,
     run::{
-        Backend, Dispatch, Input, ObservationLoss, ReadChoice, SaveRoute, Surface, TargetChanged,
-        View,
+        Backend, Dispatch, FrameState, Input, ObservationLoss, ReadChoice, SaveRoute, Surface,
+        TargetChanged, View,
     },
     spoken,
 };
@@ -1662,6 +1662,13 @@ impl Backend for Mac {
         Ok(())
     }
 
+    fn verify_image_window(&self, expected: [f64; 4]) -> Result<()> {
+        if self.window()?.rect() != Some(expected) {
+            return Err(Box::new(TargetChanged("image_window")));
+        }
+        Ok(())
+    }
+
     fn switch_app(&mut self, index: usize) -> Result<()> {
         let slot = self.apps.get(index).context("app_not_bound")?;
         self.verify_all_pins()?;
@@ -2045,7 +2052,8 @@ impl Backend for Mac {
             })
             .collect::<Vec<_>>();
         let previous_ids = std::mem::replace(&mut self.field_ids, field_ids);
-        let (frame, jpeg) = self.frame();
+        let capture_window = chat_planner.then(|| self.window.as_ref().and_then(Owned::rect));
+        let (mut frame, mut jpeg) = self.frame();
         let (_, current_sheet) = self.observation_window()?;
         let has_sheet = sheet.is_some() || current_sheet.is_some();
         self.observed_sheet =
@@ -2088,6 +2096,11 @@ impl Backend for Mac {
             .as_ref()
             .and_then(Owned::rect)
             .context("target_changed")?;
+        if !jpeg.is_empty() && capture_window.is_some_and(|rect| rect != Some(window)) {
+            // The pixels and the AX window no longer have the same bounds.
+            frame = FrameState::Unavailable;
+            jpeg.clear();
+        }
         if !previous.is_empty()
             && (previous_ids != self.field_ids
                 || previous.len() != self.elements.len()
@@ -2354,6 +2367,7 @@ impl Backend for Mac {
         active: &dyn Fn() -> bool,
         receipt: &mut Dispatch,
     ) -> Result<()> {
+        let image_window = receipt.image_window;
         let first_input = &mut receipt.first_input;
         if self.settings_read {
             bail!("target_denied")
@@ -2392,6 +2406,9 @@ impl Backend for Mac {
                 bail!("cancelled")
             }
             self.recheck_dispatch(&element, cmd, expected)?;
+            if let Some(window) = image_window {
+                self.verify_image_window(window)?;
+            }
             if saving {
                 let window = self.window()?;
                 if !self.save_clear() {

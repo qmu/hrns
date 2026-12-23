@@ -545,10 +545,17 @@ def script(row):
                 command, server.last = "press " + toggle["id"], True
         elif task == "L7-4":
             x, y, w, h = target(seed)
-            left, top, _, _ = map(round, row["fixture"]["canvas"])
-            x, y = x + left, y + top
+            left, top, width, height = row["fixture"]["canvas"]
+
+            def point(dx, dy):
+                if message.get("window_image"):
+                    ix, iy, iw, ih = message["canvas"]["rect"]
+                    px, py = round(ix + dx * iw / width), round(iy + dy * ih / height)
+                else:
+                    px, py = round(left) + dx, round(top) + dy
+                return f"{px} {py}"
             if step == 1 and message["goal"] == row["phrase"]:
-                command = f"drag {x} {y} {x+w-12} {y+h}"
+                command = f"drag {point(x, y)} {point(x+w-12, y+h)}"
             elif message["goal"] == row["phrase"] and "widen" not in sent:
                 # The next frame may precede the select receipt and TUI redirect.
                 # Drive has no wait command. A stale plan consumes a step and
@@ -557,10 +564,10 @@ def script(row):
             elif message["goal"] != row["interrupt"] or step == 1:
                 raise ValueError
             elif "widen" not in sent:
-                command = f"drag {x+w-12} {y+h//2} {x+w} {y+h//2}"
+                command = f"drag {point(x+w-12, y+h//2)} {point(x+w, y+h//2)}"
                 sent.add("widen")
             else:
-                command, server.last = f"click {left+220} {top+402}", True
+                command, server.last = f"click {point(220, 402)}", True
         else:
             score, direction, board = max((points, d, updated)
                 for d in ("up", "left", "right", "down") if (move := slide(board, d, seed, step))

@@ -412,6 +412,17 @@ def targets(task, controls, state):
     return allowed, ids
 
 
+def calculator_script(points, allowed, messages, coordinate_script):
+    labels = {points[key]: label for key, (_, label) in zip("1234678+*=", allowed)}
+
+    def target(message, point):
+        [hit] = [e for e in message["ax"] if e["role"] == "AXButton"
+                 and e["label"] == labels[point] and e["enabled"] and e["press"]]
+        return hit["rect"]
+
+    return coordinate_script(messages, target)
+
+
 def replies(row, ids, check, review):
     task = row["scenario"]
 

@@ -115,6 +115,24 @@ def check(done):
             "continue": 1, "reground_visual": 0, "replan_actor": 0, "blocked_external": 0}}}))
 
 
+def coordinate_script(replies, target):
+    """Replay the existing reply sequence, reading positions from image-space AX frames."""
+    pending = iter(replies)
+
+    def plan(_server, message):
+        reply = next(pending, None)
+        if reply is None:
+            raise ValueError("unexpected scripted request")
+        line = reply["content"]
+        header, sep, command = line.partition("] ")
+        if sep and command.startswith("click ") and message.get("window_image"):
+            x, y, w, h = target(message, tuple(map(int, command.split()[1:])))
+            line = f"{header}] click {round(x + w / 2)} {round(y + h / 2)}"
+        return line
+
+    return plan
+
+
 def replies(row, point):
     """Cold scripted chat plans. Label and shortcut lanes need no model reply."""
     def actor(line):
@@ -371,6 +389,11 @@ def native_trial(base, opts, row, canary, config, config_path, work, listener, s
                     route.enter_context(l4.offline_script(row, config, scripted, None, check, plan=l6.script(row)))
                 elif is_l5:
                     route.enter_context(l4.offline_script(row, config, scripted, None, check, plan=l5.script(row)))
+                elif row["scenario"] == "L3-1":
+                    plan = l3.calculator_script(bindings, allowed, replies(row, bindings), coordinate_script)
+                    scripted.plan = plan
+                    config["base_url"] = f"http://127.0.0.1:{scripted.server_port}"
+                    route.enter_context(l3.page_server("/chat/completions", scripted))
                 elif dynamic and row["scenario"] != "L4-5":
                     route.enter_context(l4.offline_script(row, config, scripted, bindings, check))
                 else:
@@ -524,13 +547,34 @@ def trial(base, app_info, opts, row, voice):
         args.append("--baseline")
     app = subprocess.Popen(args)
     canary = None
+    route = ExitStack()
     try:
         await_file(base / "ready", app)
         fixture = None
         if opts.offline:
-            fixture = base / "fixture.json"
             point = json.loads((base / "ready").read_text()).get("point", [])
-            fixture.write_text(json.dumps(replies(row, point)))
+            messages = replies(row, point)
+            if scenario in ("L2-2", "L2-4"):
+                server = route.enter_context(l3.Server(("127.0.0.1", 0), l4.Script))
+
+                def target(message, _point):
+                    if scenario == "L2-2":
+                        hits = [e for e in message["ax"] if e["role"] == "AXRow"
+                                and re.search(r"\b4092\b", e["label"])]
+                    else:
+                        label = "請求" if row["locale"] == "ja-JP" else "Billing"
+                        hits = [e for e in message["ax"] if e["role"] in ("AXTab", "AXRadioButton")
+                                and e["label"] == label]
+                    [hit] = hits
+                    return hit["rect"]
+
+                server.plan = coordinate_script(messages, target)
+                route.enter_context(l3.page_server("/chat/completions", server))
+                config["base_url"] = f"http://127.0.0.1:{server.server_port}"
+                config_path.write_text(json.dumps(config))
+            else:
+                fixture = base / "fixture.json"
+                fixture.write_text(json.dumps(messages))
         if not opts.drive:
             vm = row.get("host") == "vm"
             canary = subprocess.Popen([canary_exe, base] + (["--check-access"] if vm else []))
@@ -604,6 +648,7 @@ def trial(base, app_info, opts, row, voice):
             if canary is not None:
                 stop_process(canary)
         finally:
+            route.close()
             stop_process(app)
 
 
@@ -1055,6 +1100,9 @@ def run(opts):
                                 continue
                             for locale, _ in LOCALES:
                                 scripts[scenario, locale] = session.enter_context(l3.Server(("127.0.0.1", 0), level.Script))
+                    if level is l3 and opts.offline:
+                        for locale, _ in LOCALES:
+                            scripts["L3-1", locale] = session.enter_context(l3.Server(("127.0.0.1", 0), l4.Script))
                     if level in (l4, l5) and opts.offline:
                         interactive = l5.SAFARI if level is l5 else [s for s in l4.SCENARIOS if s != "L4-5"]
                         for scenario in interactive:

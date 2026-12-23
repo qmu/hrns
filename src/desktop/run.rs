@@ -97,6 +97,7 @@ pub(super) enum Input {
 #[derive(Default)]
 pub(super) struct Dispatch {
     pub first_input: Option<Input>,
+    pub image_window: Option<[f64; 4]>,
     pub web_set: Option<WebSet>,
 }
 
@@ -192,6 +193,9 @@ pub(super) trait Backend: std::any::Any {
     fn switch_app(&mut self, index: usize) -> Result<()>;
     fn read_value(&self, n: usize, view: &View) -> Result<String>;
     fn verify_all_pins(&self) -> Result<()>;
+    fn verify_image_window(&self, _window: [f64; 4]) -> Result<()> {
+        Ok(())
+    }
     fn review_foreground(&self, frontmost: bool) -> Option<i32> {
         self.verify_all_pins().ok()?;
         Some(i32::from(frontmost))
@@ -503,6 +507,7 @@ struct Verification {
     visual: bool,
     // Only an unjudged change of one application is waiting for this check.
     owed: bool,
+    planner_last_action: bool,
 }
 
 // The provider can echo input in any string field. Only emit local reason codes.
@@ -544,6 +549,7 @@ struct Proposal {
     fallback: bool,
     done: f64,
     flow: Option<plan::Flow>,
+    image_window: Option<[f64; 4]>,
 }
 
 // Keep only redacted command descriptions in memory. A changed image
@@ -967,6 +973,8 @@ struct Runner<'a> {
     chat_calls: usize,
     model_reasks: u8,
     last_reask_step: u64,
+    planner_continuations: u8,
+    last_landed_goal: Option<f64>,
     frames: usize,
     speed: PointerSpeed,
     feedback_ns: Option<u64>,
@@ -1200,7 +1208,7 @@ impl Runner<'_> {
             self.frames += images;
             let key = if matches!(
                 phase,
-                "actor" | "actor_reask" | "answer" | "actor_gate" | "completion_review"
+                "actor" | "actor_reask" | "answer" | "answer_reask" | "actor_gate" | "completion_review"
             ) {
                 "actor_ms"
             } else {
@@ -1302,10 +1310,10 @@ impl Runner<'_> {
                 || (self.replan
                     && (visual_task || self.misses > 0
                         || (!slot.last_sent.is_empty() && slot.last_planner_image != slot.last_sent))));
+        let image_space = attach
+            .then(|| plan::ImageSpace::new(view.window).context("invalid_target"))
+            .transpose()?;
         let frames = if attach {
-            if !state["canvas"].is_object() {
-                state["window_image"] = plan::image_mapping(view.window).context("invalid_target")?;
-            }
             self.observations[self.slot].last_planner_image.clone_from(&view.jpeg);
             self.observations[self.slot].last_sent.clone_from(&view.jpeg);
             encode(Some(&view.jpeg))
@@ -1325,7 +1333,10 @@ impl Runner<'_> {
         if self.job.multi() {
             self.record_observation(&view, false)?;
         }
-        let input = self.actor_state(&state, &view.ax);
+        let mut input = self.actor_state(&state, &view.ax);
+        if let Some(space) = image_space {
+            space.observation(&mut input);
+        }
         #[cfg(test)]
         self.backend.inspect_state("planner", &input);
         let mut body = plan::request(self.config, self.ui.prompt, &input)
@@ -1400,8 +1411,23 @@ impl Runner<'_> {
         let mut outcome = "next_line";
         let mut verify_then_replan = false;
         let text = response["message"]["content"].as_str().unwrap();
-        let fed = stream.feed(text, true, |line| {
+        let fed = stream.feed(text, true, |mut line| {
             self.check()?;
+            if self.last_landed_goal.is_some() && self.steer()? {
+                batch_end = "steer";
+                self.replan = true;
+                outcome = "continue";
+                return Ok(false);
+            }
+            let image_window = if let Some(space) = image_space
+                && matches!(line.command, Command::Click(_) | Command::Drag(..) | Command::Scroll(..)
+                    | Command::Label(..) | Command::Arrow(..))
+            {
+                space.command(&mut line.command)?;
+                Some(view.window)
+            } else {
+                None
+            };
             let (stamp, mut current) = if let Some((old, cmd, target)) = prior.take() {
                 if self.steps >= self.limit() {
                     outcome = "step_limit";
@@ -1521,6 +1547,7 @@ impl Runner<'_> {
                     fallback: false,
                     done,
                     flow: Some(line.flow),
+                    image_window,
                 },
             );
             if !self.row["dispatch"].is_null()
@@ -1811,11 +1838,13 @@ impl Runner<'_> {
                 {"role":"system","content":prompt},
                 {"role":"user","content":state.to_string()}],
                 "options":options});
-            if phase == "actor_reask" {
-                body["messages"].as_array_mut().unwrap().push(json!({
-                    "role":"user",
-                    "content":"Your previous reply was not a single command. Reply with exactly one allowed command line. No prose or code fences."
-                }));
+            let reminder = match phase {
+                "actor_reask" => Some("Your previous reply was not a single command. Reply with exactly one allowed command line. No prose or code fences."),
+                "answer_reask" => Some(r#"Reply with one command line: done "short answer" or fail "reason"."#),
+                _ => None,
+            };
+            if let Some(reminder) = reminder {
+                body["messages"].as_array_mut().unwrap().push(json!({"role":"user","content":reminder}));
             }
             #[cfg(test)]
             self.backend.inspect_state("actor_request", &body);
@@ -1840,11 +1869,14 @@ impl Runner<'_> {
                 Ok(cmd) => break cmd,
                 Err(e) if e.to_string() == "confirmation_required" => return Err(e),
                 // A moved press can restart the attempt within this same step.
-                Err(_) if read.is_none() && self.last_reask_step != self.steps && self.model_reasks < 3 => {
+                Err(_) if self.last_reask_step != self.steps
+                    && self.model_reasks < 3
+                    && (read.is_none() || self.model.budget_status()["requests_remaining"].as_u64().unwrap_or(0) > 0) =>
+                {
                     self.last_reask_step = self.steps;
                     self.record_reask(decider::Reask::Format);
                     self.row["actor_reask"] = json!(line_shape(line));
-                    phase = "actor_reask";
+                    phase = if read.is_some() { "answer_reask" } else { "actor_reask" };
                 }
                 Err(_) => {
                     self.row["actor_failure"] = json!("invalid_command");
@@ -2014,6 +2046,7 @@ impl Runner<'_> {
             .context("steer_unavailable")?;
         let mut redirected = false;
         for (origin, text) in notes.into_iter().skip(self.notes) {
+            self.last_landed_goal = None;
             self.notes += 1;
             self.clean(&text)?;
             self.row["note_origin"] = json!(match origin {
@@ -2555,6 +2588,7 @@ impl Runner<'_> {
                 fallback,
                 done,
                 flow: None,
+                image_window: None,
             },
         )
     }
@@ -2890,9 +2924,13 @@ impl Runner<'_> {
             local,
             done,
             flow,
+            image_window,
             ..
         } = proposal;
         let step = self.steps;
+        if !matches!(cmd, Command::Done(_)) {
+            self.last_landed_goal = None;
+        }
         let condition = watch::Condition::parse(&self.goal)?;
         if let Some(condition) = &condition
             && !matches!(cmd, Command::Fail(_))
@@ -2983,6 +3021,13 @@ impl Runner<'_> {
                     return Ok("answered");
                 }
                 if self.job.multi() {
+                    if let Some(goal) = self.last_landed_goal.take() {
+                        if done >= 0.85 && goal >= 0.5 {
+                            self.answer = Some(answer.clone());
+                            return Ok("answered");
+                        }
+                        return self.unconfirmed("done_unconfirmed");
+                    }
                     return self.unconfirmed("actor_no_before");
                 }
                 if done >= 0.85 && (self.landed || step == 1 || self.done_recheck) {
@@ -3003,6 +3048,9 @@ impl Runner<'_> {
             _ => {}
         }
         if self.job.mode == Mode::Guide {
+            if let Some(window) = image_window {
+                self.backend.verify_image_window(window)?;
+            }
             if matches!(cmd, Command::Circle(..)) && cmd.target(&view.ax).is_none() {
                 bail!("invalid_target")
             }
@@ -3044,6 +3092,9 @@ impl Runner<'_> {
                 bail!("target_denied")
             }
             self.backend.verify_all_pins()?;
+        }
+        if let Some(window) = image_window.filter(|_| !self.backend.locked()) {
+            self.backend.verify_image_window(window)?;
         }
         let decision = clock_ns();
         let prior = self.press_identity.take();
@@ -3293,7 +3344,11 @@ impl Runner<'_> {
         let mut canvas_before = None;
         let mut save_before = None;
         let mut pressed_save = false;
-        let mut receipt = Dispatch::default();
+        let image_window = image_window.filter(|_| !self.backend.locked());
+        let mut receipt = Dispatch {
+            image_window,
+            ..Default::default()
+        };
         let result = if result.is_ok() {
             if self.backend.overlay_available() {
                 let now = clock_ns();
@@ -3350,6 +3405,9 @@ impl Runner<'_> {
                 && gate::can_refresh_press(cmd, approval.is_some(), receipt.first_input.is_some())
             {
                 refresh(self.backend, cmd, &mut target, true)?;
+            }
+            if let Some(window) = image_window {
+                self.backend.verify_image_window(window)?;
             }
             let start = Instant::now();
             let result = if inactive_save {
@@ -3733,6 +3791,10 @@ impl Runner<'_> {
             self.prepare_verification(state, &before, &after)?;
             if let Some(check) = &mut self.verification {
                 check.owed = owed && !saving && proof != Some("calculator");
+                check.planner_last_action = flow == Some(plan::Flow::Last)
+                    && !saving
+                    && !before.view.surface.sheet
+                    && !before.view.surface.dialog;
             }
             if self.job.multi() && flow != Some(plan::Flow::Last) {
                 self.before_action = Some(before);
@@ -3898,6 +3960,7 @@ impl Runner<'_> {
             after: after.jpeg.clone(),
             visual,
             owed: false,
+            planner_last_action: false,
         });
         Ok(())
     }
@@ -3909,6 +3972,7 @@ impl Runner<'_> {
             after,
             visual,
             owed,
+            planner_last_action,
         } = self.verification.take().context("decision_failed")?;
         let images = if visual {
             vec![before.as_slice(), after.as_slice()]
@@ -3971,6 +4035,24 @@ impl Runner<'_> {
             self.landed = true;
             self.replan = true;
             return Ok(if goal >= 0.5 { "owed_landed" } else { "owed_unfinished" });
+        }
+        if self.job.multi()
+            && self.config.desktop_decider() == "chat"
+            && actor_final.is_none()
+            && planner_last_action
+            && !self.series()
+            && !self.watch_save
+            && !done
+            && self.planner_continuations < 2
+        {
+            self.planner_continuations += 1;
+            self.last_landed_goal = Some(goal);
+            self.before_action = None;
+            self.recent.effect("model_landed");
+            self.misses = 0;
+            self.landed = true;
+            self.replan = true;
+            return Ok("continue");
         }
         if state["completion_check"] == true && !done {
             return self.completion_refusal(
@@ -4094,6 +4176,8 @@ fn execute_inner(
         chat_calls: 0,
         model_reasks: 0,
         last_reask_step: 0,
+        planner_continuations: 0,
+        last_landed_goal: None,
         frames: 0,
         speed: config.desktop_pointer_speed,
         feedback_ns: None,

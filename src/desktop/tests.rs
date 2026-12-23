@@ -278,6 +278,16 @@ impl Backend for Fake {
         }
         Ok(())
     }
+    fn verify_image_window(&self, window: [f64; 4]) -> Result<()> {
+        if self.change == Some("image_window_resize") {
+            assert_eq!(window, [0., 0., 800., 600.]);
+            if self.sequence.contains(&"highlight") {
+                return Err(Box::new(run::TargetChanged("image_window")));
+            }
+        }
+        Ok(())
+    }
+
     fn browser(&self) -> bool {
         self.apps
             .as_ref()
@@ -2668,6 +2678,7 @@ fn screen_answer_failures_distinguish_truncation_from_rejection_without_logging_
     ] {
         let mut b = Fake {
             mode: Some(Mode::Guide),
+            actor_limit: Some(1),
             voice_goal: Some("What is the verification code on screen?"),
             lines: vec!["CODE-142603".into()],
             ..Default::default()
@@ -3844,7 +3855,7 @@ fn locked_chat_plan_cannot_dispatch_window_input() {
         "press #1",
         "focus #2",
         r#"set #2 "apple""#,
-        "click 25 40",
+        "click 152 38",
         r#"type "a""#,
         "key return",
         "key escape",
@@ -7303,13 +7314,72 @@ fn l5_calculator_stale_display_stops_before_draft_even_if_button_changed() {
     assert!(b.checks.borrow().is_empty());
 }
 
-fn multi_check_reply(done: u8) -> Value {
+fn multi_check_reply(done: impl serde::Serialize) -> Value {
     actor(
         &json!({"goal_done":{"noul":done},"effect_landed":{"noul":1},"recovery":{
         "choice":"continue","confidence":1,"probabilities":{"continue":1,"reground_visual":0,
         "replan_actor":0,"blocked_external":0}}})
         .to_string(),
     )
+}
+
+#[test]
+fn multi_chat_landed_last_action_returns_to_planner_at_most_twice() {
+    for (scores, claim, expected, checks) in [
+        (vec![0.82], Some(1.), "answered", 1),
+        (vec![0.82], Some(0.8), "completion_unconfirmed", 1),
+        (vec![0.15], Some(1.), "completion_unconfirmed", 1),
+        (vec![0.15, 1.], None, "answered", 2),
+        (vec![0.82, 0.82, 0.82], None, "completion_unconfirmed", 3),
+    ] {
+        let mut b = expense_fake();
+        let mut replies = vec![mail_plan("read #2"), mail_plan("app 3")];
+        for (i, score) in scores.into_iter().enumerate() {
+            replies.push(actor(&format!(r#"["last",0,0,1,1,1,1,0] set #1 "{}""#, 76+i)));
+            replies.push(multi_check_reply(score));
+        }
+        if let Some(score) = claim {
+            replies.push(actor(&format!(r#"["last",{score},0,1,1,1,1,0] done "Finished""#)));
+        }
+        let (result, rows) = simulate(&mut b, false, replies, 8, 16);
+        assert_eq!(result["stop_reason"], expected, "{rows:?}");
+        assert_eq!(b.checks.borrow().len(), checks);
+    }
+}
+
+#[test]
+fn screen_answer_reasks_an_invalid_command_once() {
+    for (second, expected) in [(r#"done "CODE-142603""#, "answered"), ("{}", "invalid_actor_command")] {
+        let mut b = Fake {
+            mode: Some(Mode::Guide),
+            voice_goal: Some("What is the verification code on screen?"),
+            lines: vec!["CODE-142603".into()],
+            ..Default::default()
+        };
+        let (result, rows) = simulate(&mut b, false, vec![actor("{}"), actor(second)], 1, 3);
+        assert_eq!(result["stop_reason"], expected, "{rows:?}");
+        assert_eq!(result["actor_calls"], 2);
+        assert_eq!(rows[0]["reask_count"], 1);
+        assert!(b.actions.is_empty());
+    }
+}
+
+#[test]
+fn multi_chat_last_action_without_effect_evidence_still_stops() {
+    let mut b = Fake {
+        unchanged: true,
+        effects: false,
+        ..expense_fake()
+    };
+    let (result, rows) = simulate(&mut b, false, vec![
+        actor(r#"["last",0,0,1,1,1,1,0] press #1"#),
+        review(false),
+        multi_check_reply(0.82),
+        actor(r#"["last",1,0,1,1,1,1,0] done "Finished""#),
+    ], 5, 10);
+    assert_eq!(result["stop_reason"], "completion_unconfirmed", "{rows:?}");
+    assert_eq!(rows[0]["completion_check"], "no_effect_evidence");
+    assert_eq!(b.checks.borrow().len(), 1);
 }
 
 #[test]
@@ -7327,8 +7397,8 @@ fn l5_flow_last_cannot_skip_call_b_in_multi_app_run() {
         3,
         9,
     );
-    assert_eq!(result["stop_reason"], "completion_unconfirmed", "{rows:?}");
-    assert_eq!(rows[2]["completion_check"], "goal_unconfirmed");
+    assert_eq!(result["stop_reason"], "step_limit", "{rows:?}");
+    assert_eq!(rows[2]["outcome"], "continue");
     assert!(b.completion_requests.borrow().is_empty());
     let checks = b.checks.borrow();
     assert_eq!(checks.len(), 1);
@@ -7444,7 +7514,7 @@ fn canvas_drag_accepts_only_a_focused_web_image_when_ax_press_is_advertised() {
             ..Default::default()
         };
         let replies = vec![
-            mail_plan(&format!("drag 25 40 {end} 55")),
+            mail_plan(&format!("drag 152 38 {} 53", if end == 36 { 163 } else { 166 })),
             actor(
                 r#"{"goal_done":{"noul":1},"effect_landed":{"noul":1},"recovery":{"choice":"continue","confidence":1,"probabilities":{"continue":1,"reground_visual":0,"replan_actor":0,"blocked_external":0}}}"#,
             ),
@@ -7558,7 +7628,7 @@ fn canvas_target_blocks_background_click_or_game_key_without_goal_keywords() {
     for (role, command) in [
         ("AXCanvas", "click 25 40"),
         ("AXCanvas", "key right"),
-        ("AXImage", "click 25 40"),
+        ("AXImage", "click 152 38"),
         ("AXImage", "key right"),
     ] {
         let surface = Element {
@@ -7597,7 +7667,7 @@ fn canvas_drive_accounts_for_a_gesture_and_rechecks_takeover_before_input() {
             ..Default::default()
         };
         let replies = vec![
-            mail_plan("drag 25 40 36 55"),
+            mail_plan("drag 152 38 163 53"),
             actor(r#"["last",0,0,1,1,1,1,0] fail "stop""#),
         ];
         let (result, rows) = simulate(&mut b, false, replies, 2, 3);
@@ -7640,7 +7710,7 @@ fn canvas_drag_requires_a_changed_canvas_before_review_or_replan() {
             &mut b,
             false,
             vec![
-                mail_plan("drag 25 40 36 55"),
+                mail_plan("drag 152 38 163 53"),
                 actor(
                     r#"{"goal_done":{"noul":1},"effect_landed":{"noul":1},"recovery":{"choice":"continue","confidence":1,"probabilities":{"continue":1,"reground_visual":0,"replan_actor":0,"blocked_external":0}}}"#,
                 ),
@@ -9125,6 +9195,88 @@ fn an_unjudged_change_is_still_checked_after_a_locally_proven_action() {
 }
 
 #[test]
+fn planner_image_fractional_round_trip_with_letterbox_and_offset() {
+    let space = plan::ImageSpace::new([-42.5, 75.25, 641.5, 489.25]).unwrap();
+    let mut observation = json!({"window":[-42.5,75.25,641.5,489.25],"ax":[
+        {"rect":[-11.,115.,30.,40.]}
+    ],"recent":[{"action":"click -11 115"}]});
+    space.observation(&mut observation);
+    let rect = observation["ax"][0]["rect"].as_array().unwrap();
+    let pixel = [0, 1].map(|i| rect[i].as_f64().unwrap().round() as i32);
+    let mut click = Command::Click(pixel);
+    space.command(&mut click).unwrap();
+    let Command::Click(screen) = click else { unreachable!() };
+    assert!((screen[0] + 11).abs() <= 1 && (screen[1] - 115).abs() <= 1);
+    assert_eq!(observation["recent"][0]["action"], "click");
+    for point in [[0, 20], [1024, 20], [512, 576], [512, -1]] {
+        assert_eq!(space.command(&mut Command::Scroll(point, 0, 1)).unwrap_err().to_string(), "invalid_target");
+    }
+}
+
+#[test]
+fn planner_image_prompt_and_state_have_only_image_positions() {
+    let config = Config::default();
+    let grammar = "Use enabled IDs, integer global screen coordinates inside window [left,top,width,height] (y down) and JSON strings. With canvas metadata, rect is in screen coordinates. Convert image pixels to screen points by screen_origin + (pixel - image_origin) * screen_points_per_pixel.";
+    let state = json!({"window":[10.,20.,800.,600.],"ax":[],"recent":[],
+        "canvas":{"id":"#1","rect":[20.,30.,30.,40.],"screen_origin":[10.,20.],"screen_points_per_pixel":1.}
+    });
+    let plain = plan::request(&config, grammar, &state).unwrap();
+    assert_eq!(plain["messages"][1]["content"], state.to_string());
+    assert!(plain["messages"][0]["content"].as_str().unwrap().contains(grammar));
+    let mut image = state;
+    plan::ImageSpace::new([10.,20.,800.,600.]).unwrap().observation(&mut image);
+    let request = plan::request(&config, grammar, &image).unwrap();
+    let serialized = request.to_string();
+    for name in ["screen_origin", "image_origin", "screen_points_per_pixel", "global screen coordinates"] {
+        assert!(!serialized.contains(name), "{serialized}");
+    }
+    assert!(serialized.contains("Coordinates in click, drag and scroll are pixels of the attached window image."));
+    assert!(serialized.contains("Think briefly and return only the required format."));
+}
+
+#[test]
+fn planner_image_click_uses_screen_points_for_gate_approval_and_dispatch() {
+    for (spec, valid) in [("152 38", true), ("25 38", false)] {
+        let mut b = Fake {
+            chat: true,
+            interactive: true,
+            change: Some("batch_browser"),
+            ..Default::default()
+        };
+        let plan = format!(r#"["last",0,0,0.70,1,1,1,0] click {spec}"#);
+        let (result, rows) = simulate(&mut b, false, vec![actor(&plan), review(false), landed()], 1, 4);
+        assert_eq!(rows[0]["image_counts"]["A"], 1);
+        if valid {
+            assert_eq!(b.prompts, 1, "{rows:?}");
+            assert_eq!(b.actions, [Command::Click([25, 40])]);
+            assert_eq!(rows[0]["action"], "click 25 40");
+            assert_eq!(b.awaiting.as_ref().unwrap()["action"], "click 25 40");
+        } else {
+            assert_eq!(result["stop_reason"], "invalid_target");
+            assert!(rows[0]["action"].is_null());
+            assert!(b.actions.is_empty() && b.previews.is_empty());
+        }
+    }
+}
+
+#[test]
+fn planner_image_refuses_a_window_resized_before_dispatch() {
+    let mut b = Fake {
+        chat: true,
+        slot: 1,
+        change: Some("image_window_resize"),
+        ..Default::default()
+    };
+    let (result, rows) = simulate(&mut b, false, vec![
+        mail_plan("click 152 38"), review(false), landed(),
+    ], 1, 4);
+    assert_eq!(rows[0]["image_counts"]["A"], 1);
+    assert_eq!(result["stop_reason"], "target_changed", "{rows:?}");
+    assert_eq!(rows[0]["target_changed"]["field"], "image_window");
+    assert!(b.actions.is_empty());
+}
+
+#[test]
 fn planner_sends_changed_browser_frames_with_mapping_and_protects_edits() {
     for protected in [false, true] {
         let mut b = Fake {
@@ -9145,6 +9297,8 @@ fn planner_sends_changed_browser_frames_with_mapping_and_protects_edits() {
         assert_eq!(rows[1]["image_counts"]["A"], u64::from(!protected), "{rows:?}");
         let plans = b.plans.borrow();
         assert_eq!(plans[0]["window_image"]["image_size"], json!([1024,576]));
+        assert!(plans[0]["window_image"].get("screen_origin").is_none());
+        assert_eq!(plans[0]["window"], json!([128, 0, 768, 576]));
         assert_eq!(plans[1]["window_image"].is_null(), protected);
     }
 
@@ -9188,7 +9342,7 @@ fn new_gate_rules_are_scoped_to_known_clear_local_input() {
     }
 
     for (role, focused, action, shortcut) in [
-        ("AXCanvas", false, "drag 25 40 36 55", true),
+        ("AXCanvas", false, "drag 152 38 163 53", true),
         ("AXCanvas", true, "key left", true),
         ("AXCanvas", false, "key left", false),
         ("AXCanvas", true, "key return", false),

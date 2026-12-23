@@ -25,13 +25,29 @@ pub(super) fn request(config: &Config, grammar: &str, state: &Value) -> Result<V
     } else {
         ""
     };
+    let image = state.get("window_image").is_some();
+    let image_grammar;
+    let grammar = if image {
+        image_grammar = grammar
+            .replace("integer global screen coordinates inside window", "integer image pixels inside window")
+            .replace(" With canvas metadata, rect is in screen coordinates. Convert image pixels to screen points by screen_origin + (pixel - image_origin) * screen_points_per_pixel.", "");
+        image_grammar.as_str()
+    } else {
+        grammar
+    };
+    let coordinates = if image {
+        "Coordinates in click, drag and scroll are pixels of the attached window image."
+    } else {
+        "Use window_image (or canvas) to map image pixels to screen coordinates by subtracting image_origin, multiplying by screen_points_per_pixel, and adding screen_origin."
+    };
     let prompt = format!(
         r#"{prefix}Use these instructions in place of the earlier line protocol.
 Plan only the user's goal. Return up to eight newline-separated commands. Each line must start with a JSON array, one space, then the command. No prose.
 ["more" or "last" or "replan", goal_already_done, plan_stale, action_probability, action_confidence, risk_confidence, non_consequential, consequential] command
 Numbers are probabilities from 0 to 1. The final two sum to 1. Assess each command independently. {} {}{cross} {}
 Keep repeated safe local actions together, such as keypad presses, form edits and checkbox toggles. End the batch at any commit, save, submit, app switch, read, wait or point where new content must be inspected.
-Use window_image (or canvas) to map image pixels to screen coordinates by subtracting image_origin, multiplying by screen_points_per_pixel, and adding screen_origin.
+{coordinates}
+Think briefly and return only the required format.
 Report stale on unexpected modals, errors or lost focus. Use "more" only for a predictable next step with unchanged controls, "last" if this effect would finish the goal, "replan" to inspect new content. Prefer AX IDs. Never repeat a landed action.
 ["more",0,0,1,1,1,1,0] set #1 "sample"
 ["last",0,0,1,1,1,1,0] press #2
@@ -367,15 +383,103 @@ pub(super) fn selection_effect(
     .then_some("selection")
 }
 
-pub(super) fn image_mapping(window: [f64; 4]) -> Option<Value> {
-    // capture.m fits the pinned window into a centered 1024x576 raster.
-    let [x, y, w, h] = window;
-    if w <= 0. || h <= 0. || !window.iter().all(|v| v.is_finite()) {
-        return None;
+#[derive(Clone, Copy)]
+pub(super) struct ImageSpace {
+    window: [f64; 4],
+    content: [f64; 4],
+    scale: f64,
+}
+
+impl ImageSpace {
+    pub fn new(window: [f64; 4]) -> Option<Self> {
+        // capture.m fits the pinned window into a centered 1024x576 raster.
+        let [_, _, w, h] = window;
+        if w <= 0. || h <= 0. || !window.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let scale = (w / 1024.).max(h / 576.);
+        let (width, height) = ((w / scale).min(1024.), (h / scale).min(576.));
+        let content = [(1024. - width) / 2., (576. - height) / 2., width, height];
+        Some(Self { window, content, scale })
     }
-    let scale = (w / 1024.).max(h / 576.);
+
+    fn rect(self, [x, y, w, h]: [f64; 4]) -> [f64; 4] {
+        [
+            (x - self.window[0]) / self.scale + self.content[0],
+            (y - self.window[1]) / self.scale + self.content[1],
+            w / self.scale,
+            h / self.scale,
+        ]
+    }
+
+    pub fn observation(self, input: &mut Value) {
+        input["window_image"] = json!({"image_size":[1024,576]});
+        input["window"] = json!(self.content.map(|v| v.round() as i64));
+        let convert_rect = |entry: &mut Value| {
+            if let Some(rect) = entry.get("rect").and_then(|v| serde_json::from_value(v.clone()).ok()) {
+                // Whole pixels: fractions only add input tokens.
+                entry["rect"] = json!(self.rect(rect).map(|v| v.round() as i64));
+            }
+        };
+        if let Some(ax) = input["ax"].as_array_mut() {
+            for control in ax {
+                convert_rect(control);
+            }
+        }
+        if let Some(canvas) = input.get_mut("canvas").filter(|v| v.is_object()) {
+            *canvas = json!({"id":canvas["id"], "rect":canvas["rect"]});
+            convert_rect(canvas);
+        }
+        // Historical actions may belong to a different app or frame.
+        if let Some(recent) = input["recent"].as_array_mut() {
+            for entry in recent {
+                if let Some((kind, _)) = entry["action"].as_str().and_then(|a| a.split_once(' '))
+                    && matches!(kind, "click" | "drag" | "scroll" | "label" | "arrow")
+                {
+                    entry["action"] = json!(kind);
+                }
+            }
+        }
+    }
+
+    pub fn command(self, cmd: &mut Command) -> Result<()> {
+        let point = |p: &mut Point| -> Result<()> {
+            if !contains([0., 0., 1024., 576.], *p) || !contains(self.content, *p) {
+                bail!("invalid_target")
+            }
+            for (axis, coordinate) in p.iter_mut().enumerate() {
+                *coordinate = (self.window[axis]
+                    + (f64::from(*coordinate) - self.content[axis]) * self.scale).round() as i32;
+            }
+            if !contains(self.window, *p) {
+                bail!("invalid_target")
+            }
+            Ok(())
+        };
+        match cmd {
+            Command::Click(p) | Command::Scroll(p, ..) | Command::Label(p, _) => point(p)?,
+            Command::Drag(p, q) | Command::Arrow(p, q) => {
+                point(p)?;
+                point(q)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn image_mapping(window: [f64; 4]) -> Option<Value> {
+    let mapping = ImageSpace::new(window)?;
     Some(json!({
-        "image_size":[1024,576], "image_origin":[(1024.-w/scale)/2.,(576.-h/scale)/2.],
-        "screen_origin":[x,y], "screen_points_per_pixel":scale
+        "image_size":[1024,576], "image_origin":&mapping.content[..2],
+        "screen_origin":&window[..2], "screen_points_per_pixel":mapping.scale
     }))
+}
+
+#[test]
+fn an_image_plan_is_asked_in_one_coordinate_space() {
+    let grammar = include_str!("../../lua/desktop_use.lua");
+    for phrase in ["integer global screen coordinates inside window", " With canvas metadata, rect is in screen coordinates. Convert image pixels to screen points by"] {
+        assert!(grammar.contains(phrase), "the replaced wording moved: {phrase}");
+    }
 }
