@@ -920,6 +920,7 @@ class HostOnlyProxy(unittest.TestCase):
         for call in command.call_args_list:
             self.assertEqual(call.args[-1], "hrns-trial-123")
         self.assertIn("--no-graphics", launch.call_args.args[0])
+        self.assertIn("--no-audio", launch.call_args.args[0])
         launch.return_value.wait.assert_called_once()
 
 

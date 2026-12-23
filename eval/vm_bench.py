@@ -581,7 +581,7 @@ def trial_vm(name, *, quiet=False):
     command("tart", "clone", "hrns-bench", name, timeout=300, **output)
     process = None
     try:
-        process = subprocess.Popen(["caffeinate", "-i", "tart", "run", "--no-graphics", name], env=ENV, **output)
+        process = subprocess.Popen(["caffeinate", "-i", "tart", "run", "--no-graphics", "--no-audio", name], env=ENV, **output)
         ip = command("tart", "ip", "--wait", "120", name, timeout=130, capture_output=True, text=True)
         yield str(ipaddress.IPv4Address(ip.stdout.strip()))
     finally:
