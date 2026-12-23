@@ -1,0 +1,260 @@
+{
+  "seed": 289893,
+  "route": "live",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 4,
+  "scenario": "L2-4",
+  "locale": "en-US",
+  "voice": null,
+  "phrase": "Switch to the Billing tab and tell me the current balance.",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": 1668.291,
+    "pointer": 2103.34,
+    "action": 2243.254,
+    "answer": null,
+    "done": 9499.169
+  },
+  "feedback_ms": 1668.291,
+  "pointer_ms": 2103.34,
+  "action_ms": 2243.254,
+  "decision_calls": 0,
+  "actor_calls": 0,
+  "frames_sent": 0,
+  "success": true,
+  "status": "pass",
+  "usage_trial_index": 19,
+  "submitted_ns": 217766435000,
+  "wall_ms": 9760.104,
+  "total_tokens": 4434,
+  "stop": "answered",
+  "chat_decider_calls": 3,
+  "decider": "chat",
+  "steps": [
+    {
+      "act_ms": 28,
+      "action": "press #2",
+      "action_ms": 1941,
+      "actor_ms": 0,
+      "after_frame": "available",
+      "ax_changed": true,
+      "ax_reverified": true,
+      "batch_end": "finished",
+      "controls": 3,
+      "decide_ms": 1169,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0
+          },
+          "pick_action": {
+            "confidence": 1,
+            "probability": 1
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              1,
+              0
+            ],
+            "score": 0
+          }
+        }
+      },
+      "dispatch": "ax",
+      "dispatch_ms": 28,
+      "dispatch_ns": 220009689000,
+      "dwell_ms": 0,
+      "effect": "observed_change",
+      "end_ns": 220749595000,
+      "executed_lines": 1,
+      "feedback_ms": 1366,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_layer": "decider",
+      "gate_ms": 0,
+      "gate_rating": "safe",
+      "gate_reason": "safe",
+      "image_counts": {
+        "A": 0
+      },
+      "lane": "planner",
+      "modal_check": "absent",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 1169,
+          "first_token_ms": 1003,
+          "total_ms": 1168,
+          "ttfb_ms": 733
+        }
+      },
+      "observe_ms": 125,
+      "outcome": "continue",
+      "pixels_changed": true,
+      "plan_step": 1,
+      "planned_lines": 1,
+      "pointer_ms": 1801,
+      "pointer_speed": "normal",
+      "self_reported": true,
+      "settle_ms": 739,
+      "start_ns": 218068451000,
+      "step": 1,
+      "submit_key": false,
+      "target_feedback_us": 20834
+    },
+    {
+      "act_ms": 0,
+      "action": "done",
+      "action_ms": null,
+      "actor_ms": 0,
+      "ax_reverified": false,
+      "batch_end": "finished",
+      "controls": 3,
+      "decide_ms": 6253,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 1
+          },
+          "pick_action": {
+            "confidence": 1,
+            "probability": 1
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              1,
+              0
+            ],
+            "score": 0
+          }
+        },
+        "B": {
+          "effect_landed": {
+            "noul": 0.99
+          },
+          "goal_done": {
+            "noul": 0.98
+          },
+          "recovery": {
+            "choice": "continue",
+            "confidence": 0.98,
+            "probabilities": {
+              "blocked_external": 0.01,
+              "continue": 0.98,
+              "reground_visual": 0.005,
+              "replan_actor": 0.005
+            }
+          }
+        }
+      },
+      "dispatch_ms": 0,
+      "dwell_ms": 0,
+      "end_ns": 227248483000,
+      "executed_lines": 1,
+      "feedback_ms": null,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_ms": 0,
+      "gate_rating": "safe",
+      "image_counts": {
+        "A": 0,
+        "B": 0
+      },
+      "lane": "planner",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 2965,
+          "first_token_ms": 2892,
+          "total_ms": 2964,
+          "ttfb_ms": 753
+        },
+        "B": {
+          "elapsed_ms": 3288,
+          "first_token_ms": null,
+          "total_ms": 3288,
+          "ttfb_ms": 3286
+        }
+      },
+      "observe_ms": 33,
+      "outcome": "answered",
+      "plan_step": 2,
+      "planned_lines": 1,
+      "pointer_ms": null,
+      "self_reported": true,
+      "settle_ms": 0,
+      "start_ns": 220762479000,
+      "step": 2
+    }
+  ],
+  "answer_numbers": [
+    "289893"
+  ],
+  "fixture": {
+    "keys": [],
+    "message": "",
+    "find_bar_visible": true,
+    "scroll_y": 0,
+    "page_index": 1,
+    "selections": [],
+    "presses": [],
+    "field": "",
+    "became_active": false,
+    "active_tab": "billing"
+  },
+  "canary": {
+    "posters": {},
+    "front_apps": [
+      "com.apple.calculator"
+    ],
+    "front_at_end": 790,
+    "synthetic_by_type": {},
+    "front_at_start": 790,
+    "pasteboard_changed": false,
+    "synthetic_events": 0,
+    "pasteboard_after": 0,
+    "pasteboard_before": 0
+  },
+  "state_success": true,
+  "verifier_rejected": false,
+  "requests": [
+    {
+      "model": "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+      "input_tokens": 1257,
+      "cached_tokens": 1216,
+      "cache_write_tokens": 0,
+      "output_tokens": 49,
+      "latency_ms": 1160.7347913086414
+    },
+    {
+      "model": "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+      "input_tokens": 1302,
+      "cached_tokens": 1216,
+      "cache_write_tokens": 0,
+      "output_tokens": 256,
+      "latency_ms": 2957.0907917805016
+    },
+    {
+      "model": "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+      "input_tokens": 1289,
+      "cached_tokens": 1216,
+      "cache_write_tokens": 0,
+      "output_tokens": 281,
+      "latency_ms": 3277.8599578887224
+    }
+  ],
+  "model_calls": 3
+}
