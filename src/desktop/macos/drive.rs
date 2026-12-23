@@ -485,6 +485,52 @@ impl Drive {
         self.post_pointer(app, &events, canvas, live, first_input)
     }
 
+    pub(super) fn send_item_drag(
+        &self,
+        app: &PinnedApp,
+        start: Point,
+        end: Point,
+        validate: &dyn Fn() -> Result<()>,
+        live: &dyn Fn() -> bool,
+        first_input: &mut Option<Input>,
+        source: &dyn Fn(Point) -> Result<()>,
+        destination: &dyn Fn(Point) -> Result<()>,
+    ) -> Result<()> {
+        let events = self.pointer.mouse_events(self.nonce, app.target.window, start, Some(end))?;
+        let escape = self.keys(53, 0, &[])?;
+        validate()?;
+        self.pointer.post_gesture_with_cleanup(
+            app.driving,
+            &events,
+            live,
+            first_input,
+            |point| {
+                if point == start.map(f64::from) {
+                    source(start)
+                } else if point == end.map(f64::from) {
+                    destination(end)
+                } else {
+                    self.check_point(app, point, None).map(drop)
+                }
+            },
+            || unsafe { CGPreflightPostEventAccess() },
+            Self::current,
+            |tap, event| unsafe { CGEventPost(tap, event.0) },
+            Some(&|| {
+                require_post_access(unsafe { CGPreflightPostEventAccess() })?;
+                let pid = app.target.pid;
+                let identity = process(pid)?;
+                if app.birth != (identity.pbi_start_tvsec, identity.pbi_start_tvusec) {
+                    bail!("target_changed")
+                }
+                for event in &escape {
+                    unsafe { CGEventPostToPid(pid, event.0) };
+                }
+                Ok(())
+            }),
+        )
+    }
+
     fn post_pointer(
         &self,
         app: &PinnedApp,
@@ -572,10 +618,27 @@ impl PointerDispatch {
         events: &[Owned],
         live: &dyn Fn() -> bool,
         first_input: &mut Option<Input>,
+        hit: impl FnMut([f64; 2]) -> Result<()>,
+        preflight: impl FnMut() -> bool,
+        cursor: impl Fn() -> Result<[f64; 2]>,
+        dispatch: impl FnMut(u32, &Owned),
+    ) -> Result<()> {
+        self.post_gesture_with_cleanup(
+            driving, events, live, first_input, hit, preflight, cursor, dispatch, None,
+        )
+    }
+
+    fn post_gesture_with_cleanup(
+        &self,
+        driving: bool,
+        events: &[Owned],
+        live: &dyn Fn() -> bool,
+        first_input: &mut Option<Input>,
         mut hit: impl FnMut([f64; 2]) -> Result<()>,
         mut preflight: impl FnMut() -> bool,
         cursor: impl Fn() -> Result<[f64; 2]>,
         mut dispatch: impl FnMut(u32, &Owned),
+        escape: Option<&dyn Fn() -> Result<()>>,
     ) -> Result<()> {
         // Background also constructs Drive for PID-only keyboard input.
         if !driving {
@@ -627,6 +690,14 @@ impl PointerDispatch {
                 if cancelled && events.len() == 2 && i == 1 && check.is_ok() {
                     // A click already pressed here. Complete only its checked up.
                     post(event)?;
+                } else if drag && i > 0 && let Some(escape) = escape {
+                    let up = &events[DRAG_MOVES + 1];
+                    unsafe { CGEventSetLocation(up.0, CGEventGetLocation(events[0].0)) }
+                    if hit(position(up.0)).is_ok() {
+                        post(up)?;
+                    } else {
+                        escape()?;
+                    }
                 } else if drag && i > 0 && (i <= DRAG_MOVES || cancelled) {
                     // Only release at the last posted point if it still belongs
                     // to the pin. Never release at an unchecked point.
@@ -1505,4 +1576,42 @@ fn canvas_drag_rejects_a_replacement_control_in_the_same_window() {
         assert_eq!(result.is_ok(), accepted);
     }
     assert_eq!(sample.unwrap()["accepted"], false);
+}
+
+#[test]
+fn item_drag_changed_destination_releases_at_source() {
+    let pointer = PointerDispatch::default();
+    let start = [10, 20];
+    let end = [70, 80];
+    let events = pointer.mouse_events(12345, 42, start, Some(end)).unwrap();
+    let mut posts = Vec::new();
+    let mut end_checks = 0;
+    let mut input = None;
+    let error = pointer
+        .post_gesture_with_cleanup(
+            true,
+            &events,
+            &|| true,
+            &mut input,
+            |point| {
+                if point == end.map(f64::from) {
+                    end_checks += 1;
+                    if end_checks == 2 {
+                        bail!("target_changed")
+                    }
+                }
+                Ok(())
+            },
+            || true,
+            || Ok(start.map(f64::from)),
+            |_, event| posts.push(position(event.0)),
+            Some(&|| panic!("the source is still safe for release")),
+        )
+        .unwrap_err();
+    assert_eq!(error.to_string(), "target_changed");
+    assert_eq!(end_checks, 2);
+    assert!(input.is_some());
+    assert_eq!(posts.len(), events.len());
+    assert_eq!(posts[posts.len() - 2], end.map(f64::from));
+    assert_eq!(posts.last(), Some(&start.map(f64::from)));
 }

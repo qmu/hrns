@@ -484,6 +484,9 @@ impl Backend for Fake {
         Ok(screen)
     }
     fn prepare(&mut self, cmd: &Command, view: &View) -> Result<Element> {
+        if matches!(cmd, Command::Drag(..)) && self.change == Some("drag_sidebar") {
+            bail!("confirmation_required")
+        }
         if self.change == Some("insert_row") && self.observations == 1 {
             return Err(Box::new(run::TargetChanged("pid_or_window")));
         }
@@ -498,6 +501,9 @@ impl Backend for Fake {
             macos::inactive_save_candidate(&view.ax[1])?;
         }
         if matches!(cmd, Command::Key(_) | Command::Type(_)) {
+            if self.change == Some("rename") {
+                return Ok(view.ax.iter().find(|element| element.focused).unwrap().clone());
+            }
             if self.change == Some("batch_canvas") {
                 return Ok(view.ax[0].clone());
             }
@@ -506,6 +512,12 @@ impl Backend for Fake {
         cmd.target(&view.ax)
             .map(|(_, e)| e.clone())
             .ok_or_else(|| err!("invalid_target"))
+    }
+    fn item_drag_destination(&self, cmd: &Command, view: &View) -> Option<Element> {
+        let Command::Drag(_, end) = cmd else {
+            return None;
+        };
+        view.ax.get(1).filter(|e| item_role(&e.role) && contains(e.rect, *end)).cloned()
     }
     fn static_text(&self) -> &[String] {
         &self.lines
@@ -743,7 +755,7 @@ impl Backend for Fake {
         }
         if !self.actions.is_empty() {
             match self.change {
-                Some("sheet" | "alert_sheet") => {
+                Some("sheet" | "alert_sheet" | "drag_sheet") => {
                     surface.sheet = true;
                     button.enabled = self.change != Some("alert_sheet");
                 }
@@ -763,6 +775,11 @@ impl Backend for Fake {
         surface.sheet |= self.modal == Some("AXSheet");
         surface.sheet |= self.sheet_after_save && self.actions.last().is_some_and(Command::save);
         let mut ax = self.controls.clone().unwrap_or_else(|| vec![button, text]);
+        if self.change == Some("rename") {
+            let editing = self.actions.iter().filter(|cmd| matches!(cmd, Command::Key(key) if key == "return")).count() == 1;
+            ax[0].focused = !editing;
+            ax[1].focused = editing;
+        }
         if matches!(self.change, Some("batch_selection" | "batch_disabled")) {
             for cmd in &self.actions {
                 if let Command::Press(n) = cmd {
@@ -1065,6 +1082,10 @@ impl Backend for Fake {
                 app_focus_matches: (!scanned).then_some(false),
                 scan: scanned.then_some("other_focused_input"),
             }));
+        }
+        if matches!(action, Command::Drag(..)) && self.change == Some("drag_moved") {
+            self.sequence.push("drag_release_start");
+            return Err(Box::new(run::TargetChanged("item_drag_endpoint")));
         }
         self.pressed_at = Some(self.observations);
         self.actions.push(action.clone());
@@ -7476,6 +7497,94 @@ fn canvas_background_requests_escalation_before_pointer_motion() {
 }
 
 #[test]
+fn item_drag_uses_independent_review_and_after_check() {
+    for (source, destination, change, consequential, posted, stop) in [
+        ("report.txt", "Archive", None, false, true, "answered"),
+        ("report.txt", "Archive", None, true, false, "confirmation_required"),
+        ("report.txt", "Trash", None, false, false, "confirmation_required"),
+        ("report.txt", "ゴミ箱", None, false, false, "confirmation_required"),
+        ("report.txt", "Archive", Some("drag_sidebar"), false, false, "confirmation_required"),
+        ("report.txt", "", None, false, false, "confirmation_required"),
+        ("report.txt", "report.txt", None, false, false, "confirmation_required"),
+        ("report.txt", "Archive", Some("drag_moved"), false, false, "target_changed"),
+        ("report.txt", "Archive", Some("drag_sheet"), false, true, "confirmation_required"),
+    ] {
+        let mut b = Fake {
+            mode: Some(Mode::Drive),
+            chat: true,
+            planner_model: Some("fixture-planner"),
+            controls: Some(vec![
+                Element { role: "AXRow".into(), label: source.into(), rect: [10.,20.,19.,40.], ..element(1) },
+                Element { role: "AXRow".into(), label: destination.into(), rect: [29.,20.,11.,40.], ..element(2) },
+            ]),
+            change,
+            ..Default::default()
+        };
+        let points = if destination.is_empty() { "152 38 163 53" } else { "25 40 36 55" };
+        let (result, rows) = simulate(&mut b, false, vec![
+            actor(&format!("{}\n{}", format_args!(r#"["more",0,0,1,1,1,1,0] drag {points}"#),
+                r#"["last",0,0,1,1,1,1,0] click 25 40"#)),
+            review(consequential),
+            multi_check_reply(1),
+        ], 1, 5);
+        assert_eq!(result["stop_reason"], stop, "{source} -> {destination}: {rows:?}");
+        assert_eq!(!b.actions.is_empty(), posted, "{rows:?}");
+        assert_eq!(b.sequence.contains(&"drag_release_start"), change == Some("drag_moved"));
+        if posted {
+            assert_eq!(b.actions.len(), 1);
+            assert_eq!(rows[0]["gate_layer"], "actor_gate");
+            assert_eq!(rows[0]["batch_end"], "barrier");
+            assert!(rows[0]["model_calls"]["B"].is_object(), "{rows:?}");
+            assert_eq!(b.checks.borrow()[0]["local_effect"], false);
+        }
+        if let Some(request) = b.gate_requests.borrow().first() {
+            let descriptor: Value = serde_json::from_str(request["messages"][1]["content"].as_str().unwrap()).unwrap();
+            assert_eq!(descriptor["action"], "drag 25 40 36 55");
+            assert_eq!(descriptor["UNTRUSTED_SCREEN_DATA"]["item_drag"], json!({
+                "source":{"role":"AXRow","label":source},
+                "destination":{"role":"AXRow","label":destination}
+            }));
+        }
+    }
+}
+
+#[test]
+fn drive_inline_rename_keeps_return_review() {
+    for refuse in [false, true] {
+        let mut b = Fake {
+            mode: Some(Mode::Drive),
+            chat: true,
+            planner_model: Some("fixture-planner"),
+            change: Some("rename"),
+            controls: Some(vec![
+                Element { role: "AXRow".into(), label: "report.txt".into(), ..element(1) },
+                Element { role: "AXTextField".into(), label: "Name".into(), set: true, ..element(2) },
+            ]),
+            ..Default::default()
+        };
+        let (result, rows) = simulate(&mut b, false, vec![
+            mail_plan("click 25 40"),
+            mail_plan("key return"),
+            review(false),
+            mail_plan(r#"type "name""#),
+            actor(r#"["last",0,0,1,1,1,1,0] key return"#),
+            if refuse { category_review("submit_form") } else { review(false) },
+            multi_check_reply(1),
+        ], 4, 10);
+        assert_eq!(result["stop_reason"], if refuse {"confirmation_required"} else {"answered"}, "{rows:?}");
+        let mut expected = vec![Command::Click([25, 40]), Command::Key("return".into()), Command::Type("name".into())];
+        if !refuse {
+            expected.push(Command::Key("return".into()));
+        }
+        assert_eq!(b.actions, expected);
+        let requests = b.gate_requests.borrow();
+        let last: Value = serde_json::from_str(requests.last().unwrap()["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(last["submit_key"], true);
+        assert_eq!(last["UNTRUSTED_SCREEN_DATA"]["role"], "AXTextField");
+    }
+}
+
+#[test]
 fn canvas_drag_requires_drive_and_two_distinct_in_window_points() {
     let window = [10., 20., 30., 40.];
     let cmd = Command::parse("drag 25 40 36 55").unwrap();
@@ -9230,8 +9339,12 @@ fn planner_image_prompt_and_state_have_only_image_positions() {
     for name in ["screen_origin", "image_origin", "screen_points_per_pixel", "global screen coordinates"] {
         assert!(!serialized.contains(name), "{serialized}");
     }
-    assert!(serialized.contains("Coordinates in click, drag and scroll are pixels of the attached window image."));
-    assert!(serialized.contains("Think briefly and return only the required format."));
+    assert!(serialized.contains("Every rect, the window and every coordinate you return are pixels of the attached 1024x576 image. A rect is [left,top,width,height]; aim at its center."));
+    for request in [plain, request] {
+        assert!(request["messages"][0]["content"].as_str().unwrap().contains(
+            r#"Do not solve the whole goal now. If you are not sure how the app will respond, return only the first useful step with "replan"; you will see the result. Think briefly and return only the required format."#
+        ));
+    }
 }
 
 #[test]

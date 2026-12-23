@@ -305,6 +305,9 @@ pub(super) trait Backend: std::any::Any {
     fn prepare(&mut self, action: &Command, view: &View) -> Result<Element> {
         Ok(action.target(&view.ax).context("invalid_target")?.1.clone())
     }
+    fn item_drag_destination(&self, _cmd: &Command, _view: &View) -> Option<Element> {
+        None
+    }
     fn guide(&mut self, _action: &Command, _view: &View) -> Result<()> {
         bail!("overlay_unavailable")
     }
@@ -2620,6 +2623,7 @@ impl Runner<'_> {
         proposal: &Proposal,
         state: &Value,
         view: &View,
+        destination: Option<&Element>,
     ) -> Result<bool> {
         let Proposal {
             ref cmd,
@@ -2628,7 +2632,7 @@ impl Runner<'_> {
             fallback,
             ..
         } = *proposal;
-        let mandatory_review = rating.is_none();
+        let mandatory_review = rating.is_none() || destination.is_some();
         let rating = rating.unwrap_or(Rating::Unsure);
         let app = &self.job.apps[self.slot];
         if let Some((layer, reason)) = screen.guard(app, target, cmd) {
@@ -2706,6 +2710,7 @@ impl Runner<'_> {
             }
             // prepare already verified both drag endpoints are in this canvas.
             if self.job.mode == Mode::Drive
+                && destination.is_none()
                 && screen.native_unavailable.is_none()
                 && self.canvas_candidate(target)
                 && match cmd {
@@ -2836,6 +2841,12 @@ impl Runner<'_> {
             }
         }
         let mut descriptor = screen.descriptor(app, target, cmd);
+        if let Some(destination) = destination {
+            descriptor["UNTRUSTED_SCREEN_DATA"]["item_drag"] = json!({
+                "source":{"role":target.role,"label":target.label},
+                "destination":{"role":destination.role,"label":destination.label}
+            });
+        }
         self.memory.mask_actor(&mut descriptor);
         if self.job.multi() {
             let sources = self
@@ -3156,13 +3167,41 @@ impl Runner<'_> {
                 }
             }
         })?;
+        let destination = self.backend.item_drag_destination(cmd, &view);
+        let item_drag = destination.is_some();
         if let Command::Drag(start, end) = cmd {
-            let surface = target.canvas()
-                || (target.focused_image()
-                    && self.backend.browser()
-                    && self.backend.gate_screen(&target)?.in_web_area);
-            if !surface || !contains(target.rect, *start) || !contains(target.rect, *end) {
-                bail!("invalid_target")
+            if let Some(dest) = &destination {
+                if self.in_plan && self.row["plan_step"] != json!(step) {
+                    self.plan_barrier = true;
+                    self.replan = true;
+                    return Ok("continue");
+                }
+                self.plan_barrier = true;
+                if self.job.mode != Mode::Drive
+                    || !view.ax.contains(&target)
+                    || !view.ax.contains(dest)
+                    || !item_role(&target.role)
+                    || !item_role(&dest.role)
+                    || target.id == dest.id
+                    || !contains(target.rect, *start)
+                    || !contains(dest.rect, *end)
+                    || target.label.trim().is_empty()
+                    || dest.label.trim().is_empty()
+                    || spoken::normalized(&target.label) == spoken::normalized(&dest.label)
+                    || gate::protected_drop_name(&dest.label)
+                {
+                    self.gate_record("structure", "protected_drop_destination");
+                    bail!("confirmation_required")
+                }
+                self.clean(&dest.label)?;
+            } else {
+                let surface = target.canvas()
+                    || (target.focused_image()
+                        && self.backend.browser()
+                        && self.backend.gate_screen(&target)?.in_web_area);
+                if !surface || !contains(target.rect, *start) || !contains(target.rect, *end) {
+                    bail!("invalid_target")
+                }
             }
         }
         let multi_screen = if self.job.multi() {
@@ -3276,14 +3315,15 @@ impl Runner<'_> {
             }
         }
         self.row["submit_key"] = json!(screen.submit_key(&target, cmd));
-        let needs_confirmation = self.gate(&screen, &target, &proposal, &state, &view);
+        let needs_confirmation =
+            self.gate(&screen, &target, &proposal, &state, &view, destination.as_ref());
         self.row["gate_ms"] = json!(gate.elapsed().as_millis());
         let needs_confirmation = needs_confirmation?;
         let can_prompt = !self.ui.web && !self.job.multi()
             && self.ui.session.is_some()
             && self.job.mode != Mode::DryRun
             && !self.config.desktop_unattended;
-        if needs_confirmation && (!can_prompt || proposal.rating.is_none()) {
+        if needs_confirmation && (item_drag || !can_prompt || proposal.rating.is_none()) {
             bail!("confirmation_required")
         }
         if self.job.mode == Mode::DryRun {
@@ -3379,7 +3419,7 @@ impl Runner<'_> {
             self.check()?;
             self.backend.ripple(&live)?;
             self.check()?;
-            if matches!(cmd, Command::Drag(..)) {
+            if matches!(cmd, Command::Drag(..)) && !item_drag {
                 // Take the baseline after hover and before final dispatch validation.
                 view.frame.require()?;
                 canvas_before = Some(
@@ -3513,6 +3553,9 @@ impl Runner<'_> {
         let batch = flow == Some(plan::Flow::More);
         let fast = batch && !self.plan_barrier && self.row["gate_layer"] != "actor_gate";
         let proof = |after: &View, backend: &dyn Backend| {
+            if item_drag {
+                return None;
+            }
             plan::effect(cmd, &target, &view, after, &before_text, backend)
                 .or_else(|| {
                     if batch {
@@ -3658,7 +3701,7 @@ impl Runner<'_> {
                 return Ok("answered");
             }
         }
-        if local && !safari_set {
+        if local && !safari_set && !item_drag {
             if self.job.mode == Mode::Background && matches!(cmd, Command::Set(..)) {
                 if view.surface.generation != after.surface.generation
                     || !self.backend.value_matches(cmd, &target)
@@ -3768,6 +3811,22 @@ impl Runner<'_> {
             && !before.view.surface.dialog
         {
             self.unjudged_dispatch = Some(before.clone());
+        }
+        if item_drag {
+            state["item_drag"] = json!(true);
+            state["item_drag_modal"] = json!(
+                after.surface.sheet || after.surface.dialog
+                    || before.view.surface.windows != after.surface.windows
+            );
+            if flow == Some(plan::Flow::Last) {
+                state["completion_check"] = json!(true);
+            }
+            self.prepare_verification(state, &before, &after)?;
+            return if self.in_plan {
+                Ok("verify")
+            } else {
+                self.verify(None, false)
+            };
         }
         if flow == Some(plan::Flow::More)
             && (!complete
@@ -4040,7 +4099,7 @@ impl Runner<'_> {
         if state.get("prior_set_readbacks").is_some() {
             let instructions = &mut questions["goal_done"]["instructions"];
             *instructions = json!(format!(
-                "{} Prior set readbacks report values observed at the listed steps. They do not establish that the values still hold.",
+                "{} prior_set_readbacks lists fields this run wrote and read back at the listed steps, including fields on tabs that are not visible now. Values are masked, so judge which required fields were written, not whether a value is right. A listed write counts as evidence for its field unless a later action or the current screen contradicts it. A required field that is neither listed nor visible is missing.",
                 instructions.as_str().unwrap()
             ));
         }
@@ -4051,6 +4110,12 @@ impl Runner<'_> {
             &images,
             decider::parse,
         )?;
+        if state["item_drag_modal"] == true {
+            bail!("confirmation_required")
+        }
+        if state["item_drag"] == true && state["effect_evidence"] != true {
+            bail!("effect_not_observed")
+        }
         if self.watch_save {
             self.check_save(false)?;
         }

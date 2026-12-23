@@ -207,6 +207,11 @@ pub(super) struct Element {
     pub set: bool,
 }
 
+// A text field is an item only as a file name (see Owned::list_item).
+pub(super) fn item_role(role: &str) -> bool {
+    matches!(role, "AXRow" | "AXCell" | "AXIcon" | "AXStaticText" | "AXImage" | "AXTextField")
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Command {
     App(usize),

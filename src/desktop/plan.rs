@@ -36,7 +36,7 @@ pub(super) fn request(config: &Config, grammar: &str, state: &Value) -> Result<V
         grammar
     };
     let coordinates = if image {
-        "Coordinates in click, drag and scroll are pixels of the attached window image."
+        "Every rect, the window and every coordinate you return are pixels of the attached 1024x576 image. A rect is [left,top,width,height]; aim at its center."
     } else {
         "Use window_image (or canvas) to map image pixels to screen coordinates by subtracting image_origin, multiplying by screen_points_per_pixel, and adding screen_origin."
     };
@@ -47,7 +47,7 @@ Plan only the user's goal. Return up to eight newline-separated commands. Each l
 Numbers are probabilities from 0 to 1. The final two sum to 1. Assess each command independently. {} {}{cross} {}
 Keep repeated safe local actions together, such as keypad presses, form edits and checkbox toggles. End the batch at any commit, save, submit, app switch, read, wait or point where new content must be inspected.
 {coordinates}
-Think briefly and return only the required format.
+Do not solve the whole goal now. If you are not sure how the app will respond, return only the first useful step with "replan"; you will see the result. Think briefly and return only the required format.
 Report stale on unexpected modals, errors or lost focus. Use "more" only for a predictable next step with unchanged controls, "last" if this effect would finish the goal, "replan" to inspect new content. Prefer AX IDs. Never repeat a landed action.
 ["more",0,0,1,1,1,1,0] set #1 "sample"
 ["last",0,0,1,1,1,1,0] press #2

@@ -18,6 +18,7 @@ mod background;
 #[cfg(test)]
 pub(super) use background::inactive_save_candidate;
 mod drive;
+mod item_drag;
 pub(super) mod escape;
 mod permissions;
 mod screen;
@@ -668,6 +669,9 @@ impl Owned {
             .or_else(|| text("AXPlaceholderValue"))
             .or_else(|| (role == "AXPopUpButton").then(|| text("AXValue")).flatten())
             .or_else(|| (role == "AXRow").then(|| self.row_label()).flatten())
+            // Finder's list view names a file only by its name on disk. This
+            // is not the editable AXValue.
+            .or_else(|| (role == "AXTextField").then(|| text("AXFilename")).flatten())
             .unwrap_or_default();
         let label = loss.label(label);
         let mut flag = |key: &str| {
@@ -1027,6 +1031,7 @@ pub(super) struct Mac {
     chat_planner: bool,
     unattended_background: bool,
     prepared: Option<Owned>,
+    item_drag: Option<item_drag::ItemDrag>,
     prepared_screen: Option<super::gate::Screen>,
     // Original and current AX numbers of a multi-app web field.
     web_set: Option<(usize, usize)>,
@@ -1189,6 +1194,7 @@ impl Mac {
             chat_planner: config.desktop_decider() == "chat",
             unattended_background: config.desktop_unattended && job.mode == Mode::Background,
             prepared: None,
+            item_drag: None,
             prepared_screen: None,
             web_set: None,
             interactive,
@@ -1324,15 +1330,24 @@ impl Mac {
         if !owned {
             return Err(Box::new(TargetChanged("pid_or_window")));
         }
-        let current = handle.describe_for_read(
-            expected.id.clone(),
-            None,
-            None,
-            false,
-            self.mode == Mode::Background,
-            &mut ObservationLoss::default(),
-            None,
-        );
+        let mut loss = ObservationLoss::default();
+        let current = handle
+            .describe_for_read(
+                expected.id.clone(),
+                None,
+                None,
+                false,
+                self.mode == Mode::Background,
+                &mut loss,
+                None,
+            )
+            .or_else(|| {
+                if self.mode == Mode::Drive {
+                    handle.describe_item(expected.id.clone(), &mut loss)
+                } else {
+                    None
+                }
+            });
         let Command::Set(n, _) = cmd else {
             return unchanged(expected, current.as_ref(), owned)
                 .then_some(())
@@ -1389,6 +1404,10 @@ impl Mac {
                 &parent
             };
             return self.check_background(window, element, cmd, expected);
+        }
+        if let (Some(drag), Command::Drag(start, end)) = (&self.item_drag, cmd) {
+            drag.recheck(self, element, expected, *start)?;
+            return drag.recheck_destination(self, *end);
         }
         let w = self.window()?;
         // A sheet may obscure a retained button without changing its handle
@@ -1673,6 +1692,7 @@ impl Backend for Mac {
         let slot = self.apps.get(index).context("app_not_bound")?;
         self.verify_all_pins()?;
         self.prepared = None;
+        self.item_drag = None;
         self.prepared_screen = None;
         self.web_set = None;
         if self.overlay.is_some() {
@@ -1969,6 +1989,7 @@ impl Backend for Mac {
         let mut ax = Vec::new();
         let mut scroll = Vec::new();
         let chat_planner = self.chat_planner;
+        let driving = self.mode == Mode::Drive;
         let mut dialog = chat_planner
             && self.window.as_ref().is_some_and(|window| window.modal_role().is_some());
         let start = Instant::now();
@@ -1986,15 +2007,29 @@ impl Backend for Mac {
             }
             let multi = self.apps.len() > 1;
             let slot = &mut self.apps[self.active];
-            if let Some(element) = e.describe_for_read(
-                format!("#{}", ax.len() + 1),
+            let id = format!("#{}", ax.len() + 1);
+            let element = e.describe_for_read(
+                id.clone(),
                 Some(&mut slot.lines),
                 slot.read_choices.as_mut(),
                 multi,
                 self.mode == Mode::Background,
                 &mut slot.loss,
                 chat_planner.then_some(&mut dialog),
-            ) {
+            );
+            let element = element.or_else(|| {
+                if driving
+                    && e.list_item()
+                    && slot.window.as_ref().is_some_and(|window| {
+                        e.item_list(window, slot.target.pid).is_some()
+                    })
+                {
+                    e.describe_item(id, &mut slot.loss)
+                } else {
+                    None
+                }
+            });
+            if let Some(element) = element {
                 if !slot.loss.keep_control(ax.len()) {
                     if slot.read_choices.is_none() {
                         break;
@@ -2232,8 +2267,17 @@ impl Backend for Mac {
         self.prepared_screen.clone().context("target_changed")
     }
 
+    fn item_drag_destination(&self, cmd: &Command, _: &View) -> Option<Element> {
+        if matches!(cmd, Command::Drag(..)) {
+            self.item_drag.as_ref().map(|drag| drag.target.clone())
+        } else {
+            None
+        }
+    }
+
     fn prepare(&mut self, cmd: &Command, view: &View) -> Result<Element> {
         self.web_set = None;
+        self.item_drag = None;
         if self.settings_read {
             bail!("target_denied")
         }
@@ -2250,17 +2294,23 @@ impl Backend for Mac {
         if view.surface.sheet != self.observed_sheet.is_some() {
             return Err(Box::new(TargetChanged("sheet")));
         }
-        let (handle, target) = if self.mode == Mode::Background && !view.surface.sheet {
+        let item = if let (Some(drive), Command::Drag(..)) = (&self.drive, cmd) {
+            drive.begin_drag()?;
+            self.prepare_item_drag(cmd, view)?
+        } else {
+            None
+        };
+        let (handle, target) = if let Some((handle, target, drag)) = item {
+            self.item_drag = Some(drag);
+            (handle, target)
+        } else if self.mode == Mode::Background && !view.surface.sheet {
             self.background_target(cmd, view)?
-        } else if let Some(drive) = &self.drive
+        } else if self.drive.is_some()
             && !matches!(
                 cmd,
                 Command::Press(_) | Command::Focus(_) | Command::Set(..)
             )
         {
-            if let Command::Drag(..) = cmd {
-                drive.begin_drag()?;
-            }
             let handle = self.drive_target(cmd, None)?;
             if handle.secure() {
                 bail!("confirmation_required")
@@ -2271,7 +2321,10 @@ impl Backend for Mac {
                 .position(|e| unsafe { CFEqual(e.0, handle.0) != 0 })
                 .context("invalid_target")?;
             let target = view.ax.get(index).context("invalid_target")?.clone();
-            if !unchanged(&target, handle.describe(target.id.clone()).as_ref(), true) {
+            let current = handle.describe(target.id.clone()).or_else(|| {
+                handle.describe_item(target.id.clone(), &mut ObservationLoss::default())
+            });
+            if !unchanged(&target, current.as_ref(), true) {
                 bail!("target_changed")
             }
             if !target.enabled
@@ -2457,6 +2510,18 @@ impl Backend for Mac {
                 }
                 _ => cmd,
             };
+            if let (Some(drag), Command::Drag(start, end)) = (&self.item_drag, pointer) {
+                return drive.send_item_drag(
+                    self,
+                    *start,
+                    *end,
+                    &validate,
+                    &live,
+                    first_input,
+                    &|point| drag.recheck(self, &element, expected, point),
+                    &|point| drag.recheck_destination(self, point),
+                );
+            }
             drive.send_pointer(self, &element, pointer, &validate, &live, first_input)?;
             if matches!(cmd, Command::Set(..)) {
                 // A drive click must focus the retained field before any edit.
