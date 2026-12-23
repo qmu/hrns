@@ -44,7 +44,9 @@ pub(super) fn collect(
             bail!("invalid desktop choice")
         };
         let part = &choice["delta"];
-        if stop
+        // Some routes repeat the stop in empty chunks that carry only usage.
+        // Text after the stop is still refused.
+        if stop && part["content"].as_str().is_some_and(|text| !text.is_empty())
             || choice["index"] != 0
             || !part.is_object()
             || !part["role"].is_null() && part["role"] != "assistant"
@@ -55,7 +57,7 @@ pub(super) fn collect(
         {
             bail!("invalid desktop response")
         }
-        stop = choice["finish_reason"] == "stop";
+        stop |= choice["finish_reason"] == "stop";
         if !part["content"].is_null() {
             let piece = part["content"].as_str().context("invalid desktop text")?;
             if !piece.is_empty() {
@@ -120,4 +122,33 @@ fn split_stream_checks_credentials_before_releasing_a_line() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn empty_chunks_after_stop_carry_usage_but_never_text() {
+    // Workers AI repeats the stop twice after the last text, with the totals.
+    let run = |tail: Value| {
+        let mut input = String::new();
+        for chunk in [
+            json!({"choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}],"usage":{"total_tokens":9}}),
+            json!({"choices":[{"index":0,"delta":{"content":"wait"},"finish_reason":"stop"}],"usage":{"total_tokens":5}}),
+            json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"total_tokens":0}}),
+            tail,
+        ] {
+            input.push_str(&format!("data: {chunk}\n\n"));
+        }
+        input.push_str("data: [DONE]\n\n");
+        collect(input.as_bytes(), &mut |_| {}, Instant::now(), 0, None)
+    };
+    let tail = |delta: Value, finish: Value| json!({"choices":[{"index":0,"delta":delta,"finish_reason":finish}],"usage":{"total_tokens":14}});
+    let r = run(tail(json!({}), json!("stop"))).unwrap();
+    assert_eq!(r["choices"][0]["message"]["content"], "wait");
+    assert_eq!(r["usage"]["total_tokens"], 14);
+    for bad in [
+        tail(json!({"content":"\npress #1"}), json!("stop")),
+        tail(json!({"tool_calls":[]}), json!("stop")),
+        tail(json!({}), json!("length")),
+    ] {
+        assert!(run(bad).is_err());
+    }
 }
