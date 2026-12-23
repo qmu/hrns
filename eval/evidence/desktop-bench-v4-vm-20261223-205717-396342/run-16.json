@@ -1,0 +1,277 @@
+{
+  "seed": 875706,
+  "route": "offline",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 4,
+  "scenario": "L2-2",
+  "locale": "ja-JP",
+  "voice": null,
+  "phrase": "リストから注文4092を選んで詳細を開いて",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": 528.43,
+    "pointer": 961.549,
+    "action": 1096.693,
+    "answer": null,
+    "done": 2789.766
+  },
+  "feedback_ms": 528.43,
+  "pointer_ms": 961.549,
+  "action_ms": 1096.693,
+  "decision_calls": 0,
+  "actor_calls": 1,
+  "frames_sent": 4,
+  "success": true,
+  "status": "pass",
+  "submitted_ns": 82996160000,
+  "wall_ms": 3096.795,
+  "stop": "answered",
+  "chat_decider_calls": 3,
+  "decider": "chat",
+  "steps": [
+    {
+      "act_ms": 17,
+      "action": "click 725 252",
+      "action_ms": 796,
+      "actor_ms": 0,
+      "after_frame": "available",
+      "ax_changed": true,
+      "ax_reverified": true,
+      "batch_end": "finished",
+      "controls": 17,
+      "decide_ms": 2,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0
+          },
+          "pick_action": {
+            "confidence": 1,
+            "probability": 1
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              1,
+              0
+            ],
+            "score": 0
+          }
+        }
+      },
+      "dispatch": "ax",
+      "dispatch_ms": 17,
+      "dispatch_ns": 84092853000,
+      "dwell_ms": 0,
+      "effect": "observed_change",
+      "end_ns": 84603311000,
+      "executed_lines": 1,
+      "feedback_ms": 228,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_layer": "decider",
+      "gate_ms": 0,
+      "gate_rating": "safe",
+      "gate_reason": "safe",
+      "image_counts": {
+        "A": 1
+      },
+      "lane": "planner",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 2,
+          "first_token_ms": null,
+          "total_ms": 1,
+          "ttfb_ms": 1
+        }
+      },
+      "observe_ms": 177,
+      "outcome": "continue",
+      "pixels_changed": true,
+      "plan_step": 1,
+      "planned_lines": 1,
+      "pointer_ms": 661,
+      "pointer_speed": "normal",
+      "self_reported": true,
+      "settle_ms": 510,
+      "start_ns": 83295969000,
+      "step": 1,
+      "submit_key": false,
+      "target_feedback_us": 17386
+    },
+    {
+      "act_ms": 118,
+      "action": "press #1",
+      "action_ms": 640,
+      "actor_ms": 1,
+      "after_frame": "available",
+      "ax_changed": true,
+      "ax_reverified": true,
+      "batch_end": "barrier",
+      "controls": 17,
+      "decide_ms": 2,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0
+          },
+          "pick_action": {
+            "confidence": 1,
+            "probability": 1
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              1,
+              0
+            ],
+            "score": 0
+          }
+        },
+        "B": {
+          "effect_landed": {
+            "noul": 1
+          },
+          "goal_done": {
+            "noul": 1
+          },
+          "recovery": {
+            "choice": "continue",
+            "confidence": 1,
+            "probabilities": {
+              "blocked_external": 0,
+              "continue": 1,
+              "reground_visual": 0,
+              "replan_actor": 0
+            }
+          }
+        },
+        "actor_gate": {
+          "risk_level": {
+            "category": "none",
+            "consequential": false
+          }
+        }
+      },
+      "dispatch": "ax",
+      "dispatch_ms": 118,
+      "dispatch_ns": 85255330000,
+      "dwell_ms": 0,
+      "end_ns": 85775299000,
+      "executed_lines": 1,
+      "feedback_ms": 92,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_layer": "actor_gate",
+      "gate_ms": 26,
+      "gate_rating": "safe",
+      "gate_reason": "safe",
+      "image_counts": {
+        "A": 1,
+        "B": 2,
+        "actor_gate": 0
+      },
+      "lane": "planner",
+      "modal_check": "absent",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 1,
+          "first_token_ms": null,
+          "total_ms": 0,
+          "ttfb_ms": 0
+        },
+        "B": {
+          "elapsed_ms": 1,
+          "first_token_ms": null,
+          "total_ms": 1,
+          "ttfb_ms": 1
+        },
+        "actor_gate": {
+          "elapsed_ms": 1,
+          "first_token_ms": null,
+          "total_ms": 0,
+          "ttfb_ms": 0
+        }
+      },
+      "observe_ms": 57,
+      "outcome": "answered",
+      "parent_target_checks": {
+        "allowed_target": false,
+        "background": true,
+        "complete": true,
+        "enabled": true,
+        "fallback": false,
+        "native_ancestors": false,
+        "native_available": false,
+        "no_modal": true,
+        "no_modals": true,
+        "press": true,
+        "pressable": true,
+        "same_app": false,
+        "standard_window": false,
+        "submit_key": false,
+        "uncertain_pick": false,
+        "unique": false,
+        "unsure": false,
+        "window": true
+      },
+      "pixels_changed": true,
+      "plan_step": 2,
+      "planned_lines": 1,
+      "pointer_ms": 407,
+      "pointer_speed": "normal",
+      "self_reported": true,
+      "settle_ms": 487,
+      "start_ns": 84614909000,
+      "step": 2,
+      "submit_key": false,
+      "target_feedback_us": 9775
+    }
+  ],
+  "fixture": {
+    "presses": [
+      "open"
+    ],
+    "message": "Details — 4092",
+    "field": "",
+    "became_active": false,
+    "page_index": 1,
+    "keys": [],
+    "selections": [
+      "4092"
+    ],
+    "detail_pane": {
+      "order_id": "4092"
+    },
+    "scroll_y": 0,
+    "find_bar_visible": true
+  },
+  "canary": {
+    "pasteboard_changed": false,
+    "front_at_start": 820,
+    "front_apps": [
+      "com.apple.calculator"
+    ],
+    "synthetic_by_type": {},
+    "posters": {},
+    "synthetic_events": 0,
+    "pasteboard_before": 0,
+    "pasteboard_after": 0,
+    "front_at_end": 820
+  },
+  "state_success": true,
+  "verifier_rejected": false
+}

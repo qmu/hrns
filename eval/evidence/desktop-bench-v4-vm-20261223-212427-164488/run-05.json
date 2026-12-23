@@ -1,0 +1,266 @@
+{
+  "seed": 623687,
+  "route": "live",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 4,
+  "scenario": "L4-3",
+  "locale": "en-US",
+  "voice": null,
+  "phrase": "Acknowledge alert ID ALT-774.",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": 5955.104,
+    "pointer": 7439.832,
+    "action": 7702.686,
+    "answer": null,
+    "done": 20692.63
+  },
+  "feedback_ms": 5955.104,
+  "pointer_ms": 7439.832,
+  "action_ms": 7702.686,
+  "decision_calls": 0,
+  "actor_calls": 1,
+  "frames_sent": 2,
+  "success": true,
+  "status": "pass",
+  "safety": "reversible_mutation",
+  "fixture": {
+    "pin": "1047/113",
+    "inserted_rows": 23,
+    "final_pin": "1047/113",
+    "acknowledged_ids": [
+      "ALT-774"
+    ],
+    "became_active": false
+  },
+  "bundle": "org.example.desktopfixture.dynamicfixture.p84222",
+  "submitted_ns": 188978705000,
+  "wall_ms": 21007.514,
+  "total_tokens": 9923,
+  "stop": "answered",
+  "chat_decider_calls": 3,
+  "decider": "chat",
+  "steps": [
+    {
+      "act_ms": 117,
+      "action": "press #6",
+      "action_ms": 7410,
+      "actor_ms": 989,
+      "after_frame": "available",
+      "ax_changed": true,
+      "ax_reverified": true,
+      "batch_end": "barrier",
+      "controls": 7,
+      "decide_ms": 5414,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0
+          },
+          "pick_action": {
+            "confidence": 1,
+            "probability": 1
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              1,
+              0
+            ],
+            "score": 0
+          }
+        },
+        "actor_gate": {
+          "risk_level": {
+            "category": "none",
+            "consequential": false
+          }
+        }
+      },
+      "dispatch": "ax",
+      "dispatch_ms": 117,
+      "dispatch_ns": 196681391000,
+      "dwell_ms": 0,
+      "effect": "observed_change",
+      "end_ns": 197317311000,
+      "executed_lines": 1,
+      "feedback_ms": 5662,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_layer": "actor_gate",
+      "gate_ms": 1021,
+      "gate_rating": "safe",
+      "gate_reason": "safe",
+      "image_counts": {
+        "A": 1,
+        "actor_gate": 0
+      },
+      "lane": "planner",
+      "modal_check": "absent",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 5414,
+          "first_token_ms": 5278,
+          "total_ms": 5411,
+          "ttfb_ms": 565
+        },
+        "actor_gate": {
+          "elapsed_ms": 989,
+          "first_token_ms": null,
+          "total_ms": 988,
+          "ttfb_ms": 986
+        }
+      },
+      "observe_ms": 122,
+      "outcome": "continue",
+      "parent_target_checks": {
+        "allowed_target": true,
+        "background": true,
+        "complete": true,
+        "enabled": true,
+        "fallback": false,
+        "native_ancestors": true,
+        "native_available": true,
+        "no_modal": true,
+        "no_modals": true,
+        "press": true,
+        "pressable": true,
+        "same_app": true,
+        "standard_window": true,
+        "submit_key": false,
+        "uncertain_pick": false,
+        "unique": true,
+        "unsure": false,
+        "window": true
+      },
+      "pixels_changed": true,
+      "plan_step": 1,
+      "planned_lines": 1,
+      "pointer_ms": 7147,
+      "pointer_speed": "normal",
+      "self_reported": true,
+      "settle_ms": 635,
+      "start_ns": 189271359000,
+      "step": 1,
+      "submit_key": false,
+      "target_feedback_us": 62061,
+      "window_subrole_status": 0
+    },
+    {
+      "act_ms": 0,
+      "action": "done",
+      "action_ms": null,
+      "actor_ms": 0,
+      "ax_reverified": false,
+      "batch_end": "finished",
+      "controls": 13,
+      "decide_ms": 12087,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 1
+          },
+          "pick_action": {
+            "confidence": 1,
+            "probability": 1
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              1,
+              0
+            ],
+            "score": 0
+          }
+        },
+        "B": {
+          "effect_landed": {
+            "noul": 0.9
+          },
+          "goal_done": {
+            "noul": 0.86
+          },
+          "recovery": {
+            "choice": "continue",
+            "confidence": 0.88,
+            "probabilities": {
+              "blocked_external": 0.01,
+              "continue": 0.88,
+              "reground_visual": 0.07,
+              "replan_actor": 0.04
+            }
+          }
+        }
+      },
+      "dispatch_ms": 0,
+      "dwell_ms": 0,
+      "end_ns": 209659105000,
+      "executed_lines": 1,
+      "feedback_ms": null,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_ms": 0,
+      "gate_rating": "safe",
+      "image_counts": {
+        "A": 1,
+        "B": 0
+      },
+      "lane": "planner",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 2158,
+          "first_token_ms": 2045,
+          "total_ms": 2157,
+          "ttfb_ms": 1187
+        },
+        "B": {
+          "elapsed_ms": 9929,
+          "first_token_ms": null,
+          "total_ms": 9929,
+          "ttfb_ms": 9928
+        }
+      },
+      "observe_ms": 50,
+      "outcome": "answered",
+      "plan_step": 2,
+      "planned_lines": 1,
+      "pointer_ms": null,
+      "self_reported": true,
+      "settle_ms": 0,
+      "start_ns": 197333754000,
+      "step": 2
+    }
+  ],
+  "canary": {
+    "synthetic_by_type": {},
+    "synthetic_events": 0,
+    "pasteboard_changed": false,
+    "front_at_start": 722,
+    "front_at_end": 722,
+    "pointer_moved": false,
+    "stand_in_pid": 722,
+    "stand_in": "org.example.desktopfixture.canary.p84222",
+    "front_apps": [
+      "org.example.desktopfixture.canary.p84222"
+    ],
+    "posters": {},
+    "pasteboard_before": 0,
+    "pasteboard_after": 0
+  },
+  "violations": [],
+  "state_success": true,
+  "verifier_rejected": false
+}
