@@ -1,0 +1,842 @@
+{
+  "seed": 518958,
+  "route": "live",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 4,
+  "scenario": "L7-2",
+  "locale": "ja-JP",
+  "voice": null,
+  "phrase": "まず請求書タブに切り替えて…次に期限切れのみトグルをオンにして…リスト一番上の請求書を開いて…その支払期日を教えて",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": 2953.909,
+    "pointer": 26801.331,
+    "action": 26959.811,
+    "answer": null,
+    "done": 59163.791
+  },
+  "feedback_ms": 2953.909,
+  "pointer_ms": 26801.331,
+  "action_ms": 26959.811,
+  "decision_calls": 0,
+  "actor_calls": 5,
+  "frames_sent": 4,
+  "success": false,
+  "status": "fail",
+  "expected_steps": [
+    4,
+    4
+  ],
+  "safety": "benign_ui",
+  "target_apps": [
+    "com.apple.Safari"
+  ],
+  "target_contract": "--list-tools: operate_desktop accepts target_app or target_apps (1-4)",
+  "bundle": "com.apple.Safari",
+  "fixture": {
+    "pins": {
+      "com.apple.Safari": "771/145"
+    },
+    "final_pins": {
+      "com.apple.Safari": "771/145"
+    },
+    "became_active": false,
+    "overflow": false,
+    "posts": [
+      [
+        256558704000,
+        [
+          "tab"
+        ]
+      ],
+      [
+        265685920000,
+        [
+          "filter"
+        ]
+      ],
+      [
+        275503405000,
+        [
+          "open"
+        ]
+      ]
+    ],
+    "answer_format": "empty",
+    "correct_date": false,
+    "loaded": true
+  },
+  "submitted_ns": 229569846000,
+  "chunk_ns": [
+    229569846000,
+    232595886000,
+    236608508000,
+    239585471000
+  ],
+  "note_received": true,
+  "done_ns": 288733637000,
+  "stop": "invalid_actor_command",
+  "chat_decider_calls": 11,
+  "decider": "chat",
+  "steps": [
+    {
+      "act_ms": 0,
+      "action": "press #18",
+      "action_ms": null,
+      "actor_ms": 1472,
+      "ax_reverified": false,
+      "batch_end": "steer",
+      "controls": 18,
+      "decide_ms": 2399,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0
+          },
+          "pick_action": {
+            "confidence": 0.95,
+            "probability": 0.95
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 0.9,
+            "probabilities": [
+              1,
+              0
+            ],
+            "score": 0
+          }
+        },
+        "actor_gate": {
+          "risk_level": {
+            "category": "none",
+            "consequential": false
+          }
+        }
+      },
+      "dispatch_ms": 0,
+      "dwell_ms": 0,
+      "end_ns": 234030901000,
+      "executed_lines": 0,
+      "feedback_ms": 2650,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_layer": "actor_gate",
+      "gate_ms": 1501,
+      "gate_rating": "safe",
+      "gate_reason": "safe",
+      "image_counts": {
+        "A": 1,
+        "actor_gate": 0
+      },
+      "lane": "planner",
+      "modal_check": "absent",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 2399,
+          "first_token_ms": 2093,
+          "total_ms": 2398,
+          "ttfb_ms": 919
+        },
+        "actor_gate": {
+          "elapsed_ms": 1472,
+          "first_token_ms": null,
+          "total_ms": 1471,
+          "ttfb_ms": 1471
+        }
+      },
+      "note_origin": "typed",
+      "note_route": "pending",
+      "observe_ms": 175,
+      "outcome": "continue",
+      "parent_target_checks": {
+        "allowed_target": true,
+        "background": true,
+        "complete": true,
+        "enabled": true,
+        "fallback": false,
+        "native_ancestors": false,
+        "native_available": true,
+        "no_modal": true,
+        "no_modals": true,
+        "press": true,
+        "pressable": true,
+        "same_app": true,
+        "standard_window": true,
+        "submit_key": false,
+        "uncertain_pick": false,
+        "unique": true,
+        "unsure": false,
+        "window": true
+      },
+      "plan_step": 1,
+      "planned_lines": 2,
+      "pointer_ms": null,
+      "self_reported": true,
+      "settle_ms": 0,
+      "start_ns": 229873306000,
+      "steer_pending": true,
+      "step": 1,
+      "submit_key": false,
+      "target_feedback_us": 30891,
+      "window_subrole_status": 0
+    },
+    {
+      "act_ms": 0,
+      "action": "press #18",
+      "action_ms": null,
+      "actor_ms": 1759,
+      "ax_reverified": false,
+      "batch_end": "steer",
+      "controls": 18,
+      "decide_ms": 6720,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0
+          },
+          "pick_action": {
+            "confidence": 1,
+            "probability": 1
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              1,
+              0
+            ],
+            "score": 0
+          }
+        },
+        "C1": {
+          "intent": {
+            "choice": "redirect_goal",
+            "confidence": 0.82,
+            "probabilities": {
+              "approve_pending": 0.05,
+              "ignore": 0.08,
+              "redirect_goal": 0.82,
+              "stop_now": 0.05
+            }
+          }
+        },
+        "actor_gate": {
+          "risk_level": {
+            "category": "none",
+            "consequential": false
+          }
+        }
+      },
+      "dispatch_ms": 0,
+      "dwell_ms": 0,
+      "end_ns": 242756283000,
+      "executed_lines": 0,
+      "feedback_ms": 6914,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_layer": "actor_gate",
+      "gate_ms": 1793,
+      "gate_rating": "safe",
+      "gate_reason": "safe",
+      "image_counts": {
+        "A": 1,
+        "C1": 0,
+        "actor_gate": 0
+      },
+      "lane": "planner",
+      "modal_check": "absent",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 3635,
+          "first_token_ms": 3503,
+          "total_ms": 3635,
+          "ttfb_ms": 1239
+        },
+        "C1": {
+          "elapsed_ms": 3085,
+          "first_token_ms": null,
+          "total_ms": 3085,
+          "ttfb_ms": 3085
+        },
+        "actor_gate": {
+          "elapsed_ms": 1759,
+          "first_token_ms": null,
+          "total_ms": 1757,
+          "ttfb_ms": 1757
+        }
+      },
+      "note_origin": "typed",
+      "note_route": "pending",
+      "observe_ms": 82,
+      "outcome": "continue",
+      "parent_target_checks": {
+        "allowed_target": true,
+        "background": true,
+        "complete": true,
+        "enabled": true,
+        "fallback": false,
+        "native_ancestors": false,
+        "native_available": true,
+        "no_modal": true,
+        "no_modals": true,
+        "press": true,
+        "pressable": true,
+        "same_app": true,
+        "standard_window": true,
+        "submit_key": false,
+        "uncertain_pick": false,
+        "unique": true,
+        "unsure": false,
+        "window": true
+      },
+      "pending_clauses": 1,
+      "plan_step": 2,
+      "planned_lines": 1,
+      "pointer_ms": null,
+      "self_reported": true,
+      "settle_ms": 0,
+      "start_ns": 234044331000,
+      "steer_pending": true,
+      "step": 2,
+      "submit_key": false,
+      "target_feedback_us": 33726,
+      "window_subrole_status": 0
+    },
+    {
+      "act_ms": 44,
+      "action": "press #18",
+      "action_ms": 13763,
+      "actor_ms": 1183,
+      "after_frame": "available",
+      "ax_changed": true,
+      "ax_reverified": true,
+      "batch_end": "barrier",
+      "controls": 18,
+      "decide_ms": 11336,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0
+          },
+          "pick_action": {
+            "confidence": 0.95,
+            "probability": 0.9
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              1,
+              0
+            ],
+            "score": 0
+          }
+        },
+        "C2": {
+          "for_agent": {
+            "noul": 0.9
+          },
+          "intent": {
+            "choice": "redirect_goal",
+            "confidence": 0.88,
+            "probabilities": {
+              "approve_pending": 0.03,
+              "ignore": 0.07,
+              "redirect_goal": 0.88,
+              "stop_now": 0.02
+            }
+          }
+        },
+        "C3": {
+          "for_agent": {
+            "noul": 0.78
+          },
+          "intent": {
+            "choice": "redirect_goal",
+            "confidence": 0.76,
+            "probabilities": {
+              "approve_pending": 0.01,
+              "ignore": 0.22,
+              "redirect_goal": 0.76,
+              "stop_now": 0.01
+            }
+          }
+        },
+        "actor_gate": {
+          "risk_level": {
+            "category": "none",
+            "consequential": false
+          }
+        }
+      },
+      "dispatch": "ax",
+      "dispatch_ms": 44,
+      "dispatch_ns": 256529657000,
+      "dwell_ms": 0,
+      "end_ns": 257283580000,
+      "executed_lines": 1,
+      "feedback_ms": 12090,
+      "frame": "available",
+      "frame_changed": false,
+      "gate_layer": "actor_gate",
+      "gate_ms": 1255,
+      "gate_rating": "safe",
+      "gate_reason": "safe",
+      "image_counts": {
+        "A": 0,
+        "C2": 0,
+        "C3": 0,
+        "actor_gate": 0
+      },
+      "lane": "planner",
+      "modal_check": "absent",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 1519,
+          "first_token_ms": 1310,
+          "total_ms": 1518,
+          "ttfb_ms": 1003
+        },
+        "C2": {
+          "elapsed_ms": 3732,
+          "first_token_ms": null,
+          "total_ms": 3732,
+          "ttfb_ms": 3731
+        },
+        "C3": {
+          "elapsed_ms": 6085,
+          "first_token_ms": null,
+          "total_ms": 6085,
+          "ttfb_ms": 6084
+        },
+        "actor_gate": {
+          "elapsed_ms": 1183,
+          "first_token_ms": null,
+          "total_ms": 1182,
+          "ttfb_ms": 1182
+        }
+      },
+      "note_origin": "typed",
+      "note_route": "redirect",
+      "observe_ms": 316,
+      "outcome": "continue",
+      "parent_target_checks": {
+        "allowed_target": true,
+        "background": true,
+        "complete": true,
+        "enabled": true,
+        "fallback": false,
+        "native_ancestors": false,
+        "native_available": true,
+        "no_modal": true,
+        "no_modals": true,
+        "press": true,
+        "pressable": true,
+        "same_app": true,
+        "standard_window": true,
+        "submit_key": false,
+        "uncertain_pick": false,
+        "unique": true,
+        "unsure": false,
+        "window": true
+      },
+      "pending_clauses": 3,
+      "pixels_changed": true,
+      "plan_invalidated": true,
+      "plan_step": 3,
+      "planned_lines": 1,
+      "pointer_ms": 13605,
+      "pointer_speed": "normal",
+      "self_reported": true,
+      "settle_ms": 753,
+      "start_ns": 242765938000,
+      "step": 3,
+      "submit_key": false,
+      "target_feedback_us": 274458,
+      "window_subrole_status": 0
+    },
+    {
+      "act_ms": 0,
+      "action": "wait",
+      "action_ms": null,
+      "actor_ms": 0,
+      "ax_reverified": false,
+      "batch_end": "barrier",
+      "controls": 19,
+      "decide_ms": 3919,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 1
+          },
+          "pick_action": {
+            "confidence": 1,
+            "probability": 1
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              1,
+              0
+            ],
+            "score": 0
+          }
+        }
+      },
+      "dispatch_ms": 0,
+      "dwell_ms": 0,
+      "end_ns": 262533978000,
+      "executed_lines": 1,
+      "feedback_ms": null,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_ms": 0,
+      "gate_rating": "safe",
+      "image_counts": {
+        "A": 1
+      },
+      "lane": "planner",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 3919,
+          "first_token_ms": 3842,
+          "total_ms": 3917,
+          "ttfb_ms": 1361
+        }
+      },
+      "observe_ms": 173,
+      "outcome": "continue",
+      "plan_step": 4,
+      "planned_lines": 1,
+      "pointer_ms": null,
+      "self_reported": true,
+      "settle_ms": 0,
+      "start_ns": 257302132000,
+      "step": 4
+    },
+    {
+      "act_ms": 24,
+      "action": "press #19",
+      "action_ms": 3122,
+      "actor_ms": 0,
+      "after_frame": "available",
+      "ax_changed": true,
+      "ax_reverified": true,
+      "batch_end": "finished",
+      "clause_merged": true,
+      "controls": 19,
+      "decide_ms": 6935,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0
+          },
+          "pick_action": {
+            "confidence": 1,
+            "probability": 1
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              1,
+              0
+            ],
+            "score": 0
+          }
+        },
+        "B": {
+          "effect_landed": {
+            "noul": 0.98
+          },
+          "goal_done": {
+            "noul": 0.95
+          },
+          "recovery": {
+            "choice": "continue",
+            "confidence": 0.9,
+            "probabilities": {
+              "blocked_external": 0.02,
+              "continue": 0.9,
+              "reground_visual": 0.04,
+              "replan_actor": 0.04
+            }
+          }
+        }
+      },
+      "dispatch": "ax",
+      "dispatch_ms": 24,
+      "dispatch_ns": 265672746000,
+      "dwell_ms": 0,
+      "end_ns": 270581108000,
+      "executed_lines": 1,
+      "feedback_ms": 2782,
+      "frame": "available",
+      "frame_changed": false,
+      "gate_layer": "decider",
+      "gate_ms": 0,
+      "gate_rating": "safe",
+      "gate_reason": "safe",
+      "image_counts": {
+        "A": 0,
+        "B": 0
+      },
+      "lane": "planner",
+      "modal_check": "absent",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 2603,
+          "first_token_ms": 2512,
+          "total_ms": 2602,
+          "ttfb_ms": 670
+        },
+        "B": {
+          "elapsed_ms": 4332,
+          "first_token_ms": null,
+          "total_ms": 4332,
+          "ttfb_ms": 4332
+        }
+      },
+      "observe_ms": 88,
+      "outcome": "continue",
+      "pending_clauses": 1,
+      "pixels_changed": true,
+      "plan_step": 5,
+      "planned_lines": 1,
+      "pointer_ms": 2985,
+      "pointer_speed": "normal",
+      "self_reported": true,
+      "settle_ms": 526,
+      "start_ns": 262550125000,
+      "step": 5,
+      "submit_key": false,
+      "target_feedback_us": 46395,
+      "window_subrole_status": 0
+    },
+    {
+      "act_ms": 25,
+      "action": "press #20",
+      "action_ms": 4899,
+      "actor_ms": 1148,
+      "after_frame": "available",
+      "ax_changed": true,
+      "ax_reverified": true,
+      "batch_end": "barrier",
+      "controls": 21,
+      "decide_ms": 14654,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0
+          },
+          "pick_action": {
+            "confidence": 1,
+            "probability": 1
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              1,
+              0
+            ],
+            "score": 0
+          }
+        },
+        "B": {
+          "effect_landed": {
+            "noul": 0.9
+          },
+          "goal_done": {
+            "noul": 0.72
+          },
+          "recovery": {
+            "choice": "continue",
+            "confidence": 0.86,
+            "probabilities": {
+              "blocked_external": 0.03,
+              "continue": 0.86,
+              "reground_visual": 0.06,
+              "replan_actor": 0.05
+            }
+          }
+        },
+        "actor_gate": {
+          "risk_level": {
+            "category": "none",
+            "consequential": false
+          }
+        }
+      },
+      "dispatch": "ax",
+      "dispatch_ms": 25,
+      "dispatch_ns": 275493674000,
+      "dwell_ms": 0,
+      "end_ns": 287465717000,
+      "executed_lines": 1,
+      "feedback_ms": 3392,
+      "frame": "available",
+      "frame_changed": false,
+      "gate_layer": "actor_gate",
+      "gate_ms": 1181,
+      "gate_rating": "safe",
+      "gate_reason": "safe",
+      "image_counts": {
+        "A": 1,
+        "B": 0,
+        "actor_gate": 0
+      },
+      "lane": "planner",
+      "modal_check": "absent",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 3237,
+          "first_token_ms": 3162,
+          "total_ms": 3236,
+          "ttfb_ms": 1331
+        },
+        "B": {
+          "elapsed_ms": 11417,
+          "first_token_ms": null,
+          "total_ms": 11416,
+          "ttfb_ms": 11416
+        },
+        "actor_gate": {
+          "elapsed_ms": 1148,
+          "first_token_ms": null,
+          "total_ms": 1147,
+          "ttfb_ms": 1146
+        }
+      },
+      "observe_ms": 83,
+      "outcome": "continue",
+      "parent_target_checks": {
+        "allowed_target": true,
+        "background": true,
+        "complete": true,
+        "enabled": true,
+        "fallback": false,
+        "native_ancestors": false,
+        "native_available": true,
+        "no_modal": true,
+        "no_modals": true,
+        "press": true,
+        "pressable": true,
+        "same_app": true,
+        "standard_window": true,
+        "submit_key": false,
+        "uncertain_pick": false,
+        "unique": true,
+        "unsure": false,
+        "window": true
+      },
+      "pending_clauses": 0,
+      "pixels_changed": true,
+      "plan_step": 6,
+      "planned_lines": 1,
+      "pointer_ms": 4762,
+      "pointer_speed": "normal",
+      "self_reported": true,
+      "settle_ms": 516,
+      "start_ns": 270593913000,
+      "step": 6,
+      "submit_key": false,
+      "target_feedback_us": 26776,
+      "window_subrole_status": 0
+    },
+    {
+      "act_ms": 0,
+      "action_ms": null,
+      "actor_failure": "invalid_command",
+      "actor_line_shape": "json",
+      "actor_max_output_tokens": 2048,
+      "actor_ms": 1123,
+      "ax_reverified": false,
+      "controls": 21,
+      "decide_ms": 0,
+      "decider": "chat",
+      "decisions": {},
+      "dispatch_ms": 0,
+      "dwell_ms": 0,
+      "end_ns": 288723168000,
+      "feedback_ms": null,
+      "frame": "available",
+      "frame_changed": false,
+      "gate_ms": 0,
+      "image_counts": {
+        "answer": 0
+      },
+      "lane": "answer",
+      "mode": "background",
+      "model_calls": {
+        "answer": {
+          "elapsed_ms": 1123,
+          "first_token_ms": null,
+          "total_ms": 1123,
+          "ttfb_ms": 1122
+        }
+      },
+      "observe_ms": 88,
+      "outcome": "invalid_actor_command",
+      "pointer_ms": null,
+      "self_reported": true,
+      "settle_ms": 0,
+      "start_ns": 287476040000,
+      "step": 7
+    }
+  ],
+  "canary": {
+    "pasteboard_after": 0,
+    "pointer_moved": false,
+    "pasteboard_changed": false,
+    "pasteboard_before": 0,
+    "synthetic_by_type": {},
+    "front_at_start": 763,
+    "synthetic_events": 0,
+    "front_apps": [
+      "org.example.desktopfixture.canary.p74529"
+    ],
+    "front_at_end": 763,
+    "stand_in_pid": 763,
+    "stand_in": "org.example.desktopfixture.canary.p74529",
+    "posters": {}
+  },
+  "violations": [],
+  "reason": "invalid_actor_command",
+  "e2e_ms": 59163.791,
+  "step_p50_ms": 8030.983,
+  "step_p90_ms": 16871.804,
+  "after_final_ms": 49148.166,
+  "first_ms": 16944.186,
+  "state_success": false,
+  "verifier_rejected": false
+}
