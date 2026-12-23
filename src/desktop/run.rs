@@ -1053,7 +1053,22 @@ impl Runner<'_> {
             };
             return Ok(Command::Set(n, value.clone()));
         }
-        Ok(cmd)
+        // A model may quote the slot, as in set #3 "$m1". The marker itself must
+        // never reach a field, unless the user's own goal spells it out.
+        let quoted = cmd.text().filter(|_| self.job.multi()).and_then(|text| {
+            (1..=8)
+                .map(|k| (k, format!("$m{k}")))
+                .find(|(_, marker)| text.contains(marker) && !self.goal.contains(marker))
+                .map(|(k, marker)| (k, text.trim() == marker))
+        });
+        match (quoted, cmd) {
+            (None, cmd) => Ok(cmd),
+            (Some((k, true)), Command::Set(n, _)) => self.resolve(Command::SetFrom(n, k)),
+            _ => {
+                self.row["actor_failure"] = json!("memory_marker_in_text");
+                bail!("invalid_actor_command")
+            }
+        }
     }
 
     fn memory_action(&mut self, cmd: &Command, view: &View) -> Result<&'static str> {

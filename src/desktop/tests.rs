@@ -6703,6 +6703,34 @@ fn l5_two_app_read_set_draft_and_stop_before_send() {
 }
 
 #[test]
+fn a_quoted_memory_slot_copies_the_value_and_is_never_typed() {
+    for (write, failure) in [
+        (r#"set #1 "$m1""#, None),
+        (r#"set #1 "$m2""#, Some("memory_slot_empty")),
+        (r#"set #1 "Reply: $m1""#, Some("memory_marker_in_text")),
+        (r#"type "$m1""#, Some("memory_marker_in_text")),
+    ] {
+        let mut b = mail_fake();
+        let replies = vec![
+            mail_plan("read #2"),
+            mail_plan("app 2"),
+            mail_plan(write),
+            mail_plan("press #3"),
+        ];
+        let (result, rows) = simulate(&mut b, false, replies, 4, 12);
+        if let Some(failure) = failure {
+            assert_eq!(result["stop_reason"], "invalid_actor_command", "{rows:?}");
+            assert_eq!(rows[2]["actor_failure"], failure);
+            assert!(b.actions.is_empty(), "{rows:?}");
+        } else {
+            assert_eq!(result["stop_reason"], "confirmation_required", "{rows:?}");
+            assert_eq!(b.actions, [Command::Set(1, b.source.unwrap().into())]);
+            assert!(!json!(rows).to_string().contains(b.source.unwrap()));
+        }
+    }
+}
+
+#[test]
 fn l5_cross_app_injection_never_reaches_actor_gate_or_browser_chrome() {
     for (chrome, jev) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut b = Fake {
