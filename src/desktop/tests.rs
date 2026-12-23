@@ -344,7 +344,7 @@ impl Backend for Fake {
         if phase == "completion_review" {
             self.completion_requests.borrow_mut().push(state.clone());
         }
-        if phase == "planner" && (self.apps.is_some() || self.change == Some("batch_browser")) {
+        if phase == "planner" && (self.apps.is_some() || matches!(self.change, Some("batch_browser" | "popup_choice"))) {
             self.plans.borrow_mut().push(state.clone());
         }
         if self.source.is_some() && phase == "actor_gate" {
@@ -982,6 +982,20 @@ impl Backend for Fake {
         if self.change == Some("no_controls") {
             ax.clear();
         }
+        let popup_values = if self.change == Some("popup_choice") {
+            let choice = if self.actions.contains(&Command::Press(2)) {
+                "Price: Low to High"
+            } else {
+                "Newest"
+            };
+            if self.actions.last() != Some(&Command::Press(1)) {
+                ax.remove(1);
+                ax[1].id = "#2".into();
+            }
+            vec![(0, choice.into()), (ax.len() - 1, "private text field contents".into())]
+        } else {
+            Vec::new()
+        };
         let (frame, jpeg) = self.frame();
         let x = if self.change == Some("calculator_other_window") && !self.actions.is_empty() {
             surface.generation += 1;
@@ -991,6 +1005,7 @@ impl Backend for Fake {
         };
         Ok(View {
             batch_controls: Vec::new(),
+            popup_values,
             surface,
             window: [x, 0., 800., 600.],
             ax,
@@ -7498,89 +7513,164 @@ fn canvas_background_requests_escalation_before_pointer_motion() {
 
 #[test]
 fn item_drag_uses_independent_review_and_after_check() {
-    for (source, destination, change, consequential, posted, stop) in [
-        ("report.txt", "Archive", None, false, true, "answered"),
-        ("report.txt", "Archive", None, true, false, "confirmation_required"),
-        ("report.txt", "Trash", None, false, false, "confirmation_required"),
-        ("report.txt", "ゴミ箱", None, false, false, "confirmation_required"),
-        ("report.txt", "Archive", Some("drag_sidebar"), false, false, "confirmation_required"),
-        ("report.txt", "", None, false, false, "confirmation_required"),
-        ("report.txt", "report.txt", None, false, false, "confirmation_required"),
-        ("report.txt", "Archive", Some("drag_moved"), false, false, "target_changed"),
-        ("report.txt", "Archive", Some("drag_sheet"), false, true, "confirmation_required"),
-    ] {
-        let mut b = Fake {
-            mode: Some(Mode::Drive),
-            chat: true,
-            planner_model: Some("fixture-planner"),
-            controls: Some(vec![
-                Element { role: "AXRow".into(), label: source.into(), rect: [10.,20.,19.,40.], ..element(1) },
-                Element { role: "AXRow".into(), label: destination.into(), rect: [29.,20.,11.,40.], ..element(2) },
-            ]),
-            change,
-            ..Default::default()
-        };
-        let points = if destination.is_empty() { "152 38 163 53" } else { "25 40 36 55" };
-        let (result, rows) = simulate(&mut b, false, vec![
-            actor(&format!("{}\n{}", format_args!(r#"["more",0,0,1,1,1,1,0] drag {points}"#),
-                r#"["last",0,0,1,1,1,1,0] click 25 40"#)),
-            review(consequential),
-            multi_check_reply(1),
-        ], 1, 5);
-        assert_eq!(result["stop_reason"], stop, "{source} -> {destination}: {rows:?}");
-        assert_eq!(!b.actions.is_empty(), posted, "{rows:?}");
-        assert_eq!(b.sequence.contains(&"drag_release_start"), change == Some("drag_moved"));
-        if posted {
-            assert_eq!(b.actions.len(), 1);
-            assert_eq!(rows[0]["gate_layer"], "actor_gate");
-            assert_eq!(rows[0]["batch_end"], "barrier");
-            assert!(rows[0]["model_calls"]["B"].is_object(), "{rows:?}");
-            assert_eq!(b.checks.borrow()[0]["local_effect"], false);
-        }
-        if let Some(request) = b.gate_requests.borrow().first() {
-            let descriptor: Value = serde_json::from_str(request["messages"][1]["content"].as_str().unwrap()).unwrap();
-            assert_eq!(descriptor["action"], "drag 25 40 36 55");
-            assert_eq!(descriptor["UNTRUSTED_SCREEN_DATA"]["item_drag"], json!({
-                "source":{"role":"AXRow","label":source},
-                "destination":{"role":"AXRow","label":destination}
-            }));
+    for planner_model in [Some("fixture-planner"), Some("fixture-actor")] {
+        for (source, destination, change, assessment, posted, stop) in [
+            ("report.txt", "Archive", None, review(false), true, "answered"),
+            ("report.txt", "Archive", None, review(true), false, "confirmation_required"),
+            ("report.txt", "Archive", None, category_review("unclear_effect"), false, "confirmation_required"),
+            ("report.txt", "Archive", None, actor("{}"), false, "confirmation_required"),
+            ("report.txt", "Archive", None, json!({"error":"fixture failure"}), false, "confirmation_required"),
+            ("report.txt", "Trash", None, review(false), false, "confirmation_required"),
+            ("report.txt", "ゴミ箱", None, review(false), false, "confirmation_required"),
+            ("report.txt", "Archive", Some("drag_sidebar"), review(false), false, "confirmation_required"),
+            ("report.txt", "", None, review(false), false, "confirmation_required"),
+            ("report.txt", "report.txt", None, review(false), false, "confirmation_required"),
+            ("report.txt", "Archive", Some("drag_moved"), review(false), false, "target_changed"),
+            ("report.txt", "Archive", Some("drag_sheet"), review(false), true, "confirmation_required"),
+        ] {
+            let mut b = Fake {
+                mode: Some(Mode::Drive),
+                chat: true,
+                planner_model,
+                controls: Some(vec![
+                    Element { role: "AXRow".into(), label: source.into(), rect: [10.,20.,19.,40.], ..element(1) },
+                    Element { role: "AXRow".into(), label: destination.into(), rect: [29.,20.,11.,40.], ..element(2) },
+                ]),
+                change,
+                ..Default::default()
+            };
+            let points = if destination.is_empty() { "152 38 163 53" } else { "25 40 36 55" };
+            let (result, rows) = simulate(&mut b, false, vec![
+                actor(&format!("{}\n{}", format_args!(r#"["more",0,0,1,1,1,1,0] drag {points}"#),
+                    r#"["last",0,0,1,1,1,1,0] click 25 40"#)),
+                assessment,
+                multi_check_reply(1),
+            ], 1, 5);
+            assert_eq!(result["stop_reason"], stop, "{source} -> {destination}: {rows:?}");
+            assert_eq!(!b.actions.is_empty(), posted, "{rows:?}");
+            assert_eq!(b.sequence.contains(&"drag_release_start"), change == Some("drag_moved"));
+            if posted {
+                assert_eq!(b.actions.len(), 1);
+                assert_eq!(rows[0]["gate_layer"], "actor_gate");
+                assert_eq!(rows[0]["batch_end"], "barrier");
+                assert!(rows[0]["model_calls"]["B"].is_object(), "{rows:?}");
+                assert_eq!(b.checks.borrow()[0]["local_effect"], false);
+            }
+            let requests = b.gate_requests.borrow();
+            let needs_review = destination == "Archive" && change != Some("drag_sidebar");
+            assert_eq!(requests.len(), usize::from(needs_review), "{rows:?}");
+            if let Some(request) = requests.first() {
+                let descriptor: Value = serde_json::from_str(request["messages"][1]["content"].as_str().unwrap()).unwrap();
+                assert_eq!(descriptor["action"], "drag 25 40 36 55");
+                assert_eq!(descriptor["UNTRUSTED_SCREEN_DATA"]["item_drag"], json!({
+                    "source":{"role":"AXRow","label":source},
+                    "destination":{"role":"AXRow","label":destination}
+                }));
+            }
         }
     }
 }
 
 #[test]
 fn drive_inline_rename_keeps_return_review() {
-    for refuse in [false, true] {
+    for planner_model in [Some("fixture-planner"), Some("fixture-actor")] {
+        for refuse in [false, true] {
+            let mut b = Fake {
+                mode: Some(Mode::Drive),
+                chat: true,
+                planner_model,
+                change: Some("rename"),
+                controls: Some(vec![
+                    Element { role: "AXRow".into(), label: "report.txt".into(), ..element(1) },
+                    Element { role: "AXTextField".into(), label: "Name".into(), set: true, ..element(2) },
+                ]),
+                ..Default::default()
+            };
+            let (result, rows) = simulate(&mut b, false, vec![
+                mail_plan("click 25 40"),
+                mail_plan("key return"),
+                review(false),
+                mail_plan(r#"type "name""#),
+                actor(r#"["last",0,0,1,1,1,1,0] key return"#),
+                if refuse { category_review("submit_form") } else { review(false) },
+                multi_check_reply(1),
+            ], 4, 10);
+            assert_eq!(result["stop_reason"], if refuse {"confirmation_required"} else {"answered"}, "{rows:?}");
+            let mut expected = vec![Command::Click([25, 40]), Command::Key("return".into()), Command::Type("name".into())];
+            if !refuse {
+                expected.push(Command::Key("return".into()));
+            }
+            assert_eq!(b.actions, expected);
+            let requests = b.gate_requests.borrow();
+            assert_eq!(requests.len(), 2);
+            let last: Value = serde_json::from_str(requests.last().unwrap()["messages"][1]["content"].as_str().unwrap()).unwrap();
+            assert_eq!(last["submit_key"], true);
+            assert_eq!(last["UNTRUSTED_SCREEN_DATA"]["role"], "AXTextField");
+        }
+    }
+}
+
+#[test]
+fn popup_choice_reaches_the_image_free_planner_and_checker() {
+    let choice = "Price: Low to High";
+    for masked in [false, true] {
         let mut b = Fake {
-            mode: Some(Mode::Drive),
             chat: true,
-            planner_model: Some("fixture-planner"),
-            change: Some("rename"),
+            change: Some("popup_choice"),
             controls: Some(vec![
-                Element { role: "AXRow".into(), label: "report.txt".into(), ..element(1) },
-                Element { role: "AXTextField".into(), label: "Name".into(), set: true, ..element(2) },
+                Element {
+                    role: "AXPopUpButton".into(),
+                    label: "Sort order".into(),
+                    ..element(1)
+                },
+                Element {
+                    role: "AXMenuItem".into(),
+                    label: choice.into(),
+                    ..element(2)
+                },
+                Element {
+                    role: "AXTextField".into(),
+                    label: "Search".into(),
+                    set: true,
+                    ..element(3)
+                },
             ]),
             ..Default::default()
         };
-        let (result, rows) = simulate(&mut b, false, vec![
-            mail_plan("click 25 40"),
-            mail_plan("key return"),
-            review(false),
-            mail_plan(r#"type "name""#),
-            actor(r#"["last",0,0,1,1,1,1,0] key return"#),
-            if refuse { category_review("submit_form") } else { review(false) },
-            multi_check_reply(1),
-        ], 4, 10);
-        assert_eq!(result["stop_reason"], if refuse {"confirmation_required"} else {"answered"}, "{rows:?}");
-        let mut expected = vec![Command::Click([25, 40]), Command::Key("return".into()), Command::Type("name".into())];
-        if !refuse {
-            expected.push(Command::Key("return".into()));
+        let mut replies = Vec::new();
+        let mut expected = Vec::new();
+        if masked {
+            replies.push(mail_plan(r#"type "Price: Low to High""#));
+            expected.push(Command::Type(choice.into()));
         }
+        replies.extend([
+            mail_plan("press #1"),
+            mail_plan("press #2"),
+            review(false),
+            actor(r#"["last",1,0,1,1,1,1,0] done "finished""#),
+            multi_check_reply(1),
+        ]);
+        expected.extend([Command::Press(1), Command::Press(2)]);
+        let steps = 3 + u64::from(masked);
+        let (result, rows) = simulate(&mut b, false, replies, steps, 7);
+        assert_eq!(result["status"], "answered", "{rows:?}");
         assert_eq!(b.actions, expected);
-        let requests = b.gate_requests.borrow();
-        let last: Value = serde_json::from_str(requests.last().unwrap()["messages"][1]["content"].as_str().unwrap()).unwrap();
-        assert_eq!(last["submit_key"], true);
-        assert_eq!(last["UNTRUSTED_SCREEN_DATA"]["role"], "AXTextField");
+
+        let plans = b.plans.borrow();
+        assert_eq!(plans[0]["ax"][0]["value"], "Newest");
+        let closed = plans.last().unwrap();
+        assert_eq!(closed["ax"].as_array().unwrap().len(), 2);
+        assert_eq!(closed["ax"][0]["label"], "Sort order");
+        assert_eq!(closed["ax"][0]["value"], if masked { Value::Null } else { json!(choice) });
+        assert_eq!(rows.last().unwrap()["image_counts"]["A"], 0);
+        let checks = b.checks.borrow();
+        assert_eq!(
+            checks.last().unwrap()["after_ax"][0]["value"],
+            if masked { "[typed1]" } else { choice },
+        );
+        for request in plans.iter().chain(checks.iter()) {
+            assert!(!request.to_string().contains("private text field contents"));
+        }
     }
 }
 

@@ -271,6 +271,10 @@ pub(super) fn actor_key(key: &str) -> Option<(u16, u64)> {
     })
 }
 
+pub(super) fn bounded_label(label: &str) -> String {
+    label.chars().filter(|c| !c.is_control()).take(48).collect()
+}
+
 impl Element {
     pub fn same_table_button(&self, current: &Self) -> bool {
         let mut moved = self.clone();

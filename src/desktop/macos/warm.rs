@@ -19,6 +19,8 @@ struct Frame {
     bounds: [f64; 4],
     surface: Surface,
     ax: Vec<Element>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    popup_values: Vec<(usize, String)>,
     jpeg: String,
 }
 static FIRST: Mutex<Option<Frame>> = Mutex::new(None);
@@ -78,6 +80,7 @@ pub(crate) fn prefetch(text: &str, config: &crate::config::Config) -> Option<Vec
         bounds: view.window,
         surface: view.surface,
         ax: view.ax,
+        popup_values: view.popup_values,
         jpeg: STANDARD.encode(view.jpeg),
     };
     serde_json::to_vec(&frame)
@@ -109,6 +112,7 @@ pub(super) fn first(mac: &mut Mac) -> Option<View> {
     mac.window = Some(w);
     Some(View {
         batch_controls: Vec::new(),
+        popup_values: frame.popup_values,
         window: frame.bounds,
         surface: frame.surface,
         ax: frame.ax,

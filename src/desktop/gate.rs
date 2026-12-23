@@ -733,8 +733,7 @@ pub(super) fn review_request(config: &Config, descriptor: &Value) -> Option<Valu
     independent_reviewer(config).then(|| review_body(config, descriptor))
 }
 
-// The request alone. Without an independent model this only ever adds a
-// goal-free second look at a press that would otherwise go unreviewed.
+// A goal-free review request. Callers can use it with the planner model.
 pub(super) fn review_body(config: &Config, descriptor: &Value) -> Value {
     let cross = if descriptor.get("cross_app_data").is_some() {
         CROSS_APP

@@ -307,7 +307,7 @@ impl ObservationLoss {
 
     fn label(&mut self, label: String) -> String {
         self.labels_clipped |= label.chars().count() > 48 || label.chars().any(char::is_control);
-        label.chars().filter(|c| !c.is_control()).take(48).collect()
+        bounded_label(&label)
     }
 }
 
@@ -2075,6 +2075,22 @@ impl Backend for Mac {
                 })
                 .unzip();
         }
+        let popup_values = if chat_planner {
+            ax.iter()
+                .enumerate()
+                .zip(&self.elements)
+                .filter(|((_, element), _)| element.role == "AXPopUpButton")
+                .filter_map(|((index, _), handle)| {
+                    let raw = handle.attr("AXValue")?;
+                    let value = raw.as_text()?;
+                    raw.same(&Owned::string(&value))
+                        .then(|| (index, bounded_label(&value)))
+                        .filter(|(_, value)| !value.is_empty())
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let field_ids = ax
             .iter()
             .zip(&self.elements)
@@ -2164,6 +2180,7 @@ impl Backend for Mac {
         };
         Ok(View {
             batch_controls: Vec::new(),
+            popup_values,
             ax,
             frame,
             jpeg,

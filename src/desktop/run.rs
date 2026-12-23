@@ -64,12 +64,26 @@ pub(super) struct View {
     pub surface: Surface,
     pub window: [f64; 4],
     pub ax: Vec<Element>,
+    // Observation data indexed by AX item, kept separate from action targets.
+    pub popup_values: Vec<(usize, String)>,
     pub jpeg: Vec<u8>,
     pub frame: FrameState,
     pub batch_controls: Vec<plan::ControlState>,
 }
 
 impl View {
+    fn add_popup_values(&self, ax: &mut Value, mut value_for_request: impl FnMut(&str) -> Value) {
+        if let Some(items) = ax.as_array_mut() {
+            for (index, value) in &self.popup_values {
+                if let Some(item) = items.get_mut(*index)
+                    && item["role"] == "AXPopUpButton"
+                {
+                    item["value"] = value_for_request(value);
+                }
+            }
+        }
+    }
+
     pub fn pixels_changed(&self, after: &Self) -> bool {
         !self.jpeg.is_empty() && !after.jpeg.is_empty() && self.jpeg != after.jpeg
     }
@@ -498,6 +512,7 @@ impl BeforeAction {
         self.local_effect.is_some()
             || self.view.pixels_changed(after)
             || self.view.ax != after.ax
+            || self.view.popup_values != after.popup_values
             || self.view.surface != after.surface
             || self.view.window != after.window
             || self.text != text
@@ -1339,7 +1354,13 @@ impl Runner<'_> {
         if self.job.multi() {
             self.record_observation(&view, false)?;
         }
+        view.add_popup_values(&mut state["ax"], |value| {
+            let mut value = json!(value);
+            self.memory.mask_actor(&mut value);
+            value
+        });
         let mut input = self.actor_state(&state, &view.ax);
+        self.clean_strings(&input["ax"])?;
         if let Some(space) = image_space {
             space.observation(&mut input);
         }
@@ -2867,8 +2888,15 @@ impl Runner<'_> {
             self.clean(value)?;
         }
         let config = self.config;
-        let body = gate::review_request(config, &descriptor)
-            .or_else(|| self_rated.then(|| gate::review_body(config, &descriptor)));
+        let inline_rename_return = self.in_plan
+            && self.job.mode == Mode::Drive
+            && !self.backend.browser()
+            && matches!(cmd, Command::Key(key) if key == "return")
+            && matches!(target.role.as_str(), "AXRow" | "AXTextField");
+        let body = gate::review_request(config, &descriptor).or_else(|| {
+            (self_rated || destination.is_some() || inline_rename_return)
+                .then(|| gate::review_body(config, &descriptor))
+        });
         let Some(body) = body else {
             self.gate_record("actor_gate", "review_unavailable");
             return Ok(true);
@@ -3866,6 +3894,7 @@ impl Runner<'_> {
             && after.surface.windows.is_some()
             && (pixels
                 || before.view.ax != after.ax
+                || before.view.popup_values != after.popup_values
                 || before.view.surface.content != after.surface.content
                 || before.text != self.backend.static_text())
         {
@@ -4046,6 +4075,10 @@ impl Runner<'_> {
         state["local_effect"] = json!(before.local_effect.is_some());
         state["effect_evidence"] = json!(before.has_evidence(after, after_text));
         state["after_ax"] = json!(after.ax);
+        if self.config.desktop_decider() == "chat" {
+            view.add_popup_values(&mut state["ax"], |value| json!(value));
+            after.add_popup_values(&mut state["after_ax"], |value| json!(value));
+        }
         state["pixels_changed"] = json!(pixels);
         state["before_surface"] =
             json!({"sheet":view.surface.sheet,"windows":view.surface.windows});
