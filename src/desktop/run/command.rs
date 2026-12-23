@@ -30,6 +30,7 @@ pub(super) fn parse(line: &str) -> Result<Command> {
         return Command::parse(line);
     }
     let line = line.strip_suffix('\n').unwrap_or(line);
+    let line = line.strip_suffix('\r').unwrap_or(line);
     if line.len() > 4096 || line.chars().any(char::is_control) {
         bail!("invalid_actor_command")
     }
@@ -76,4 +77,13 @@ pub(super) fn parse(line: &str) -> Result<Command> {
 #[test]
 fn rename_compact_command_round_trips() {
     assert_eq!(parse(r#"{"command":"rename","id":1,"text":"cover.txt"}"#).unwrap().line(), r#"rename #1 "cover.txt""#);
+}
+
+#[test]
+fn carriage_return_only_at_line_end() {
+    for line in ["wait\r", "wait\r\n", "{\"command\":\"wait\"}\r\n"] {
+        assert_eq!(parse(line).unwrap(), Command::Wait);
+    }
+    assert!(parse("wa\rit").is_err());
+    assert!(plan::parse("[\"last\",0,0,1,1,1,1,0] wait\r").is_some());
 }

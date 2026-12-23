@@ -131,6 +131,8 @@ hrns --preset full --access full --config /operator/hrns.json --extensions +desk
 
 macOS の Full では、音声を使わずに同じ操作を直接指定できます。たとえば TextEdit で書類を開き、`hrns --preset full --access full --extensions +desktop_use --desktop-text com.apple.TextEdit -p '下にスクロールして'` を実行すると、対象の書類を実際にスクロールします。確認が必要な操作は `confirmation_required` で停止します。
 
+「オフならダークモードを有効にして」のような依頼は、画面を見て次の操作を決めるプランナーに渡します。割合がしきい値を超えたら設定を有効にする監視は、単一アプリの `background` でのみ利用できます。
+
 複数のアプリで転記するには、対象のウインドウを背面に置き、`--desktop-text com.apple.TextEdit --desktop-text com.apple.Safari` のように指定します。音声では `voice_target_apps` を使います。親の `desktop_target_apps` で対象を最大4件に絞り、`desktop_ax_targets` にアプリ別の許可リストを設定できます。転記元を空配列にすると読み取り専用になります。実行中にアプリは追加できません。転記には作業メモリを使い、クリップボードは変更しません。表やログから必要な項目を取り出し、別のアプリの複数のタブに入力できます。操作を決めるモデルには、読み取った欄の値と各アプリで最後に観測した画面上のテキストを渡します。送信など確認が必要な操作は実行前に停止します。
 
 Web フォームに転記すると、項目番号が変わっても同じ欄を追跡し、入力のたびに、それまでに転記したすべての欄の値を照合します。改行を含む場合はアクセシビリティ経由で値を直接設定し、Return キーは送りません。下書き保存の直前にも転記した欄をすべて照合し、転記した値が一致しなければ停止します。

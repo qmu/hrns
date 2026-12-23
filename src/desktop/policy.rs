@@ -418,6 +418,7 @@ impl Command {
 
     pub fn parse(line: &str) -> Result<Self> {
         let line = line.strip_suffix('\n').unwrap_or(line);
+        let line = line.strip_suffix('\r').unwrap_or(line);
         if line.len() > 4096 || line.chars().any(char::is_control) {
             bail!("invalid actor line")
         }
@@ -489,17 +490,17 @@ impl Command {
             "say" => Self::Say(nonempty(rest)?),
             "click" => Self::Click(pair(rest)?),
             "type" => Self::Type(nonempty(rest)?),
-            "key" if actor_key(rest).is_some() => Self::Key(rest.into()),
             "key" => {
                 let key = if rest.starts_with('"') {
                     quoted(rest)?
                 } else {
                     rest.into()
                 };
-                if matches!(key.to_ascii_lowercase().as_str(), "return" | "enter") {
+                let key = key.to_ascii_lowercase();
+                if key == "enter" {
                     return Ok(Self::Key("return".into()));
                 }
-                if !matches!(key.as_str(), "cmd+f" | "cmd+z" | "escape") {
+                if actor_key(&key).is_none() && !matches!(key.as_str(), "cmd+f" | "cmd+z" | "escape") {
                     bail!("unsupported actor command")
                 }
                 Self::Key(key)
@@ -508,7 +509,7 @@ impl Command {
                 rest.parse()
                     .ok()
                     .filter(|n: &usize| rest == n.to_string())
-                    .unwrap_or(0),
+                    .context("invalid app index")?,
             ),
             "read" => Self::Read(id(rest)?),
             "press" => Self::Press(id(rest)?),

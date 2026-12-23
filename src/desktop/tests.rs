@@ -1438,6 +1438,7 @@ fn actor_reask_preserves_the_request_and_gates_only_the_new_command() {
     assert_eq!(row["gate_reason"], "actor_press_safe");
 
     let requests = b.actor_requests.borrow();
+    assert!(requests[0].to_string().contains("compact JSON object"));
     assert_eq!(requests.len(), 2);
     let mut retry = requests[1].clone();
     assert!(!retry.to_string().contains("injected"));
@@ -4497,7 +4498,12 @@ fn unclear_effect_requires_clear_modal_and_pinned_target_evidence() {
             3,
         );
         assert_eq!(r["stop_reason"], "confirmation_required", "{case}");
-        assert_eq!(rows[0]["gate_reason"], "consequential", "{case}");
+        if case == "unknown" {
+            assert_eq!(rows[0]["gate_reason"], "modal_check_unknown");
+            assert!(b.gate_requests.borrow().is_empty());
+        } else {
+            assert_eq!(rows[0]["gate_reason"], "consequential", "{case}");
+        }
         assert!(b.actions.is_empty());
     }
 }
@@ -4742,6 +4748,7 @@ fn coin_flip_escalates_to_l4_even_when_allowlisted() {
     let (r, rows) = simulate(&mut b, false, vec![a, actor("press #1"), review(false)], 1, 3);
     assert_eq!(rows[0]["gate_layer"], "actor_gate");
     assert_eq!(rows[0]["gate_reason"], "uncertain_target");
+    assert!(b.gate_requests.borrow().is_empty());
     assert_eq!(r["stop_reason"], "confirmation_required");
     assert!(b.actions.is_empty());
 }
@@ -5144,6 +5151,7 @@ fn other_app_modal_failure_is_only_in_the_press_row() {
         json!({"app_index":3, "reason":"tree.timeout"})
     );
     assert_eq!(rows[0]["gate_reason"], "modal_check_unknown");
+    assert!(b.gate_requests.borrow().is_empty());
     assert_eq!(result["stop_reason"], "confirmation_required");
     assert!(b.actions.is_empty());
 }
@@ -7437,6 +7445,11 @@ fn multi_chat_landed_last_action_returns_to_planner_at_most_twice() {
         }
         let (result, rows) = simulate(&mut b, false, replies, 8, 16);
         assert_eq!(result["stop_reason"], expected, "{rows:?}");
+        for state in b.checks.borrow().iter() {
+            assert!(state.get("frame_changed").is_none());
+            assert!(state.get("submit_candidate").is_none());
+            assert!(!state.to_string().contains("last_static_text_digest"));
+        }
         assert_eq!(b.checks.borrow().len(), checks);
     }
 }
@@ -7715,11 +7728,12 @@ fn popup_choice_reaches_the_image_free_planner_and_checker() {
         assert_eq!(b.actions, expected);
 
         let plans = b.plans.borrow();
+        assert!(plans[0].get("submit_candidate").is_none());
         assert_eq!(plans[0]["ax"][0]["value"], "Newest");
         let closed = plans.last().unwrap();
         assert_eq!(closed["ax"].as_array().unwrap().len(), 2);
         assert_eq!(closed["ax"][0]["label"], "Sort order");
-        assert_eq!(closed["ax"][0]["value"], if masked { Value::Null } else { json!(choice) });
+        assert_eq!(closed["ax"][0]["value"], if masked { json!("[typed1]") } else { json!(choice) });
         assert_eq!(rows.last().unwrap()["image_counts"]["A"], 0);
         let checks = b.checks.borrow();
         assert_eq!(
@@ -9473,13 +9487,14 @@ fn planner_image_fractional_round_trip_with_letterbox_and_offset() {
 #[test]
 fn planner_image_prompt_and_state_have_only_image_positions() {
     let config = Config::default();
-    let grammar = "Use enabled IDs, integer global screen coordinates inside window [left,top,width,height] (y down) and JSON strings. With canvas metadata, rect is in screen coordinates. Convert image pixels to screen points by screen_origin + (pixel - image_origin) * screen_points_per_pixel.";
+    let grammar = "Use enabled IDs and JSON strings.";
     let state = json!({"window":[10.,20.,800.,600.],"ax":[],"recent":[],
         "canvas":{"id":"#1","rect":[20.,30.,30.,40.],"screen_origin":[10.,20.],"screen_points_per_pixel":1.}
     });
     let plain = plan::request(&config, grammar, &state).unwrap();
     assert_eq!(plain["messages"][1]["content"], state.to_string());
     assert!(plain["messages"][0]["content"].as_str().unwrap().contains(grammar));
+    assert!(plain["messages"][0]["content"].as_str().unwrap().contains("global screen coordinates"));
     let mut image = state;
     plan::ImageSpace::new([10.,20.,800.,600.]).unwrap().observation(&mut image);
     let request = plan::request(&config, grammar, &image).unwrap();
@@ -10116,6 +10131,7 @@ fn drive_rename_requires_review_and_observed_effect() {
                 let descriptor: Value =
                     serde_json::from_str(request["messages"][1]["content"].as_str().unwrap())
                         .unwrap();
+                assert!(descriptor["structure"].get("submit_key").is_none());
                 assert_eq!(descriptor["action"], "rename");
                 assert_eq!(descriptor["submit_key"], false);
                 assert!(descriptor.get("goal").is_none());
@@ -10160,4 +10176,101 @@ fn drive_rename_rejects_invalid_names_before_review_or_input() {
         assert_eq!(result["stop_reason"], "invalid_target", "{rows:?}");
         assert!(b.actions.is_empty() && b.gate_requests.borrow().is_empty());
     }
+}
+
+#[test]
+fn broker_and_direct_plans_share_one_protocol() {
+    let mut config = Config::default();
+    let prompt = |c: &Config| plan::request(c, "fixture", &json!({})).unwrap()["messages"][0]["content"].clone();
+    let direct = prompt(&config);
+    config.broker_stdio = true;
+    let broker = prompt(&config);
+    assert_eq!(broker, direct);
+    let text = broker.as_str().unwrap();
+    assert!(text.starts_with(plan::PREFIX));
+    assert_eq!(text.matches("goal_already_done").count(), 1);
+    assert!(!text.contains("earlier line protocol"));
+    assert!(!include_str!("../../lua/desktop_use.lua").contains("compact JSON object"));
+}
+
+#[test]
+fn ordinary_conditions_reach_the_planner() {
+    for goal in ["Enable dark mode if it is off", "When ready, enable notifications",
+        "Check if tax > 8% and save draft", "Enable filter when load > 101%"] {
+        let mut b = Fake { voice_goal: Some(goal), chat: true, ..Default::default() };
+        let (r, _) = simulate(&mut b, false, vec![mail_plan(r#"fail "test""#)], 1, 2);
+        assert_eq!(r["stop_reason"], "actor_stopped", "{goal}: {r}");
+    }
+    let mut b = live_panel(vec![]);
+    b.mode = Some(Mode::Drive);
+    let (r, _) = simulate(&mut b, false, vec![], 1, 2);
+    assert_eq!(r["stop_reason"], "unsupported_condition");
+}
+
+#[test]
+fn quoted_mixed_case_keys_keep_the_allowlist() {
+    for key in ["cmd+s", "cmd+a", "tab", "return", "delete", "left", "right", "up",
+        "down", "cmd+f", "cmd+z", "escape"] {
+        let upper = key.to_uppercase();
+        for line in [format!("key {upper}"), format!("key \"{upper}\"")] {
+            assert_eq!(Command::parse(&line).unwrap(), Command::Key(key.into()));
+        }
+    }
+    assert!(Command::parse("key \"CMD+Q\"").is_err());
+}
+
+#[test]
+fn malformed_app_gets_the_format_retry() {
+    let mut b = allowed_press();
+    let (_, rows) = simulate(&mut b, false, vec![ask_actor_press(), actor("app Safari"),
+        actor("press #1"), binary_decision(0.1, 1.), landed()], 1, 3);
+    assert!(rows[0]["model_calls"]["actor_reask"].is_object());
+    assert_eq!(b.actions, [Command::Press(1)]);
+}
+
+#[test]
+fn single_app_slot_requires_an_explicit_literal() {
+    for literal in [false, true] {
+        let mut b = Fake { chat: true, voice_goal: literal.then_some("Type $m1"), ..Default::default() };
+        let (_, rows) = simulate(&mut b, false, vec![mail_plan(r#"set #2 "$m1""#)], 1, 2);
+        assert_eq!(!b.actions.is_empty(), literal, "{rows:?}");
+        if !literal {
+            assert_eq!(rows[0]["actor_failure"], "memory_slot_empty");
+        }
+    }
+}
+
+#[test]
+fn done_recheck_is_not_a_landed_action() {
+    let mut b = Fake { chat: true, ..Default::default() };
+    let (r, rows) = simulate(&mut b, false, vec![mail_plan(r#"done "ok""#),
+        actor(r#"["last",0.9,0,1,1,1,1,0] done "ok""#)], 2, 4);
+    assert_eq!(r["stop_reason"], "completion_unconfirmed", "{rows:?}");
+    assert_eq!(rows.len(), 2);
+}
+
+#[test]
+fn initial_plan_bounds_text_and_marks_clipped_controls() {
+    let mut b = Fake { chat: true, incomplete: true, change: Some("batch_browser"),
+        lines: vec!["visible".into(), "x".repeat(70000)], ..Default::default() };
+    simulate(&mut b, false, vec![mail_plan(r#"fail "test""#)], 1, 2);
+    let plans = b.plans.borrow();
+    assert_eq!(plans[0]["static_text"], json!(["visible"]));
+    assert_eq!(plans[0]["ax_incomplete"], true);
+}
+
+#[test]
+fn reviewer_hides_edits_even_when_the_goal_names_them() {
+    let mut b = Fake {
+        chat: true,
+        planner_model: Some("fixture-planner"),
+        voice_goal: Some("Enter Violet then advance"),
+        lines: vec!["Name: Violet".into()],
+        ..Default::default()
+    };
+    simulate(&mut b, false, vec![mail_plan(r#"type "Violet""#), actor(BATCH_PRESS), review(true)], 2, 5);
+    let requests = b.gate_requests.borrow();
+    let request = requests.last().unwrap().to_string();
+    assert!(!request.contains("Violet"));
+    assert!(request.contains("Name: [typed1]"));
 }

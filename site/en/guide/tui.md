@@ -130,6 +130,8 @@ Set `"voice_target_app": "com.apple.TextEdit"` or another exact name or bundle I
 
 On macOS Full, use `--desktop-text APP -p TEXT` to issue the same direct commands without speech. For example, open a document in TextEdit and run `hrns --preset full --access full --extensions +desktop_use --desktop-text com.apple.TextEdit -p 'Scroll down.'` to scroll it. This enables real actions. Actions requiring approval stop with `confirmation_required`.
 
+Requests such as “Enable dark mode if it is off” go to the planner with the current screen state. Watching a percentage and enabling a setting when it crosses a threshold requires a single app in `background` mode.
+
 To copy a field between running apps, leave their windows in the background and repeat `--desktop-text`, for example `--desktop-text com.apple.TextEdit --desktop-text com.apple.Safari`. For voice use `voice_target_apps`. Limit the parent to up to four apps with `desktop_target_apps` and give each app its own `desktop_ax_targets` list. An empty list makes the source read-only. The app set stays fixed. Copies use run memory and leave the pasteboard unchanged. The actor can extract fields from a table or log and fill them in across tabs. It receives the values it reads and the latest static text from each observed app. Sending still requires confirmation and stops the multi-app run.
 
 When filling a web form, hrns checks all edited fields after each change and again before saving, even if the page renumbers its controls. For multiline text, hrns sets the value directly through Accessibility and never presses Return. If it cannot verify the text, it stops before saving the draft.

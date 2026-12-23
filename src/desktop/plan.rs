@@ -7,44 +7,26 @@ use crate::{
 use serde_json::{Value, json};
 
 pub(super) const PREFIX: &str = include_str!("../../lua/desktop_plan.txt");
+pub(super) const SCREEN_COORDINATES: &str = "Use integer global screen coordinates inside window [left,top,width,height] (y down). With canvas metadata, rect is in screen coordinates. Convert image pixels to screen points by screen_origin + (pixel - image_origin) * screen_points_per_pixel.";
 pub(super) const MAX_LINES: usize = 8;
 
 pub(super) fn request(config: &Config, grammar: &str, state: &Value) -> Result<Value> {
     if serde_json::to_vec(state)?.len() > 64 * 1024 {
         bail!("decision_failed")
     }
-    // The native stream transport authenticates a fixed warm-up prefix.
-    // Direct chat needs only the current line protocol.
-    let prefix = if config.broker_socket.is_some() || config.broker_stdio {
-        PREFIX
-    } else {
-        ""
-    };
     let cross = if state.get("active_app").is_some() {
         gate::CROSS_APP
     } else {
         ""
     };
     let image = state.get("window_image").is_some();
-    let image_grammar;
-    let grammar = if image {
-        image_grammar = grammar
-            .replace("integer global screen coordinates inside window", "integer image pixels inside window")
-            .replace(" With canvas metadata, rect is in screen coordinates. Convert image pixels to screen points by screen_origin + (pixel - image_origin) * screen_points_per_pixel.", "");
-        image_grammar.as_str()
-    } else {
-        grammar
-    };
     let coordinates = if image {
         "Every rect, the window and every coordinate you return are pixels of the attached 1024x576 image. A rect is [left,top,width,height]; aim at its center."
     } else {
-        "Use window_image (or canvas) to map image pixels to screen coordinates by subtracting image_origin, multiplying by screen_points_per_pixel, and adding screen_origin."
+        SCREEN_COORDINATES
     };
     let prompt = format!(
-        r#"{prefix}Use these instructions in place of the earlier line protocol.
-Plan only the user's goal. Return up to eight newline-separated commands. Each line must start with a JSON array, one space, then the command. No prose.
-["more" or "last" or "replan", goal_already_done, plan_stale, action_probability, action_confidence, risk_confidence, non_consequential, consequential] command
-Numbers are probabilities from 0 to 1. The final two sum to 1. Assess each command independently. {} {}{cross} {}
+        r#"{PREFIX}Numbers are probabilities from 0 to 1. The final two sum to 1. Assess each command independently. {} {}{cross} {}
 Keep repeated safe local actions together, such as keypad presses, form edits and checkbox toggles. End the batch at any commit, save, submit, app switch, read, wait or point where new content must be inspected.
 {coordinates}
 Do not solve the whole goal now. In a game or puzzle, do not simulate or compare moves: return one plausible move with "replan". To adjust something you drew, choose reasonable coordinates once and return that single drag; small errors can be corrected later. If you are not sure how the app will respond, return only the first useful step with "replan"; you will see the result. Think briefly and return only the required format.
@@ -74,6 +56,7 @@ pub(super) struct Line {
 }
 
 pub(super) fn parse(input: &str) -> Option<Line> {
+    let input = input.strip_suffix('\r').unwrap_or(input);
     if input.len() > 4352 || input.chars().any(char::is_control) {
         return None;
     }
@@ -482,12 +465,4 @@ pub(super) fn image_mapping(window: [f64; 4]) -> Option<Value> {
         "image_size":[1024,576], "image_origin":&mapping.content[..2],
         "screen_origin":&window[..2], "screen_points_per_pixel":mapping.scale
     }))
-}
-
-#[test]
-fn an_image_plan_is_asked_in_one_coordinate_space() {
-    let grammar = include_str!("../../lua/desktop_use.lua");
-    for phrase in ["integer global screen coordinates inside window", " With canvas metadata, rect is in screen coordinates. Convert image pixels to screen points by"] {
-        assert!(grammar.contains(phrase), "the replaced wording moved: {phrase}");
-    }
 }

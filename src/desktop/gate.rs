@@ -333,7 +333,7 @@ impl Screen {
                 .count()
         });
         let mut facts = json!({"modal_check":self.modal_check(), "sibling_fields":self.sibling_fields,
-            "separate_submit_buttons":submits, "submit_key":self.submit_key(target, cmd)});
+            "separate_submit_buttons":submits});
         let name = normalized(&target.label);
         // The native uniqueness walk stops at a sheet. Its missing match
         // says nothing about whether the parent listed the sheet control.
@@ -823,7 +823,7 @@ pub(super) fn review_result(reply: &Value) -> Option<(bool, &'static str)> {
 // Recognize blocked submissions for the journal without extending the DSL,
 // granting a new shortcut or allowing control characters into text events.
 pub(super) fn blocked_submit(line: &str) -> bool {
-    let line = line.trim_end_matches('\n');
+    let line = line.trim_end_matches(['\r', '\n']);
     if let Some(key) = line.strip_prefix("key ") {
         return matches!(
             key.trim_matches('"').to_ascii_lowercase().as_str(),
@@ -1099,7 +1099,7 @@ mod review_tests {
         assert_eq!(facts["allowed_save_destination"], true);
         assert_eq!(facts["sibling_fields"], 2);
         assert_eq!(facts["separate_submit_buttons"], 1);
-        assert_eq!(facts["submit_key"], false);
+        assert!(facts.get("submit_key").is_none());
         assert_eq!(facts["modal_check"], "absent");
         assert!(!facts.to_string().contains(&save.label));
         let edit = Command::Set(1, "private field contents".into());
@@ -1110,7 +1110,7 @@ mod review_tests {
                 .contains("private")
         );
         let key = screen.review_structure(&save, &Command::Key("return".into()), true);
-        assert_eq!(key["submit_key"], true);
+        assert!(key.get("submit_key").is_none());
         assert_eq!(key["allowed_save_destination"], false);
         let ja = button("レビュー待ちとして保存");
         assert_eq!(

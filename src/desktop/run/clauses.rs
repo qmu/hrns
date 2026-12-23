@@ -44,6 +44,28 @@ impl Runner<'_> {
         self.pending.front().is_none_or(|next| self.goal.len() + 1 + next.len() <= 4096)
     }
 
+    pub(super) fn reset_goal(&mut self, merged: bool) {
+        self.merged_goal = merged;
+        self.ui.direct = false;
+        self.answer = None;
+        // A merge still owes the first clause its evidence and pending check.
+        if !merged {
+            self.completion = completion::Log::default();
+            self.unjudged_dispatch = None;
+        }
+        if !merged || !self.pending_observed_change() {
+            self.before_action = None;
+        }
+        self.verification = None;
+        self.fresh_done_used = false;
+        self.planner_continuations = 0;
+        self.last_landed_goal = None;
+        self.landed = false;
+        self.done_recheck = false;
+        self.misses = 0;
+        self.replan = merged;
+    }
+
     pub(super) fn merge_pending_clause(&mut self) -> Result<()> {
         let Some(next) = self.pending.front() else {
             return Ok(());
@@ -55,18 +77,7 @@ impl Runner<'_> {
         self.clean(&merged)?;
         self.pending.pop_front();
         self.goal = merged;
-        self.merged_goal = true;
-        self.ui.direct = false;
-        self.answer = None;
-        // The first clause is still part of the goal. Keep its owed check.
-        if !self.pending_observed_change() {
-            self.before_action = None;
-        }
-        self.verification = None;
-        self.landed = false;
-        self.done_recheck = false;
-        self.misses = 0;
-        self.replan = true;
+        self.reset_goal(true);
         self.row["pending_clauses"] = json!(self.pending.len());
         self.row["clause_merged"] = json!(true);
         Ok(())
@@ -92,17 +103,7 @@ impl Runner<'_> {
             }
             if let Some(next) = self.pending.pop_front() {
                 self.goal = next;
-                self.merged_goal = false;
-                self.completion = completion::Log::default();
-                self.ui.direct = false;
-                self.before_action = None;
-                self.unjudged_dispatch = None;
-                self.fresh_done_used = false;
-                self.verification = None;
-                self.landed = false;
-                self.replan = false;
-                self.done_recheck = false;
-                self.misses = 0;
+                self.reset_goal(false);
                 self.row["pending_clauses"] = json!(self.pending.len());
                 return Ok("continue");
             }

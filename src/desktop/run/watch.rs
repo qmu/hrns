@@ -26,37 +26,15 @@ fn percent(s: &str) -> Option<f64> {
 }
 
 impl Condition {
-    pub(super) fn parse(goal: &str) -> Result<Option<Self>> {
+    pub(super) fn parse(goal: &str) -> Option<Self> {
         let normalized = spoken::normalized(goal)
             .replace("パーセント", "%")
             .replace(" percent", "%");
         let s = normalized.trim_end_matches(['.', '。']);
-        let watch = s.starts_with("watch ")
-            || s.contains("監視")
-            || s.contains("as soon as")
-            || s.contains("を超え")
-            || s.contains("を下回")
-            || s.contains(" above ")
-            || s.contains(" below ")
-            || s.contains(" when ")
-            || s.contains(" if ")
-            || s.starts_with("when ")
-            || s.starts_with("if ")
-            || s.contains(['>', '<']);
-        if !watch
-            || !(s.contains('%')
-                || s.contains("監視")
-                || s.starts_with("watch ")
-                || s.contains("enable ")
-                || s.contains("有効に"))
-        {
-            return Ok(None);
-        }
         if s.matches('%').count() != 1 {
-            bail!("unsupported_condition")
+            return None;
         }
-        let (target, metric, comparator, number) =
-            Self::parts(s).context("unsupported_condition")?;
+        let (target, metric, comparator, number) = Self::parts(s)?;
         for name in [metric, target] {
             if name.is_empty()
                 || name.len() > 96
@@ -65,16 +43,16 @@ impl Condition {
                     .chars()
                     .all(|c| c.is_alphabetic() || matches!(c, ' ' | '-'))
             {
-                bail!("unsupported_condition")
+                return None;
             }
         }
-        Ok(Some(Self {
+        Some(Self {
             metric: metric.into(),
             comparator,
             unit: "%",
-            threshold: percent(number).context("unsupported_condition")?,
+            threshold: percent(number)?,
             target: target.into(),
-        }))
+        })
     }
 
     fn parts(s: &str) -> Option<(&str, &str, &'static str, &str)> {
