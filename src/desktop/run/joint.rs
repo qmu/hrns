@@ -21,7 +21,7 @@ pub(super) struct Session {
     // Keep the original numbering while settled observations replace windows.
     shown: Vec<Window>,
     queue: VecDeque<Step>,
-    history: VecDeque<String>,
+    history: VecDeque<joint::Entry>,
     problem: Option<String>,
     idle: usize,
     refused: bool,
@@ -36,9 +36,9 @@ impl Session {
         self.problem = Some(reason.into());
     }
 
-    fn remember(&mut self, entry: String) {
+    fn remember(&mut self, sent: Option<String>, result: String) {
         if self.history.len() == 40 { self.history.pop_front(); }
-        self.history.push_back(entry);
+        self.history.push_back(joint::Entry { sent, result });
     }
 }
 
@@ -132,6 +132,7 @@ impl Runner<'_> {
         let config = self.config;
         let mut body = gate::reviewer_body(config, PLAN, &state, decider::REPLY_TOKENS);
         body["options"] = decider::options(config, decider::REPLY_TOKENS, true);
+        body["messages"] = joint::messages(PLAN, &self.goal, &s.history, &state);
         for attempt in 0..=1 {
             let phase = if attempt == 0 { "A" } else { "A_reask" };
             self.clean_strings(&state)?;
@@ -158,7 +159,7 @@ impl Runner<'_> {
             if attempt > 0 || !self.reserve_reask(reason)? { bail!("decision_failed") }
             let problem = s.problem.take().unwrap_or_else(|| reason.reason().into());
             state = joint::state(&self.goal, &s.windows, &s.history, Some(&problem))?;
-            body["messages"][1]["content"] = json!(state.to_string());
+            body["messages"].as_array_mut().unwrap().last_mut().unwrap()["content"] = json!(state.to_string());
             decider::Reask::remind(&mut body);
             decider::least_effort(config, &mut body);
         }
@@ -184,7 +185,7 @@ impl Runner<'_> {
             s.windows[when.slot] = next;
             if self.steer(Notes::Defer)? { return Ok(false); }
             if (when.above && v > when.limit) || (!when.above && v < when.limit) {
-                s.remember(format!("{:?} in app {} reached {v}", when.label, when.slot + 1));
+                s.remember(None, format!("{:?} in app {} reached {v}", when.label, when.slot + 1));
                 return Ok(true);
             }
             self.wait(2)?;
@@ -273,11 +274,12 @@ impl Runner<'_> {
             let app = Command::App(slot + 1);
             self.row["action"] = json!(app.action());
             self.memory_action(&app, &s.windows[self.slot].view)?;
-            s.remember(format!("switched to app {}", slot + 1));
+            s.remember(None, format!("switched to app {}", slot + 1));
             return Ok("continue");
         }
         s.queue.pop_front();
         self.row["action"] = json!(step.cmd.action());
+        let sent = step.sent();
         match step.cmd {
             Command::Done(answer) => return self.joint_done(s, answer),
             Command::Fail(reason) => { self.answer = Some(reason); bail!("actor_stopped") }
@@ -292,7 +294,7 @@ impl Runner<'_> {
             if let Err(e) = self.memory_action(&cmd, &live.view) {
                 // A document that does not fit must not end a goal that may not need it.
                 if step.copy.is_some() || e.to_string() != "value_too_large" { return Err(e); }
-                s.remember(format!("{:?} in app {} is too long to read", live.view.ax[n - 1].label, slot + 1));
+                s.remember(None, format!("{:?} in app {} is too long to read", live.view.ax[n - 1].label, slot + 1));
                 s.windows[slot] = live;
                 return Ok("continue");
             }
@@ -307,7 +309,7 @@ impl Runner<'_> {
             }
             live.data["controls"][n - 1]["value"] = json!(value);
             let label = &live.view.ax[n - 1].label;
-            s.remember(format!("read {label:?} in app {}: {value}", slot + 1).chars().take(300).collect());
+            s.remember(None, format!("read {label:?} in app {}: {value}", slot + 1).chars().take(300).collect());
             if let Some((dest, id)) = step.copy {
                 s.queue.push_front(Step {slot: dest, cmd: Command::Set(id, value.clone()), copy: None, character: None, when: None});
             }
@@ -335,7 +337,7 @@ impl Runner<'_> {
                 let next = self.snapshot(after, self.steps, false)?;
                 let entry = s.windows[slot].delta(&next, &cmd.action(), &label, slot);
                 self.clean(&entry)?;
-                s.remember(entry);
+                s.remember(Some(sent), entry);
                 s.look = s.windows[slot].view.pixels_changed(&next.view) && s.windows[slot].news(&next).is_empty();
                 s.windows[slot] = next;
                 s.idle = 0;

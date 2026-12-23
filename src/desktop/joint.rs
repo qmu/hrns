@@ -120,8 +120,29 @@ fn calculator_char(label: &str) -> Option<char> {
     })
 }
 
-pub(super) fn state(goal: &str, windows: &[Window], history: &VecDeque<String>, problem: Option<&str>) -> Result<Value> {
-    let mut state = json!({"goal": goal, "already_done": history,
+/// What was sent, in the planner's own words, and what it made visible.
+pub(super) struct Entry { pub sent: Option<String>, pub result: String }
+
+/// The planner's own earlier commands come back as its own turns. Given only a
+/// list of them, a small model presses the same "Next" again.
+pub(super) fn messages(system: &str, goal: &str, history: &VecDeque<Entry>, state: &Value) -> Value {
+    let mut out = vec![json!({"role": "system", "content": system})];
+    let mut seen = json!({"goal": goal});
+    for entry in history {
+        if let Some(sent) = &entry.sent {
+            out.push(json!({"role": "user", "content": seen.to_string()}));
+            out.push(json!({"role": "assistant", "content": sent}));
+            seen = json!({"result": entry.result});
+        }
+    }
+    // The state holds the last result too, under "already_done".
+    out.push(json!({"role": "user", "content": state.to_string()}));
+    json!(out)
+}
+
+pub(super) fn state(goal: &str, windows: &[Window], history: &VecDeque<Entry>, problem: Option<&str>) -> Result<Value> {
+    let done: Vec<_> = history.iter().map(|e| &e.result).collect();
+    let mut state = json!({"goal": goal, "already_done": done,
         "windows": windows.iter().map(|w| &w.data).collect::<Vec<_>>()});
     if let Some(reason) = problem { state["last_problem"] = json!(reason); }
     let mut order: Vec<_> = (0..windows.len()).collect();
@@ -151,6 +172,17 @@ pub(super) struct Step {
 pub(super) struct When { pub slot: usize, pub label: String, pub above: bool, pub limit: f64 }
 
 impl Step {
+    /// The command as the planner writes it, with the ids it was shown.
+    pub fn sent(&self) -> String {
+        let app = self.slot + 1;
+        match &self.cmd {
+            Command::Press(n) => format!("press @{app}#{n}"),
+            Command::Set(n, s) => format!("set @{app}#{n} {}", json!(s)),
+            Command::Scroll(_, _, dy) => format!("scroll @{app} {}", if *dy > 0 { "up" } else { "down" }),
+            cmd => cmd.action().replacen("key ", &format!("key @{app} "), 1),
+        }
+    }
+
     pub fn resolve(&self, shown: &Window, live: &Window) -> Option<Command> {
         Some(match &self.cmd {
             Command::Press(n) => {
@@ -233,7 +265,10 @@ fn line(s: &str, windows: &[Window], state: &Value, current: usize, alone: bool)
                 "type" => {
                     let Command::Type(text) = Command::parse(&format!("type {rest}"))? else { unreachable!() };
                     return text.chars().map(|c| {
-                        let n = w.button(c).context("missing or ambiguous button")?;
+                        let Some(n) = w.button(c) else {
+                            let have: String = ('!'..='~').filter(|c| w.button(*c).is_some()).collect();
+                            bail!("no usable button for {c:?} in app {}; there are buttons for {have:?}", step.slot + 1)
+                        };
                         if state["windows"][step.slot]["controls"].get(n - 1).is_none() { bail!("button not shown") }
                         Ok(Step { cmd: Command::Press(n), character: Some(c), ..step.clone() })
                     }).collect();
@@ -259,7 +294,13 @@ pub(super) fn parse(text: &str, windows: &[Window], state: &Value, current: usiz
                 }
                 steps.extend(cmds);
             }
-            Err(e) => return (steps, Some(format!("line {}: {e}", i + 1))),
+            Err(e) => {
+                // Do not leave half of a sum in a calculator.
+                if s.starts_with("press ") || s.starts_with("type ") {
+                    while steps.back().is_some_and(|s: &Step| windows[s.slot].calculator && matches!(s.cmd, Command::Press(_))) { steps.pop_back(); }
+                }
+                return (steps, Some(format!("line {}: {e}", i + 1)));
+            }
         }
     }
     (steps, None)
