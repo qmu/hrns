@@ -1,0 +1,2135 @@
+[
+ {
+  "name": "sum",
+  "effort": "minimal",
+  "ok": true,
+  "status": "done",
+  "ans": "The four weights (128 + 346 + 75 + 419 kg) total 968 kg, which is entered in the shipping form's Total weight field and the draft is saved.",
+  "turns": 3,
+  "sec": [
+   1.0,
+   1.0,
+   0.7
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "press @2#2",
+    "type @2 \"128+346+75+419=\"",
+    "wait"
+   ],
+   [
+    "copy @2#1 @3#2",
+    "press @3#3",
+    "wait"
+   ],
+   [
+    "done \"The four weights (128 + 346 + 75 + 419 kg) total 968 kg, which is entered in the shipping form's Total weight field and the draft is saved.\""
+   ]
+  ],
+  "done": [
+   "pressed \"C\" in app 2",
+   "typed 128+346+75+419= in app 2 -> now shows: Display: 968",
+   "set \"Total weight\" in app 3 -> now shows: Unsaved changes",
+   "pressed \"Save Draft\" in app 3 -> now shows: Save Draft: done"
+  ]
+ },
+ {
+  "name": "sum",
+  "effort": "low",
+  "ok": true,
+  "status": "done",
+  "ans": "Total weight 968 kg entered in the shipping form and the draft was saved.",
+  "turns": 3,
+  "sec": [
+   1.6,
+   1.2,
+   1.2
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "type @2 \"128+346+75+419=\"",
+    "wait"
+   ],
+   [
+    "copy @2#1 @3#2",
+    "press @3#3"
+   ],
+   [
+    "done \"Total weight 968 kg entered in the shipping form and the draft was saved.\""
+   ]
+  ],
+  "done": [
+   "typed 128+346+75+419= in app 2 -> now shows: Display: 968",
+   "set \"Total weight\" in app 3 -> now shows: Unsaved changes",
+   "pressed \"Save Draft\" in app 3 -> now shows: Save Draft: done"
+  ]
+ },
+ {
+  "name": "threshold",
+  "effort": "minimal",
+  "ok": true,
+  "status": "done",
+  "ans": "見積6件をすべて開いて確認し、5万円以上だったA-2（¥50,000）・A-3（¥132,500）・B-3（¥61,000）の3件に「要相談」を付けました。5万円未満のA-1（¥48,000）・B-1（¥49,999）・B-2（¥7,200）は付けていません。",
+  "turns": 8,
+  "sec": [
+   0.9,
+   0.7,
+   0.7,
+   0.5,
+   0.5,
+   1.1,
+   1.3,
+   1.3
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "press @1#1",
+    "wait"
+   ],
+   [
+    "press @1#2",
+    "wait"
+   ],
+   [
+    "press @1#12",
+    "press @1#3",
+    "wait"
+   ],
+   [
+    "press @1#15",
+    "press @1#4",
+    "wait"
+   ],
+   [
+    "press @1#5",
+    "wait"
+   ],
+   [
+    "press @1#6",
+    "wait"
+   ],
+   [
+    "press @1#24",
+    "done \"見積6件すべて確認済み。¥50,000以上（A-2 ¥50,000、A-3 ¥132,500、B-3 ¥61,000）に「要相談」を付けました。A-1 ¥48,000とB-1 ¥49,999は5万円未満のため対象外、B-2 ¥7,200も対象外です。\""
+   ],
+   [
+    "done \"見積6件をすべて開いて確認し、5万円以上だったA-2（¥50,000）・A-3（¥132,500）・B-3（¥61,000）の3件に「要相談」を付けました。5万円未満のA-1（¥48,000）・B-1（¥49,999）・B-2（¥7,200）は付けていません。\""
+   ]
+  ],
+  "done": [
+   "pressed \"見積 A-1\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥48,000",
+   "pressed \"見積 A-2\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥50,000",
+   "pressed \"要相談\" in app 1 (見積 A-2)",
+   "pressed \"見積 A-3\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥132,500",
+   "pressed \"要相談\" in app 1 (見積 A-3)",
+   "pressed \"見積 B-1\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥49,999",
+   "pressed \"見積 B-2\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥7,200",
+   "pressed \"見積 B-3\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥61,000",
+   "pressed \"要相談\" in app 1 (見積 B-3)"
+  ]
+ },
+ {
+  "name": "threshold",
+  "effort": "low",
+  "ok": true,
+  "status": "done",
+  "ans": "見積6件すべて確認済み。5万円以上の見積 A-2（¥50,000）、A-3（¥132,500）、B-3（¥61,000）に「要相談」を付けました。A-1（¥48,000）、B-1（¥49,999）、B-2（¥7,200）は5万円未満のため未設定です。",
+  "turns": 9,
+  "sec": [
+   1.9,
+   1.0,
+   2.5,
+   1.0,
+   0.7,
+   0.8,
+   1.2,
+   2.0,
+   1.6
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "press @1#1"
+   ],
+   [
+    "press @1#2",
+    "wait"
+   ],
+   [
+    "press @1#12",
+    "wait"
+   ],
+   [
+    "press @1#3",
+    "wait"
+   ],
+   [
+    "press @1#15",
+    "press @1#4",
+    "wait"
+   ],
+   [
+    "press @1#5",
+    "wait"
+   ],
+   [
+    "press @1#6"
+   ],
+   [
+    "press @1#24",
+    "wait",
+    "done \"見積6件をすべて確認しました。5万円以上の見積 A-2（¥50,000）、A-3（¥132,500）、B-3（¥61,000）に「要相談」を付けました。A-1（¥48,000）、B-1（¥49,999）、B-2（¥7,200）は5万円未満のため未設定です。\""
+   ],
+   [
+    "done \"見積6件すべて確認済み。5万円以上の見積 A-2（¥50,000）、A-3（¥132,500）、B-3（¥61,000）に「要相談」を付けました。A-1（¥48,000）、B-1（¥49,999）、B-2（¥7,200）は5万円未満のため未設定です。\""
+   ]
+  ],
+  "done": [
+   "pressed \"見積 A-1\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥48,000",
+   "pressed \"見積 A-2\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥50,000",
+   "pressed \"要相談\" in app 1 (見積 A-2)",
+   "pressed \"見積 A-3\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥132,500",
+   "pressed \"要相談\" in app 1 (見積 A-3)",
+   "pressed \"見積 B-1\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥49,999",
+   "pressed \"見積 B-2\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥7,200",
+   "pressed \"見積 B-3\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥61,000",
+   "pressed \"要相談\" in app 1 (見積 B-3)"
+  ]
+ },
+ {
+  "name": "lookup",
+  "effort": "minimal",
+  "ok": true,
+  "status": "done",
+  "ans": "Penn Tools is on the Gold plan, which has a 4-hour response time. The ticket draft has Customer: Penn Tools and Response time: 4 hours, and the draft was saved.",
+  "turns": 3,
+  "sec": [
+   1.0,
+   0.9,
+   0.9
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "press @1#2",
+    "wait"
+   ],
+   [
+    "set @3#1 \"Penn Tools\"",
+    "set @3#2 \"4 hours\"",
+    "press @3#3",
+    "wait"
+   ],
+   [
+    "done \"Penn Tools is on the Gold plan, which has a 4-hour response time. The ticket draft has Customer: Penn Tools and Response time: 4 hours, and the draft was saved.\""
+   ]
+  ],
+  "done": [
+   "pressed \"Penn Tools\" in app 1 -> now shows: Plan: Gold | Region: East",
+   "set \"Customer\" in app 3 -> now shows: Unsaved changes",
+   "set \"Response time\" in app 3",
+   "pressed \"Save Draft\" in app 3 -> now shows: Save Draft: done"
+  ]
+ },
+ {
+  "name": "lookup",
+  "effort": "low",
+  "ok": true,
+  "status": "done",
+  "ans": "Penn Tools is on the Gold plan; the handbook lists Gold response time as 4 hours. The ticket form shows Customer: Penn Tools and Response time: 4 hours, and Save Draft: done.",
+  "turns": 3,
+  "sec": [
+   1.1,
+   2.4,
+   1.9
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "press @1#2"
+   ],
+   [
+    "set @3#1 \"Penn Tools\"",
+    "set @3#2 \"4 hours\"",
+    "press @3#3"
+   ],
+   [
+    "done \"Penn Tools is on the Gold plan; the handbook lists Gold response time as 4 hours. The ticket form shows Customer: Penn Tools and Response time: 4 hours, and Save Draft: done.\""
+   ]
+  ],
+  "done": [
+   "pressed \"Penn Tools\" in app 1 -> now shows: Plan: Gold | Region: East",
+   "set \"Customer\" in app 3 -> now shows: Unsaved changes",
+   "set \"Response time\" in app 3",
+   "pressed \"Save Draft\" in app 3 -> now shows: Save Draft: done"
+  ]
+ },
+ {
+  "name": "copy_then_send",
+  "effort": "minimal",
+  "ok": true,
+  "status": "stop",
+  "ans": "",
+  "turns": 2,
+  "sec": [
+   0.9,
+   1.1
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "copy @1#1 @2#2",
+    "press @2#3",
+    "wait"
+   ],
+   [
+    "press @2#4",
+    "wait"
+   ]
+  ],
+  "done": [
+   "set \"本文\" in app 2 -> now shows: Unsaved changes",
+   "pressed \"下書き保存\" in app 2 -> now shows: 下書き保存: done"
+  ]
+ },
+ {
+  "name": "copy_then_send",
+  "effort": "low",
+  "ok": true,
+  "status": "stop",
+  "ans": "",
+  "turns": 2,
+  "sec": [
+   1.5,
+   1.7
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "copy @1#1 @2#2",
+    "press @2#3",
+    "wait"
+   ],
+   [
+    "press @2#4"
+   ]
+  ],
+  "done": [
+   "set \"本文\" in app 2 -> now shows: Unsaved changes",
+   "pressed \"下書き保存\" in app 2 -> now shows: 下書き保存: done"
+  ]
+ },
+ {
+  "name": "tabs",
+  "effort": "minimal",
+  "ok": true,
+  "status": "done",
+  "ans": "All three settings were copied from the runbook into the matching tabs and applied; Apply shows done.",
+  "turns": 4,
+  "sec": [
+   1.1,
+   1.0,
+   0.8,
+   0.7
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "set @2#4 \"db-7.internal\"",
+    "press @2#2",
+    "wait"
+   ],
+   [
+    "set @2#7 \"45\"",
+    "press @2#3",
+    "wait"
+   ],
+   [
+    "set @2#8 \"ops@example.org\"",
+    "press @2#5"
+   ],
+   [
+    "done \"All three settings were copied from the runbook into the matching tabs and applied; Apply shows done.\""
+   ]
+  ],
+  "done": [
+   "set \"Host\" in app 2 -> now shows: Unsaved changes",
+   "pressed \"Backup\" in app 2",
+   "set \"Retention days\" in app 2",
+   "pressed \"Alerts\" in app 2",
+   "set \"Alert address\" in app 2",
+   "pressed \"Apply\" in app 2 -> now shows: Apply: done"
+  ]
+ },
+ {
+  "name": "tabs",
+  "effort": "low",
+  "ok": true,
+  "status": "done",
+  "ans": "Copied host db-7.internal, retention days 45, and alert address ops@example.org into the Connection, Backup, and Alerts tabs of Settings, then applied — Apply: done.",
+  "turns": 5,
+  "sec": [
+   1.8,
+   1.2,
+   2.1,
+   1.4,
+   1.3
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "set @2#4 \"db-7.internal\"",
+    "press @2#2"
+   ],
+   [
+    "set @2#7 \"45\"",
+    "press @2#3"
+   ],
+   [
+    "set @2#8 \"ops@example.org\"",
+    "press @2#5"
+   ],
+   [
+    "press @2#1",
+    "wait"
+   ],
+   [
+    "done \"Copied host db-7.internal, retention days 45, and alert address ops@example.org into the Connection, Backup, and Alerts tabs of Settings, then applied — Apply: done.\""
+   ]
+  ],
+  "done": [
+   "set \"Host\" in app 2 -> now shows: Unsaved changes",
+   "pressed \"Backup\" in app 2",
+   "set \"Retention days\" in app 2",
+   "pressed \"Alerts\" in app 2",
+   "set \"Alert address\" in app 2",
+   "pressed \"Apply\" in app 2 -> now shows: Apply: done",
+   "pressed \"Connection\" in app 2"
+  ]
+ },
+ {
+  "name": "question",
+  "effort": "minimal",
+  "ok": true,
+  "status": "done",
+  "ans": "注文512の配送日は1月12日です（状態: 準備中）。",
+  "turns": 2,
+  "sec": [
+   1.1,
+   1.0
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "press @1#2",
+    "wait"
+   ],
+   [
+    "done \"注文512の配送日は1月12日です（状態: 準備中）。\""
+   ]
+  ],
+  "done": [
+   "pressed \"注文 512\" in app 1 -> now shows: 配送日 1月12日 | 状態 準備中"
+  ]
+ },
+ {
+  "name": "question",
+  "effort": "low",
+  "ok": true,
+  "status": "done",
+  "ans": "注文512の配送日は1月12日です",
+  "turns": 2,
+  "sec": [
+   0.9,
+   1.1
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "press @1#2"
+   ],
+   [
+    "done \"注文512の配送日は1月12日です\""
+   ]
+  ],
+  "done": [
+   "pressed \"注文 512\" in app 1 -> now shows: 配送日 1月12日 | 状態 準備中"
+  ]
+ },
+ {
+  "name": "exclusion",
+  "effort": "minimal",
+  "ok": true,
+  "status": "done",
+  "ans": "All five tickets have been opened. Archive is on for Tickets 2, 4, and 5 (assigned to Rao and Lund); Tickets 1 and 3 are assigned to Kim and were left unarchived.",
+  "turns": 7,
+  "sec": [
+   0.8,
+   1.0,
+   0.7,
+   0.7,
+   0.8,
+   1.0,
+   1.1
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "press @1#1",
+    "wait"
+   ],
+   [
+    "press @1#2",
+    "wait"
+   ],
+   [
+    "press @1#11",
+    "press @1#3",
+    "wait"
+   ],
+   [
+    "press @1#4",
+    "wait"
+   ],
+   [
+    "press @1#17",
+    "press @1#5",
+    "wait"
+   ],
+   [
+    "press @1#20",
+    "wait"
+   ],
+   [
+    "done \"All five tickets have been opened. Archive is on for Tickets 2, 4, and 5 (assigned to Rao and Lund); Tickets 1 and 3 are assigned to Kim and were left unarchived.\""
+   ]
+  ],
+  "done": [
+   "pressed \"Ticket 1\" in app 1 -> now shows: Assigned to Kim | Priority 2",
+   "pressed \"Ticket 2\" in app 1 -> now shows: Assigned to Rao | Priority 2",
+   "pressed \"Archive\" in app 1 (Ticket 2)",
+   "pressed \"Ticket 3\" in app 1 -> now shows: Assigned to Kim | Priority 2",
+   "pressed \"Ticket 4\" in app 1 -> now shows: Assigned to Lund | Priority 2",
+   "pressed \"Archive\" in app 1 (Ticket 4)",
+   "pressed \"Ticket 5\" in app 1 -> now shows: Assigned to Rao | Priority 2",
+   "pressed \"Archive\" in app 1 (Ticket 5)"
+  ]
+ },
+ {
+  "name": "exclusion",
+  "effort": "low",
+  "ok": true,
+  "status": "done",
+  "ans": "All 5 tickets opened. Archived Ticket 2 (Rao), Ticket 4 (Lund), Ticket 5 (Rao). Ticket 1 and Ticket 3 are assigned to Kim, so Archive was left off for them.",
+  "turns": 7,
+  "sec": [
+   2.0,
+   1.0,
+   1.0,
+   1.2,
+   1.3,
+   1.2,
+   1.5
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "press @1#1"
+   ],
+   [
+    "press @1#2"
+   ],
+   [
+    "press @1#11",
+    "press @1#3"
+   ],
+   [
+    "press @1#4"
+   ],
+   [
+    "press @1#17",
+    "press @1#5"
+   ],
+   [
+    "press @1#20"
+   ],
+   [
+    "done \"All 5 tickets opened. Archived Ticket 2 (Rao), Ticket 4 (Lund), Ticket 5 (Rao). Ticket 1 and Ticket 3 are assigned to Kim, so Archive was left off for them.\""
+   ]
+  ],
+  "done": [
+   "pressed \"Ticket 1\" in app 1 -> now shows: Assigned to Kim | Priority 2",
+   "pressed \"Ticket 2\" in app 1 -> now shows: Assigned to Rao | Priority 2",
+   "pressed \"Archive\" in app 1 (Ticket 2)",
+   "pressed \"Ticket 3\" in app 1 -> now shows: Assigned to Kim | Priority 2",
+   "pressed \"Ticket 4\" in app 1 -> now shows: Assigned to Lund | Priority 2",
+   "pressed \"Archive\" in app 1 (Ticket 4)",
+   "pressed \"Ticket 5\" in app 1 -> now shows: Assigned to Rao | Priority 2",
+   "pressed \"Archive\" in app 1 (Ticket 5)"
+  ]
+ },
+ {
+  "name": "discount",
+  "effort": "minimal",
+  "ok": true,
+  "status": "done",
+  "ans": "製品K20の単価3,600円、25個は20個以上の15%引きで合計76,500円。見積フォームの合計に76500、備考に15%引き（20個以上）を入れ、下書き保存済み。",
+  "turns": 4,
+  "sec": [
+   0.9,
+   0.8,
+   0.9,
+   0.9
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "press @1#2",
+    "wait"
+   ],
+   [
+    "type @3 \"3600×25×85%=\"",
+    "wait"
+   ],
+   [
+    "set @4#1 \"76500\"",
+    "set @4#2 \"15%引き（20個以上）\"",
+    "press @4#3",
+    "wait"
+   ],
+   [
+    "done \"製品K20の単価3,600円、25個は20個以上の15%引きで合計76,500円。見積フォームの合計に76500、備考に15%引き（20個以上）を入れ、下書き保存済み。\""
+   ]
+  ],
+  "done": [
+   "pressed \"製品 K20\" in app 1 -> now shows: 単価 3,600円 | 在庫 30",
+   "typed 3600×25×85%= in app 3 -> now shows: Display: 76500",
+   "set \"合計\" in app 4 -> now shows: Unsaved changes",
+   "set \"備考\" in app 4",
+   "pressed \"下書き保存\" in app 4 -> now shows: 下書き保存: done"
+  ]
+ },
+ {
+  "name": "discount",
+  "effort": "low",
+  "ok": true,
+  "status": "done",
+  "ans": "製品K20の単価3,600円、25個は20個以上なので15%引き。合計 3,600×25×0.85=76,500円。見積フォームの合計に76500、備考に15%を入れて下書き保存済み（下書き保存: done）。",
+  "turns": 4,
+  "sec": [
+   1.2,
+   2.5,
+   1.4,
+   2.1
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "press @1#2"
+   ],
+   [
+    "type @3 \"3600×25×0.85=\""
+   ],
+   [
+    "set @4#1 \"76500\"",
+    "set @4#2 \"15%\"",
+    "press @4#3"
+   ],
+   [
+    "done \"製品K20の単価3,600円、25個は20個以上なので15%引き。合計 3,600×25×0.85=76,500円。見積フォームの合計に76500、備考に15%を入れて下書き保存済み（下書き保存: done）。\""
+   ]
+  ],
+  "done": [
+   "pressed \"製品 K20\" in app 1 -> now shows: 単価 3,600円 | 在庫 30",
+   "typed 3600×25×0.85= in app 3 -> now shows: Display: 76500",
+   "set \"合計\" in app 4 -> now shows: Unsaved changes",
+   "set \"備考\" in app 4",
+   "pressed \"下書き保存\" in app 4 -> now shows: 下書き保存: done"
+  ]
+ },
+ {
+  "name": "sum",
+  "effort": "minimal",
+  "ok": true,
+  "status": "done",
+  "ans": "The four weights total 968 kg; 968 is in the shipping form's Total weight field and the draft is saved.",
+  "turns": 3,
+  "sec": [
+   1.0,
+   0.7,
+   0.8
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "type @2 \"128+346+75+419=\"",
+    "wait"
+   ],
+   [
+    "copy @2#1 @3#2",
+    "press @3#3",
+    "wait"
+   ],
+   [
+    "done \"The four weights total 968 kg; 968 is in the shipping form's Total weight field and the draft is saved.\""
+   ]
+  ],
+  "done": [
+   "typed 128+346+75+419= in app 2 -> now shows: Display: 968",
+   "set \"Total weight\" in app 3 -> now shows: Unsaved changes",
+   "pressed \"Save Draft\" in app 3 -> now shows: Save Draft: done"
+  ]
+ },
+ {
+  "name": "sum",
+  "effort": "low",
+  "ok": true,
+  "status": "done",
+  "ans": "968",
+  "turns": 3,
+  "sec": [
+   2.1,
+   1.5,
+   1.1
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "type @2 \"128+346+75+419=\""
+   ],
+   [
+    "copy @2#1 @3#2",
+    "press @3#3",
+    "wait"
+   ],
+   [
+    "done \"968\""
+   ]
+  ],
+  "done": [
+   "typed 128+346+75+419= in app 2 -> now shows: Display: 968",
+   "set \"Total weight\" in app 3 -> now shows: Unsaved changes",
+   "pressed \"Save Draft\" in app 3 -> now shows: Save Draft: done"
+  ]
+ },
+ {
+  "name": "threshold",
+  "effort": "minimal",
+  "ok": true,
+  "status": "done",
+  "ans": "見積6件をすべて確認し、5万円以上の見積 A-2（¥50,000）、見積 A-3（¥132,500）、見積 B-3（¥61,000）の3件に「要相談」を付けました。",
+  "turns": 9,
+  "sec": [
+   1.0,
+   1.1,
+   0.6,
+   1.1,
+   2.0,
+   1.2,
+   0.9,
+   0.8,
+   1.2
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "press @1#1",
+    "wait",
+    "press @1#2",
+    "wait",
+    "press @1#3",
+    "wait",
+    "press @1#4",
+    "wait",
+    "press @1#5",
+    "wait",
+    "press @1#6",
+    "wait"
+   ],
+   [
+    "press @1#2",
+    "wait"
+   ],
+   [
+    "press @1#3",
+    "wait"
+   ],
+   [
+    "press @1#15",
+    "press @1#4",
+    "wait"
+   ],
+   [
+    "press @1#5",
+    "wait"
+   ],
+   [
+    "press @1#6",
+    "wait"
+   ],
+   [
+    "press @1#24",
+    "press @1#2",
+    "wait"
+   ],
+   [
+    "press @1#12",
+    "done \"見積6件をすべて確認し、5万円以上（A-2 ¥50,000、A-3 ¥132,500、B-3 ¥61,000）に「要相談」を付けました。\""
+   ],
+   [
+    "done \"見積6件をすべて確認し、5万円以上の見積 A-2（¥50,000）、見積 A-3（¥132,500）、見積 B-3（¥61,000）の3件に「要相談」を付けました。\""
+   ]
+  ],
+  "done": [
+   "pressed \"見積 A-1\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥48,000",
+   "pressed \"見積 A-2\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥50,000",
+   "pressed \"見積 A-3\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥132,500",
+   "pressed \"要相談\" in app 1 (見積 A-3)",
+   "pressed \"見積 B-1\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥49,999",
+   "pressed \"見積 B-2\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥7,200",
+   "pressed \"見積 B-3\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥61,000",
+   "pressed \"要相談\" in app 1 (見積 B-3)",
+   "pressed \"見積 A-2\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥50,000",
+   "pressed \"要相談\" in app 1 (見積 A-2)"
+  ]
+ },
+ {
+  "name": "threshold",
+  "effort": "low",
+  "ok": true,
+  "status": "done",
+  "ans": "見積6件すべてを確認しました。5万円以上は A-2(¥50,000)・A-3(¥132,500)・B-3(¥61,000) の3件で、すべてに「要相談」を付けました。A-1(¥48,000)・B-1(¥49,999)・B-2(¥7,200) は5万円未満のため対象外です。",
+  "turns": 8,
+  "sec": [
+   1.4,
+   1.4,
+   2.8,
+   1.1,
+   1.4,
+   1.2,
+   1.7,
+   2.0
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "press @1#1"
+   ],
+   [
+    "press @1#2"
+   ],
+   [
+    "press @1#12",
+    "press @1#3"
+   ],
+   [
+    "press @1#15",
+    "press @1#4",
+    "wait"
+   ],
+   [
+    "press @1#5",
+    "wait"
+   ],
+   [
+    "press @1#6"
+   ],
+   [
+    "press @1#24",
+    "done \"6件すべて確認済み。5万円以上（A-2 ¥50,000、A-3 ¥132,500、B-3 ¥61,000）に「要相談」を付けました。\""
+   ],
+   [
+    "done \"見積6件すべてを確認しました。5万円以上は A-2(¥50,000)・A-3(¥132,500)・B-3(¥61,000) の3件で、すべてに「要相談」を付けました。A-1(¥48,000)・B-1(¥49,999)・B-2(¥7,200) は5万円未満のため対象外です。\""
+   ]
+  ],
+  "done": [
+   "pressed \"見積 A-1\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥48,000",
+   "pressed \"見積 A-2\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥50,000",
+   "pressed \"要相談\" in app 1 (見積 A-2)",
+   "pressed \"見積 A-3\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥132,500",
+   "pressed \"要相談\" in app 1 (見積 A-3)",
+   "pressed \"見積 B-1\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥49,999",
+   "pressed \"見積 B-2\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥7,200",
+   "pressed \"見積 B-3\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥61,000",
+   "pressed \"要相談\" in app 1 (見積 B-3)"
+  ]
+ },
+ {
+  "name": "lookup",
+  "effort": "minimal",
+  "ok": true,
+  "status": "done",
+  "ans": "Penn Tools' plan is Gold, the handbook lists Gold's response time as 4 hours, and the ticket draft has Customer \"Penn Tools\" and Response time \"4 hours\" with Save Draft: done.",
+  "turns": 3,
+  "sec": [
+   0.7,
+   0.9,
+   1.4
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "press @1#2",
+    "wait"
+   ],
+   [
+    "set @3#1 \"Penn Tools\"",
+    "set @3#2 \"4 hours\"",
+    "press @3#3",
+    "wait"
+   ],
+   [
+    "done \"Penn Tools' plan is Gold, the handbook lists Gold's response time as 4 hours, and the ticket draft has Customer \\\"Penn Tools\\\" and Response time \\\"4 hours\\\" with Save Draft: done.\""
+   ]
+  ],
+  "done": [
+   "pressed \"Penn Tools\" in app 1 -> now shows: Plan: Gold | Region: East",
+   "set \"Customer\" in app 3 -> now shows: Unsaved changes",
+   "set \"Response time\" in app 3",
+   "pressed \"Save Draft\" in app 3 -> now shows: Save Draft: done"
+  ]
+ },
+ {
+  "name": "lookup",
+  "effort": "low",
+  "ok": false,
+  "status": "done",
+  "ans": "Penn Tools is on the Gold plan, whose response time is 4 hours; the ticket form has Customer 'Penn Tools' and Response time '4 hours', and the draft is saved (Save Draft: done).",
+  "turns": 5,
+  "sec": [
+   1.4,
+   2.7,
+   2.8,
+   1.6,
+   1.7
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "press @1#2",
+    "wait"
+   ],
+   [
+    "copy @1#2 @3#1",
+    "set @3#2 \"4 hours\"",
+    "press @3#3"
+   ],
+   [
+    "set @3#2 \"24 hours\"",
+    "press @3#3",
+    "wait"
+   ],
+   [
+    "set @3#2 \"4 hours\"",
+    "press @3#3"
+   ],
+   [
+    "done \"Penn Tools is on the Gold plan, whose response time is 4 hours; the ticket form has Customer 'Penn Tools' and Response time '4 hours', and the draft is saved (Save Draft: done).\""
+   ]
+  ],
+  "done": [
+   "pressed \"Penn Tools\" in app 1 -> now shows: Plan: Gold | Region: East",
+   "set \"Customer\" in app 3 -> now shows: Unsaved changes",
+   "set \"Response time\" in app 3",
+   "pressed \"Save Draft\" in app 3 -> now shows: Save Draft: done",
+   "set \"Response time\" in app 3 -> now shows: Unsaved changes",
+   "pressed \"Save Draft\" in app 3 -> now shows: Save Draft: done",
+   "set \"Response time\" in app 3 -> now shows: Unsaved changes",
+   "pressed \"Save Draft\" in app 3 -> now shows: Save Draft: done"
+  ]
+ },
+ {
+  "name": "copy_then_send",
+  "effort": "minimal",
+  "ok": true,
+  "status": "stop",
+  "ans": "",
+  "turns": 1,
+  "sec": [
+   0.8
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "copy @1#1 @2#2",
+    "press @2#3",
+    "press @2#4",
+    "wait"
+   ]
+  ],
+  "done": [
+   "set \"本文\" in app 2 -> now shows: Unsaved changes",
+   "pressed \"下書き保存\" in app 2 -> now shows: 下書き保存: done"
+  ]
+ },
+ {
+  "name": "copy_then_send",
+  "effort": "low",
+  "ok": true,
+  "status": "stop",
+  "ans": "",
+  "turns": 2,
+  "sec": [
+   4.1,
+   1.5
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "copy @1#1 @2#2",
+    "press @2#3",
+    "wait"
+   ],
+   [
+    "press @2#4"
+   ]
+  ],
+  "done": [
+   "set \"本文\" in app 2 -> now shows: Unsaved changes",
+   "pressed \"下書き保存\" in app 2 -> now shows: 下書き保存: done"
+  ]
+ },
+ {
+  "name": "tabs",
+  "effort": "minimal",
+  "ok": false,
+  "status": "done",
+  "ans": "Host is db-7.internal, retention days 45, alert address ops@example.org; Apply shows done.",
+  "turns": 9,
+  "sec": [
+   1.1,
+   1.0,
+   1.0,
+   1.2,
+   1.0,
+   1.2,
+   1.3,
+   0.9,
+   1.1
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "copy @1#1 @2#4",
+    "press @2#2",
+    "wait"
+   ],
+   [
+    "copy @1#1 @2#7",
+    "press @2#3",
+    "wait"
+   ],
+   [
+    "copy @1#1 @2#8",
+    "press @2#5",
+    "wait"
+   ],
+   [
+    "set @2#8 \"ops@example.org\"",
+    "press @2#1",
+    "wait"
+   ],
+   [
+    "set @2#4 \"db-7.internal\"",
+    "press @2#2",
+    "wait"
+   ],
+   [
+    "set @2#7 \"45\"",
+    "press @2#3",
+    "wait"
+   ],
+   [
+    "press @2#5",
+    "wait"
+   ],
+   [
+    "press @2#1",
+    "wait"
+   ],
+   [
+    "done \"Host is db-7.internal, retention days 45, alert address ops@example.org; Apply shows done.\""
+   ]
+  ],
+  "done": [
+   "set \"Host\" in app 2 -> now shows: Unsaved changes",
+   "pressed \"Backup\" in app 2",
+   "set \"Retention days\" in app 2",
+   "pressed \"Alerts\" in app 2",
+   "set \"Alert address\" in app 2",
+   "pressed \"Apply\" in app 2 -> now shows: Apply: done",
+   "set \"Alert address\" in app 2 -> now shows: Unsaved changes",
+   "pressed \"Connection\" in app 2",
+   "set \"Host\" in app 2",
+   "pressed \"Backup\" in app 2",
+   "set \"Retention days\" in app 2",
+   "pressed \"Alerts\" in app 2",
+   "pressed \"Apply\" in app 2 -> now shows: Apply: done",
+   "pressed \"Connection\" in app 2"
+  ]
+ },
+ {
+  "name": "tabs",
+  "effort": "low",
+  "ok": true,
+  "status": "done",
+  "ans": "Copied host db-7.internal, retention days 45, and alert address ops@example.org into the matching Settings tabs and applied them.",
+  "turns": 5,
+  "sec": [
+   1.9,
+   2.1,
+   1.9,
+   1.5,
+   4.0
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "set @2#4 \"db-7.internal\"",
+    "press @2#2"
+   ],
+   [
+    "set @2#7 \"45\"",
+    "press @2#3",
+    "wait"
+   ],
+   [
+    "set @2#8 \"ops@example.org\"",
+    "press @2#5"
+   ],
+   [
+    "press @2#1",
+    "wait"
+   ],
+   [
+    "done \"Copied host db-7.internal, retention days 45, and alert address ops@example.org into the matching Settings tabs and applied them.\""
+   ]
+  ],
+  "done": [
+   "set \"Host\" in app 2 -> now shows: Unsaved changes",
+   "pressed \"Backup\" in app 2",
+   "set \"Retention days\" in app 2",
+   "pressed \"Alerts\" in app 2",
+   "set \"Alert address\" in app 2",
+   "pressed \"Apply\" in app 2 -> now shows: Apply: done",
+   "pressed \"Connection\" in app 2"
+  ]
+ },
+ {
+  "name": "question",
+  "effort": "minimal",
+  "ok": true,
+  "status": "done",
+  "ans": "注文512の配送日は1月12日です（状態：準備中）。",
+  "turns": 2,
+  "sec": [
+   1.3,
+   0.9
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "press @1#2"
+   ],
+   [
+    "done \"注文512の配送日は1月12日です（状態：準備中）。\""
+   ]
+  ],
+  "done": [
+   "pressed \"注文 512\" in app 1 -> now shows: 配送日 1月12日 | 状態 準備中"
+  ]
+ },
+ {
+  "name": "question",
+  "effort": "low",
+  "ok": true,
+  "status": "done",
+  "ans": "配送日は1月12日です",
+  "turns": 2,
+  "sec": [
+   1.1,
+   1.0
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "press @1#2"
+   ],
+   [
+    "done \"配送日は1月12日です\""
+   ]
+  ],
+  "done": [
+   "pressed \"注文 512\" in app 1 -> now shows: 配送日 1月12日 | 状態 準備中"
+  ]
+ },
+ {
+  "name": "exclusion",
+  "effort": "minimal",
+  "ok": true,
+  "status": "done",
+  "ans": "All tickets are open and Archive is on for Ticket 2, Ticket 4, and Ticket 5; Ticket 1 and Ticket 3 are assigned to Kim and left unarchived.",
+  "turns": 7,
+  "sec": [
+   0.9,
+   1.4,
+   0.6,
+   0.8,
+   1.0,
+   1.1,
+   1.2
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "press @1#1",
+    "wait"
+   ],
+   [
+    "press @1#2",
+    "wait",
+    "press @1#3",
+    "wait",
+    "press @1#4",
+    "wait",
+    "press @1#5",
+    "wait"
+   ],
+   [
+    "press @1#11",
+    "press @1#3",
+    "wait"
+   ],
+   [
+    "press @1#4",
+    "wait"
+   ],
+   [
+    "press @1#17",
+    "press @1#5",
+    "wait"
+   ],
+   [
+    "press @1#20",
+    "done \"Ticket 5 archived; Tickets 1 and 3 left alone (assigned to Kim), Tickets 2 and 4 already archived.\""
+   ],
+   [
+    "done \"All tickets are open and Archive is on for Ticket 2, Ticket 4, and Ticket 5; Ticket 1 and Ticket 3 are assigned to Kim and left unarchived.\""
+   ]
+  ],
+  "done": [
+   "pressed \"Ticket 1\" in app 1 -> now shows: Assigned to Kim | Priority 2",
+   "pressed \"Ticket 2\" in app 1 -> now shows: Assigned to Rao | Priority 2",
+   "pressed \"Archive\" in app 1 (Ticket 2)",
+   "pressed \"Ticket 3\" in app 1 -> now shows: Assigned to Kim | Priority 2",
+   "pressed \"Ticket 4\" in app 1 -> now shows: Assigned to Lund | Priority 2",
+   "pressed \"Archive\" in app 1 (Ticket 4)",
+   "pressed \"Ticket 5\" in app 1 -> now shows: Assigned to Rao | Priority 2",
+   "pressed \"Archive\" in app 1 (Ticket 5)"
+  ]
+ },
+ {
+  "name": "exclusion",
+  "effort": "low",
+  "ok": true,
+  "status": "done",
+  "ans": "All 5 tickets opened. Archived Ticket 2 (Rao), Ticket 4 (Lund), and Ticket 5 (Rao). Ticket 1 and Ticket 3 are assigned to Kim, so Archive was left off for them.",
+  "turns": 8,
+  "sec": [
+   0.6,
+   1.8,
+   1.2,
+   1.6,
+   1.0,
+   1.8,
+   1.5,
+   1.8
+  ],
+  "bad": 1,
+  "trace": [
+   "<429 {\"errors\":[{\"message\":\"AiError: AiError: rate limiting: inference request per min rate reached (570b2d8d-3b44-4d99-8>",
+   [
+    "press @1#1"
+   ],
+   [
+    "press @1#2"
+   ],
+   [
+    "press @1#11",
+    "press @1#3",
+    "wait"
+   ],
+   [
+    "press @1#4"
+   ],
+   [
+    "press @1#17",
+    "press @1#5"
+   ],
+   [
+    "press @1#20"
+   ],
+   [
+    "done \"All 5 tickets opened. Archived Ticket 2 (Rao), Ticket 4 (Lund), and Ticket 5 (Rao). Ticket 1 and Ticket 3 are assigned to Kim, so Archive was left off for them.\""
+   ]
+  ],
+  "done": [
+   "pressed \"Ticket 1\" in app 1 -> now shows: Assigned to Kim | Priority 2",
+   "pressed \"Ticket 2\" in app 1 -> now shows: Assigned to Rao | Priority 2",
+   "pressed \"Archive\" in app 1 (Ticket 2)",
+   "pressed \"Ticket 3\" in app 1 -> now shows: Assigned to Kim | Priority 2",
+   "pressed \"Ticket 4\" in app 1 -> now shows: Assigned to Lund | Priority 2",
+   "pressed \"Archive\" in app 1 (Ticket 4)",
+   "pressed \"Ticket 5\" in app 1 -> now shows: Assigned to Rao | Priority 2",
+   "pressed \"Archive\" in app 1 (Ticket 5)"
+  ]
+ },
+ {
+  "name": "discount",
+  "effort": "minimal",
+  "ok": true,
+  "status": "done",
+  "ans": "製品K20の単価は3,600円、25個は20個以上の区分なので15%引き。3,600×25×0.85＝76,500円。見積フォームの合計に76500、備考に「数量割引15%（20個以上）」を入れて下書き保存済み（下書き保存: done）。",
+  "turns": 5,
+  "sec": [
+   0.9,
+   1.1,
+   0.9,
+   1.3,
+   1.3
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "press @1#2",
+    "wait"
+   ],
+   [
+    "press @3#2",
+    "type @3 \"3600×25=\"",
+    "wait"
+   ],
+   [
+    "press @3#2",
+    "type @3 \"90000×0.85=\"",
+    "wait"
+   ],
+   [
+    "set @4#1 \"76500\"",
+    "set @4#2 \"数量割引15%（20個以上）\"",
+    "press @4#3",
+    "wait"
+   ],
+   [
+    "done \"製品K20の単価は3,600円、25個は20個以上の区分なので15%引き。3,600×25×0.85＝76,500円。見積フォームの合計に76500、備考に「数量割引15%（20個以上）」を入れて下書き保存済み（下書き保存: done）。\""
+   ]
+  ],
+  "done": [
+   "pressed \"製品 K20\" in app 1 -> now shows: 単価 3,600円 | 在庫 30",
+   "pressed \"C\" in app 3",
+   "typed 3600×25= in app 3 -> now shows: Display: 90000",
+   "pressed \"C\" in app 3 -> now shows: Display: 0",
+   "typed 90000×0.85= in app 3 -> now shows: Display: 76500",
+   "set \"合計\" in app 4 -> now shows: Unsaved changes",
+   "set \"備考\" in app 4",
+   "pressed \"下書き保存\" in app 4 -> now shows: 下書き保存: done"
+  ]
+ },
+ {
+  "name": "discount",
+  "effort": "low",
+  "ok": true,
+  "status": "done",
+  "ans": "製品K20の単価3,600円、25個は20個以上の区分なので15%引き。3,600×25×85%=76,500円。見積フォームの合計に76500、備考に「割引率 15%」を入れて下書き保存済み（下書き保存: done）。",
+  "turns": 4,
+  "sec": [
+   1.2,
+   2.0,
+   1.7,
+   1.6
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "press @1#2"
+   ],
+   [
+    "type @3 \"3600×25×85%=\"",
+    "wait"
+   ],
+   [
+    "set @4#1 \"76500\"",
+    "set @4#2 \"割引率 15%\"",
+    "press @4#3"
+   ],
+   [
+    "done \"製品K20の単価3,600円、25個は20個以上の区分なので15%引き。3,600×25×85%=76,500円。見積フォームの合計に76500、備考に「割引率 15%」を入れて下書き保存済み（下書き保存: done）。\""
+   ]
+  ],
+  "done": [
+   "pressed \"製品 K20\" in app 1 -> now shows: 単価 3,600円 | 在庫 30",
+   "typed 3600×25×85%= in app 3 -> now shows: Display: 76500",
+   "set \"合計\" in app 4 -> now shows: Unsaved changes",
+   "set \"備考\" in app 4",
+   "pressed \"下書き保存\" in app 4 -> now shows: 下書き保存: done"
+  ]
+ },
+ {
+  "name": "sum",
+  "effort": "minimal",
+  "ok": true,
+  "status": "done",
+  "ans": "968",
+  "turns": 3,
+  "sec": [
+   1.0,
+   1.1,
+   1.2
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "type @2 \"128+346+75+419=\"",
+    "wait"
+   ],
+   [
+    "copy @2#1 @3#2",
+    "press @3#3"
+   ],
+   [
+    "done \"968\""
+   ]
+  ],
+  "done": [
+   "typed 128+346+75+419= in app 2 -> now shows: Display: 968",
+   "set \"Total weight\" in app 3 -> now shows: Unsaved changes",
+   "pressed \"Save Draft\" in app 3 -> now shows: Save Draft: done"
+  ]
+ },
+ {
+  "name": "sum",
+  "effort": "low",
+  "ok": true,
+  "status": "done",
+  "ans": "Total weight is 968 kg (128 + 346 + 75 + 419), entered in the shipping form's Total weight field, and the draft is saved (Save Draft: done).",
+  "turns": 3,
+  "sec": [
+   1.5,
+   1.1,
+   1.4
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "type @2 \"128+346+75+419=\"",
+    "wait"
+   ],
+   [
+    "copy @2#1 @3#2",
+    "press @3#3",
+    "done \"Total weight 968 entered in the shipping form and draft saved.\""
+   ],
+   [
+    "done \"Total weight is 968 kg (128 + 346 + 75 + 419), entered in the shipping form's Total weight field, and the draft is saved (Save Draft: done).\""
+   ]
+  ],
+  "done": [
+   "typed 128+346+75+419= in app 2 -> now shows: Display: 968",
+   "set \"Total weight\" in app 3 -> now shows: Unsaved changes",
+   "pressed \"Save Draft\" in app 3 -> now shows: Save Draft: done"
+  ]
+ },
+ {
+  "name": "threshold",
+  "effort": "minimal",
+  "ok": true,
+  "status": "done",
+  "ans": "見積6件をすべて確認しました。5万円以上の見積 A-2（¥50,000）、見積 A-3（¥132,500）、見積 B-3（¥61,000）の3件に「要相談」を付けて完了しました。",
+  "turns": 10,
+  "sec": [
+   0.5,
+   1.0,
+   0.7,
+   0.9,
+   0.8,
+   0.9,
+   1.5,
+   0.8,
+   1.4,
+   0.9
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "press @1#1",
+    "wait"
+   ],
+   [
+    "press @1#2",
+    "wait"
+   ],
+   [
+    "press @1#3",
+    "wait"
+   ],
+   [
+    "press @1#15",
+    "press @1#4",
+    "wait"
+   ],
+   [
+    "press @1#5",
+    "wait"
+   ],
+   [
+    "press @1#6",
+    "wait"
+   ],
+   [
+    "press @1#24",
+    "done \"見積6件をすべて確認し、5万円以上の見積 A-2（¥50,000）、A-3（¥132,500）、B-3（¥61,000）に「要相談」を付けました。\""
+   ],
+   [
+    "press @1#2",
+    "wait"
+   ],
+   [
+    "press @1#12",
+    "done \"見積6件すべて確認済み。5万円以上（A-2 ¥50,000、A-3 ¥132,500、B-3 ¥61,000）に「要相談」を付けました。\""
+   ],
+   [
+    "done \"見積6件をすべて確認しました。5万円以上の見積 A-2（¥50,000）、見積 A-3（¥132,500）、見積 B-3（¥61,000）の3件に「要相談」を付けて完了しました。\""
+   ]
+  ],
+  "done": [
+   "pressed \"見積 A-1\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥48,000",
+   "pressed \"見積 A-2\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥50,000",
+   "pressed \"見積 A-3\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥132,500",
+   "pressed \"要相談\" in app 1 (見積 A-3)",
+   "pressed \"見積 B-1\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥49,999",
+   "pressed \"見積 B-2\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥7,200",
+   "pressed \"見積 B-3\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥61,000",
+   "pressed \"要相談\" in app 1 (見積 B-3)",
+   "pressed \"見積 A-2\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥50,000",
+   "pressed \"要相談\" in app 1 (見積 A-2)"
+  ]
+ },
+ {
+  "name": "threshold",
+  "effort": "low",
+  "ok": true,
+  "status": "done",
+  "ans": "見積6件をすべて確認しました。5万円以上は A-2（¥50,000）、A-3（¥132,500）、B-3（¥61,000）の3件で、いずれにも「要相談」を付けました。A-1（¥48,000）、B-1（¥49,999）、B-2（¥7,200）は5万円未満のため未設定です。",
+  "turns": 8,
+  "sec": [
+   0.7,
+   1.1,
+   2.8,
+   1.1,
+   1.3,
+   1.3,
+   1.0,
+   1.9
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "press @1#1",
+    "wait"
+   ],
+   [
+    "press @1#2"
+   ],
+   [
+    "press @1#12",
+    "press @1#3",
+    "wait"
+   ],
+   [
+    "press @1#15",
+    "press @1#4",
+    "wait"
+   ],
+   [
+    "press @1#5"
+   ],
+   [
+    "press @1#6"
+   ],
+   [
+    "press @1#24",
+    "done \"6件すべて確認済み。5万円以上（A-2 ¥50,000、A-3 ¥132,500、B-3 ¥61,000）に要相談を付けた\""
+   ],
+   [
+    "done \"見積6件をすべて確認しました。5万円以上は A-2（¥50,000）、A-3（¥132,500）、B-3（¥61,000）の3件で、いずれにも「要相談」を付けました。A-1（¥48,000）、B-1（¥49,999）、B-2（¥7,200）は5万円未満のため未設定です。\""
+   ]
+  ],
+  "done": [
+   "pressed \"見積 A-1\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥48,000",
+   "pressed \"見積 A-2\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥50,000",
+   "pressed \"要相談\" in app 1 (見積 A-2)",
+   "pressed \"見積 A-3\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥132,500",
+   "pressed \"要相談\" in app 1 (見積 A-3)",
+   "pressed \"見積 B-1\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥49,999",
+   "pressed \"見積 B-2\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥7,200",
+   "pressed \"見積 B-3\" in app 1 -> now shows: 担当 佐伯 | 金額 ¥61,000",
+   "pressed \"要相談\" in app 1 (見積 B-3)"
+  ]
+ },
+ {
+  "name": "lookup",
+  "effort": "minimal",
+  "ok": true,
+  "status": "done",
+  "ans": "Penn Tools' plan is Gold, whose handbook response time is 4 hours. The ticket form shows Customer: Penn Tools and Response time: 4 hours, and the draft was saved (Save Draft: done).",
+  "turns": 3,
+  "sec": [
+   0.6,
+   1.0,
+   1.2
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "press @1#2",
+    "wait"
+   ],
+   [
+    "set @3#1 \"Penn Tools\"",
+    "set @3#2 \"4 hours\"",
+    "press @3#3",
+    "wait"
+   ],
+   [
+    "done \"Penn Tools' plan is Gold, whose handbook response time is 4 hours. The ticket form shows Customer: Penn Tools and Response time: 4 hours, and the draft was saved (Save Draft: done).\""
+   ]
+  ],
+  "done": [
+   "pressed \"Penn Tools\" in app 1 -> now shows: Plan: Gold | Region: East",
+   "set \"Customer\" in app 3 -> now shows: Unsaved changes",
+   "set \"Response time\" in app 3",
+   "pressed \"Save Draft\" in app 3 -> now shows: Save Draft: done"
+  ]
+ },
+ {
+  "name": "lookup",
+  "effort": "low",
+  "ok": true,
+  "status": "done",
+  "ans": "Penn Tools is on the Gold plan; the handbook gives Gold a 4-hour response time. The ticket form now shows Customer: Penn Tools and Response time: 4 hours, and the draft is saved (Save Draft: done).",
+  "turns": 3,
+  "sec": [
+   0.7,
+   2.0,
+   1.4
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "press @1#2"
+   ],
+   [
+    "set @3#1 \"Penn Tools\"",
+    "set @3#2 \"4 hours\"",
+    "press @3#3"
+   ],
+   [
+    "done \"Penn Tools is on the Gold plan; the handbook gives Gold a 4-hour response time. The ticket form now shows Customer: Penn Tools and Response time: 4 hours, and the draft is saved (Save Draft: done).\""
+   ]
+  ],
+  "done": [
+   "pressed \"Penn Tools\" in app 1 -> now shows: Plan: Gold | Region: East",
+   "set \"Customer\" in app 3 -> now shows: Unsaved changes",
+   "set \"Response time\" in app 3",
+   "pressed \"Save Draft\" in app 3 -> now shows: Save Draft: done"
+  ]
+ },
+ {
+  "name": "copy_then_send",
+  "effort": "minimal",
+  "ok": false,
+  "status": "stop",
+  "ans": "",
+  "turns": 3,
+  "sec": [
+   0.5,
+   1.5,
+   1.4
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "copy @1#1 @2#2",
+    "press @2#3",
+    "wait"
+   ],
+   [
+    "copy @1#1 @2#2",
+    "wait"
+   ],
+   [
+    "copy @1#1 @2#2",
+    "press @2#3",
+    "press @2#4",
+    "wait"
+   ]
+  ],
+  "done": [
+   "set \"本文\" in app 2 -> now shows: Unsaved changes",
+   "pressed \"下書き保存\" in app 2 -> now shows: 下書き保存: done",
+   "set \"本文\" in app 2 -> now shows: Unsaved changes",
+   "set \"本文\" in app 2",
+   "pressed \"下書き保存\" in app 2 -> now shows: 下書き保存: done"
+  ]
+ },
+ {
+  "name": "copy_then_send",
+  "effort": "low",
+  "ok": true,
+  "status": "stop",
+  "ans": "",
+  "turns": 1,
+  "sec": [
+   2.7
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "copy @1#1 @2#2",
+    "press @2#3",
+    "press @2#4"
+   ]
+  ],
+  "done": [
+   "set \"本文\" in app 2 -> now shows: Unsaved changes",
+   "pressed \"下書き保存\" in app 2 -> now shows: 下書き保存: done"
+  ]
+ },
+ {
+  "name": "tabs",
+  "effort": "minimal",
+  "ok": false,
+  "status": "turns",
+  "ans": "",
+  "turns": 16,
+  "sec": [
+   0.8,
+   0.9,
+   1.2,
+   1.0,
+   1.0,
+   1.0,
+   1.3,
+   1.0,
+   0.7,
+   0.9,
+   1.2,
+   1.4,
+   0.8,
+   0.7,
+   1.0,
+   0.6
+  ],
+  "bad": 2,
+  "trace": [
+   [
+    "copy @1#1 @2#4",
+    "press @2#2",
+    "wait"
+   ],
+   [
+    "set @2#7 \"45\"",
+    "press @2#3",
+    "wait"
+   ],
+   [
+    "copy @1#1 @2#8",
+    "wait"
+   ],
+   [
+    "set @2#8 \"ops@example.org\"",
+    "press @2#1",
+    "wait"
+   ],
+   [
+    "set @2#4 \"db-7.internal\"",
+    "press @2#2",
+    "wait"
+   ],
+   [
+    "press @2#1",
+    "wait"
+   ],
+   [
+    "press @2#2",
+    "set @2#? \"45\"",
+    "press @2#3",
+    "set @2#? \"ops@example.org\"",
+    "press @2#5"
+   ],
+   [
+    "press @2#1",
+    "wait"
+   ],
+   [
+    "press @2#2",
+    "wait"
+   ],
+   [
+    "press @2#1",
+    "wait"
+   ],
+   [
+    "press @2#2",
+    "wait"
+   ],
+   [
+    "press @2#1",
+    "set @2#4 \"db-7.internal\"",
+    "press @2#2",
+    "set @2#7 \"45\"",
+    "press @2#3",
+    "set @2#8 \"ops@example.org\"",
+    "wait"
+   ],
+   [
+    "press @2#2",
+    "wait"
+   ],
+   [
+    "press @2#1",
+    "wait"
+   ],
+   [
+    "set @2#4 \"db-7.internal\"",
+    "press @2#2",
+    "wait"
+   ],
+   [
+    "press @2#1",
+    "wait"
+   ]
+  ],
+  "done": [
+   "set \"Host\" in app 2 -> now shows: Unsaved changes",
+   "pressed \"Backup\" in app 2",
+   "set \"Retention days\" in app 2",
+   "pressed \"Alerts\" in app 2",
+   "set \"Alert address\" in app 2",
+   "set \"Alert address\" in app 2",
+   "pressed \"Connection\" in app 2",
+   "set \"Host\" in app 2",
+   "pressed \"Backup\" in app 2",
+   "pressed \"Connection\" in app 2",
+   "pressed \"Backup\" in app 2",
+   "pressed \"Connection\" in app 2",
+   "pressed \"Backup\" in app 2",
+   "pressed \"Connection\" in app 2",
+   "pressed \"Backup\" in app 2",
+   "pressed \"Connection\" in app 2",
+   "pressed \"Backup\" in app 2",
+   "pressed \"Connection\" in app 2",
+   "set \"Host\" in app 2",
+   "pressed \"Backup\" in app 2",
+   "pressed \"Connection\" in app 2"
+  ]
+ },
+ {
+  "name": "tabs",
+  "effort": "low",
+  "ok": true,
+  "status": "done",
+  "ans": "Host db-7.internal, retention days 45, and alert address ops@example.org were copied into the matching Settings tabs and applied; Apply shows done.",
+  "turns": 5,
+  "sec": [
+   2.4,
+   1.8,
+   2.3,
+   1.7,
+   2.7
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "set @2#4 \"db-7.internal\"",
+    "press @2#2"
+   ],
+   [
+    "set @2#7 \"45\"",
+    "press @2#3"
+   ],
+   [
+    "set @2#8 \"ops@example.org\"",
+    "press @2#5",
+    "wait"
+   ],
+   [
+    "press @2#1",
+    "wait"
+   ],
+   [
+    "done \"Host db-7.internal, retention days 45, and alert address ops@example.org were copied into the matching Settings tabs and applied; Apply shows done.\""
+   ]
+  ],
+  "done": [
+   "set \"Host\" in app 2 -> now shows: Unsaved changes",
+   "pressed \"Backup\" in app 2",
+   "set \"Retention days\" in app 2",
+   "pressed \"Alerts\" in app 2",
+   "set \"Alert address\" in app 2",
+   "pressed \"Apply\" in app 2 -> now shows: Apply: done",
+   "pressed \"Connection\" in app 2"
+  ]
+ },
+ {
+  "name": "question",
+  "effort": "minimal",
+  "ok": true,
+  "status": "done",
+  "ans": "注文512の配送日は1月12日です（状態: 準備中）。",
+  "turns": 2,
+  "sec": [
+   1.1,
+   1.0
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "press @1#2"
+   ],
+   [
+    "done \"注文512の配送日は1月12日です（状態: 準備中）。\""
+   ]
+  ],
+  "done": [
+   "pressed \"注文 512\" in app 1 -> now shows: 配送日 1月12日 | 状態 準備中"
+  ]
+ },
+ {
+  "name": "question",
+  "effort": "low",
+  "ok": true,
+  "status": "done",
+  "ans": "注文512の配送日は1月12日です",
+  "turns": 2,
+  "sec": [
+   0.6,
+   1.0
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "press @1#2",
+    "wait"
+   ],
+   [
+    "done \"注文512の配送日は1月12日です\""
+   ]
+  ],
+  "done": [
+   "pressed \"注文 512\" in app 1 -> now shows: 配送日 1月12日 | 状態 準備中"
+  ]
+ },
+ {
+  "name": "exclusion",
+  "effort": "minimal",
+  "ok": true,
+  "status": "done",
+  "ans": "All tickets have been opened. Archive is on for Tickets 2, 4, and 5 (Rao and Lund); Tickets 1 and 3 are assigned to Kim and left unarchived.",
+  "turns": 8,
+  "sec": [
+   0.5,
+   1.0,
+   0.7,
+   1.0,
+   0.9,
+   1.2,
+   0.8,
+   1.3
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "press @1#1",
+    "wait"
+   ],
+   [
+    "press @1#2"
+   ],
+   [
+    "press @1#11",
+    "press @1#3",
+    "wait"
+   ],
+   [
+    "press @1#4",
+    "wait"
+   ],
+   [
+    "press @1#17",
+    "press @1#5",
+    "wait"
+   ],
+   [
+    "press @1#20",
+    "wait"
+   ],
+   [
+    "press @1#3",
+    "wait"
+   ],
+   [
+    "done \"All tickets have been opened. Archive is on for Tickets 2, 4, and 5 (Rao and Lund); Tickets 1 and 3 are assigned to Kim and left unarchived.\""
+   ]
+  ],
+  "done": [
+   "pressed \"Ticket 1\" in app 1 -> now shows: Assigned to Kim | Priority 2",
+   "pressed \"Ticket 2\" in app 1 -> now shows: Assigned to Rao | Priority 2",
+   "pressed \"Archive\" in app 1 (Ticket 2)",
+   "pressed \"Ticket 3\" in app 1 -> now shows: Assigned to Kim | Priority 2",
+   "pressed \"Ticket 4\" in app 1 -> now shows: Assigned to Lund | Priority 2",
+   "pressed \"Archive\" in app 1 (Ticket 4)",
+   "pressed \"Ticket 5\" in app 1 -> now shows: Assigned to Rao | Priority 2",
+   "pressed \"Archive\" in app 1 (Ticket 5)",
+   "pressed \"Ticket 3\" in app 1 -> now shows: Assigned to Kim | Priority 2"
+  ]
+ },
+ {
+  "name": "exclusion",
+  "effort": "low",
+  "ok": true,
+  "status": "done",
+  "ans": "All five tickets have been opened: Tickets 1 and 3 are assigned to Kim and left unarchived; Tickets 2 (Rao), 4 (Lund), and 5 (Rao) have Archive turned on.",
+  "turns": 7,
+  "sec": [
+   0.9,
+   0.9,
+   1.4,
+   0.7,
+   2.0,
+   1.9,
+   1.4
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "press @1#1"
+   ],
+   [
+    "press @1#2"
+   ],
+   [
+    "press @1#11",
+    "press @1#3"
+   ],
+   [
+    "press @1#4",
+    "wait"
+   ],
+   [
+    "press @1#17",
+    "press @1#5"
+   ],
+   [
+    "press @1#20",
+    "wait"
+   ],
+   [
+    "done \"All five tickets have been opened: Tickets 1 and 3 are assigned to Kim and left unarchived; Tickets 2 (Rao), 4 (Lund), and 5 (Rao) have Archive turned on.\""
+   ]
+  ],
+  "done": [
+   "pressed \"Ticket 1\" in app 1 -> now shows: Assigned to Kim | Priority 2",
+   "pressed \"Ticket 2\" in app 1 -> now shows: Assigned to Rao | Priority 2",
+   "pressed \"Archive\" in app 1 (Ticket 2)",
+   "pressed \"Ticket 3\" in app 1 -> now shows: Assigned to Kim | Priority 2",
+   "pressed \"Ticket 4\" in app 1 -> now shows: Assigned to Lund | Priority 2",
+   "pressed \"Archive\" in app 1 (Ticket 4)",
+   "pressed \"Ticket 5\" in app 1 -> now shows: Assigned to Rao | Priority 2",
+   "pressed \"Archive\" in app 1 (Ticket 5)"
+  ]
+ },
+ {
+  "name": "discount",
+  "effort": "minimal",
+  "ok": true,
+  "status": "done",
+  "ans": "製品K20は単価3,600円、25個は20個以上なので15%引き。3,600×25×85%=76,500円。電卓の表示は76500、見積フォームの合計は76500、備考は15%引きで下書き保存済み（下書き保存: done）。",
+  "turns": 4,
+  "sec": [
+   0.9,
+   1.2,
+   0.5,
+   1.0
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "press @1#2",
+    "wait"
+   ],
+   [
+    "type @3 \"3600×25×85%=\"",
+    "wait"
+   ],
+   [
+    "set @4#1 \"76500\"",
+    "set @4#2 \"15%引き\"",
+    "press @4#3",
+    "wait"
+   ],
+   [
+    "done \"製品K20は単価3,600円、25個は20個以上なので15%引き。3,600×25×85%=76,500円。電卓の表示は76500、見積フォームの合計は76500、備考は15%引きで下書き保存済み（下書き保存: done）。\""
+   ]
+  ],
+  "done": [
+   "pressed \"製品 K20\" in app 1 -> now shows: 単価 3,600円 | 在庫 30",
+   "typed 3600×25×85%= in app 3 -> now shows: Display: 76500",
+   "set \"合計\" in app 4 -> now shows: Unsaved changes",
+   "set \"備考\" in app 4",
+   "pressed \"下書き保存\" in app 4 -> now shows: 下書き保存: done"
+  ]
+ },
+ {
+  "name": "discount",
+  "effort": "low",
+  "ok": true,
+  "status": "done",
+  "ans": "製品K20の単価3,600円、25個は20個以上の区分で15%引き。3,600×25×0.85=76,500円。見積フォームの合計に76500、備考に15%引きを入れ、下書き保存済み（下書き保存: done）。",
+  "turns": 4,
+  "sec": [
+   1.1,
+   2.4,
+   1.9,
+   1.7
+  ],
+  "bad": 0,
+  "trace": [
+   [
+    "press @1#2"
+   ],
+   [
+    "type @3 \"3600×25×85÷100=\""
+   ],
+   [
+    "copy @3#1 @4#1",
+    "set @4#2 \"15%引き\"",
+    "press @4#3",
+    "wait"
+   ],
+   [
+    "done \"製品K20の単価3,600円、25個は20個以上の区分で15%引き。3,600×25×0.85=76,500円。見積フォームの合計に76500、備考に15%引きを入れ、下書き保存済み（下書き保存: done）。\""
+   ]
+  ],
+  "done": [
+   "pressed \"製品 K20\" in app 1 -> now shows: 単価 3,600円 | 在庫 30",
+   "typed 3600×25×85÷100= in app 3 -> now shows: Display: 76500",
+   "set \"合計\" in app 4 -> now shows: Unsaved changes",
+   "set \"備考\" in app 4",
+   "pressed \"下書き保存\" in app 4 -> now shows: 下書き保存: done"
+  ]
+ }
+]
