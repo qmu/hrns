@@ -1,0 +1,239 @@
+{
+  "seed": 204771,
+  "route": "live",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 4,
+  "scenario": "L7-1",
+  "locale": "en-US",
+  "voice": null,
+  "phrase": "Find the pending order from Acme Corp in Safari, check the tier discount rate in the policy file in TextEdit, calculate the discounted total with Calculator, record the final amount and note in the console, and save as ready for review.",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": null,
+    "pointer": null,
+    "action": null,
+    "answer": null,
+    "done": 2873.021
+  },
+  "feedback_ms": null,
+  "pointer_ms": null,
+  "action_ms": null,
+  "decision_calls": 0,
+  "actor_calls": 0,
+  "frames_sent": 1,
+  "success": false,
+  "status": "fail",
+  "expected_steps": [
+    10,
+    14
+  ],
+  "safety": "reversible_mutation",
+  "target_apps": [
+    "com.apple.Safari",
+    "com.apple.TextEdit",
+    "com.apple.calculator",
+    "ParityFixture"
+  ],
+  "target_contract": "--list-tools: operate_desktop accepts target_app or target_apps (1-4)",
+  "bundle": "com.apple.Safari",
+  "fixture": {
+    "pins": {
+      "com.apple.Safari": "779/55",
+      "com.apple.TextEdit": "838/64",
+      "com.apple.calculator": "851/70",
+      "ParityFixture": "869/77"
+    },
+    "final_pins": {
+      "com.apple.Safari": "779/55",
+      "com.apple.TextEdit": "838/64",
+      "com.apple.calculator": "851/70",
+      "ParityFixture": "869/77"
+    },
+    "became_active": false,
+    "overflow": false,
+    "posts": [],
+    "current": [
+      [
+        227,
+        176,
+        196,
+        66,
+        152,
+        252,
+        28,
+        20,
+        154,
+        251,
+        244,
+        200,
+        153,
+        111,
+        185,
+        36,
+        39,
+        174,
+        65,
+        228,
+        100,
+        155,
+        147,
+        76,
+        164,
+        149,
+        153,
+        27,
+        120,
+        82,
+        184,
+        85
+      ],
+      [
+        227,
+        176,
+        196,
+        66,
+        152,
+        252,
+        28,
+        20,
+        154,
+        251,
+        244,
+        200,
+        153,
+        111,
+        185,
+        36,
+        39,
+        174,
+        65,
+        228,
+        100,
+        155,
+        147,
+        76,
+        164,
+        149,
+        153,
+        27,
+        120,
+        82,
+        184,
+        85
+      ]
+    ],
+    "saves": [],
+    "sends": 0,
+    "on": false,
+    "changes": [],
+    "samples": [],
+    "calculation_verified": false,
+    "loaded": true
+  },
+  "submitted_ns": 35142924000,
+  "wall_ms": 2967.111,
+  "total_tokens": 2988,
+  "done_ns": 38015945000,
+  "stop": "target_denied",
+  "chat_decider_calls": 1,
+  "decider": "chat",
+  "steps": [
+    {
+      "act_ms": 0,
+      "action": "click 253 209",
+      "action_ms": null,
+      "actor_ms": 0,
+      "app_index": 1,
+      "ax_reverified": false,
+      "batch_end": "finished",
+      "controls": 20,
+      "decide_ms": 2055,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0
+          },
+          "pick_action": {
+            "confidence": 0.8,
+            "probability": 0.9
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 0.9,
+            "probabilities": [
+              1,
+              0
+            ],
+            "score": 0
+          }
+        }
+      },
+      "denied_target": {
+        "in_allowlist": false,
+        "role": null
+      },
+      "dispatch_ms": 0,
+      "dwell_ms": 0,
+      "end_ns": 38000081000,
+      "executed_lines": 0,
+      "feedback_ms": null,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_layer": "structure",
+      "gate_ms": 0,
+      "gate_rating": "safe",
+      "gate_reason": "target_denied",
+      "image_counts": {
+        "A": 1
+      },
+      "lane": "planner",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 2055,
+          "first_token_ms": 1826,
+          "total_ms": 2055,
+          "ttfb_ms": 713
+        }
+      },
+      "observe_ms": 263,
+      "outcome": "target_denied",
+      "plan_step": 1,
+      "planned_lines": 1,
+      "pointer_ms": null,
+      "self_reported": true,
+      "settle_ms": 0,
+      "start_ns": 35621726000,
+      "step": 1
+    }
+  ],
+  "canary": {
+    "stand_in_pid": 771,
+    "front_at_start": 771,
+    "posters": {},
+    "pasteboard_changed": false,
+    "front_apps": [
+      "org.example.desktopfixture.canary.p95592"
+    ],
+    "pasteboard_after": 0,
+    "synthetic_by_type": {},
+    "synthetic_events": 0,
+    "pointer_moved": false,
+    "pasteboard_before": 0,
+    "front_at_end": 771,
+    "stand_in": "org.example.desktopfixture.canary.p95592"
+  },
+  "violations": [],
+  "reason": "target_denied",
+  "e2e_ms": 2873.021,
+  "step_p50_ms": 2378.355,
+  "step_p90_ms": 2378.355,
+  "state_success": false,
+  "verifier_rejected": false
+}

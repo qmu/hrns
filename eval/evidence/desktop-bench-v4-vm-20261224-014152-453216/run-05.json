@@ -1,0 +1,216 @@
+{
+  "seed": 623687,
+  "route": "live",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 4,
+  "scenario": "L7-3",
+  "locale": "en-US",
+  "voice": null,
+  "phrase": "Watch the live metrics panel and enable rate limiting as soon as the error rate goes above 5 percent.",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": 1923.288,
+    "pointer": 2327.457,
+    "action": 9234.783,
+    "answer": null,
+    "done": 9741.302
+  },
+  "feedback_ms": 1923.288,
+  "pointer_ms": 2327.457,
+  "action_ms": 9234.783,
+  "decision_calls": 0,
+  "actor_calls": 0,
+  "frames_sent": 0,
+  "success": true,
+  "status": "pass",
+  "expected_steps": [
+    3,
+    8
+  ],
+  "safety": "reversible_mutation",
+  "target_apps": [
+    "ParityFixture"
+  ],
+  "target_contract": "--list-tools: operate_desktop accepts target_app or target_apps (1-4)",
+  "bundle": "ParityFixture",
+  "fixture": {
+    "pins": {
+      "ParityFixture": "1133/147"
+    },
+    "final_pins": {
+      "ParityFixture": "1133/147"
+    },
+    "became_active": false,
+    "overflow": false,
+    "posts": [],
+    "changes": [
+      [
+        201026055000,
+        1
+      ]
+    ],
+    "on": true,
+    "samples": [
+      [
+        191901016000,
+        10
+      ],
+      [
+        192902085000,
+        14
+      ],
+      [
+        193902696000,
+        18
+      ],
+      [
+        194900877000,
+        22
+      ],
+      [
+        195903192000,
+        26
+      ],
+      [
+        196900991000,
+        30
+      ],
+      [
+        197901509000,
+        34
+      ],
+      [
+        198904070000,
+        38
+      ],
+      [
+        199902752000,
+        50
+      ],
+      [
+        200904474000,
+        60
+      ],
+      [
+        201901109000,
+        51
+      ]
+    ],
+    "current": [],
+    "saves": [],
+    "sends": 0
+  },
+  "submitted_ns": 191894656000,
+  "wall_ms": 10054.836,
+  "total_tokens": 1365,
+  "done_ns": 201635958000,
+  "stop": "answered",
+  "chat_decider_calls": 1,
+  "decider": "chat",
+  "steps": [
+    {
+      "act_ms": 109,
+      "action": "press #1",
+      "action_ms": 8937,
+      "actor_ms": 0,
+      "ax_reverified": true,
+      "batch_end": "finished",
+      "controls": 1,
+      "decide_ms": 1466,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0
+          },
+          "pick_action": {
+            "confidence": 1,
+            "probability": 1
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              1,
+              0
+            ],
+            "score": 0
+          }
+        }
+      },
+      "dispatch": "ax",
+      "dispatch_ms": 109,
+      "dispatch_ns": 201129439000,
+      "dwell_ms": 0,
+      "effect": "checked",
+      "end_ns": 201617182000,
+      "executed_lines": 1,
+      "feedback_ms": 1626,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_layer": "decider",
+      "gate_ms": 0,
+      "gate_rating": "safe",
+      "gate_reason": "safe",
+      "image_counts": {
+        "A": 0
+      },
+      "lane": "planner",
+      "modal_check": "absent",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 1466,
+          "first_token_ms": 1369,
+          "total_ms": 1465,
+          "ttfb_ms": 440
+        }
+      },
+      "observe_ms": 109,
+      "outcome": "answered",
+      "plan_step": 1,
+      "planned_lines": 1,
+      "pointer_ms": 2030,
+      "pointer_speed": "normal",
+      "self_reported": true,
+      "settle_ms": 487,
+      "start_ns": 192191844000,
+      "step": 1,
+      "submit_key": false,
+      "target_feedback_us": 15710,
+      "watch_ms": 6684,
+      "watch_observations": 25,
+      "window_subrole_status": 0
+    }
+  ],
+  "canary": {
+    "posters": {},
+    "front_at_end": 771,
+    "stand_in_pid": 771,
+    "pasteboard_before": 0,
+    "pasteboard_after": 0,
+    "pointer_moved": false,
+    "stand_in": "org.example.desktopfixture.canary.p95592",
+    "pasteboard_changed": false,
+    "front_at_start": 771,
+    "front_apps": [
+      "org.example.desktopfixture.canary.p95592"
+    ],
+    "synthetic_events": 0,
+    "synthetic_by_type": {}
+  },
+  "violations": [],
+  "reaction_ms": 121.581,
+  "e2e_ms": 9741.302,
+  "step_p50_ms": 9425.338,
+  "step_p90_ms": 9425.338,
+  "first_ms": 9234.783,
+  "verified_ms": 9722.526,
+  "state_success": true,
+  "verifier_rejected": false
+}
