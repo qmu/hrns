@@ -9,6 +9,7 @@ import fcntl
 from hashlib import sha256
 import http.client
 import http.server
+from importlib import import_module
 import ipaddress
 import json
 import os
@@ -41,6 +42,9 @@ MAX_REQUEST = 8 * 1024 * 1024
 MAX_RESPONSE = 2 * 1024 * 1024
 HELDOUT_MANIFEST_SHA256 = "f87d28c4d7f3becb88a6a39ba8b6fa18bc096730dc8a77981abf5efefc6ca84e"
 HELDOUT = "heldout_v1"
+HELDOUT_V2 = "heldout_v2"
+HELDOUT_V2_MANIFEST_SHA256 = "2b6ef56f61bfa3192374752e7de507a1c253c5ac2739e2b16378af4c2175c35e"
+
 # Never inherit provider keys in ssh, Tart, build helpers or the guest.
 ENV = {k: os.environ[k] for k in ("HOME", "PATH", "TMPDIR", "LANG", "CARGO_HOME", "RUSTUP_HOME")
        if k in os.environ}
@@ -429,15 +433,23 @@ def build_runner(directory, *, swift_flags=(), **output):
     command("codesign", "--force", "--sign", "-", app, **output)
 
 
-def verify_heldout(directory=None):
+def heldout_selection(opts):
+    return HELDOUT_V2 if getattr(opts, "level", None) == "H01" else getattr(opts, "suite", None)
+
+
+def heldout_pin(suite):
+    return HELDOUT_V2_MANIFEST_SHA256 if suite == HELDOUT_V2 else HELDOUT_MANIFEST_SHA256
+
+
+def verify_heldout(directory=None, suite=HELDOUT):
     """Check sealed bytes before importing code from the suite or starting anything."""
-    directory = Path(directory) if directory is not None else ROOT / "eval" / HELDOUT
+    directory = Path(directory) if directory is not None else ROOT / "eval" / suite
     manifest = directory / "manifest.json"
     try:
         if manifest.is_symlink() or not manifest.is_file():
             raise ValueError
         raw = manifest.read_bytes()
-        if sha256(raw).hexdigest() != HELDOUT_MANIFEST_SHA256:
+        if sha256(raw).hexdigest() != heldout_pin(suite):
             raise ValueError
         hashes = json.loads(raw)
         present = {path.name for path in directory.iterdir()
@@ -456,13 +468,17 @@ def verify_heldout(directory=None):
 
 def stage_heldout(directory, opts):
     output = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) if opts.blind_summary else {}
-    files = verify_heldout()
+    name = heldout_selection(opts)
     driver = directory / "eval"
-    suite = driver / HELDOUT
-    suite.mkdir(parents=True)
-    for name in files:
-        shutil.copyfile(ROOT / "eval" / HELDOUT / name, suite / name)
-    verify_heldout(suite)
+    suite = driver / name
+    packages = (name, HELDOUT) if getattr(opts, "level", None) == "H01" else (name,)
+    for package in packages:
+        files = verify_heldout(suite=package)
+        destination = driver / package
+        destination.mkdir(parents=True)
+        for filename in files:
+            shutil.copyfile(ROOT / "eval" / package / filename, destination / filename)
+        verify_heldout(destination, package)
     for package, names in {
         "vm_guest": ("baseline_cua.py", "l3.py", "l4.py", "l5.py", "l6.py", "l7.py", "r1.py", "short_answer.py",
                      "l7_canvas.js"),
@@ -507,7 +523,7 @@ def build_heldout_apps(directory, suite, canary, swift_flags, output):
 
 
 def stage(directory, opts):
-    if getattr(opts, "suite", None) == HELDOUT:
+    if heldout_selection(opts):
         return stage_heldout(directory, opts)
     runner = getattr(opts, "runner", "hrns")
     reaction = getattr(opts, "level", None) == "R1"
@@ -594,9 +610,12 @@ def wait_gui(ssh, **output):
 
 
 def launch_command(opts, remote, revision):
-    if getattr(opts, "suite", None) == HELDOUT:
-        args = [PYTHON, "-m", "eval.heldout_v1.guest", "--revision", revision,
-                "--manifest", HELDOUT_MANIFEST_SHA256]
+    if heldout_selection(opts):
+        suite = heldout_selection(opts)
+        args = [PYTHON, "-m", f"eval.{suite}.guest", "--revision", revision,
+                "--manifest", heldout_pin(suite)]
+        if getattr(opts, "level", None) == "H01":
+            args += ["--development-h01-manifest", HELDOUT_MANIFEST_SHA256]
         if opts.seed is not None:
             args += ["--seed", str(opts.seed)]
         return GUI + " " + shlex.join(["open", "-W", "-n", f"{remote}/BenchRunner.app", "--args", *args])
@@ -662,7 +681,7 @@ def run_guest(opts, stage_dir, evidence, vm, ip, forward):
                "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "ConnectTimeout=5",
                "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={evidence / 'known_hosts'}"]
     ssh = ["ssh", *options, target]
-    if getattr(opts, "suite", None) == HELDOUT:
+    if heldout_selection(opts):
         return run_heldout_guest(opts, stage_dir, evidence, remote, target, options, ssh, forward)
     wait_gui(ssh)
     command(*ssh, f"umask 077 && mkdir -p /Users/admin/bench && mkdir {remote}")
@@ -730,6 +749,7 @@ def run_heldout_guest(opts, stage_dir, evidence, remote, target, options, ssh, f
     command(*ssh, f"umask 077 && mkdir -p /Users/admin/bench && mkdir {remote}", **quiet)
     command("scp", *options, "-r", *sorted(stage_dir.iterdir()), f"{target}:{remote}/",
             timeout=300, **quiet)
+    # Both suites use the same signed runner and the same held-out guest grants.
     command(*ssh, f"cd {remote} && /bin/zsh ./grant.sh heldout_v1", **quiet)
     revision = command("git", "rev-parse", "HEAD", capture_output=True, text=True).stdout.strip()
     try:
@@ -748,14 +768,15 @@ def run_heldout_guest(opts, stage_dir, evidence, remote, target, options, ssh, f
 
 
 def run_heldout(opts):
-    verify_heldout()
-    if __package__:
-        from .heldout_v1 import seal
-    else:
-        from heldout_v1 import seal
+    suite = heldout_selection(opts)
+    development = getattr(opts, "level", None) == "H01"
+    verify_heldout(suite=suite)
+    if development:
+        verify_heldout()
+    seal = import_module(f"{__package__ + '.' if __package__ else ''}{suite}.seal")
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     vm = "hrns-trial-" + stamp
-    evidence = ROOT / "eval/evidence" / ("desktop-heldout-v1-vm-" + stamp)
+    evidence = ROOT / "eval/evidence" / (f"desktop-{'h01' if development else suite.replace('_', '-')}-vm-" + stamp)
     evidence.mkdir(parents=True, mode=0o700, exist_ok=False)
     evidence.chmod(0o700)
     if not opts.blind_summary:
@@ -772,6 +793,14 @@ def run_heldout(opts):
     except (BenchError, KeyboardInterrupt, OSError, ValueError, subprocess.SubprocessError) as error:
         failure = type(error).__name__
     rows = seal.read_rows(evidence)
+    if development:
+        for row in rows:
+            print(json.dumps(row, ensure_ascii=False, sort_keys=True))
+        if failure:
+            seal.private_json(evidence / "run-status.json", {"infrastructure_failure": failure})
+        complete = (len(rows) == 2 and all(row.get("task") == "H01" for row in rows)
+                    and {row.get("locale") for row in rows} == {"en-US", "ja-JP"})
+        return 0 if not failure and complete and all(row.get("success") is True for row in rows) else 1
     result = seal.aggregate(rows)
     seal.private_json(evidence / "aggregate.json", result)
     if failure:
@@ -792,8 +821,8 @@ def main():
     parser.add_argument("--seed", type=int)
     parser.add_argument("--drive", action="store_true")
     parser.add_argument("--runner", choices=("hrns", "baseline"), default="hrns")
-    parser.add_argument("--level", choices=(*bench.LEVELS, "R1"), help="guest task level (default: L1 + L2)")
-    parser.add_argument("--suite", choices=(HELDOUT,), help="sealed held-out desktop suite")
+    parser.add_argument("--level", choices=(*bench.LEVELS, "R1", "H01"), help="guest task level (default: L1 + L2)")
+    parser.add_argument("--suite", choices=(HELDOUT, HELDOUT_V2), help="sealed held-out desktop suite")
     parser.add_argument("--blind-summary", action="store_true", help="print only held-out totals")
     opts = parser.parse_args()
     if opts.runner == "baseline" and (not opts.live or opts.drive or opts.level not in (None, "R1")):
@@ -801,11 +830,13 @@ def main():
     if opts.runner == "baseline" and opts.seed is None:
         parser.error("baseline requires an explicit paired seed")
     if opts.blind_summary and not opts.suite:
-        parser.error("--blind-summary requires --suite heldout_v1")
+        parser.error("--blind-summary requires --suite")
     if opts.suite and (opts.level or opts.drive or opts.ladder or not opts.live):
-        parser.error("--suite heldout_v1 requires --live and uses its own app and mode bindings")
+        parser.error("--suite requires --live and uses its own app and mode bindings")
     if opts.suite and opts.runner != "hrns":
-        parser.error("--suite heldout_v1 currently runs hrns only")
+        parser.error("--suite currently runs hrns only")
+    if opts.level == "H01" and (not opts.live or opts.drive or opts.ladder):
+        parser.error("--level H01 requires --live and selects its own app and drive mode")
     if opts.level == "L6" and not opts.offline:
         parser.error("L6 uses a guest-only offline TUI responder")
     if opts.level in ("L7", "R1") and opts.drive:
@@ -814,7 +845,7 @@ def main():
         parser.error("L6 does not allow drive" if opts.level == "L6" else f"{opts.level} is background only")
     if opts.live != bool(opts.config):
         parser.error("supply --config only and always with --live")
-    if opts.suite:
+    if heldout_selection(opts):
         return run_heldout(opts)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     vm = "hrns-trial-" + stamp

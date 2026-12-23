@@ -965,7 +965,7 @@ struct Runner<'a> {
     deadline: Instant,
     config: &'a Config,
     chat_calls: usize,
-    actor_reasks: u8,
+    model_reasks: u8,
     last_reask_step: u64,
     frames: usize,
     speed: PointerSpeed,
@@ -1162,12 +1162,12 @@ impl Runner<'_> {
         result
     }
 
-    fn model_call(
+    fn model_call<T>(
         &mut self,
         phase: &str,
         images: usize,
-        send: impl FnOnce(&mut Provider, &mut decider::Call) -> Result<Value>,
-    ) -> Result<Value> {
+        send: impl FnOnce(&mut Provider, &mut decider::Call) -> Result<T>,
+    ) -> Result<T> {
         self.check()?;
         self.row["outcome"] = json!(if self.stopping {
             "cancelled"
@@ -1261,6 +1261,25 @@ impl Runner<'_> {
         }
     }
 
+    fn reserve_reask(&mut self, reason: decider::Reask) -> Result<bool> {
+        self.check()?;
+        if self.model_reasks >= 3 || !decider::available(self.config, &self.model.budget_status()) {
+            return Ok(false);
+        }
+        self.record_reask(reason);
+        Ok(true)
+    }
+
+    fn record_reask(&mut self, reason: decider::Reask) {
+        self.model_reasks += 1;
+        let count = self.row["reask_count"].as_u64().unwrap_or(0) + 1;
+        self.row["reask_count"] = json!(count);
+        if count == 1 {
+            self.row["reask_reasons"] = json!([]);
+        }
+        self.row["reask_reasons"].as_array_mut().unwrap().push(json!(reason.reason()));
+    }
+
     fn chat_plan(&mut self, step_ns: u64, view: View, mut state: Value) -> Result<&'static str> {
         self.check()?;
         let first = self.steps;
@@ -1309,39 +1328,68 @@ impl Runner<'_> {
         let input = self.actor_state(&state, &view.ax);
         #[cfg(test)]
         self.backend.inspect_state("planner", &input);
-        let body = plan::request(self.config, self.ui.prompt, &input)
+        let mut body = plan::request(self.config, self.ui.prompt, &input)
             .inspect_err(|_| self.plan_failure("invalid_request"))?;
         let config = self.config;
         let grant = self.model.budget_status();
         let spare = decider::available(config, &grant)
             && grant["requests_remaining"].as_u64().unwrap_or(0) > 1;
-        // A valid line can be followed by a stalled stream. Reconcile the
-        // bounded prefix with the final response before allowing any input.
-        let mut stream = plan::Stream::default();
-        let mut buffered = Ok(());
-        let response = self.model_call("A", frames.len(), |model, call| {
-            call.send(config, false, |end| {
-                model.desktop_stream(body, &frames, end, &mut |delta| {
-                    if buffered.is_ok() {
-                        buffered = stream.buffer(delta);
-                    }
+        let mut phase = "A";
+        let (mut stream, response) = loop {
+            // Streamed text stays provisional until the terminal response.
+            let mut stream = plan::Stream::default();
+            let mut buffered = Ok(());
+            let response = self.model_call(phase, frames.len(), |model, call| {
+                call.send(config, false, |end| {
+                    model.desktop_stream(body.clone(), &frames, end, &mut |delta| {
+                        if buffered.is_ok() {
+                            buffered = stream.buffer(delta);
+                        }
+                    })
                 })
-            })
-        })?;
-        let text = decider::content(&response).inspect_err(|_| {
-            self.plan_failure(actor_failure(&response, true).unwrap_or("invalid_response"));
-        })?;
-        buffered.inspect_err(|_| self.plan_failure("stream_limit"))?;
-        if !stream.agrees(text) {
-            self.plan_failure("stream_mismatch");
-            bail!("decision_failed")
-        }
-        let planned = text.lines().count();
-        self.row["planned_lines"] = json!(planned);
-        if planned > plan::MAX_LINES {
-            self.plan_failure("invalid_plan");
-            bail!("decision_failed")
-        }
+            })?;
+            let reply = decider::text_reply(&response).inspect_err(|_| {
+                self.plan_failure(actor_failure(&response, true).unwrap_or("invalid_response"));
+            })?;
+            let reason = match reply {
+                decider::Reply::Unreadable(reason) => {
+                    self.plan_failure(if matches!(reason, decider::Reask::Length) {
+                        "length"
+                    } else {
+                        "empty_content"
+                    });
+                    reason
+                }
+                decider::Reply::Read(text) => {
+                    buffered.inspect_err(|_| self.plan_failure("stream_limit"))?;
+                    if !stream.agrees(text) {
+                        self.plan_failure("stream_mismatch");
+                        bail!("decision_failed")
+                    }
+                    self.row["planned_lines"] = json!(text.lines().count());
+                    // After a valid first line, the normal execution loop
+                    // owns the batch. A later parse failure never replays it.
+                    match plan::Stream::check_first(text) {
+                        Ok(()) => break (stream, response),
+                        Err(error) if error.to_string() == "confirmation_required" => {
+                            self.row["batch_end"] = json!("barrier");
+                            return Err(error);
+                        }
+                        Err(_) => {
+                            self.plan_failure("invalid_plan");
+                            decider::Reask::Format
+                        }
+                    }
+                }
+            };
+            if phase != "A" || !self.reserve_reask(reason)? {
+                bail!("decision_failed")
+            }
+            self.row.as_object_mut().unwrap().remove("decision_failure");
+            self.row["planned_lines"] = json!(0);
+            decider::Reask::remind(&mut body);
+            phase = "A_reask";
+        };
         let journal_start = self.journal.len();
         let mut executed = 0;
         let mut batch_end = "finished";
@@ -1351,6 +1399,7 @@ impl Runner<'_> {
         let mut sets = Vec::new();
         let mut outcome = "next_line";
         let mut verify_then_replan = false;
+        let text = response["message"]["content"].as_str().unwrap();
         let fed = stream.feed(text, true, |line| {
             self.check()?;
             let (stamp, mut current) = if let Some((old, cmd, target)) = prior.take() {
@@ -1703,17 +1752,30 @@ impl Runner<'_> {
         }
         #[cfg(test)]
         self.backend.inspect_state(phase, state);
-        #[cfg(test)]
-        let mut inspected = Value::Null;
-        let answers = self.model_call(phase, images.len(), |model, call| {
-            decider::ask_with(
-                config, model, state, &questions, images, call, parse,
-                #[cfg(test)]
-                |request| inspected = request.clone(),
-            )
-        })?;
-        #[cfg(test)]
-        self.backend.inspect_state("decision_request", &json!({"phase":phase,"request":inspected}));
+        let mut reask = false;
+        let answers = loop {
+            let call_phase = if reask { "B_reask" } else { phase };
+            #[cfg(test)]
+            let mut inspected = Value::Null;
+            let reply = self.model_call(call_phase, images.len(), |model, call| {
+                decider::ask_with(
+                    config, model, state, &questions, images, call, parse, reask,
+                    #[cfg(test)]
+                    |request| inspected = request.clone(),
+                )
+            })?;
+            #[cfg(test)]
+            self.backend.inspect_state("decision_request", &json!({"phase":call_phase,"request":inspected}));
+            match reply {
+                decider::Reply::Read(answers) => break answers,
+                decider::Reply::Unreadable(reason)
+                    if phase == "B" && !reask && self.reserve_reask(reason)? =>
+                {
+                    reask = true;
+                }
+                decider::Reply::Unreadable(_) => bail!("decision_failed"),
+            }
+        };
         self.row["decisions"][phase] = scores(&answers, &questions);
         Ok(answers)
     }
@@ -1778,9 +1840,9 @@ impl Runner<'_> {
                 Ok(cmd) => break cmd,
                 Err(e) if e.to_string() == "confirmation_required" => return Err(e),
                 // A moved press can restart the attempt within this same step.
-                Err(_) if read.is_none() && self.last_reask_step != self.steps && self.actor_reasks < 3 => {
+                Err(_) if read.is_none() && self.last_reask_step != self.steps && self.model_reasks < 3 => {
                     self.last_reask_step = self.steps;
-                    self.actor_reasks += 1;
+                    self.record_reask(decider::Reask::Format);
                     self.row["actor_reask"] = json!(line_shape(line));
                     phase = "actor_reask";
                 }
@@ -4030,7 +4092,7 @@ fn execute_inner(
         deadline: Instant::now() + Duration::from_secs(config.computer_timeout_secs),
         config,
         chat_calls: 0,
-        actor_reasks: 0,
+        model_reasks: 0,
         last_reask_step: 0,
         frames: 0,
         speed: config.desktop_pointer_speed,

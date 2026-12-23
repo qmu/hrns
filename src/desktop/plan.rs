@@ -93,6 +93,13 @@ pub(super) fn parse(input: &str) -> Option<Line> {
     })
 }
 
+fn checked_line(line: &str) -> Result<Line> {
+    if line.split_once("] ").is_some_and(|(_, cmd)| gate::blocked_submit(cmd)) {
+        bail!("confirmation_required")
+    }
+    parse(line).context("decision_failed")
+}
+
 // Consume complete lines only. The terminal response may repeat every byte of
 // the stream. Reconcile it once, never replay an emitted line or a partial tail.
 #[derive(Default)]
@@ -114,6 +121,16 @@ impl Stream {
     pub fn agrees(&self, final_text: &str) -> bool {
         final_text.starts_with(&self.text)
     }
+    pub fn check_first(text: &str) -> Result<()> {
+        if text.len() > MAX_LINES * 4354 || text.lines().count() > MAX_LINES {
+            bail!("decision_failed")
+        }
+        let line = text.split_once('\n')
+            .map_or(text, |(line, _)| line.strip_suffix('\r').unwrap_or(line));
+        checked_line(line)?;
+        Ok(())
+    }
+
     pub fn feed(
         &mut self,
         delta: &str,
@@ -143,13 +160,7 @@ impl Stream {
             if self.count > MAX_LINES {
                 bail!("decision_failed")
             }
-            if line
-                .split_once("] ")
-                .is_some_and(|(_, cmd)| gate::blocked_submit(cmd))
-            {
-                bail!("confirmation_required")
-            }
-            if !emit(parse(line).context("decision_failed")?)? {
+            if !emit(checked_line(line)?)? {
                 break;
             }
         }

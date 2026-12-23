@@ -2331,7 +2331,7 @@ fn chat_is_strict_and_charges_normal_requests() {
             chat: true,
             ..Default::default()
         };
-        let (r, _) = simulate(&mut fake, false, vec![actor(&text)], 1, 2);
+        let (r, _) = simulate(&mut fake, false, vec![actor(&text), actor(&text)], 1, 2);
         assert_eq!(r["stop_reason"], "decision_failed");
         assert!(fake.actions.is_empty());
     }
@@ -6805,7 +6805,7 @@ fn l5_console_planner_failure_records_only_the_kind() {
             chat: true,
             ..Fake::default()
         };
-        let (r, rows) = simulate(&mut b, false, vec![mail_plan("app 2"), reply], 2, 4);
+        let (r, rows) = simulate(&mut b, false, vec![mail_plan("app 2"), reply.clone(), reply], 2, 4);
         assert_eq!(r["stop_reason"], "decision_failed", "{rows:?}");
         assert_eq!(rows[0]["outcome"], "continue");
         assert_eq!(rows[1]["app_index"], 2);
@@ -7691,7 +7691,7 @@ fn canvas_empty_or_malformed_plan_fails_on_the_first_step() {
             mode: Some(Mode::Drive),
             ..Default::default()
         };
-        let (result, rows) = simulate(&mut b, false, vec![actor(plan)], 20, 21);
+        let (result, rows) = simulate(&mut b, false, vec![actor(plan), actor(plan)], 20, 21);
         assert_eq!(result["stop_reason"], "decision_failed");
         assert_eq!(rows.len(), 1);
         assert!(b.actions.is_empty());
@@ -9236,4 +9236,122 @@ fn labelled_planner_gets_a_frame_after_a_miss() {
     assert!(rows[0]["effect"].is_null());
     assert!(rows[0]["model_calls"]["B"].is_null());
     assert_eq!(rows[1]["image_counts"]["A"], 1);
+}
+
+#[test]
+fn desktop_noul_accepts_only_numbers_or_the_canonical_object() {
+    let questions = json!({"effect_landed":{"type":"noul"}});
+    for n in [0.0, 0.96, 1.0] {
+        assert_eq!(
+            decider::parse(&json!({"effect_landed":n}).to_string(), &questions),
+            Some(json!({"effect_landed":{"noul":n}}))
+        );
+    }
+    for bad in [json!(-0.1), json!(1.1), json!("0.96"), json!({"noul":0.96,"extra":0})] {
+        assert!(decider::parse(&json!({"effect_landed":bad}).to_string(), &questions).is_none());
+    }
+    for kind in ["choice", "score"] {
+        let questions = json!({"effect_landed":{"type":kind}});
+        assert!(decider::parse(r#"{"effect_landed":0.96}"#, &questions).is_none());
+    }
+}
+
+#[test]
+fn desktop_planner_reasks_before_dispatch() {
+    for (mut reply, reason) in [
+        (actor(r#"["replan",0,1,1,1,1,1,0]"#), "format"),
+        (actor(r#"["last",0,0,1,1,1,1,0] press #1"#), "length"),
+    ] {
+        if reason == "length" {
+            reply["choices"][0]["finish_reason"] = json!("length");
+        }
+        let mut b = Fake { chat: true, ..Fake::default() };
+        let (result, rows) = simulate(&mut b, false, vec![reply, mail_plan(r#"done "readable""#)], 1, 2);
+        assert_eq!(result["chat_decider_calls"], 2, "{result}");
+        assert_eq!(rows[0]["reask_count"], 1);
+        assert_eq!(rows[0]["reask_reasons"], json!([reason]));
+        assert!(b.actions.is_empty());
+    }
+}
+
+#[test]
+fn desktop_checker_reasks_unreadable_reply() {
+    let good = json!({"goal_done":{"noul":0.9},"effect_landed":{"noul":0.8},
+        "recovery":{"choice":"continue","confidence":0.8,"probabilities":{
+            "continue":1,"reground_visual":0,"replan_actor":0,"blocked_external":0}}});
+    for reason in ["format", "length"] {
+        let mut bad = actor("private malformed reply");
+        if reason == "length" {
+            bad["choices"][0]["finish_reason"] = json!("length");
+        }
+        let mut b = Fake { chat: true, ..Fake::default() };
+        let (result, rows) = simulate(
+            &mut b, false,
+            vec![actor(r#"["last",0,0,1,1,1,1,0] press #1"#), review(false), bad, actor(&good.to_string())],
+            1, 4,
+        );
+        assert_eq!(result["status"], "answered", "{result}");
+        assert_eq!(b.actions, [Command::Press(1)]);
+        assert_eq!(rows[0]["reask_count"], 1);
+        assert_eq!(rows[0]["reask_reasons"], json!([reason]));
+        assert!(!rows[0].to_string().contains("private malformed reply"));
+        let requests = b.decision_requests.borrow();
+        let first = &requests.iter().find(|r| r["phase"] == "B").unwrap()["request"];
+        let mut retry = requests.iter().find(|r| r["phase"] == "B_reask").unwrap()["request"].clone();
+        let system = "/body/messages/0/content";
+        let original = first.pointer(system).unwrap().as_str().unwrap();
+        let updated = retry.pointer(system).unwrap().as_str().unwrap();
+        assert!(original.starts_with("Think briefly."));
+        assert!(updated.strip_prefix(original).unwrap().contains("return only the required format."));
+        *retry.pointer_mut(system).unwrap() = json!(original);
+        assert_eq!(&retry, first);
+    }
+}
+
+#[test]
+fn desktop_planner_reask_stops_at_the_call_and_run_limits() {
+    for (allowance, expected) in [(1, 1), (3, 2)] {
+        let mut b = Fake { chat: true, ..Fake::default() };
+        let (result, rows) = simulate(
+            &mut b, false,
+            vec![actor("bad"), actor("still bad"), mail_plan(r#"done "unexpected""#)],
+            1, allowance,
+        );
+        assert_eq!(result["stop_reason"], "decision_failed");
+        assert_eq!(result["chat_decider_calls"], expected);
+        assert_eq!(rows[0].get("reask_count").is_some(), expected == 2);
+        assert!(b.actions.is_empty());
+    }
+
+    let mut b = Fake {
+        apps: Some(vec!["One".into(), "Two".into()]),
+        chat: true,
+        ..Fake::default()
+    };
+    let mut replies = Vec::new();
+    for switch in ["app 2", "app 1", "app 2"] {
+        replies.extend([actor("bad"), mail_plan(switch)]);
+    }
+    replies.extend([actor("bad"), mail_plan("app 1")]);
+    let (result, rows) = simulate(&mut b, false, replies, 4, 9);
+    assert_eq!(result["stop_reason"], "decision_failed");
+    assert_eq!(result["chat_decider_calls"], 7);
+    assert!(rows[..3].iter().all(|row| row["reask_count"] == 1));
+    assert!(rows[3].get("reask_count").is_none());
+}
+
+#[test]
+fn desktop_planner_does_not_reask_after_dispatch_or_blocked_submit() {
+    let first = SEARCH.lines().next().unwrap();
+    for (plan, stop, actions) in [
+        (format!("{first}\ninvalid"), "decision_failed", 1),
+        (r#"["last",0,0,1,1,1,1,0] key cmd+return"#.into(), "confirmation_required", 0),
+    ] {
+        let mut b = Fake { chat: true, effects: true, ..Fake::default() };
+        let (result, rows) = simulate(&mut b, false, vec![actor(&plan)], 2, 4);
+        assert_eq!(result["stop_reason"], stop, "{result}");
+        assert_eq!(result["chat_decider_calls"], 1);
+        assert!(rows.iter().all(|row| row.get("reask_count").is_none()));
+        assert_eq!(b.actions.len(), actions);
+    }
 }

@@ -13,7 +13,7 @@ pub(super) fn collect(
     let mut reader = BufReader::new(reader.take(1024 * 1024 + 1));
     let mut text = String::new();
     let mut usage = json!({});
-    let mut stop = false;
+    let mut finish = None;
     let mut first = None;
     let mut emitted = 0;
     loop {
@@ -44,20 +44,27 @@ pub(super) fn collect(
             bail!("invalid desktop choice")
         };
         let part = &choice["delta"];
-        // Some routes repeat the stop in empty chunks that carry only usage.
-        // Text after the stop is still refused.
-        if stop && part["content"].as_str().is_some_and(|text| !text.is_empty())
+        // Some routes repeat the finish in empty chunks that carry only usage.
+        // Text after it, or another reason, is still refused.
+        let reason = &choice["finish_reason"];
+        if finish.is_some()
+            && (!part["content"].is_null() && part["content"] != ""
+                || !reason.is_null() && reason.as_str() != finish)
             || choice["index"] != 0
             || !part.is_object()
             || !part["role"].is_null() && part["role"] != "assistant"
             || ["refusal", "tool_calls", "function_call"]
                 .iter()
                 .any(|k| !part[*k].is_null())
-            || !choice["finish_reason"].is_null() && choice["finish_reason"] != "stop"
+            || !reason.is_null() && !matches!(reason.as_str(), Some("stop" | "length"))
         {
             bail!("invalid desktop response")
         }
-        stop |= choice["finish_reason"] == "stop";
+        match reason.as_str() {
+            Some("stop") => finish = Some("stop"),
+            Some("length") => finish = Some("length"),
+            _ => {}
+        }
         if !part["content"].is_null() {
             let piece = part["content"].as_str().context("invalid desktop text")?;
             if !piece.is_empty() {
@@ -78,15 +85,13 @@ pub(super) fn collect(
             }
         }
     }
-    if !stop {
-        bail!("missing desktop stop")
-    }
+    let finish = finish.context("missing desktop stop")?;
     usage["latency_ms"] = with_first_byte(
         json!({"headers":headers,"first_token":first,"total":start.elapsed().as_millis()}),
         start,
     );
     Ok(
-        json!({"choices":[{"message":{"role":"assistant","content":text},"finish_reason":"stop"}],"usage":usage}),
+        json!({"choices":[{"message":{"role":"assistant","content":text},"finish_reason":finish}],"usage":usage}),
     )
 }
 
@@ -151,4 +156,20 @@ fn empty_chunks_after_stop_carry_usage_but_never_text() {
     ] {
         assert!(run(bad).is_err());
     }
+}
+
+#[test]
+fn desktop_sse_preserves_length_and_usage() {
+    let input = b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"cut\"},\"finish_reason\":\"length\"}],\"usage\":{\"total_tokens\":2048}}\n\ndata: [DONE]\n\n";
+    let reply = collect(&input[..], &mut |_| {}, Instant::now(), 0, None).unwrap();
+    assert_eq!(reply["choices"][0]["finish_reason"], "length");
+    assert_eq!(reply["usage"]["total_tokens"], 2048);
+    // Workers AI repeats a cut the same way as a stop.
+    let again = |reason: &str| {
+        let end = format!("data: {{\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"{reason}\"}}],\"usage\":{{\"total_tokens\":9}}}}\n\ndata: [DONE]\n\n");
+        let input = String::from_utf8_lossy(input).replace("data: [DONE]\n\n", &end);
+        collect(input.as_bytes(), &mut |_| {}, Instant::now(), 0, None)
+    };
+    assert_eq!(again("length").unwrap()["choices"][0]["finish_reason"], "length");
+    assert!(again("stop").is_err());
 }

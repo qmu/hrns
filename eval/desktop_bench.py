@@ -298,9 +298,8 @@ def record_result(row, work, result):
     return result.get("answer") or ""
 
 
-def record_timeout(row, work):
-    # Each trial owns a fresh workspace. The final receipt (and hence
-    # log_path) may never arrive. Only read complete, published step rows.
+def published_steps(work):
+    # Each trial owns a fresh workspace. Only read complete, published step rows.
     steps = []
     for path in sorted((work / ".hrns/desktop-use").glob("*/steps.jsonl")):
         try:
@@ -314,6 +313,11 @@ def record_timeout(row, work):
                 continue
             if isinstance(step, dict):
                 steps.append(step)
+    return steps
+
+
+def record_timeout(row, work):
+    steps = published_steps(work)
     if steps:
         row["steps"] = steps
     reason = f"TimeoutError during {row.get('input', 'voice')} or fixture wait"
