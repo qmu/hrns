@@ -1590,9 +1590,13 @@ impl Mac {
         animate(speed.duration(from, to), &live, |t| {
             let point = pointer::interpolate(from, to, t);
             if let Some(drive) = motion {
-                drive.move_to(&self.apps[self.active], point, &|| {
+                let moved = drive.move_to(&self.apps[self.active], point, &|| {
                     live() && overlay.alive()
-                })?;
+                });
+                if !drive::glide_step(moved, t >= 1.)? {
+                    // Report the refusal of the target, not of the way there.
+                    drive.take_pointer_hit();
+                }
             }
             if !live() {
                 bail!("cancelled")

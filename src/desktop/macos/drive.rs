@@ -43,6 +43,24 @@ pub(super) fn position(event: Ref) -> [f64; 2] {
     [p.x, p.y]
 }
 
+// The cursor may start outside the pinned window, or cross another one on its
+// way. No event is posted there: the check runs before every post. Only the
+// last point, the target, has to pass. Cancellation always ends the glide.
+pub(super) fn glide_step(moved: Result<()>, last: bool) -> Result<bool> {
+    match moved {
+        Err(e)
+            if !last
+                && matches!(
+                    e.to_string().as_str(),
+                    "unsupported_pointer_target" | "unsupported_covered_window"
+                ) =>
+        {
+            Ok(false)
+        }
+        moved => moved.map(|()| true),
+    }
+}
+
 pub(super) fn moves_pointer(cmd: &Command) -> bool {
     // Press, focus and set start with a real click in drive.
     matches!(
@@ -1614,4 +1632,46 @@ fn item_drag_changed_destination_releases_at_source() {
     assert_eq!(posts.len(), events.len());
     assert_eq!(posts[posts.len() - 2], end.map(f64::from));
     assert_eq!(posts.last(), Some(&start.map(f64::from)));
+}
+
+#[test]
+fn a_glide_from_outside_the_window_posts_only_over_it() {
+    let pointer = PointerDispatch::default();
+    let glide = |points: &[f64], cancel: bool| {
+        let mut posts = Vec::new();
+        let result = points.iter().enumerate().try_for_each(|(i, &x)| {
+            let event = Drive::event(
+                12345,
+                unsafe { CGEventCreateMouseEvent(ptr::null(), 5, Location { x, y: 10. }, 0) },
+                0,
+            )?;
+            let moved = if cancel {
+                Err(err!("cancelled"))
+            } else {
+                pointer.post_gesture(
+                    true,
+                    &[event],
+                    &|| true,
+                    &mut None,
+                    |[x, _]| {
+                        if x < 50. { bail!("unsupported_pointer_target") }
+                        Ok(())
+                    },
+                    || true,
+                    || Ok([0., 0.]),
+                    |_, event| posts.push(position(event.0)[0]),
+                )
+            };
+            glide_step(moved, i + 1 == points.len()).map(drop)
+        });
+        (result.map_err(|e| e.to_string()), posts)
+    };
+    // The path starts over another window and ends on the target.
+    assert_eq!(glide(&[10., 30., 60., 80.], false), (Ok(()), vec![60., 80.]));
+    // A target outside the window still stops, with nothing posted there.
+    assert_eq!(
+        glide(&[60., 30.], false),
+        (Err("unsupported_pointer_target".into()), vec![60.])
+    );
+    assert_eq!(glide(&[60., 80.], true), (Err("cancelled".into()), vec![]));
 }
