@@ -539,17 +539,25 @@ impl Owned {
         (!parts.is_empty()).then(|| parts.join(" "))
     }
 
-    fn describe(&self, id: String) -> Option<Element> {
-        self.describe_for_read(
-            id,
-            None,
-            None,
-            false,
-            false,
-            &mut ObservationLoss::default(),
-            None,
-        )
+    // Fetch the next parent only after the caller has checked this one.
+    fn ancestors(&self, limit: usize) -> impl Iterator<Item = Owned> + '_ {
+        let mut current = None;
+        (0..limit).map_while(move |_| {
+            let parent = current.as_ref().unwrap_or(self).attr("AXParent")?;
+            current = Owned::new(unsafe { CFRetain(parent.0) });
+            Some(parent)
+        })
     }
+
+    fn describe(&self, id: String) -> Option<Element> {
+        self.describe_for_read(id, None, None, false, false, &mut ObservationLoss::default(), None)
+    }
+
+    fn describe_control(&self, expected: &Element, mode: Mode, loss: &mut ObservationLoss) -> Option<Element> {
+        self.describe_for_read(expected.id.clone(), None, None, false, mode == Mode::Background, loss, None)
+            .or_else(|| (mode == Mode::Drive).then(|| self.describe_item(expected.id.clone(), loss)).flatten())
+    }
+
     fn describe_for_read(
         &self,
         id: String,
@@ -1016,15 +1024,13 @@ pub(super) struct PinnedApp {
     loss: ObservationLoss,
     settings_read: bool,
     observed_document: Option<String>,
-    driving: bool,
 }
 
 pub(super) struct Mac {
     apps: Vec<PinnedApp>,
     active: usize,
     tap: Option<escape::Tap>,
-    drive: Option<drive::Drive>,
-    mode: Mode,
+    input: drive::InputMode,
     overlay: Option<overlay::Overlay>,
     overlay_lost: Option<&'static str>,
     live_markers: Option<super::live::Markers>,
@@ -1103,7 +1109,6 @@ impl PinnedApp {
             loss: ObservationLoss::default(),
             settings_read,
             observed_document: None,
-            driving: job.mode == Mode::Drive,
         })
     }
 
@@ -1149,15 +1154,13 @@ impl Mac {
                 bail!("duplicate_target_app")
             }
             if job.multi() {
-                slot.window = Some(slot.window().map_err(|_| err!("target_changed"))?);
+                slot.window = Some(slot.pinned_window(job.mode).map_err(|_| err!("target_changed"))?);
                 slot.check_background_pin()?;
             }
             apps.push(slot);
         }
-        let drive = (job.mode == Mode::Drive)
-            .then(drive::Drive::for_drive)
-            .transpose()?;
-        let tap = escape::Tap::start(drive.as_ref().map(|d| d.nonce));
+        let input = drive::InputMode::open(job.mode)?;
+        let tap = escape::Tap::start(input.drive().map(|d| d.keys.nonce));
         if (launch == Launch::Web || matches!(job.mode, Mode::Background | Mode::Drive)) && tap.is_none() {
             if !escape::Tap::has_access() {
                 bail!("Input Monitoring permission required")
@@ -1186,9 +1189,8 @@ impl Mac {
         Ok(Self {
             apps,
             active: 0,
-            drive,
+            input,
             tap,
-            mode: job.mode,
             overlay,
             overlay_lost: None,
             live_markers: None,
@@ -1238,7 +1240,7 @@ impl Mac {
 
     fn drive_target(&self, cmd: &Command, expected: Option<&Element>) -> Result<Owned> {
         let window = self.window()?;
-        let drive = self.drive.as_ref().context("drive_disabled")?;
+        let drive = self.input.drive().context("drive_disabled")?;
         let hit = |point| drive.check_point(self, point, None);
         if !self.app.flag("AXFrontmost") {
             if let Command::Drag(p, _) | Command::Click(p) | Command::Scroll(p, ..) = cmd {
@@ -1334,23 +1336,7 @@ impl Mac {
             return Err(Box::new(TargetChanged("pid_or_window")));
         }
         let mut loss = ObservationLoss::default();
-        let current = handle
-            .describe_for_read(
-                expected.id.clone(),
-                None,
-                None,
-                false,
-                self.mode == Mode::Background,
-                &mut loss,
-                None,
-            )
-            .or_else(|| {
-                if self.mode == Mode::Drive {
-                    handle.describe_item(expected.id.clone(), &mut loss)
-                } else {
-                    None
-                }
-            });
+        let current = handle.describe_control(expected, self.input.mode(), &mut loss);
         let Command::Set(n, _) = cmd else {
             return unchanged(expected, current.as_ref(), owned)
                 .then_some(())
@@ -1391,7 +1377,7 @@ impl Mac {
     fn recheck(&self, element: &Owned, cmd: &Command, expected: &Element) -> Result<()> {
         if let Some(sheet) = &self.observed_sheet {
             let (parent, current) = self.observation_window()?;
-            if self.mode != Mode::Background
+            if self.input.mode() != Mode::Background
                 || !matches!(cmd, Command::Press(_))
                 || !current.is_some_and(|s| s.same(sheet))
                 || self.sheet(sheet)
@@ -1421,10 +1407,10 @@ impl Mac {
         if self.sheet(&w) {
             return Err(Box::new(TargetChanged("sheet")));
         }
-        if self.mode == Mode::Background {
+        if self.input.mode() == Mode::Background {
             return self.check_background(&w, element, cmd, expected);
         }
-        let same = if self.drive.is_some() {
+        let same = if self.input.drive().is_some() {
             // drive_target checks the pinned AX window for the hit or focused key target.
             self.drive_target(cmd, Some(expected))?.same(element)
         } else {
@@ -1448,7 +1434,7 @@ impl PinnedApp {
         Ok(t)
     }
 
-    fn window(&self) -> Result<Owned> {
+    fn pinned_window(&self, mode: Mode) -> Result<Owned> {
         let t = self.pinned_target(0)?;
         let w = self
             .app
@@ -1457,7 +1443,7 @@ impl PinnedApp {
             .or_else(|| {
                 // A window that has never been key can have neither attribute.
                 // Accept only one matching window of the already pinned process.
-                if self.driving {
+                if mode == Mode::Drive {
                     return None;
                 }
                 let windows = self.app.attr("AXWindows")?;
@@ -1486,6 +1472,10 @@ impl PinnedApp {
     }
 }
 impl Mac {
+    fn window(&self) -> Result<Owned> {
+        self.pinned_window(self.input.mode())
+    }
+
     // AppKit can make a sheet the first CG window and AXFocusedWindow.
     // Follow only a direct attachment of the retained parent, never a
     // replacement window. Sheet presses must revalidate this attachment.
@@ -1524,7 +1514,7 @@ impl Mac {
         active: &dyn Fn() -> bool,
         draw: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<()> {
-        if self.mode != Mode::Background {
+        if self.input.mode() != Mode::Background {
             return draw(self);
         }
         if !active() || self.cancelled() {
@@ -1561,7 +1551,7 @@ impl Mac {
         self.decorative(&|| true, |mac| {
             let tap = &mac.tap;
             let overlay = mac.overlay.as_mut().context("overlay_unavailable")?;
-            if mac.mode == Mode::Background {
+            if mac.input.mode() == Mode::Background {
                 overlay.draw_live(msg, &|| !tap.as_ref().is_some_and(escape::Tap::cancelled))
             } else {
                 overlay.draw(msg)
@@ -1578,20 +1568,20 @@ impl Mac {
         active: &dyn Fn() -> bool,
     ) -> Result<()> {
         let handle = self.prepared.as_ref().context("target_changed")?;
-        if self.drive.is_some() {
+        if self.input.drive().is_some() {
             self.recheck(handle, cmd, target)?;
             if let Some(binding) = approval {
                 self.validate_approval(handle, cmd, target, binding)?;
             }
         }
         let tap = self.tap.as_ref().context("cancelled")?;
-        let live = || !tap.cancelled() && active() && (self.drive.is_none() || !locked());
+        let live = || !tap.cancelled() && active() && (self.input.drive().is_none() || !locked());
         let overlay = self.overlay.as_mut().context("overlay_unavailable")?;
         let to = cmd.point(target).map(f64::from);
-        let motion = self.drive.as_ref().filter(|_| drive::moves_pointer(cmd));
+        let motion = self.input.drive().filter(|_| drive::moves_pointer(cmd));
         let from = match (motion, overlay.cursor) {
             (None, Some(last)) => last,
-            (None, None) if self.drive.is_some() => to,
+            (None, None) if self.input.drive().is_some() => to,
             (None, None) if locked() => {
                 let [x, y, w, h] = self.apps[self.active].target.bounds;
                 [x + w / 2., y + h / 2.]
@@ -1612,7 +1602,7 @@ impl Mac {
             if !live() {
                 bail!("cancelled")
             }
-            if self.mode == Mode::Background {
+            if self.input.mode() == Mode::Background {
                 overlay.move_to_live(point, 0., t >= 1., &live)
             } else {
                 overlay.move_to(point, 0., t >= 1.)
@@ -1685,12 +1675,12 @@ impl Backend for Mac {
     }
 
     fn take_pointer_hit(&self) -> Option<serde_json::Value> {
-        self.drive.as_ref()?.take_pointer_hit()
+        self.input.drive()?.take_pointer_hit()
     }
 
     fn verify_all_pins(&self) -> Result<()> {
         for slot in &self.apps {
-            slot.window().map_err(|_| err!("target_changed"))?;
+            slot.pinned_window(self.input.mode()).map_err(|_| err!("target_changed"))?;
             slot.check_background_pin()?;
         }
         Ok(())
@@ -1771,7 +1761,7 @@ impl Backend for Mac {
         bundle.to_str().is_ok_and(spoken::browser)
     }
     fn background_safari(&self) -> bool {
-        self.mode == Mode::Background
+        self.input.mode() == Mode::Background
             && unsafe { CStr::from_ptr(self.target.bundle.as_ptr()) } == c"com.apple.Safari"
     }
     fn calculator(&self) -> bool {
@@ -1883,7 +1873,7 @@ impl Backend for Mac {
         if pid <= 0
             || frontmost != (pid == self.target.pid)
             || self.app.attr("AXFrontmost")?.binary_flag()? != frontmost
-            || (self.mode == Mode::Drive && !frontmost)
+            || (self.input.mode() == Mode::Drive && !frontmost)
         {
             return None;
         }
@@ -1945,7 +1935,7 @@ impl Backend for Mac {
         self.decorative(active, |mac| {
             let tap = mac.tap.as_ref().context("cancelled")?;
             let overlay = mac.overlay.as_mut().context("overlay_unavailable")?;
-            overlay.ripple(mac.interactive && mac.mode == Mode::Background, &|| {
+            overlay.ripple(mac.interactive && mac.input.mode() == Mode::Background, &|| {
                 !tap.cancelled() && active()
             })
         })
@@ -1970,7 +1960,7 @@ impl Backend for Mac {
     fn cancelled(&self) -> bool {
         crate::controller::idle_transport::interrupted()
             || self.tap.as_ref().is_some_and(|tap| tap.cancelled())
-            || (self.mode != Mode::Background && self.overlay.as_ref().is_some_and(|o| !o.alive()))
+            || (self.input.mode() != Mode::Background && self.overlay.as_ref().is_some_and(|o| !o.alive()))
     }
 
     fn locked(&self) -> bool {
@@ -2007,7 +1997,8 @@ impl Backend for Mac {
         let mut ax = Vec::new();
         let mut scroll = Vec::new();
         let chat_planner = self.chat_planner;
-        let driving = self.mode == Mode::Drive;
+        let driving = self.input.mode() == Mode::Drive;
+        let background = self.input.mode() == Mode::Background;
         let watch_dialogs = chat_planner || self.rename.is_some();
         let mut dialog = watch_dialogs
             && (self.window.as_ref().is_some_and(|window| window.modal_role().is_some())
@@ -2033,7 +2024,7 @@ impl Backend for Mac {
                 Some(&mut slot.lines),
                 slot.read_choices.as_mut(),
                 multi,
-                self.mode == Mode::Background,
+                background,
                 &mut slot.loss,
                 watch_dialogs.then_some(&mut dialog),
             );
@@ -2056,7 +2047,7 @@ impl Backend for Mac {
                     }
                 } else {
                     if element.role == "AXMenuItem"
-                        && self.mode == Mode::Background
+                        && self.input.mode() == Mode::Background
                         && self
                             .popup_owner(&e, self.window.as_ref().unwrap())
                             .is_none()
@@ -2065,7 +2056,7 @@ impl Backend for Mac {
                     }
                     self.elements
                         .push(Owned::new(unsafe { CFRetain(e.0) }).unwrap());
-                    if self.mode != Mode::Drive && element.role == "AXScrollArea" {
+                    if self.input.mode() != Mode::Drive && element.role == "AXScrollArea" {
                         scroll.push(self.scroll_positions(&e));
                     }
                     ax.push(element);
@@ -2080,7 +2071,7 @@ impl Backend for Mac {
         self.complete = traversed && self.lines.len() < 32 && ax.len() < 96;
         // Put the open pop-up's choices inside the bounded candidate list
         // even when many unrelated controls precede the menu in AX order.
-        if self.mode == Mode::Background && ax.iter().any(|e| e.role == "AXMenuItem") {
+        if self.input.mode() == Mode::Background && ax.iter().any(|e| e.role == "AXMenuItem") {
             let mut pairs: Vec<_> = ax
                 .into_iter()
                 .zip(std::mem::take(&mut self.elements))
@@ -2288,7 +2279,7 @@ impl Backend for Mac {
             return Ok(Input::Ax(super::run::clock_ns()));
         }
         let mut sent = None;
-        drive::Drive::new()?.send_keys(
+        drive::PidKeys::new()?.send_keys(
             &self.target,
             &cmd,
             &|| validate().map(|_| ()),
@@ -2328,7 +2319,7 @@ impl Backend for Mac {
             bail!("target_denied")
         }
         if (view.surface.sheet
-            && (self.mode != Mode::Background || !matches!(cmd, Command::Press(_))))
+            && (self.input.mode() != Mode::Background || !matches!(cmd, Command::Press(_))))
             || (matches!(cmd, Command::Key(_) | Command::Type(_))
                 && self
                     .app
@@ -2340,7 +2331,7 @@ impl Backend for Mac {
         if view.surface.sheet != self.observed_sheet.is_some() {
             return Err(Box::new(TargetChanged("sheet")));
         }
-        let item = if let (Some(drive), Command::Drag(..)) = (&self.drive, cmd) {
+        let item = if let (Some(drive), Command::Drag(..)) = (self.input.drive(), cmd) {
             drive.begin_drag()?;
             self.prepare_item_drag(cmd, view)?
         } else {
@@ -2356,9 +2347,9 @@ impl Backend for Mac {
         } else if let Some((handle, target, drag)) = item {
             self.item_drag = Some(drag);
             (handle, target)
-        } else if self.mode == Mode::Background && !view.surface.sheet {
+        } else if self.input.mode() == Mode::Background && !view.surface.sheet {
             self.background_target(cmd, view)?
-        } else if self.drive.is_some()
+        } else if self.input.drive().is_some()
             && !matches!(
                 cmd,
                 Command::Press(_) | Command::Focus(_) | Command::Set(..)
@@ -2374,9 +2365,7 @@ impl Backend for Mac {
                 .position(|e| unsafe { CFEqual(e.0, handle.0) != 0 })
                 .context("invalid_target")?;
             let target = view.ax.get(index).context("invalid_target")?.clone();
-            let current = handle.describe(target.id.clone()).or_else(|| {
-                handle.describe_item(target.id.clone(), &mut ObservationLoss::default())
-            });
+            let current = handle.describe_control(&target, self.input.mode(), &mut ObservationLoss::default());
             if !unchanged(&target, current.as_ref(), true) {
                 bail!("target_changed")
             }
@@ -2397,18 +2386,18 @@ impl Backend for Mac {
         };
         // An AX id binds to the observed handle. Never retarget a click to
         // whatever happens to cover that handle's center.
-        if self.drive.is_some() {
+        if self.input.drive().is_some() {
             // Keyboard input follows the retained AX focus, not a screen point.
             if drive::moves_pointer(cmd) && !contains(view.window, cmd.point(&target)) {
                 bail!("invalid_target")
             }
             self.recheck(&handle, cmd, &target)?;
         }
-        if self.mode == Mode::Background && !cmd.locked_menu() {
+        if self.input.mode() == Mode::Background && !cmd.locked_menu() {
             self.recheck(&handle, cmd, &target)?;
         }
         let screen = self.action_screen(&handle, &target, cmd)?;
-        if view.surface.sheet && !sheet_press_allowed(self.mode, cmd, &target, &screen) {
+        if view.surface.sheet && !sheet_press_allowed(self.input.mode(), cmd, &target, &screen) {
             bail!("confirmation_required")
         }
         if self.apps.len() > 1
@@ -2488,7 +2477,7 @@ impl Backend for Mac {
         if prepared != current {
             return Err(Box::new(TargetChanged("screen")));
         }
-        let pid_scroll = self.mode == Mode::Background
+        let pid_scroll = self.input.mode() == Mode::Background
             && expected.role == "AXWindow"
             && cmd.locked_scroll().is_some();
         let session_ok = || {
@@ -2496,7 +2485,7 @@ impl Backend for Mac {
                 locked() && cmd.locked_scroll().is_some()
             } else {
                 !locked()
-                    || (self.mode == Mode::Background && cmd.locked_menu() && approval.is_none())
+                    || (self.input.mode() == Mode::Background && cmd.locked_menu() && approval.is_none())
             }
         };
         let live = || {
@@ -2535,7 +2524,7 @@ impl Backend for Mac {
         if pid_scroll {
             let key = cmd.locked_scroll().context("target_changed")?;
             let mut sent = None;
-            drive::Drive::new()?.send_keys(
+            drive::PidKeys::new()?.send_keys(
                 &self.target,
                 &Command::Key(key.to_owned()),
                 &validate,
@@ -2557,9 +2546,9 @@ impl Backend for Mac {
             return self.rename.as_ref().context("target_changed")?
                 .send(self, &element, expected, name, &validate, &live, first_input);
         }
-        if let Some(drive) = &self.drive {
+        if let Some(drive) = self.input.drive() {
             if !drive::moves_pointer(cmd) {
-                return drive.send_keys(&self.target, cmd, &validate, first_input);
+                return drive.keys.send_keys(&self.target, cmd, &validate, first_input);
             }
             let pointer = match cmd {
                 Command::Press(_) | Command::Focus(_) | Command::Set(..) => {

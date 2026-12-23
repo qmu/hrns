@@ -51,17 +51,9 @@ impl Runner<'_> {
         // A merge still owes the first clause its evidence and pending check.
         if !merged {
             self.completion = completion::Log::default();
-            self.unjudged_dispatch = None;
         }
-        if !merged || !self.pending_observed_change() {
-            self.before_action = None;
-        }
+        self.progress.reset(merged);
         self.verification = None;
-        self.fresh_done_used = false;
-        self.planner_continuations = 0;
-        self.last_landed_goal = None;
-        self.landed = false;
-        self.done_recheck = false;
         self.misses = 0;
         self.replan = merged;
     }
@@ -84,21 +76,21 @@ impl Runner<'_> {
     }
 
     // Every exit (including planner and local proof) goes through this barrier.
-    pub(super) fn finish_clause(&mut self, code: &'static str) -> Result<&'static str> {
-        if !self.series() || self.wait_view.is_some() {
+    pub(super) fn finish_clause(&mut self, code: &'static str, wait: &Wait) -> Result<&'static str> {
+        if !self.series() || wait.view.is_some() {
             return Ok(code);
         }
-        if code != "answered" && !(code == "continue" && self.landed) {
+        if code != "answered" && !(code == "continue" && self.progress.landed) {
             return Ok(code);
         }
         self.answer = None;
-        if !self.landed && self.row["lane"] != "answer" && self.row["dispatch"].is_null() {
+        if !self.progress.landed && self.row["lane"] != "answer" && self.row["dispatch"].is_null() {
             return self.unconfirmed("clause_no_input");
         }
         // A trailing ellipsis reserves the next clause. Don't spend model
         // requests or repeat an already landed action while the speaker pauses.
         for tick in 0..=120 {
-            if self.steer()? {
+            if self.steer(wait.notes())? {
                 return Ok("continue");
             }
             if let Some(next) = self.pending.pop_front() {

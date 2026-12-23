@@ -296,7 +296,7 @@ struct NativeSet<'a> {
     target: &'a Element,
     live: &'a dyn Fn() -> bool,
     first: &'a mut Option<Input>,
-    source: Option<drive::Drive>,
+    source: Option<drive::PidKeys>,
 }
 
 impl NativeSet<'_> {
@@ -340,16 +340,13 @@ impl NativeSet<'_> {
         if !self.mac.in_window(node, w) {
             return false;
         }
-        let mut parent = self.field.attr("AXParent");
-        for _ in 0..16 {
-            let Some(ancestor) = parent else { return false };
+        for ancestor in self.field.ancestors(16) {
             if !ancestor.belongs(self.mac.target.pid) || ancestor.same(w) {
                 return false;
             }
             if ancestor.same(node) {
                 return true;
             }
-            parent = ancestor.attr("AXParent");
         }
         false
     }
@@ -363,7 +360,7 @@ impl NativeSet<'_> {
 
     fn destination(&self) -> Result<()> {
         let w = self.mac.window.as_ref().context("target_changed")?;
-        if self.mac.drive.is_none() {
+        if self.mac.input.drive().is_none() {
             self.mac.require_background()?;
         }
         self.mac.check_main(w)?;
@@ -383,7 +380,7 @@ impl SetBackend for NativeSet<'_> {
     fn recheck(&self) -> Result<()> {
         self.active()?;
         self.mac.recheck(self.field, self.cmd, self.target)?;
-        if self.source.is_some() || self.mac.drive.is_some() {
+        if self.source.is_some() || self.mac.input.drive().is_some() {
             self.destination()?;
         }
         self.active()
@@ -410,8 +407,8 @@ impl SetBackend for NativeSet<'_> {
     }
 
     fn focus(&mut self) -> Result<()> {
-        if self.mac.drive.is_none() {
-            self.source = Some(drive::Drive::new()?);
+        if self.mac.input.drive().is_none() {
+            self.source = Some(drive::PidKeys::new()?);
         }
         self.recheck()?;
         self.field
@@ -425,7 +422,7 @@ impl SetBackend for NativeSet<'_> {
     }
 
     fn app_focus(&self) -> Result<FocusBinding> {
-        let background = self.mac.drive.is_none();
+        let background = self.mac.input.drive().is_none();
         match self.mac.app.attr_status("AXFocusedUIElement") {
             Ok(e) if e.same(self.field) => Ok(FocusBinding::Direct),
             // WebKit may expose the containing web area as first responder.
@@ -469,7 +466,7 @@ impl SetBackend for NativeSet<'_> {
                         .attr("AXFocused")
                         .and_then(|v| v.as_bool())
                         .ok_or("AXFocused")?
-                        && !web_focus_proxy(role, self.mac.drive.is_none(), || {
+                        && !web_focus_proxy(role, self.mac.input.drive().is_none(), || {
                             self.web_ancestor(node)
                         })
                     {
@@ -523,7 +520,7 @@ impl SetBackend for NativeSet<'_> {
         let source = self
             .source
             .as_ref()
-            .or(self.mac.drive.as_ref())
+            .or_else(|| self.mac.input.drive().map(|d| &d.keys))
             .context(UNSUPPORTED)?;
         source.post_text(self.mac.target.pid, chunk, self.live)
     }

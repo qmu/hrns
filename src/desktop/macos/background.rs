@@ -898,7 +898,7 @@ impl Mac {
                 // replace a selection or type a copied line break.
                 bail!("confirmation_required")
             }
-            Command::Set(_, text) if self.drive.is_none() => {
+            Command::Set(_, text) if self.input.drive().is_none() => {
                 let value = Owned::string(text);
                 let old = e.field_value().context(UNSUPPORTED)?;
                 let visible = || {

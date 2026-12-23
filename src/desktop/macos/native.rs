@@ -92,7 +92,7 @@ fn modal_invalidates() {
         "confirmation_required"
     );
     // Preparation only. Reuse the pinned parent and never inject input.
-    mac.mode = Mode::Background;
+    mac.input = drive::InputMode::Other(Mode::Background);
     let sheet = mac.observe().unwrap();
     let press = |label: &str| {
         Command::Press(
@@ -186,7 +186,7 @@ fn background_fixture() -> Option<Mac> {
         Launch::Probe,
     )
     .unwrap();
-    assert!(mac.drive.is_none());
+    assert!(mac.input.drive().is_none());
     Some(mac)
 }
 
@@ -388,8 +388,7 @@ pub(in crate::desktop) fn mac_with_scripted_overlay(
             apps: vec![],
             active: 0,
             tap: None,
-            drive: None,
-            mode,
+            input: drive::InputMode::Other(mode),
             overlay: Some(overlay),
             overlay_lost: None,
             live_markers: None,

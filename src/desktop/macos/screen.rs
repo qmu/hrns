@@ -185,9 +185,7 @@ impl Mac {
         if target.role == "AXWindow" || !target.id.starts_with('#') {
             return Ok(screen);
         }
-        let mut parent = handle.attr("AXParent");
-        for depth in 0..16 {
-            let Some(node) = parent.take() else { break };
+        for (depth, node) in handle.ancestors(16).enumerate() {
             if !node.belongs(self.target.pid)
                 || start.elapsed() > Duration::from_secs(2)
                 || self.cancelled()
@@ -260,7 +258,6 @@ impl Mac {
             if unsafe { CFEqual(node.0, w.0) != 0 } {
                 return Ok(screen);
             }
-            parent = node.attr("AXParent");
         }
         // Some controls have no AXParent. A modal window still owns them.
         if let Some(role) = w.modal_role() {
@@ -647,9 +644,9 @@ impl Owned {
     }
 
     pub(super) fn native_path(&self, window: &Owned, pid: i32) -> Probe<bool> {
-        let mut parent = self.attr("AXParent");
+        let mut ancestors = self.ancestors(16);
         for _ in 0..16 {
-            let node = parent.ok_or("ancestor.AXParent")?;
+            let node = ancestors.next().ok_or("ancestor.AXParent")?;
             if !node.belongs(pid) {
                 return Err("ancestor.ownership");
             }
@@ -666,7 +663,6 @@ impl Owned {
             {
                 return Ok(false);
             }
-            parent = node.attr("AXParent");
         }
         Err("ancestor.depth")
     }
@@ -949,7 +945,7 @@ impl Mac {
             && matches!(cmd, Command::Set(..))
             && web_field_role(&target.role);
         let scoped_press =
-            self.restricted && self.mode == Mode::Background && matches!(cmd, Command::Press(_));
+            self.restricted && self.input.mode() == Mode::Background && matches!(cmd, Command::Press(_));
         let check_web = self.apps.len() > 1 || safari_field || (scoped_press && self.browser());
         let mut screen = self.screen_for(handle, target, check_web)?;
         if matches!(cmd, Command::Drag(..)) && target.focused_image() && !target.canvas() {
@@ -1224,14 +1220,13 @@ fn record_button<T>(
 
 impl Owned {
     fn parent_table(&self, pid: i32) -> Option<Owned> {
-        let mut parent = self.attr("AXParent")?;
-        for _ in 0..16 {
+        for parent in self.ancestors(16) {
             if !parent.belongs(pid) {
                 return None;
             }
             match parent.text("AXRole")?.as_str() {
                 "AXTable" => return Some(parent),
-                "AXRow" | "AXCell" | "AXGroup" => parent = parent.attr("AXParent")?,
+                "AXRow" | "AXCell" | "AXGroup" => continue,
                 _ => return None,
             }
         }
@@ -1250,7 +1245,7 @@ impl dyn Backend {
         let mac = (self as &dyn std::any::Any).downcast_ref::<Mac>()?;
         let pairs = pairs?;
         let app = mac.name.to_str().ok()?;
-        if mac.mode != Mode::Background
+        if mac.input.mode() != Mode::Background
             || mac.apps.len() != 1
             || !mac.complete
             || view.surface.sheet

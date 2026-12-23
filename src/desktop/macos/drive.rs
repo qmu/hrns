@@ -194,9 +194,18 @@ fn verify_hit<T: HitElement>(
     hit.context("unsupported_pointer_target")
 }
 
+pub(super) enum InputMode {
+    Drive(Drive),
+    Other(Mode),
+}
+
 pub(super) struct Drive {
-    source: Owned,
+    pub keys: PidKeys,
     pointer: PointerDispatch,
+}
+
+pub(super) struct PidKeys {
+    source: Owned,
     pub nonce: i64,
 }
 
@@ -248,17 +257,38 @@ pub(super) fn drag_samples(start: Point, end: Point) -> [(u32, [f64; 2]); DRAG_M
     })
 }
 
-impl Drive {
-    pub fn new() -> Result<Self> {
-        // Preserve the existing PID-only keyboard path in background mode.
+impl InputMode {
+    pub(super) fn open(mode: Mode) -> Result<Self> {
+        if mode != Mode::Drive {
+            return Ok(Self::Other(mode));
+        }
+        require_post_access(unsafe { CGPreflightPostEventAccess() })?;
+        Ok(Self::Drive(Drive {
+            keys: PidKeys::with_random_nonce()?,
+            pointer: PointerDispatch::default(),
+        }))
+    }
+
+    pub(super) fn mode(&self) -> Mode {
+        match *self {
+            Self::Drive(_) => Mode::Drive,
+            Self::Other(mode) => mode,
+        }
+    }
+
+    pub(super) fn drive(&self) -> Option<&Drive> {
+        match self {
+            Self::Drive(drive) => Some(drive),
+            Self::Other(_) => None,
+        }
+    }
+}
+
+impl PidKeys {
+    pub(super) fn new() -> Result<Self> {
         if !unsafe { CGPreflightPostEventAccess() } {
             bail!("Event posting permission required")
         }
-        Self::with_random_nonce()
-    }
-
-    pub(super) fn for_drive() -> Result<Self> {
-        require_post_access(unsafe { CGPreflightPostEventAccess() })?;
         Self::with_random_nonce()
     }
 
@@ -278,14 +308,92 @@ impl Drive {
         Ok(source)
     }
 
+    fn chord(&self, code: u16, flags: u64, text: &[u16]) -> Result<Vec<Owned>> {
+        let make = |key, down, modifier| -> Result<Owned> {
+            let event = Owned::new(unsafe { CGEventCreateKeyboardEvent(self.source.0, key, down) })
+                .context("action_failed")?;
+            unsafe {
+                if modifier {
+                    CGEventSetType(event.0, 12); // kCGEventFlagsChanged
+                } else if !text.is_empty() {
+                    CGEventKeyboardSetUnicodeString(event.0, text.len(), text.as_ptr());
+                }
+                CGEventSetFlags(event.0, if modifier && !down { 0 } else { flags });
+                CGEventSetIntegerValueField(event.0, 42, self.nonce);
+            }
+            Ok(event)
+        };
+        if flags == 0 {
+            Ok(vec![make(code, true, false)?, make(code, false, false)?])
+        } else {
+            // The bounded key table allows only Command (virtual key 55).
+            Ok(vec![
+                make(55, true, true)?,
+                make(code, true, false)?,
+                make(code, false, false)?,
+                make(55, false, true)?,
+            ])
+        }
+    }
+
+    fn text_events(&self, chunk: &[u16]) -> Result<Vec<Owned>> {
+        if !(1..=16).contains(&chunk.len()) {
+            bail!("invalid_target")
+        }
+        self.chord(0, 0, chunk)
+    }
+
+    pub(super) fn post_text(&self, pid: i32, chunk: &[u16], live: &dyn Fn() -> bool) -> Result<()> {
+        let events = self.text_events(chunk)?;
+        if !live() {
+            bail!("cancelled")
+        }
+        for event in &events {
+            unsafe { CGEventPostToPid(pid, event.0) }
+        }
+        Ok(())
+    }
+
+    pub fn send_keys(
+        &self,
+        target: &Target,
+        cmd: &Command,
+        validate: &dyn Fn() -> Result<()>,
+        first_input: &mut Option<Input>,
+    ) -> Result<()> {
+        // Keep keyboard chords together after validation.
+        let mut post = |events: &[Owned]| -> Result<()> {
+            validate()?;
+            for e in events {
+                unsafe { CGEventPostToPid(target.pid, e.0) }
+            }
+            first_input.get_or_insert_with(|| Input::Events(crate::desktop::run::clock_ns()));
+            Ok(())
+        };
+        match cmd {
+            Command::Key(name) => {
+                let (code, flags) = key_code(name).context("invalid_target")?;
+                post(&self.chord(code, flags, &[])?)
+            }
+            Command::Type(text) => {
+                for c in text.chars() {
+                    post(&self.chord(0, 0, c.encode_utf16(&mut [0; 2]))?)?;
+                }
+                Ok(())
+            }
+            _ => bail!("invalid_target"),
+        }
+    }
+
     fn with_nonce(nonce: i64) -> Result<Self> {
         Ok(Self {
             source: Self::event_source(-1, nonce)?,
             nonce,
-            pointer: PointerDispatch::default(),
         })
     }
+}
 
+impl Drive {
     fn event(nonce: i64, raw: Ref, flags: u64) -> Result<Owned> {
         let e = Owned::new(raw).context("action_failed")?;
         unsafe {
@@ -333,8 +441,8 @@ impl Drive {
         active: &dyn Fn() -> bool,
     ) -> Result<()> {
         let e = Self::event(
-            self.nonce,
-            unsafe { CGEventCreateMouseEvent(self.source.0, 5, Location { x, y }, 0) },
+            self.keys.nonce,
+            unsafe { CGEventCreateMouseEvent(self.keys.source.0, 5, Location { x, y }, 0) },
             0,
         )?;
         if !active() {
@@ -344,51 +452,6 @@ impl Drive {
         self.post_pointer(app, &[e], None, active, &mut None)
     }
 
-    fn keys(&self, code: u16, flags: u64, text: &[u16]) -> Result<Vec<Owned>> {
-        let make = |key, down, modifier| -> Result<Owned> {
-            let event = Owned::new(unsafe { CGEventCreateKeyboardEvent(self.source.0, key, down) })
-                .context("action_failed")?;
-            unsafe {
-                if modifier {
-                    CGEventSetType(event.0, 12); // kCGEventFlagsChanged
-                } else if !text.is_empty() {
-                    CGEventKeyboardSetUnicodeString(event.0, text.len(), text.as_ptr());
-                }
-                CGEventSetFlags(event.0, if modifier && !down { 0 } else { flags });
-                CGEventSetIntegerValueField(event.0, 42, self.nonce);
-            }
-            Ok(event)
-        };
-        if flags == 0 {
-            Ok(vec![make(code, true, false)?, make(code, false, false)?])
-        } else {
-            // The bounded key table allows only Command (virtual key 55).
-            Ok(vec![
-                make(55, true, true)?,
-                make(code, true, false)?,
-                make(code, false, false)?,
-                make(55, false, true)?,
-            ])
-        }
-    }
-
-    fn text_events(&self, chunk: &[u16]) -> Result<Vec<Owned>> {
-        if !(1..=16).contains(&chunk.len()) {
-            bail!("invalid_target")
-        }
-        self.keys(0, 0, chunk)
-    }
-
-    pub(super) fn post_text(&self, pid: i32, chunk: &[u16], live: &dyn Fn() -> bool) -> Result<()> {
-        let events = self.text_events(chunk)?;
-        if !live() {
-            bail!("cancelled")
-        }
-        for event in &events {
-            unsafe { CGEventPostToPid(pid, event.0) }
-        }
-        Ok(())
-    }
 }
 
 impl PointerDispatch {
@@ -406,7 +469,7 @@ impl PointerDispatch {
         use std::sync::atomic::AtomicU16;
         static NEXT: AtomicU16 = AtomicU16::new(0);
         let number = NEXT.fetch_add(1, Ordering::Relaxed) % 32767 + 1;
-        let source = Drive::event_source(HID_SYSTEM_STATE, nonce)?;
+        let source = PidKeys::event_source(HID_SYSTEM_STATE, nonce)?;
         let mouse = |kind, [x, y]: [f64; 2]| -> Result<Owned> {
             let event = Drive::event(
                 nonce,
@@ -470,19 +533,19 @@ impl Drive {
         // Allocate even the release before the final AX check. Timestamp on
         // posting so preallocation does not collapse the gesture in AppKit.
         let target = &app.target;
-        let source = self.source.0;
+        let source = self.keys.source.0;
         let events = match cmd {
             Command::Click(p) => {
                 self.pointer
-                    .mouse_events(self.nonce, target.window, *p, None)?
+                    .mouse_events(self.keys.nonce, target.window, *p, None)?
             }
             Command::Drag(p, end) => {
                 self.pointer
-                    .mouse_events(self.nonce, target.window, *p, Some(*end))?
+                    .mouse_events(self.keys.nonce, target.window, *p, Some(*end))?
             }
             Command::Scroll([x, y], dx, dy) => {
                 let e = Self::event(
-                    self.nonce,
+                    self.keys.nonce,
                     unsafe { CGEventCreateScrollWheelEvent2(source, 0, 2, *dy, *dx, 0) },
                     0,
                 )?;
@@ -512,9 +575,9 @@ impl Drive {
         live: &dyn Fn() -> bool,
         first: &mut Option<Input>,
     ) -> Result<()> {
-        let events = self.pointer.mouse_events(self.nonce, app.target.window, point, None)?;
+        let events = self.pointer.mouse_events(self.keys.nonce, app.target.window, point, None)?;
         self.pointer.post_gesture(
-            app.driving, &events, live, first,
+            &events, live, first,
             |_| validate(),
             || unsafe { CGPreflightPostEventAccess() },
             Self::current,
@@ -529,14 +592,14 @@ impl Drive {
         validate: &dyn Fn() -> Result<()>,
         first: &mut Option<Input>,
     ) -> Result<()> {
-        self.send_keys(&app.target, command, &|| {
+        self.keys.send_keys(&app.target, command, &|| {
             require_post_access(unsafe { CGPreflightPostEventAccess() })?;
             validate()
         }, first)
     }
 
     pub(super) fn cleanup_escape(&self) -> Result<Vec<Owned>> {
-        self.keys(53, 0, &[])
+        self.keys.chord(53, 0, &[])
     }
 
     pub(super) fn send_cleanup_escape(&self, app: &PinnedApp, events: &[Owned]) -> Result<()> {
@@ -563,11 +626,10 @@ impl Drive {
         source: &dyn Fn(Point) -> Result<()>,
         destination: &dyn Fn(Point) -> Result<()>,
     ) -> Result<()> {
-        let events = self.pointer.mouse_events(self.nonce, app.target.window, start, Some(end))?;
-        let escape = self.keys(53, 0, &[])?;
+        let events = self.pointer.mouse_events(self.keys.nonce, app.target.window, start, Some(end))?;
+        let escape = self.keys.chord(53, 0, &[])?;
         validate()?;
         self.pointer.post_gesture_with_cleanup(
-            app.driving,
             &events,
             live,
             first_input,
@@ -596,7 +658,6 @@ impl Drive {
         first_input: &mut Option<Input>,
     ) -> Result<()> {
         self.pointer.post_gesture(
-            app.driving,
             events,
             live,
             first_input,
@@ -607,36 +668,6 @@ impl Drive {
         )
     }
 
-    pub fn send_keys(
-        &self,
-        target: &Target,
-        cmd: &Command,
-        validate: &dyn Fn() -> Result<()>,
-        first_input: &mut Option<Input>,
-    ) -> Result<()> {
-        // Keep keyboard chords together after validation.
-        let mut post = |events: &[Owned]| -> Result<()> {
-            validate()?;
-            for e in events {
-                unsafe { CGEventPostToPid(target.pid, e.0) }
-            }
-            first_input.get_or_insert_with(|| Input::Events(crate::desktop::run::clock_ns()));
-            Ok(())
-        };
-        match cmd {
-            Command::Key(name) => {
-                let (code, flags) = key_code(name).context("invalid_target")?;
-                post(&self.keys(code, flags, &[])?)
-            }
-            Command::Type(text) => {
-                for c in text.chars() {
-                    post(&self.keys(0, 0, c.encode_utf16(&mut [0; 2]))?)?;
-                }
-                Ok(())
-            }
-            _ => bail!("invalid_target"),
-        }
-    }
 }
 
 impl PointerDispatch {
@@ -670,7 +701,6 @@ impl PointerDispatch {
     // event location immediately before every post, including a cleanup release.
     fn post_gesture(
         &self,
-        driving: bool,
         events: &[Owned],
         live: &dyn Fn() -> bool,
         first_input: &mut Option<Input>,
@@ -680,13 +710,12 @@ impl PointerDispatch {
         dispatch: impl FnMut(u32, &Owned),
     ) -> Result<()> {
         self.post_gesture_with_cleanup(
-            driving, events, live, first_input, hit, preflight, cursor, dispatch, None,
+            events, live, first_input, hit, preflight, cursor, dispatch, None,
         )
     }
 
     fn post_gesture_with_cleanup(
         &self,
-        driving: bool,
         events: &[Owned],
         live: &dyn Fn() -> bool,
         first_input: &mut Option<Input>,
@@ -696,10 +725,6 @@ impl PointerDispatch {
         mut dispatch: impl FnMut(u32, &Owned),
         escape: Option<&dyn Fn() -> Result<()>>,
     ) -> Result<()> {
-        // Background also constructs Drive for PID-only keyboard input.
-        if !driving {
-            bail!("drive_disabled")
-        }
         let drag = events.len() == DRAG_MOVES + 2;
         let mut post = |event: &Owned| -> Result<()> {
             let access = preflight();
@@ -799,7 +824,6 @@ fn pointer_tap_denied_preflight_stops_before_hid_post() {
         let mut posts = 0;
         let mut checks = 0;
         let result = pointer.post_gesture(
-            true,
             &events,
             &|| true,
             &mut sent,
@@ -857,7 +881,6 @@ fn pointer_tap_drive_checks_each_event_before_hid_post() {
         vec![wheel],
     ] {
         let denied = PointerDispatch::default().post_gesture(
-            true,
             &events,
             &|| true,
             &mut None,
@@ -875,7 +898,6 @@ fn pointer_tap_drive_checks_each_event_before_hid_post() {
         let mut sent = None;
         PointerDispatch::default()
             .post_gesture(
-                true,
                 &events,
                 &|| true,
                 &mut sent,
@@ -899,22 +921,9 @@ fn pointer_tap_drive_checks_each_event_before_hid_post() {
 
 #[test]
 fn pointer_tap_background_never_posts() {
-    let events = PointerDispatch::default()
-        .mouse_events(12345, 114, [396, 249], None)
-        .unwrap();
-    let mut sent = None;
-    let result = PointerDispatch::default().post_gesture(
-        false,
-        &events,
-        &|| true,
-        &mut sent,
-        |_| Ok(()),
-        || true,
-        || Ok([401., 250.]),
-        |_, _| panic!("background posted a pointer event"),
-    );
-    assert_eq!(result.unwrap_err().to_string(), "drive_disabled");
-    assert!(sent.is_none());
+    for mode in [Mode::Background, Mode::Guide, Mode::DryRun] {
+        assert!(InputMode::open(mode).unwrap().drive().is_none());
+    }
 }
 
 #[test]
@@ -924,7 +933,6 @@ fn pointer_tap_failed_hit_never_posts() {
         .unwrap();
     let mut sent = None;
     let result = PointerDispatch::default().post_gesture(
-        true,
         &events,
         &|| true,
         &mut sent,
@@ -1018,7 +1026,6 @@ fn check_ax_click(pid: Option<i32>, inside: Option<bool>, reason: Option<&str>) 
     let mut posts = 0;
     let mut checks = 0;
     let result = log.post_gesture(
-        true,
         &events,
         &|| true,
         &mut sent,
@@ -1107,7 +1114,6 @@ fn drive_hit_records_the_blocker_even_after_cleanup() {
     let mut checks = vec![];
     let mut posts = vec![];
     let result = pointer.post_gesture(
-        true,
         &events,
         &|| true,
         &mut None,
@@ -1167,7 +1173,6 @@ fn drive_click_holds_button_for_at_least_60_ms() {
     let mut posts = Vec::new();
     pointer
         .post_gesture(
-            true,
             &events,
             &|| true,
             &mut None,
@@ -1194,7 +1199,6 @@ fn drive_hit_cancelled_click_releases_only_on_the_verified_pin() {
         let polls_while_pressed = Cell::new(0);
         let mut posts = Vec::new();
         let result = pointer.post_gesture(
-            true,
             &events,
             &|| {
                 if pressed.get() {
@@ -1248,7 +1252,6 @@ fn covered_pointer_checks_click_release_and_drag_cleanup() {
         let down = Cell::new(false);
         let mut posts = vec![];
         let result = PointerDispatch::default().post_gesture(
-            true,
             &events,
             &|| end.is_none() || !down.get(),
             &mut sent,
@@ -1288,7 +1291,6 @@ fn covered_pointer_stops_even_after_a_verified_down() {
         let mut posts = vec![];
         let mut checks = 0;
         let result = PointerDispatch::default().post_gesture(
-            true,
             &events,
             &|| true,
             &mut sent,
@@ -1363,16 +1365,16 @@ fn chord_including_flags_and_unicode_carries_nonce() {
         fn CGEventGetType(event: Ref) -> u32;
         fn CGEventGetFlags(event: Ref) -> u64;
     }
-    let drive = Drive::with_nonce(12345).unwrap();
+    let drive = PidKeys::with_nonce(12345).unwrap();
     let (code, flags) = key_code("cmd+f").unwrap();
-    let keys = drive.keys(code, flags, &[]).unwrap();
+    let keys = drive.chord(code, flags, &[]).unwrap();
     let kinds: Vec<_> = keys
         .iter()
         .map(|e| unsafe { CGEventGetType(e.0) })
         .collect();
     assert_eq!(kinds, [12, 10, 11, 12]);
     assert_eq!(unsafe { CGEventGetFlags(keys[3].0) } & flags, 0);
-    for e in keys.into_iter().chain(drive.keys(0, 0, &[0x96ea]).unwrap()) {
+    for e in keys.into_iter().chain(drive.chord(0, 0, &[0x96ea]).unwrap()) {
         assert_eq!(unsafe { CGEventGetIntegerValueField(e.0, 42) }, drive.nonce);
     }
 }
@@ -1384,10 +1386,10 @@ fn l3fix14_pid_save_chord_only_sets_command() {
         fn CGEventGetType(event: Ref) -> u32;
     }
     // Construct the chord without posting to any process.
-    let drive = Drive::with_nonce(12345).unwrap();
+    let drive = PidKeys::with_nonce(12345).unwrap();
     let (code, flags) = key_code("cmd+s").unwrap();
     assert_eq!((code, flags), (1, 1 << 20));
-    let events = drive.keys(code, flags, &[]).unwrap();
+    let events = drive.chord(code, flags, &[]).unwrap();
     assert_eq!(events.len(), 4);
     for (event, (kind, key, mask)) in
         events
@@ -1411,7 +1413,7 @@ fn background_text_events_are_unmodified_unicode_pairs() {
         fn CGEventGetType(event: Ref) -> u32;
     }
     // Construct only. Never post an event from a unit test.
-    let drive = Drive::with_nonce(12345).unwrap();
+    let drive = PidKeys::with_nonce(12345).unwrap();
     let events = drive
         .text_events(&"日本😀".encode_utf16().collect::<Vec<_>>())
         .unwrap();
@@ -1563,7 +1565,6 @@ fn canvas_drag_calibration_post_times_and_source_record() {
     let checked_at = std::cell::Cell::new(0);
     pointer
         .post_gesture(
-            true,
             &events,
             &|| true,
             &mut None,
@@ -1645,7 +1646,6 @@ fn item_drag_changed_destination_releases_at_source() {
     let mut input = None;
     let error = pointer
         .post_gesture_with_cleanup(
-            true,
             &events,
             &|| true,
             &mut input,
@@ -1687,7 +1687,6 @@ fn a_glide_from_outside_the_window_posts_only_over_it() {
                 Err(err!("cancelled"))
             } else {
                 pointer.post_gesture(
-                    true,
                     &[event],
                     &|| true,
                     &mut None,

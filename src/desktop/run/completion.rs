@@ -325,7 +325,7 @@ impl Runner<'_> {
         let Some(view) = actor_final else {
             return self.unconfirmed(reason);
         };
-        if self.series() && !self.landed {
+        if self.series() && !self.progress.landed {
             return self.unconfirmed("clause_no_input");
         }
         self.row["completion_check"] = json!(reason);

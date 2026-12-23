@@ -98,8 +98,8 @@ impl Owned {
     // section list in the collection list that owns the focus and selection.
     pub(super) fn item_lists(&self, window: &Owned, pid: i32) -> Option<Vec<Owned>> {
         let mut lists = vec![];
-        let mut node = Owned::new(unsafe { CFRetain(self.0) })?;
-        for _ in 0..20 {
+        let item = Owned::new(unsafe { CFRetain(self.0) })?;
+        for node in std::iter::once(item).chain(self.ancestors(19)) {
             if node.same(window) {
                 return (!node.drop_location_protected() && !lists.is_empty()).then_some(lists);
             }
@@ -113,23 +113,13 @@ impl Owned {
             ) {
                 lists.push(Owned::new(unsafe { CFRetain(node.0) })?);
             }
-            node = node.attr("AXParent")?;
         }
         None
     }
 
     pub(super) fn current_item(&self, expected: &Element) -> bool {
         let mut loss = ObservationLoss::default();
-        self.describe_for_read(
-            expected.id.clone(),
-            None,
-            None,
-            false,
-            false,
-            &mut loss,
-            None,
-        )
-        .or_else(|| self.describe_item(expected.id.clone(), &mut loss))
+        self.describe_control(expected, Mode::Drive, &mut loss)
         .is_some_and(|item| {
             self.list_item()
                 && !loss.labels_clipped
@@ -150,7 +140,7 @@ impl Mac {
         let Command::Drag(start, end) = *cmd else {
             return Ok(None);
         };
-        let drive = self.drive.as_ref().context("drive_disabled")?;
+        let drive = self.input.drive().context("drive_disabled")?;
         let source = drive.check_point(self, start.map(f64::from), None)?;
         let listed = |handle: &Owned| {
             self.elements
@@ -222,8 +212,7 @@ impl ItemDrag {
             return Err(Box::new(changed()));
         }
         // Hit-test last, immediately before the event.
-        mac.drive
-            .as_ref()
+        mac.input.drive()
             .context("drive_disabled")?
             .check_point(mac, point.map(f64::from), Some(handle))
             .map_err(|_| changed())?;

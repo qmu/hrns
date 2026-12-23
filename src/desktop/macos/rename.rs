@@ -42,16 +42,13 @@ impl Owned {
     }
 
     fn ancestor_matches(&self, ancestor: &Self, pid: i32) -> bool {
-        let mut next = self.attr("AXParent");
-        for _ in 0..20 {
-            let Some(node) = next else { break };
+        for node in self.ancestors(20) {
             if !node.belongs(pid) || node.modal_role().is_some() {
                 break;
             }
             if node.same(ancestor) {
                 return true;
             }
-            next = node.attr("AXParent");
         }
         false
     }
@@ -65,7 +62,7 @@ impl Rename {
         view: &View,
         new: &str,
     ) -> Result<Self> {
-        if mac.mode != Mode::Drive || view.surface.sheet || view.surface.dialog {
+        if mac.input.mode() != Mode::Drive || view.surface.sheet || view.surface.dialog {
             bail!("confirmation_required")
         }
         let window = mac.window()?;
@@ -211,7 +208,7 @@ impl Rename {
         {
             bail!("target_changed")
         }
-        mac.drive.as_ref().context("drive_disabled")?.check_point(
+        mac.input.drive().context("drive_disabled")?.check_point(
             mac,
             target.center().map(f64::from),
             // Until the press the point must hit the item itself. From then on
@@ -288,7 +285,7 @@ impl Rename {
         live: &dyn Fn() -> bool,
         first: &mut Option<Input>,
     ) -> Result<()> {
-        let drive = mac.drive.as_ref().context("drive_disabled")?;
+        let drive = mac.input.drive().context("drive_disabled")?;
         let escape = drive.cleanup_escape()?;
         // The first check is the one directly before the button goes down.
         let press = || {
