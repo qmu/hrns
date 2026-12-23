@@ -45,19 +45,17 @@ pub(super) fn near_item(item: [f64; 4], editor: [f64; 4]) -> bool {
 
 pub(super) trait Editor {
     fn wait_for_old_name(&mut self) -> Result<()>;
-    fn select_all(&mut self) -> Result<()>;
-    fn type_name(&mut self) -> Result<()>;
+    fn write_name(&mut self) -> Result<()>;
     fn commit_if_new_name(&mut self) -> Result<()>;
     fn escape(&mut self) -> Result<()>;
 }
 
 // Return has already been posted. Cleanup can still reach the pinned PID
-// after cancellation, so a partially typed name is never committed here.
+// after cancellation, so an unconfirmed name is never committed here.
 pub(super) fn finish(editor: &mut impl Editor) -> Result<()> {
     let result = (|| {
         editor.wait_for_old_name()?;
-        editor.select_all()?;
-        editor.type_name()?;
+        editor.write_name()?;
         editor.commit_if_new_name()
     })();
     if result.is_err() {
@@ -129,12 +127,8 @@ mod tests {
                 }
                 Ok(())
             }
-            fn select_all(&mut self) -> Result<()> {
-                self.actions.push("select");
-                Ok(())
-            }
-            fn type_name(&mut self) -> Result<()> {
-                self.actions.push("type");
+            fn write_name(&mut self) -> Result<()> {
+                self.actions.push("write");
                 Ok(())
             }
             fn commit_if_new_name(&mut self) -> Result<()> {
@@ -151,8 +145,8 @@ mod tests {
         }
         for (matches, active, actions) in [
             (false, true, vec!["escape"]),
-            (true, false, vec!["select", "type", "escape"]),
-            (true, true, vec!["select", "type", "commit"]),
+            (true, false, vec!["write", "escape"]),
+            (true, true, vec!["write", "commit"]),
         ] {
             let mut editor = FakeEditor {
                 old_matches: matches,

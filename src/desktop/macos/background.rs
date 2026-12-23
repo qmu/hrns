@@ -51,12 +51,6 @@ impl Owned {
         }
     }
 
-    pub(super) fn select_full_range(&self, length: isize) -> Result<()> {
-        let range = Range { location: 0, length };
-        let value = Owned::new(unsafe { AXValueCreate(4, &range) }).context("nonempty_unselectable")?;
-        self.set_attr("AXSelectedTextRange", value.0)
-    }
-
     pub(super) fn selected_range_is(&self, length: isize) -> bool {
         let mut actual = Range {
             location: -1,
@@ -75,7 +69,7 @@ impl Owned {
         unsafe { (CFGetTypeID(value.0) == CFStringGetTypeID()).then_some(value) }
     }
 
-    fn set_attr(&self, key: &str, value: Ref) -> Result<()> {
+    pub(super) fn set_attr(&self, key: &str, value: Ref) -> Result<()> {
         if unsafe { AXUIElementSetAttributeValue(self.0, Self::string(key).0, value) } != 0 {
             bail!("action_failed")
         }

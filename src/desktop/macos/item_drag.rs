@@ -91,23 +91,27 @@ impl Owned {
     }
 
     pub(super) fn item_list(&self, window: &Owned, pid: i32) -> Option<Owned> {
-        let mut list = None;
+        self.item_lists(window, pid)?.into_iter().next()
+    }
+
+    // Every list around the item, innermost first. Finder's icon view nests a
+    // section list in the collection list that owns the focus and selection.
+    pub(super) fn item_lists(&self, window: &Owned, pid: i32) -> Option<Vec<Owned>> {
+        let mut lists = vec![];
         let mut node = Owned::new(unsafe { CFRetain(self.0) })?;
         for _ in 0..20 {
             if node.same(window) {
-                return (!node.drop_location_protected()).then_some(list).flatten();
+                return (!node.drop_location_protected() && !lists.is_empty()).then_some(lists);
             }
             if !node.belongs(pid) || node.drop_location_protected() {
                 return None;
             }
             let role = node.text("AXRole")?;
-            if list.is_none()
-                && matches!(
-                    role.as_str(),
-                    "AXList" | "AXTable" | "AXOutline" | "AXGrid" | "AXCollection"
-                )
-            {
-                list = Owned::new(unsafe { CFRetain(node.0) });
+            if matches!(
+                role.as_str(),
+                "AXList" | "AXTable" | "AXOutline" | "AXGrid" | "AXCollection"
+            ) {
+                lists.push(Owned::new(unsafe { CFRetain(node.0) })?);
             }
             node = node.attr("AXParent")?;
         }
