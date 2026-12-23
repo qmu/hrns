@@ -151,15 +151,21 @@ impl SetBackend for Field {
     }
 }
 
-#[test]
-fn l3_nstextview_set_pins_native_metadata_and_lands_without_typing() {
-    // A native text view advertises AXDescription, but no DOM identifier,
-    // placeholder or title. A failed probe alone is not proof of absence.
-    let metadata = |key: &str| match key {
-        "AXSubrole" | "AXDescription" => Some(String::new()),
+fn native_metadata(key: &str, description: Option<&str>) -> Option<String> {
+    match key {
+        "AXDescription" => description.map(String::from),
+        "AXSubrole" => Some(String::new()),
         _ => None,
-    };
-    let read = || FieldId::read(metadata, |key| Some(key == "AXDescription"));
+    }
+}
+
+fn native_id(description: Option<&str>) -> std::result::Result<FieldId, &'static str> {
+    FieldId::read(|key| native_metadata(key, description), |key| Some(key == "AXDescription"))
+}
+
+#[test]
+fn nstextview_set_pins_native_metadata_and_lands_without_typing() {
+    let read = || native_id(Some(""));
     let original = read().expect("native AXTextArea has no web metadata");
     let mut b = Field {
         memo: true,
@@ -172,11 +178,6 @@ fn l3_nstextview_set_pins_native_metadata_and_lands_without_typing() {
     assert_eq!(b.actions, ["value"]);
     assert_eq!(b.value, "Draft");
     assert!(read().as_ref() == Ok(&original));
-    assert!(FieldId::read(metadata, |_| None).is_err());
-    for attr in ["AXTitle", "AXPlaceholderValue", "AXDOMIdentifier"] {
-        assert!(FieldId::read(metadata, |key| Some(key == attr)).is_err());
-    }
-    assert!(FieldId::read(|_| Some("other".into()), |_| None).as_ref() != Ok(&original));
 }
 
 #[test]
@@ -193,7 +194,7 @@ fn set_does_not_fail_target_changed_when_only_ax_focused_flips() {
 }
 
 #[test]
-fn l5_webkit_delayed_multiline_value_never_types_or_repeats_the_write() {
+fn webkit_delayed_multiline_value_never_types_or_repeats_the_write() {
     let text = "first\nsecond";
     for delayed in [Some(text), Some("first"), None] {
         let mut b = Field {
@@ -209,7 +210,7 @@ fn l5_webkit_delayed_multiline_value_never_types_or_repeats_the_write() {
 }
 
 #[test]
-fn l5_webkit_printable_reply_checks_the_canary_before_the_remaining_chunks() {
+fn webkit_printable_reply_checks_the_canary_before_the_remaining_chunks() {
     let reply = "0123456789abcdef".repeat(4) + "z";
     for dropped in [None, Some(1), Some(4)] {
         let mut b = Field {
@@ -392,7 +393,7 @@ fn set_identity_requires_the_same_enabled_field() {
 }
 
 #[test]
-fn l3fix9_inactive_app_focus_requires_window_scan_and_canary() {
+fn inactive_app_focus_requires_window_scan_and_canary() {
     for code in [-25204, -25205, -25212, -25208] {
         assert!(scan_on_focus_error(code, true));
         assert!(!scan_on_focus_error(code, false));
@@ -430,7 +431,7 @@ fn l3fix9_inactive_app_focus_requires_window_scan_and_canary() {
 }
 
 #[test]
-fn l3fix9_unlabelled_nstextview_in_native_scroll_area() {
+fn native_text_view_identity_ignores_description_and_focus_but_checks_frame_and_metadata() {
     // The document body has no AXEnabled, no DOM identity and a nil
     // description. Missing optional flags on the scroll view are not edits.
     let mut memo = target();
@@ -440,16 +441,7 @@ fn l3fix9_unlabelled_nstextview_in_native_scroll_area() {
     memo.enabled = enabled(Err(-25205), &memo.role, false, true, memo.set);
     let mut after = memo.clone();
     after.focused = true;
-    let read = || {
-        FieldId::read(
-            |key| match key {
-                "AXDescription" | "AXSubrole" => Some(String::new()),
-                _ => None,
-            },
-            |key| Some(key == "AXDescription"),
-        )
-        .unwrap()
-    };
+    let read = || native_id(Some("")).unwrap();
     let id = read();
     assert_eq!(id.difference(&read()), None);
     assert_eq!(target_difference(&memo, Some(&after), true), None);
@@ -471,26 +463,21 @@ fn l3fix9_unlabelled_nstextview_in_native_scroll_area() {
             |_| None,
         )
         .unwrap();
-        assert_eq!(id.difference(&changed), Some(field));
+        assert_eq!(id.difference(&changed), Some(field), "{key}");
     }
-}
 
-#[test]
-fn l3fix10_nstextview_description_is_not_set_identity() {
-    let read = |description: Option<&str>| {
-        FieldId::read(
-            |key| match key {
-                "AXDescription" => description.map(String::from),
-                "AXSubrole" => Some(String::new()),
-                _ => None,
-            },
-            |key| Some(key == "AXDescription"),
-        )
-    };
-    let before = read(Some("Status: Pending")).unwrap();
+    // A failed metadata probe alone is not proof of absence.
+    let metadata = |key: &str| native_metadata(key, Some(""));
+    assert!(FieldId::read(metadata, |_| None).is_err());
+    for attr in ["AXTitle", "AXPlaceholderValue", "AXDOMIdentifier"] {
+        assert!(FieldId::read(metadata, |key| Some(key == attr)).is_err(), "{attr}");
+    }
+    assert!(FieldId::read(|_| Some("other".into()), |_| None).as_ref() != Ok(&id));
+
+    let before = native_id(Some("Status: Pending")).unwrap();
     for description in [None, Some(""), Some("Status: Approved")] {
-        let after = read(description).expect("advertised description can become unreadable");
-        assert_eq!(before.difference(&after), None);
+        let after = native_id(description).expect("advertised description can become unreadable");
+        assert_eq!(before.difference(&after), None, "{description:?}");
     }
 }
 
