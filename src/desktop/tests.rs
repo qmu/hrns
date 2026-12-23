@@ -4291,7 +4291,7 @@ fn layered_gate_scopes_and_quarantines_screen_data() {
     assert_eq!(body["temperature"], 0);
     // Measured 2026-12-18: gemini-4-neon at low effort spent 244 reasoning tokens
     // before its JSON, so a 256 cap returned no content (invalid_review) every time.
-    // Measured 2026-12-23: deepseek-v4.1-flash still ran out of 1024 tokens in 6
+    // Measured 2026-12-23: deepseek-v4.1-flash gave no verdict under a 1024 cap in 7
     // of 279 reviews.
     assert_eq!(body["options"]["max_output_tokens"], 2048);
     assert!(
