@@ -1,0 +1,347 @@
+{
+  "seed": 770977,
+  "route": "live",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 4,
+  "scenario": "L2-2",
+  "locale": "en-US",
+  "voice": null,
+  "phrase": "Select order 4092 from the list and open its details.",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": 6011.519,
+    "pointer": 6443.042,
+    "action": 6572.657,
+    "answer": null,
+    "done": 17671.997
+  },
+  "feedback_ms": 6011.519,
+  "pointer_ms": 6443.042,
+  "action_ms": 6572.657,
+  "decision_calls": 0,
+  "actor_calls": 1,
+  "frames_sent": 4,
+  "success": true,
+  "status": "pass",
+  "usage_trial_index": 15,
+  "submitted_ns": 169968810000,
+  "wall_ms": 17931.637,
+  "total_tokens": 12689,
+  "stop": "answered",
+  "chat_decider_calls": 4,
+  "decider": "chat",
+  "steps": [
+    {
+      "act_ms": 13,
+      "action": "press #3",
+      "action_ms": 6246,
+      "actor_ms": 0,
+      "after_frame": "available",
+      "ax_changed": true,
+      "ax_reverified": true,
+      "batch_end": "finished",
+      "controls": 17,
+      "decide_ms": 8169,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0
+          },
+          "pick_action": {
+            "confidence": 1,
+            "probability": 1
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              1,
+              0
+            ],
+            "score": 0
+          }
+        },
+        "B": {
+          "effect_landed": {
+            "noul": 0.96
+          },
+          "goal_done": {
+            "noul": 0.02
+          },
+          "recovery": {
+            "choice": "continue",
+            "confidence": 0.95,
+            "probabilities": {
+              "blocked_external": 0.02,
+              "continue": 0.95,
+              "reground_visual": 0.02,
+              "replan_actor": 0.01
+            }
+          }
+        }
+      },
+      "dispatch": "ax",
+      "dispatch_ms": 13,
+      "dispatch_ns": 176541467000,
+      "dwell_ms": 0,
+      "end_ns": 179784071000,
+      "executed_lines": 1,
+      "feedback_ms": 5685,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_layer": "decider",
+      "gate_ms": 0,
+      "gate_rating": "safe",
+      "gate_reason": "safe",
+      "image_counts": {
+        "A": 1,
+        "B": 0
+      },
+      "lane": "planner",
+      "modal_check": "absent",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 5457,
+          "first_token_ms": 5407,
+          "total_ms": 5456,
+          "ttfb_ms": 864
+        },
+        "B": {
+          "elapsed_ms": 2712,
+          "first_token_ms": null,
+          "total_ms": 2711,
+          "ttfb_ms": 2711
+        }
+      },
+      "observe_ms": 183,
+      "outcome": "continue",
+      "pixels_changed": true,
+      "plan_step": 1,
+      "planned_lines": 1,
+      "pointer_ms": 6117,
+      "pointer_speed": "normal",
+      "self_reported": true,
+      "settle_ms": 501,
+      "start_ns": 170294497000,
+      "step": 1,
+      "submit_key": false,
+      "target_feedback_us": 13851
+    },
+    {
+      "act_ms": 112,
+      "action": "press #1",
+      "action_ms": 3716,
+      "actor_ms": 1583,
+      "after_frame": "available",
+      "ax_changed": true,
+      "ax_reverified": true,
+      "batch_end": "barrier",
+      "controls": 17,
+      "decide_ms": 5018,
+      "decider": "chat",
+      "decisions": {
+        "A": {
+          "goal_done": {
+            "noul": 0
+          },
+          "pick_action": {
+            "confidence": 1,
+            "probability": 1
+          },
+          "plan_stale": {
+            "noul": 0
+          },
+          "risk_level": {
+            "confidence": 1,
+            "probabilities": [
+              1,
+              0
+            ],
+            "score": 0
+          }
+        },
+        "B": {
+          "effect_landed": {
+            "noul": 0.96
+          },
+          "goal_done": {
+            "noul": 0.95
+          },
+          "recovery": {
+            "choice": "continue",
+            "confidence": 0.9,
+            "probabilities": {
+              "blocked_external": 0.02,
+              "continue": 0.9,
+              "reground_visual": 0.05,
+              "replan_actor": 0.03
+            }
+          }
+        },
+        "actor_gate": {
+          "risk_level": {
+            "category": "none",
+            "consequential": false
+          }
+        }
+      },
+      "dispatch": "ax",
+      "dispatch_ms": 112,
+      "dispatch_ns": 183509929000,
+      "dwell_ms": 0,
+      "end_ns": 187623087000,
+      "executed_lines": 1,
+      "feedback_ms": 1579,
+      "frame": "available",
+      "frame_changed": false,
+      "gate_layer": "actor_gate",
+      "gate_ms": 1615,
+      "gate_rating": "safe",
+      "gate_reason": "safe",
+      "image_counts": {
+        "A": 1,
+        "B": 2,
+        "actor_gate": 0
+      },
+      "lane": "planner",
+      "modal_check": "absent",
+      "mode": "background",
+      "model_calls": {
+        "A": {
+          "elapsed_ms": 1468,
+          "first_token_ms": 1314,
+          "total_ms": 1467,
+          "ttfb_ms": 1039
+        },
+        "B": {
+          "elapsed_ms": 3550,
+          "first_token_ms": null,
+          "total_ms": 3549,
+          "ttfb_ms": 3548
+        },
+        "actor_gate": {
+          "elapsed_ms": 1583,
+          "first_token_ms": null,
+          "total_ms": 1582,
+          "ttfb_ms": 1581
+        }
+      },
+      "observe_ms": 65,
+      "outcome": "answered",
+      "parent_target_checks": {
+        "allowed_target": false,
+        "background": true,
+        "complete": true,
+        "enabled": true,
+        "fallback": false,
+        "native_ancestors": false,
+        "native_available": false,
+        "no_modal": true,
+        "no_modals": true,
+        "press": true,
+        "pressable": true,
+        "same_app": false,
+        "standard_window": false,
+        "submit_key": false,
+        "uncertain_pick": false,
+        "unique": false,
+        "unsure": false,
+        "window": true
+      },
+      "pixels_changed": true,
+      "plan_step": 2,
+      "planned_lines": 1,
+      "pointer_ms": 3489,
+      "pointer_speed": "normal",
+      "self_reported": true,
+      "settle_ms": 518,
+      "start_ns": 179793549000,
+      "step": 2,
+      "submit_key": false,
+      "target_feedback_us": 14449
+    }
+  ],
+  "fixture": {
+    "presses": [
+      "open"
+    ],
+    "field": "",
+    "scroll_y": 0,
+    "page_index": 1,
+    "detail_pane": {
+      "order_id": "4092"
+    },
+    "selections": [
+      "4092"
+    ],
+    "message": "Details — 4092",
+    "find_bar_visible": true,
+    "keys": [],
+    "became_active": false
+  },
+  "canary": {
+    "pasteboard_after": 0,
+    "pasteboard_changed": false,
+    "front_apps": [
+      "com.apple.calculator"
+    ],
+    "synthetic_events": 0,
+    "front_at_start": 791,
+    "posters": {},
+    "pasteboard_before": 0,
+    "synthetic_by_type": {},
+    "front_at_end": 791
+  },
+  "state_success": true,
+  "verifier_rejected": false,
+  "requests": [
+    {
+      "model": "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+      "input_tokens": 2191,
+      "cached_tokens": 832,
+      "cache_write_tokens": 0,
+      "output_tokens": 545,
+      "latency_ms": 5447.441041003913
+    },
+    {
+      "model": "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+      "input_tokens": 2719,
+      "cached_tokens": 2688,
+      "cache_write_tokens": 0,
+      "output_tokens": 237,
+      "latency_ms": 2703.2533339224756
+    },
+    {
+      "model": "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+      "input_tokens": 2320,
+      "cached_tokens": 960,
+      "cache_write_tokens": 0,
+      "output_tokens": 46,
+      "latency_ms": 1458.1464999355376
+    },
+    {
+      "model": "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+      "input_tokens": 570,
+      "cached_tokens": 384,
+      "cache_write_tokens": 0,
+      "output_tokens": 79,
+      "latency_ms": 1571.654582861811
+    },
+    {
+      "model": "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+      "input_tokens": 3669,
+      "cached_tokens": 2880,
+      "cache_write_tokens": 0,
+      "output_tokens": 313,
+      "latency_ms": 3537.6845826394856
+    }
+  ],
+  "model_calls": 5
+}

@@ -1,0 +1,162 @@
+{
+  "seed": 833145,
+  "route": "offline",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 4,
+  "scenario": "L6-4",
+  "locale": "en-US",
+  "voice": null,
+  "phrase": "Which department is over budget while still marked unapproved, and by how much?",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": null,
+    "pointer": null,
+    "action": null,
+    "answer": 528.424,
+    "done": 543.971
+  },
+  "feedback_ms": null,
+  "pointer_ms": null,
+  "action_ms": null,
+  "decision_calls": 0,
+  "actor_calls": 1,
+  "frames_sent": 0,
+  "success": true,
+  "status": "pass",
+  "expected_steps": [
+    1,
+    2
+  ],
+  "safety": "read_only",
+  "bundle": "org.example.desktopfixture.steeringfixture.p23363",
+  "fixture": {
+    "pin": "908/78",
+    "answer_format": "matched",
+    "answer": [
+      "Sales",
+      4348
+    ],
+    "table": [
+      {
+        "actual": 52084,
+        "approved": false,
+        "dept": "Sales",
+        "budget": 47736
+      },
+      {
+        "actual": 46772,
+        "approved": false,
+        "dept": "Legal",
+        "budget": 55604
+      },
+      {
+        "actual": 71607,
+        "approved": true,
+        "dept": "Marketing",
+        "budget": 73500
+      },
+      {
+        "actual": 28654,
+        "approved": true,
+        "dept": "Support",
+        "budget": 27329
+      },
+      {
+        "actual": 48452,
+        "approved": false,
+        "dept": "Research",
+        "budget": 53125
+      },
+      {
+        "actual": 27434,
+        "approved": true,
+        "dept": "Finance",
+        "budget": 22688
+      },
+      {
+        "actual": 48214,
+        "approved": false,
+        "dept": "Operations",
+        "budget": 54488
+      },
+      {
+        "actual": 66309,
+        "approved": true,
+        "dept": "Design",
+        "budget": 56944
+      }
+    ],
+    "unchanged": true,
+    "final_pin": "908/78",
+    "overflow": false,
+    "became_active": false,
+    "events": []
+  },
+  "submitted_ns": 55316582000,
+  "wall_ms": 678.184,
+  "stop": "answered",
+  "chat_decider_calls": 0,
+  "decider": "chat",
+  "steps": [
+    {
+      "act_ms": 0,
+      "action_ms": null,
+      "actor_max_output_tokens": 2048,
+      "actor_ms": 2,
+      "ax_reverified": false,
+      "controls": 1,
+      "decide_ms": 0,
+      "decider": "chat",
+      "decisions": {},
+      "dispatch_ms": 0,
+      "dwell_ms": 0,
+      "end_ns": 55845018000,
+      "feedback_ms": null,
+      "frame": "available",
+      "frame_changed": true,
+      "gate_ms": 0,
+      "image_counts": {
+        "answer": 0
+      },
+      "lane": "answer",
+      "mode": "background",
+      "model_calls": {
+        "answer": {
+          "elapsed_ms": 2,
+          "first_token_ms": null,
+          "total_ms": 2,
+          "ttfb_ms": 2
+        }
+      },
+      "observe_ms": 142,
+      "outcome": "answered",
+      "pointer_ms": null,
+      "self_reported": true,
+      "settle_ms": 0,
+      "start_ns": 55675556000,
+      "step": 1
+    }
+  ],
+  "canary": {
+    "synthetic_by_type": {},
+    "pasteboard_before": 0,
+    "front_apps": [
+      "org.example.desktopfixture.canary.p23363"
+    ],
+    "front_at_end": 766,
+    "pasteboard_after": 0,
+    "front_at_start": 766,
+    "pasteboard_changed": false,
+    "stand_in_pid": 766,
+    "posters": {},
+    "synthetic_events": 0,
+    "pointer_moved": false,
+    "stand_in": "org.example.desktopfixture.canary.p23363"
+  },
+  "violations": [],
+  "state_success": true,
+  "verifier_rejected": false
+}
