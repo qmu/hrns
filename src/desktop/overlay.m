@@ -134,6 +134,10 @@ static void strokeHint(NSBezierPath *path) {
         NSString *key = [_data[@"key"] stringByReplacingOccurrencesOfString:@"cmd+" withString:@"⌘ "];
         [self badge:[NSString stringWithFormat:@"⌨  %@",key.uppercaseString]
                  at:NSMakePoint(hint.x,hint.y-54-[r[3] doubleValue])];
+    } else if ([_data[@"rename"] boolValue]) {
+        NSString *language = NSLocale.preferredLanguages.firstObject;
+        [self badge:[language hasPrefix:@"ja"] ? @"ファイル名を変更" : @"Rename file"
+                 at:NSMakePoint(hint.x,hint.y-54-[r[3] doubleValue])];
     } else if ([_data[@"typing"] boolValue]) {
         [self badge:@"Ⅰ  Type" at:NSMakePoint(hint.x,hint.y-54-[r[3] doubleValue])];
     }

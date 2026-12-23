@@ -398,6 +398,7 @@ pub(in crate::desktop) fn mac_with_scripted_overlay(
             unattended_background: false,
             prepared: None,
             item_drag: None,
+            rename: None,
             prepared_screen: None,
             web_set: None,
             interactive: true,

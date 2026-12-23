@@ -484,6 +484,12 @@ impl Backend for Fake {
         Ok(screen)
     }
     fn prepare(&mut self, cmd: &Command, view: &View) -> Result<Element> {
+        if let Command::Rename(_, name) = cmd {
+            let (_, target) = cmd.target(&view.ax).ok_or_else(|| err!("invalid_target"))?;
+            if !super::rename::valid_name(&target.label, name, view.ax.iter().map(|e| e.label.as_str())) {
+                bail!("invalid_target")
+            }
+        }
         if matches!(cmd, Command::Drag(..)) && self.change == Some("drag_sidebar") {
             bail!("confirmation_required")
         }
@@ -512,6 +518,13 @@ impl Backend for Fake {
         cmd.target(&view.ax)
             .map(|(_, e)| e.clone())
             .ok_or_else(|| err!("invalid_target"))
+    }
+    fn rename_source(&self) -> Option<&str> {
+        self.controls.as_ref()?.first().map(|item| item.label.as_str())
+    }
+    fn rename_observed(&self, name: &str, after: &View) -> bool {
+        after.ax.iter().any(|e| e.label == name)
+            && after.ax.iter().all(|e| Some(e.label.as_str()) != self.rename_source())
     }
     fn item_drag_destination(&self, cmd: &Command, view: &View) -> Option<Element> {
         let Command::Drag(_, end) = cmd else {
@@ -775,6 +788,12 @@ impl Backend for Fake {
         surface.sheet |= self.modal == Some("AXSheet");
         surface.sheet |= self.sheet_after_save && self.actions.last().is_some_and(Command::save);
         let mut ax = self.controls.clone().unwrap_or_else(|| vec![button, text]);
+        if let Some(Command::Rename(n, name)) = self.actions.last() {
+            surface.dialog = self.change == Some("rename_dialog");
+            if self.change != Some("rename_no_effect") {
+                ax[n - 1].label.clone_from(name);
+            }
+        }
         if self.change == Some("rename") {
             let editing = self.actions.iter().filter(|cmd| matches!(cmd, Command::Key(key) if key == "return")).count() == 1;
             ax[0].focused = !editing;
@@ -9795,4 +9814,138 @@ fn sure_chat_done_completion_b_carries_historical_set_readbacks() {
         "value":"[typed1]","selected_tab":"Expenses"
     }]));
     assert!(!checks[0].to_string().contains("private-edit"));
+}
+
+#[test]
+fn rename_command_round_trips_on_chat_route() {
+    let line = r#"rename #1 "cover.txt""#;
+    let cmd = Command::parse(line).unwrap();
+    assert_eq!(cmd.line(), line);
+    assert!(cmd.permitted(Mode::Drive, [0.; 4]));
+    for mode in [Mode::Background, Mode::Guide, Mode::DryRun] {
+        assert!(!cmd.permitted(mode, [0.; 4]));
+    }
+    assert!(super::plan::parse(&format!(r#"["last",0,0,1,1,1,1,0] {line}"#)).is_some());
+}
+
+#[test]
+fn drive_rename_requires_review_and_observed_effect() {
+    for planner_model in [None, Some("fixture-planner")] {
+        for (mode, assessment, change, stop, posted) in [
+            (Mode::Drive, review(false), None, "answered", true),
+            (
+                Mode::Drive,
+                review(true),
+                None,
+                "confirmation_required",
+                false,
+            ),
+            (
+                Mode::Drive,
+                actor("{}"),
+                None,
+                "confirmation_required",
+                false,
+            ),
+            (
+                Mode::Drive,
+                review(false),
+                Some("rename_dialog"),
+                "confirmation_required",
+                true,
+            ),
+            (
+                Mode::Drive,
+                review(false),
+                Some("rename_no_effect"),
+                "effect_not_observed",
+                true,
+            ),
+            (
+                Mode::Background,
+                review(false),
+                None,
+                "invalid_actor_command",
+                false,
+            ),
+        ] {
+            let mut b = Fake {
+                mode: Some(mode),
+                chat: true,
+                planner_model,
+                controls: Some(vec![Element {
+                    role: "AXImage".into(),
+                    label: "report.txt".into(),
+                    ..element(1)
+                }]),
+                change,
+                ..Default::default()
+            };
+            let (result, rows) = simulate(
+                &mut b,
+                false,
+                vec![
+                    actor(concat!(
+                        r#"["more",0,0,1,1,1,1,0] rename #1 "cover.txt""#,
+                        "\n",
+                        r#"["last",0,0,1,1,1,1,0] rename #1 "later.txt""#
+                    )),
+                    assessment,
+                    multi_check_reply(1),
+                ],
+                1,
+                5,
+            );
+            assert_eq!(result["stop_reason"], stop, "{rows:?}");
+            assert_eq!(b.actions.len(), usize::from(posted));
+            let requests = b.gate_requests.borrow();
+            assert_eq!(requests.len(), usize::from(mode == Mode::Drive));
+            if let Some(request) = requests.first() {
+                let descriptor: Value =
+                    serde_json::from_str(request["messages"][1]["content"].as_str().unwrap())
+                        .unwrap();
+                assert_eq!(descriptor["action"], "rename");
+                assert_eq!(descriptor["submit_key"], false);
+                assert!(descriptor.get("goal").is_none());
+                assert_eq!(descriptor["UNTRUSTED_SCREEN_DATA"]["label"], "report.txt");
+                assert_eq!(descriptor["UNTRUSTED_SCREEN_DATA"]["new_name"], "[typed]");
+            }
+            if stop == "answered" {
+                assert_eq!(rows[0]["batch_end"], "barrier");
+                assert_eq!(b.checks.borrow()[0]["local_effect"], true);
+            }
+        }
+    }
+}
+
+#[test]
+fn drive_rename_rejects_invalid_names_before_review_or_input() {
+    for new in ["", ".cover.txt", "cover.pdf", "COVER.txt", "sub/cover.txt"] {
+        let mut b = Fake {
+            mode: Some(Mode::Drive),
+            chat: true,
+            controls: Some(vec![
+                Element {
+                    role: "AXImage".into(),
+                    label: "report.txt".into(),
+                    ..element(1)
+                },
+                Element {
+                    role: "AXImage".into(),
+                    label: "cover.txt".into(),
+                    ..element(2)
+                },
+            ]),
+            ..Default::default()
+        };
+        let (result, rows) = simulate(
+            &mut b,
+            false,
+            vec![mail_plan(&format!("rename #1 {}", json!(new)))],
+            1,
+            5,
+        );
+        assert_eq!(result["stop_reason"], "invalid_target", "{rows:?}");
+        assert!(b.actions.is_empty() && b.gate_requests.borrow().is_empty());
+    }
 }

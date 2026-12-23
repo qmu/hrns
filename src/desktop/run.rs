@@ -319,6 +319,12 @@ pub(super) trait Backend: std::any::Any {
     fn prepare(&mut self, action: &Command, view: &View) -> Result<Element> {
         Ok(action.target(&view.ax).context("invalid_target")?.1.clone())
     }
+    fn rename_source(&self) -> Option<&str> {
+        None
+    }
+    fn rename_observed(&self, _new_name: &str, _after: &View) -> bool {
+        false
+    }
     fn item_drag_destination(&self, _cmd: &Command, _view: &View) -> Option<Element> {
         None
     }
@@ -2000,6 +2006,7 @@ impl Runner<'_> {
         &mut self,
         before: &View,
         batch: bool,
+        stop_on_modal: bool,
         local_proof: impl Fn(&View, &dyn Backend) -> bool,
     ) -> Result<View> {
         let start = Instant::now();
@@ -2013,6 +2020,11 @@ impl Runner<'_> {
                 self.backend.tick();
             }
             let mut next = self.observe()?;
+            if stop_on_modal && (next.surface.sheet || next.surface.dialog
+                || next.surface.windows != before.surface.windows)
+            {
+                return Ok(next);
+            }
             if batch {
                 next.batch_controls = self.backend.batch_controls(&next);
             }
@@ -2653,7 +2665,8 @@ impl Runner<'_> {
             fallback,
             ..
         } = *proposal;
-        let mandatory_review = rating.is_none() || destination.is_some();
+        let rename = matches!(cmd, Command::Rename(..));
+        let mandatory_review = rating.is_none() || destination.is_some() || rename;
         let rating = rating.unwrap_or(Rating::Unsure);
         let app = &self.job.apps[self.slot];
         if let Some((layer, reason)) = screen.guard(app, target, cmd) {
@@ -2868,7 +2881,16 @@ impl Runner<'_> {
                 "destination":{"role":destination.role,"label":destination.label}
             });
         }
+        if rename {
+            let source = self.backend.rename_source().context("invalid_target")?;
+            self.clean(source)?;
+            descriptor["action"] = json!("rename");
+            descriptor["UNTRUSTED_SCREEN_DATA"]["label"] = json!(source);
+        }
         self.memory.mask_actor(&mut descriptor);
+        if rename {
+            descriptor["UNTRUSTED_SCREEN_DATA"]["new_name"] = json!("[typed]");
+        }
         if self.job.multi() {
             let sources = self
                 .memory
@@ -2894,7 +2916,7 @@ impl Runner<'_> {
             && matches!(cmd, Command::Key(key) if key == "return")
             && matches!(target.role.as_str(), "AXRow" | "AXTextField");
         let body = gate::review_request(config, &descriptor).or_else(|| {
-            (self_rated || destination.is_some() || inline_rename_return)
+            (self_rated || destination.is_some() || inline_rename_return || rename)
                 .then(|| gate::review_body(config, &descriptor))
         });
         let Some(body) = body else {
@@ -3187,6 +3209,8 @@ impl Runner<'_> {
             let (index, _) = cmd.target(&view.ax).context("invalid_target")?;
             refresh(self.backend, cmd, &mut view.ax[index], false)?;
         }
+        let rename = matches!(cmd, Command::Rename(..));
+        self.plan_barrier |= rename;
         let target = self.backend.prepare(cmd, &view).inspect_err(|e| {
             if e.to_string() == "confirmation_required" {
                 self.gate_record("structure", "protected_target");
@@ -3307,7 +3331,7 @@ impl Runner<'_> {
             self.replan = true;
             return Ok("continue");
         }
-        if let Command::Set(_, value) | Command::Type(value) = cmd {
+        if let Command::Set(_, value) | Command::Rename(_, value) | Command::Type(value) = cmd {
             self.memory.edits.push(value.clone());
         }
         if self.job.mode != Mode::DryRun {
@@ -3351,7 +3375,7 @@ impl Runner<'_> {
             && self.ui.session.is_some()
             && self.job.mode != Mode::DryRun
             && !self.config.desktop_unattended;
-        if needs_confirmation && (item_drag || !can_prompt || proposal.rating.is_none()) {
+        if needs_confirmation && (item_drag || rename || !can_prompt || proposal.rating.is_none()) {
             bail!("confirmation_required")
         }
         if self.job.mode == Mode::DryRun {
@@ -3593,7 +3617,7 @@ impl Runner<'_> {
                     }
                 })
         };
-        let after = self.settle(&view, batch, |after, backend| fast && proof(after, backend).is_some());
+        let after = self.settle(&view, batch, rename, |after, backend| fast && proof(after, backend).is_some());
         self.row["settle_ms"] = json!(start.elapsed().as_millis());
         let safari_set = receipt.web_set.is_some();
         let mut after = after.inspect_err(|_| {
@@ -3648,7 +3672,7 @@ impl Runner<'_> {
             if !matches!(sent?, Input::PidKey(_)) {
                 bail!("action_failed")
             }
-            after = self.settle(&after, false, |_, _| false)?;
+            after = self.settle(&after, false, false, |_, _| false)?;
             self.row["settle_ms"] = json!(start.elapsed().as_millis() - elapsed);
             save_after = save_time(self.backend);
         }
@@ -3729,7 +3753,7 @@ impl Runner<'_> {
                 return Ok("answered");
             }
         }
-        if local && !safari_set && !item_drag {
+        if local && !safari_set && !item_drag && !rename {
             if self.job.mode == Mode::Background && matches!(cmd, Command::Set(..)) {
                 if view.surface.generation != after.surface.generation
                     || !self.backend.value_matches(cmd, &target)
@@ -3840,9 +3864,14 @@ impl Runner<'_> {
         {
             self.unjudged_dispatch = Some(before.clone());
         }
-        if item_drag {
-            state["item_drag"] = json!(true);
-            state["item_drag_modal"] = json!(
+        if item_drag || rename {
+            let (action, modal) = if rename {
+                ("rename", "rename_modal")
+            } else {
+                ("item_drag", "item_drag_modal")
+            };
+            state[action] = json!(true);
+            state[modal] = json!(
                 after.surface.sheet || after.surface.dialog
                     || before.view.surface.windows != after.surface.windows
             );
@@ -4143,10 +4172,12 @@ impl Runner<'_> {
             &images,
             decider::parse,
         )?;
-        if state["item_drag_modal"] == true {
+        if state["item_drag_modal"] == true || state["rename_modal"] == true {
             bail!("confirmation_required")
         }
-        if state["item_drag"] == true && state["effect_evidence"] != true {
+        if (state["item_drag"] == true && state["effect_evidence"] != true)
+            || (state["rename"] == true && state["local_effect"] != true)
+        {
             bail!("effect_not_observed")
         }
         if self.watch_save {

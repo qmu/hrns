@@ -19,6 +19,7 @@ mod background;
 pub(super) use background::inactive_save_candidate;
 mod drive;
 mod item_drag;
+mod rename;
 pub(super) mod escape;
 mod permissions;
 mod screen;
@@ -1032,6 +1033,7 @@ pub(super) struct Mac {
     unattended_background: bool,
     prepared: Option<Owned>,
     item_drag: Option<item_drag::ItemDrag>,
+    rename: Option<rename::Rename>,
     prepared_screen: Option<super::gate::Screen>,
     // Original and current AX numbers of a multi-app web field.
     web_set: Option<(usize, usize)>,
@@ -1195,6 +1197,7 @@ impl Mac {
             unattended_background: config.desktop_unattended && job.mode == Mode::Background,
             prepared: None,
             item_drag: None,
+            rename: None,
             prepared_screen: None,
             web_set: None,
             interactive,
@@ -1409,6 +1412,9 @@ impl Mac {
             drag.recheck(self, element, expected, *start)?;
             return drag.recheck_destination(self, *end);
         }
+        if matches!(cmd, Command::Rename(..)) {
+            return self.rename.as_ref().context("target_changed")?.recheck(self, element, expected);
+        }
         let w = self.window()?;
         // A sheet may obscure a retained button without changing its handle
         // or the single-window capture (child windows are excluded).
@@ -1492,9 +1498,14 @@ impl Mac {
         if !parent.belongs(self.target.pid) {
             return Err(Box::new(TargetChanged("window_identity")));
         }
-        let Some(sheet) = self.attached_sheet(parent)? else {
+        let sheet = self.attached_sheet(parent)?;
+        if sheet.is_none() && !self.rename.as_ref().is_some_and(|rename| {
+            rename.unexpected_window(self) == Some(true)
+        }) {
             return Ok((self.window()?, None));
-        };
+        }
+        // Keep observing the pinned parent if a rename brings up a separate
+        // dialog. The after-check will stop without interacting with it.
         let t = self.pinned_target(self.target.window)?;
         if !parent
             .rect()
@@ -1503,7 +1514,7 @@ impl Mac {
             return Err(Box::new(TargetChanged("window_identity")));
         }
         let w = Owned::new(unsafe { CFRetain(parent.0) }).unwrap();
-        Ok((w, Some(sheet)))
+        Ok((w, sheet))
     }
 }
 
@@ -1697,6 +1708,7 @@ impl Backend for Mac {
         self.verify_all_pins()?;
         self.prepared = None;
         self.item_drag = None;
+        self.rename = None;
         self.prepared_screen = None;
         self.web_set = None;
         if self.overlay.is_some() {
@@ -1902,6 +1914,8 @@ impl Backend for Mac {
         let mut msg = json!({"rect":rect, "text":label, "typing":matches!(cmd,Command::Type(_) | Command::Set(..))});
         if let Command::Key(key) = cmd {
             msg["key"] = json!(key);
+        } else if matches!(cmd, Command::Rename(..)) {
+            msg["rename"] = json!(true);
         }
         self.draw_feedback(msg)?;
         if let Some(markers) = &self.live_markers {
@@ -1994,8 +2008,10 @@ impl Backend for Mac {
         let mut scroll = Vec::new();
         let chat_planner = self.chat_planner;
         let driving = self.mode == Mode::Drive;
-        let mut dialog = chat_planner
-            && self.window.as_ref().is_some_and(|window| window.modal_role().is_some());
+        let watch_dialogs = chat_planner || self.rename.is_some();
+        let mut dialog = watch_dialogs
+            && (self.window.as_ref().is_some_and(|window| window.modal_role().is_some())
+                || self.rename.as_ref().is_some_and(|rename| rename.unexpected_window(self) == Some(true)));
         let start = Instant::now();
         for visited in 1..=512 {
             let Some(e) = queue.pop_front() else {
@@ -2019,7 +2035,7 @@ impl Backend for Mac {
                 multi,
                 self.mode == Mode::Background,
                 &mut slot.loss,
-                chat_planner.then_some(&mut dialog),
+                watch_dialogs.then_some(&mut dialog),
             );
             let element = element.or_else(|| {
                 if driving
@@ -2288,6 +2304,14 @@ impl Backend for Mac {
         self.prepared_screen.clone().context("target_changed")
     }
 
+    fn rename_source(&self) -> Option<&str> {
+        self.rename.as_ref().map(rename::Rename::source)
+    }
+
+    fn rename_observed(&self, new_name: &str, _: &View) -> bool {
+        self.rename.as_ref().is_some_and(|rename| rename.observed(self, new_name))
+    }
+
     fn item_drag_destination(&self, cmd: &Command, _: &View) -> Option<Element> {
         if matches!(cmd, Command::Drag(..)) {
             self.item_drag.as_ref().map(|drag| drag.target.clone())
@@ -2299,6 +2323,7 @@ impl Backend for Mac {
     fn prepare(&mut self, cmd: &Command, view: &View) -> Result<Element> {
         self.web_set = None;
         self.item_drag = None;
+        self.rename = None;
         if self.settings_read {
             bail!("target_denied")
         }
@@ -2321,7 +2346,14 @@ impl Backend for Mac {
         } else {
             None
         };
-        let (handle, target) = if let Some((handle, target, drag)) = item {
+        let (handle, target) = if let Command::Rename(_, name) = cmd {
+            let (index, target) = cmd.target(&view.ax).context("invalid_target")?;
+            let item = self.elements.get(index).context("invalid_target")?;
+            let prepared = rename::Rename::prepare(self, item, target, view, name)?;
+            let item = Owned::new(unsafe { CFRetain(item.0) }).context("invalid_target")?;
+            self.rename = Some(prepared);
+            (item, target.clone())
+        } else if let Some((handle, target, drag)) = item {
             self.item_drag = Some(drag);
             (handle, target)
         } else if self.mode == Mode::Background && !view.surface.sheet {
@@ -2520,6 +2552,10 @@ impl Backend for Mac {
             if !live() {
                 bail!("cancelled")
             }
+        }
+        if let Command::Rename(_, name) = cmd {
+            return self.rename.as_ref().context("target_changed")?
+                .send(self, &element, expected, name, &validate, &live, first_input);
         }
         if let Some(drive) = &self.drive {
             if !drive::moves_pointer(cmd) {

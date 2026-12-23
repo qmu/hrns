@@ -62,17 +62,7 @@ impl Owned {
         .filter_map(|key| self.text(key))
         .any(|value| super::super::gate::protected_drop_name(&value))
             || self.attr("AXURL").is_some_and(|url| {
-                let string = if unsafe { CFGetTypeID(url.0) == CFURLGetTypeID() } {
-                    let string = unsafe { CFURLGetString(url.0) };
-                    (!string.is_null())
-                        .then(|| unsafe { CFRetain(string) })
-                        .and_then(Owned::new)
-                        .and_then(|value| value.as_text())
-                } else {
-                    url.as_text()
-                };
-                string
-                    .and_then(|url| document_path(url.trim_end_matches('/')))
+                Self::local_file_path(url)
                     .is_none_or(|path| {
                         path == "/Volumes"
                             || path.starts_with("/Volumes/")
@@ -85,6 +75,19 @@ impl Owned {
                                 .any(|part| matches!(part, ".Trash" | ".Trashes"))
                     })
             })
+    }
+
+    pub(super) fn local_file_path(url: Owned) -> Option<String> {
+        let string = if unsafe { CFGetTypeID(url.0) == CFURLGetTypeID() } {
+            let string = unsafe { CFURLGetString(url.0) };
+            (!string.is_null())
+                .then(|| unsafe { CFRetain(string) })
+                .and_then(Owned::new)
+                .and_then(|value| value.as_text())
+        } else {
+            url.as_text()
+        }?;
+        document_path(string.trim_end_matches('/'))
     }
 
     pub(super) fn item_list(&self, window: &Owned, pid: i32) -> Option<Owned> {
@@ -111,7 +114,7 @@ impl Owned {
         None
     }
 
-    fn current_item(&self, expected: &Element) -> bool {
+    pub(super) fn current_item(&self, expected: &Element) -> bool {
         let mut loss = ObservationLoss::default();
         self.describe_for_read(
             expected.id.clone(),

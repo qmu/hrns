@@ -51,7 +51,13 @@ impl Owned {
         }
     }
 
-    fn selected_range_is(&self, length: isize) -> bool {
+    pub(super) fn select_full_range(&self, length: isize) -> Result<()> {
+        let range = Range { location: 0, length };
+        let value = Owned::new(unsafe { AXValueCreate(4, &range) }).context("nonempty_unselectable")?;
+        self.set_attr("AXSelectedTextRange", value.0)
+    }
+
+    pub(super) fn selected_range_is(&self, length: isize) -> bool {
         let mut actual = Range {
             location: -1,
             length: -1,

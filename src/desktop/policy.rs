@@ -220,6 +220,7 @@ pub(super) enum Command {
     Press(usize),
     Focus(usize),
     Set(usize, String),
+    Rename(usize, String),
     Circle(usize, String),
     Label(Point, String),
     Arrow(Point, Point),
@@ -307,7 +308,7 @@ impl Element {
 pub fn line_shape(line: &str) -> &'static str {
     const VERBS: &[&str] = &[
         "wait", "circle", "label", "arrow", "drag", "scroll", "say", "click", "type", "key",
-        "app", "read", "press", "focus", "set", "done", "fail",
+        "app", "read", "press", "focus", "set", "rename", "done", "fail",
     ];
     fn known_verb(s: &str) -> bool {
         s.split_whitespace()
@@ -512,6 +513,10 @@ impl Command {
             "read" => Self::Read(id(rest)?),
             "press" => Self::Press(id(rest)?),
             "focus" => Self::Focus(id(rest)?),
+            "rename" => {
+                let (n, text) = rest.split_once(' ').context("missing name")?;
+                Self::Rename(id(n)?, quoted(text)?)
+            }
             "set" => {
                 let (n, text) = rest.split_once(' ').context("missing text")?;
                 if let [b'$', b'm', slot @ b'1'..=b'8'] = text.as_bytes() {
@@ -543,6 +548,7 @@ impl Command {
             Self::Press(n) => format!("press #{n}"),
             Self::Focus(n) => format!("focus #{n}"),
             Self::Set(n, _) => format!("set #{n}"),
+            Self::Rename(n, _) => format!("rename #{n}"),
             Self::Circle(n, _) => format!("circle #{n}"),
             Self::Label([x, y], _) => format!("label {x} {y}"),
             Self::Arrow([x, y], [a, b]) => format!("arrow {x} {y} {a} {b}"),
@@ -564,6 +570,7 @@ impl Command {
             | Self::Label(_, t)
             | Self::Say(t)
             | Self::Set(_, t)
+            | Self::Rename(_, t)
             | Self::Type(t)
             | Self::Done(t)
             | Self::Fail(t) => Some(t),
@@ -598,6 +605,7 @@ impl Command {
             Self::Click(p) | Self::Scroll(p, ..) => {
                 matches!(mode, Mode::Background | Mode::Drive) && contains(window, *p)
             }
+            Self::Rename(..) => mode == Mode::Drive,
             Self::Type(_) => matches!(mode, Mode::Background | Mode::Drive),
             Self::Key(key) => match mode {
                 Mode::Background => key_code(key).is_some() || key == "escape",
@@ -619,12 +627,14 @@ impl Command {
 
     pub fn target<'a>(&self, elements: &'a [Element]) -> Option<(usize, &'a Element)> {
         let n = match self {
-            Self::Press(n) | Self::Focus(n) | Self::Set(n, _) | Self::Circle(n, _) => *n,
+            Self::Press(n) | Self::Focus(n) | Self::Set(n, _) | Self::Circle(n, _)
+            | Self::Rename(n, _) => *n,
             _ => return None,
         };
         let e = elements.get(n.checked_sub(1)?)?;
         let permitted = match self {
             Self::Circle(..) => true,
+            Self::Rename(..) => item_role(&e.role),
             Self::Press(_) => e.press,
             Self::Focus(_) => e.focus,
             Self::Set(..) => e.set && matches!(e.role.as_str(), "AXTextField" | "AXTextArea"),

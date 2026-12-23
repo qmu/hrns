@@ -195,7 +195,7 @@ impl Runner<'_> {
             "appeared":{"static_text":difference(text, prior_text), "controls":difference(&after.ax, ax)},
             "disappeared":{"static_text":difference(prior_text, text), "controls":difference(ax, &after.ax)}
         });
-        if let Command::Set(_, value) | Command::Type(value) = cmd {
+        if let Command::Set(_, value) | Command::Rename(_, value) | Command::Type(value) = cmd {
             item["value"] = json!(value);
         }
         if self.config.desktop_decider() == "chat"

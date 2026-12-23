@@ -29,6 +29,8 @@ pub(crate) mod pointer;
 #[cfg(any(target_os = "macos", test))]
 mod policy;
 #[cfg(any(target_os = "macos", test))]
+mod rename;
+#[cfg(any(target_os = "macos", test))]
 mod run;
 #[cfg(any(target_os = "macos", test))]
 mod spoken;

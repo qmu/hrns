@@ -9,6 +9,7 @@ enum Action {
     Read { id: usize },
     App { index: usize },
     Set { id: usize, text: String },
+    Rename { id: usize, text: String },
     SetFrom { id: usize, slot: u8 },
     Circle { id: usize, text: String },
     Label { point: Point, text: String },
@@ -40,6 +41,7 @@ pub(super) fn parse(line: &str) -> Result<Command> {
             index: index @ 1..=4,
         } => Command::App(index),
         Action::Set { id, text } => Command::Set(id, text),
+        Action::Rename { id, text } => Command::Rename(id, text),
         Action::SetFrom {
             id,
             slot: slot @ 1..=8,
@@ -69,4 +71,9 @@ pub(super) fn parse(line: &str) -> Result<Command> {
         bail!("confirmation_required")
     }
     Command::parse(&canonical)
+}
+
+#[test]
+fn rename_compact_command_round_trips() {
+    assert_eq!(parse(r#"{"command":"rename","id":1,"text":"cover.txt"}"#).unwrap().line(), r#"rename #1 "cover.txt""#);
 }

@@ -71,6 +71,7 @@ pub(super) fn moves_pointer(cmd: &Command) -> bool {
             | Command::Press(_)
             | Command::Focus(_)
             | Command::Set(..)
+            | Command::Rename(..)
     )
 }
 
@@ -503,6 +504,54 @@ impl Drive {
         self.post_pointer(app, &events, canvas, live, first_input)
     }
 
+    pub(super) fn rename_click(
+        &self,
+        app: &PinnedApp,
+        point: Point,
+        validate: &dyn Fn() -> Result<()>,
+        live: &dyn Fn() -> bool,
+        first: &mut Option<Input>,
+    ) -> Result<()> {
+        let events = self.pointer.mouse_events(self.nonce, app.target.window, point, None)?;
+        self.pointer.post_gesture(
+            app.driving, &events, live, first,
+            |_| validate(),
+            || unsafe { CGPreflightPostEventAccess() },
+            Self::current,
+            |tap, event| unsafe { CGEventPost(tap, event.0) },
+        )
+    }
+
+    pub(super) fn rename_keys(
+        &self,
+        app: &PinnedApp,
+        command: &Command,
+        validate: &dyn Fn() -> Result<()>,
+        first: &mut Option<Input>,
+    ) -> Result<()> {
+        self.send_keys(&app.target, command, &|| {
+            require_post_access(unsafe { CGPreflightPostEventAccess() })?;
+            validate()
+        }, first)
+    }
+
+    pub(super) fn cleanup_escape(&self) -> Result<Vec<Owned>> {
+        self.keys(53, 0, &[])
+    }
+
+    pub(super) fn send_cleanup_escape(&self, app: &PinnedApp, events: &[Owned]) -> Result<()> {
+        require_post_access(unsafe { CGPreflightPostEventAccess() })?;
+        let pid = app.target.pid;
+        let identity = process(pid)?;
+        if app.birth != (identity.pbi_start_tvsec, identity.pbi_start_tvusec) {
+            bail!("target_changed")
+        }
+        for event in events {
+            unsafe { CGEventPostToPid(pid, event.0) }
+        }
+        Ok(())
+    }
+
     pub(super) fn send_item_drag(
         &self,
         app: &PinnedApp,
@@ -534,18 +583,7 @@ impl Drive {
             || unsafe { CGPreflightPostEventAccess() },
             Self::current,
             |tap, event| unsafe { CGEventPost(tap, event.0) },
-            Some(&|| {
-                require_post_access(unsafe { CGPreflightPostEventAccess() })?;
-                let pid = app.target.pid;
-                let identity = process(pid)?;
-                if app.birth != (identity.pbi_start_tvsec, identity.pbi_start_tvusec) {
-                    bail!("target_changed")
-                }
-                for event in &escape {
-                    unsafe { CGEventPostToPid(pid, event.0) };
-                }
-                Ok(())
-            }),
+            Some(&|| self.send_cleanup_escape(app, &escape)),
         )
     }
 

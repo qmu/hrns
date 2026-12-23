@@ -240,6 +240,14 @@ pub(super) fn effect(
 ) -> Option<&'static str> {
     let same = before.surface.generation == after.surface.generation;
     match cmd {
+        Command::Rename(_, name)
+            if !after.surface.sheet
+                && !after.surface.dialog
+                && before.surface.windows == after.surface.windows
+                && backend.rename_observed(name, after) =>
+        {
+            Some("rename")
+        }
         Command::Set(..) if same && backend.value_matches(cmd, target) => Some("value"),
         Command::Set(n, text) if !same && !after.surface.sheet && !after.surface.frontmost => {
             // A changed tree still invalidates the batch in stable(). Never
