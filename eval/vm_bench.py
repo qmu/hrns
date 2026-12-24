@@ -160,6 +160,8 @@ def live_config(source, key):
     if source.keys() - allowed:
         raise BenchError("Unsupported VM config fields. Use a dedicated VM config.")
     guest = {k: v for k, v in source.items() if k != "base_url"}
+    # Name the planner, so that a config means the same on older and newer binaries.
+    guest.setdefault("desktop_planner", "screen")
     for field, names in (("elastic", {"models", "efforts", "max_output_tokens", "decision"}),
                          ("model_options", {"reasoning_effort", "temperature", "top_p", "verbosity"})):
         obj = guest.get(field, {})

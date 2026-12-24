@@ -523,7 +523,7 @@ def trial(base, app_info, opts, row, voice):
         wav, row["speech_ms"] = speech(base, voice, row["phrase"])
     work = base / "work"
     work.mkdir()
-    config = (dict(model="fixture", desktop_decider="chat", desktop_decider_model="fixture-planner",
+    config = (dict(model="fixture", desktop_planner="screen", desktop_decider="chat", desktop_decider_model="fixture-planner",
                    elastic=dict(models=["fixture-planner"])) if opts.offline else json.loads(opts.config.read_text()))
     config.update(desktop_allow_drive=opts.drive, desktop_unattended=True)
     trial_index = row.get("usage_trial_index")

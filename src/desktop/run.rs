@@ -3659,7 +3659,7 @@ fn execute_inner(
                 .clean(&job.goal)
                 .and_then(|_| job.apps.iter().try_for_each(|app| r.clean(app)))
                 .and_then(|_| {
-                    if r.joint.is_some() || (r.steps == 1 && config.desktop_planner == "joint"
+                    if r.joint.is_some() || (r.steps == 1 && config.joint_planner()
                         && job.mode == Mode::Background && r.start_joint(&mut session)?)
                     {
                         r.joint_step(&mut session)

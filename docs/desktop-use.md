@@ -166,9 +166,10 @@ For example, open a test document in TextEdit and request a preview.
 
 ### Plan across pinned windows
 
-Set `"desktop_planner":"joint"` in the parent config for background goals.
-The default is `"screen"`. Other modes, visual tasks, read-only questions
-and local shortcuts keep their existing routes.
+This is the default for background goals. Set `"desktop_planner":"screen"` in the
+parent config to go back to one window at a time. Naming a decision model in
+`desktop_decider` also keeps that route. Other modes, canvases, unreadable
+windows, read-only questions and local shortcuts keep their existing routes.
 
 The chat planner (optionally `desktop_decider_model`) receives the goal,
 typed additions, all pinned window names, controls, field values and text,

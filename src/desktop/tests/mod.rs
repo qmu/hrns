@@ -1068,9 +1068,7 @@ fn simulate(
     } else if backend.source.is_some() {
         config = mail_config();
     }
-    if backend.joint {
-        config.desktop_planner = "joint".into();
-    }
+    config.desktop_planner = Some(if backend.joint { "joint" } else { "screen" }.into());
     config.desktop_feedback_ms = backend.dwell;
     config.desktop_unattended = backend.unattended;
     config.model = backend.actor_model.unwrap_or("fixture-actor").to_owned();
@@ -1181,7 +1179,9 @@ fn stalled_call(phase: &str) -> (Value, Vec<Value>, Vec<Value>) {
     let mut config = Config::default();
     config.broker_socket = Some(socket);
     config.model = "fixture".into();
-    let stop = matches!(phase, "stop" | "stop_chat");
+    let joint = phase.ends_with("joint");
+    config.desktop_planner = Some(if joint { "joint" } else { "screen" }.into());
+    let stop = phase.starts_with("stop");
     let timeout = if stop { 1200 } else { 180 };
     config.desktop_call_timeout_ms = timeout;
     config.desktop_feedback_ms = 0;
@@ -1200,7 +1200,7 @@ fn stalled_call(phase: &str) -> (Value, Vec<Value>, Vec<Value>) {
         &config,
     )
     .unwrap();
-    let mut backend = Fake::default();
+    let mut backend = Fake { joint, unattended: joint, ..Fake::default() };
     let read_rows = || -> Vec<Value> {
         let run = fs::read_dir(root.join(".hrns/desktop-use"))
             .unwrap()

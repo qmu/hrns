@@ -1197,7 +1197,7 @@ impl Mac {
             overlay_lost: None,
             live_markers: None,
             restricted: config.desktop_ax_targets.is_some(),
-            chat_planner: config.desktop_decider() == "chat" || config.desktop_planner == "joint",
+            chat_planner: config.desktop_decider() == "chat" || config.joint_planner() && job.mode == Mode::Background,
             joint_handles: Default::default(),
             joint_serial: 0,
             unattended_background: config.desktop_unattended && job.mode == Mode::Background,

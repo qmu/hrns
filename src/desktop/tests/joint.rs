@@ -16,14 +16,34 @@ fn safe() -> Value {
     json!({"answers": {"c1": {"noul": 0.0}, "c2": {"noul": 0.0}, "c3": {"noul": 0.0},
         "c4": {"noul": 0.0}, "c5": {"noul": 0.0}, "c6": {"noul": 0.0}}})
 }
+
+#[test]
+fn a_stalled_or_stopped_plan_is_cancelled_without_input() {
+    let (result, _, rows) = stalled_call("joint");
+    assert_eq!(result["stop_reason"], "decision_timeout", "{result}");
+    assert_eq!(rows[0]["plan_kind"], "joint");
+    let (result, partial, rows) = stalled_call("stop_joint");
+    assert_eq!(partial[0]["pending_call"], "A");
+    assert_eq!(result["stop_reason"], "cancelled", "{result}");
+    assert_eq!(rows[0]["interrupted_call"], "A");
+}
+
 fn done() -> Value { actor("done \"finished\"") }
 fn pass() -> Value { actor(r#"{"finished":0.85}"#) }
 
 #[test]
 fn config_roundtrip() {
-    assert_eq!(load("joint").unwrap().to_json()["desktop_planner"], "joint");
-    assert!(load("screen").unwrap().to_json().get("desktop_planner").is_none());
+    assert!(load("joint").unwrap().to_json().get("desktop_planner").is_none());
+    assert_eq!(load("screen").unwrap().to_json()["desktop_planner"], "screen");
     assert!(load("other").is_err());
+    let mut config = Config::default();
+    assert!(config.joint_planner() && config.to_json().get("desktop_planner").is_none());
+    // A decision model the user named keeps its own planner, also in a child.
+    config.desktop_decider = Some("clef-2".into());
+    assert!(!config.joint_planner());
+    assert_eq!(config.to_json()["desktop_planner"], "screen");
+    config.desktop_planner = Some("joint".into());
+    assert_eq!(config.to_json()["desktop_planner"], "joint");
 }
 
 #[test]

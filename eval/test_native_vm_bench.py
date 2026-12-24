@@ -707,7 +707,8 @@ class HostOnlyProxy(unittest.TestCase):
                     command.assert_any_call("codesign", "--force", "--sign", "-", app)
                     guest, = [p for p in cmd if isinstance(p, Path) and p.name == "guest.json"]
                     self.assertEqual(json.loads(guest.read_text()), {
-                        "model": "chat-model", "base_url": "http://127.0.0.1:12345/dummy"})
+                        "model": "chat-model", "desktop_planner": "screen",
+                        "base_url": "http://127.0.0.1:12345/dummy"})
                 if cmd[0] == "ssh" and "--text" in cmd[-1]:
                     self.assertTrue(cmd[-1].startswith(vm.GUI + " open -W -n "))
                     self.assertIn("/BenchRunner.app --args " + vm.PYTHON, cmd[-1])
@@ -739,7 +740,7 @@ class HostOnlyProxy(unittest.TestCase):
         config = dict(model="chat-model", base_url="https://example.invalid/v1")
         url, guest = vm.live_config(config, "private-value")
         self.assertEqual(url.hostname, "example.invalid")
-        self.assertEqual(guest, dict(model="chat-model"))
+        self.assertEqual(guest, dict(model="chat-model", desktop_planner="screen"))
         for change in [dict(api_key="secret"), dict(model_options=dict(headers={"Authorization": "secret"})),
                        dict(base_url="http://example.invalid"), dict(base_url="https://user@example.invalid"),
                        dict(model="private-value"), dict(desktop_decider="clef-2"), dict(desktop_decider="jev"),

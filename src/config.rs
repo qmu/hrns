@@ -1006,7 +1006,7 @@ pub struct Config {
     #[cfg(feature = "full")]
     pub desktop_feedback_ms: u64,
     #[cfg(feature = "full")]
-    pub desktop_planner: String,
+    pub desktop_planner: Option<String>,
     #[cfg(feature = "full")]
     pub desktop_decider: Option<String>,
     #[cfg(all(feature = "full", feature = "http"))]
@@ -1147,7 +1147,7 @@ impl Default for Config {
             #[cfg(feature = "full")]
             desktop_feedback_ms: crate::desktop::pointer::DEFAULT_FEEDBACK_MS,
             #[cfg(feature = "full")]
-            desktop_planner: "screen".into(),
+            desktop_planner: None,
             #[cfg(feature = "full")]
             desktop_decider: None,
             #[cfg(all(feature = "full", feature = "http"))]
@@ -1562,9 +1562,9 @@ impl Config {
                     "desktop_feedback_ms" => c.desktop_feedback_ms = value.as_u64()
                         .filter(|n| *n <= 5000).context("desktop_feedback_ms must be 0..5000")?,
                     #[cfg(feature = "full")]
-                    "desktop_planner" => c.desktop_planner = value.as_str()
+                    "desktop_planner" => c.desktop_planner = Some(value.as_str()
                         .filter(|s| matches!(*s, "joint" | "screen"))
-                        .context("desktop_planner must be joint or screen")?.into(),
+                        .context("desktop_planner must be joint or screen")?.into()),
                     #[cfg(feature = "full")]
                     "desktop_decider" if value == "jev" => bail!("jev is no longer supported. Choose chat, clef-2, clef or clef-flash"),
                     #[cfg(feature = "full")]
@@ -1790,8 +1790,12 @@ impl Config {
             if self.desktop_feedback_ms != crate::desktop::pointer::DEFAULT_FEEDBACK_MS {
                 value["desktop_feedback_ms"] = json!(self.desktop_feedback_ms);
             }
-            if self.desktop_planner != "screen" {
-                value["desktop_planner"] = json!(self.desktop_planner);
+            // The decider is left out when it matches its own default, so a child
+            // could not tell that it was chosen. Name the planner that follows.
+            if !self.joint_planner() {
+                value["desktop_planner"] = json!("screen");
+            } else if self.desktop_decider.as_deref().is_some_and(|d| d != "chat") {
+                value["desktop_planner"] = json!("joint");
             }
             if let Some(name) = &self.desktop_decider && name != self.default_desktop_decider() {
                 value["desktop_decider"] = json!(name);
@@ -1925,6 +1929,16 @@ impl Config {
     #[cfg(feature = "full")]
     pub(crate) fn desktop_decider(&self) -> &str {
         self.desktop_decider.as_deref().unwrap_or_else(|| self.default_desktop_decider())
+    }
+
+    /// All pinned windows at once, unless the user chose the other planner or a
+    /// decision model for desktop use.
+    #[cfg(feature = "full")]
+    pub(crate) fn joint_planner(&self) -> bool {
+        match self.desktop_planner.as_deref() {
+            Some(name) => name == "joint",
+            None => self.desktop_decider.as_deref().is_none_or(|d| d == "chat"),
+        }
     }
 
     pub(crate) fn decision_route(&self, model: &str) -> bool {
