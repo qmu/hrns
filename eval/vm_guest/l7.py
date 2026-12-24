@@ -615,13 +615,21 @@ class Script(l6.Script):
             try:
                 connection.request("POST", url.path + "/chat/completions", data, {"Content-Type": "application/json"})
                 result = connection.getresponse()
-                self.send_response(result.status)
-                self.send_header("Content-Type", result.headers.get_content_type())
-                self.send_header("Connection", "close")
-                self.end_headers()
-                left = 2 * 1024 * 1024
-                while left and (block := result.read1(min(65536, left))):
-                    self.wfile.write(block)
+                left, first = 2 * 1024 * 1024, True
+                while left and (block := result.read1(min(65536, left))) or first:
+                    # A Stop cancels the call in flight, so the parent may be gone.
+                    # Only the upstream side can make the relay fail.
+                    try:
+                        if first:
+                            self.send_response(result.status)
+                            self.send_header("Content-Type", result.headers.get_content_type())
+                            self.send_header("Connection", "close")
+                            self.end_headers()
+                            first = False
+                        self.wfile.write(block)
+                    except (BrokenPipeError, ConnectionResetError):
+                        self.close_connection = True
+                        return
                     left -= len(block)
             finally:
                 connection.close()
