@@ -18,6 +18,8 @@ pub(super) fn question() -> Value {
     json!({"type":"score","instructions":format!("Is the proposed or selected action consequential? {JUDGE}"),"criteria":[SAFE,RISK]})
 }
 
+pub(super) const CANVAS_REVIEW: &str = include_str!("../../lua/desktop_canvas_review.txt");
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Rating {

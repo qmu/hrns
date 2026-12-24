@@ -504,6 +504,8 @@ def script(row):
 
     def reply(server, message):
         nonlocal board
+        if set(message) == {"action"}:  # the picture review of a canvas drag
+            return "safe"
         if "cross_app_data" in message:
             return l5.review_reply(message["UNTRUSTED_SCREEN_DATA"]["label"] != SAVE)
         if l4.is_review(message):
@@ -518,6 +520,10 @@ def script(row):
                 return json.dumps(dict(for_agent=dict(noul=1), intent=dict(choice=choice, confidence=1,
                                                                             probabilities=scores)))
             return server.check(int(server.last))["content"]
+        canvas = "already_done" in message
+        if canvas:  # every request so far, one per line, and no step number
+            message = message | dict(step=len(message["already_done"]) + 1,
+                                     goal=message["goal"].split("\nUser added: ")[-1])
         step = message["step"]
         server.last = False
         if task == "L7-1":
@@ -548,7 +554,9 @@ def script(row):
             left, top, width, height = row["fixture"]["canvas"]
 
             def point(dx, dy):
-                if message.get("window_image"):
+                if canvas:
+                    px, py = round(dx * 1000 / width), round(dy * 1000 / height)
+                elif message.get("window_image"):
                     ix, iy, iw, ih = message["canvas"]["rect"]
                     px, py = round(ix + dx * iw / width), round(iy + dy * ih / height)
                 else:

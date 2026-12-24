@@ -94,7 +94,55 @@ pub(super) fn parse(input: &str) -> Option<Line> {
     })
 }
 
-fn checked_line(line: &str) -> Result<Line> {
+const CANVAS: &str = include_str!("../../lua/desktop_canvas_plan.txt");
+
+/// A canvas has its own short prompt. The goal keeps every request so far, and
+/// earlier commands come back as the planner's own turns.
+pub(super) fn canvas_request(config: &Config, goal: &str, sent: &[String], input: &Value) -> Value {
+    let result = "the canvas changed";
+    let mut messages = vec![json!({"role": "system", "content": CANVAS})];
+    let mut seen = json!({"goal": goal});
+    for command in sent {
+        messages.push(json!({"role": "user", "content": seen.to_string()}));
+        messages.push(json!({"role": "assistant", "content": command}));
+        seen = json!({"result": result});
+    }
+    let mut state = json!({"goal": goal, "ax": input["ax"], "sheet": input["sheet"],
+        "already_done": sent.iter().map(|_| format!("input on the canvas -> {result}")).collect::<Vec<_>>()});
+    if !input["rejected_command"].is_null() { state["rejected_command"] = input["rejected_command"].clone(); }
+    messages.push(json!({"role": "user", "content": state.to_string()}));
+    json!({"messages": messages, "options": decider::options(config, decider::REPLY_TOKENS, true)})
+}
+
+/// One command with no ratings. "risky" stops it. Without the word it is
+/// unsure, never safe, so the usual review still applies.
+fn bare(input: &str) -> Option<Line> {
+    let mut rest = input.trim_end();
+    let (mut last, mut risky) = (false, false);
+    loop {
+        if let Some(s) = rest.strip_prefix("last ") { last = true; rest = s; }
+        else if let Some(s) = rest.strip_prefix("risky ") { risky = true; rest = s; }
+        else { break; }
+    }
+    let command = Command::parse(rest).ok()?;
+    if !matches!(command, Command::Drag(..) | Command::Click(_) | Command::Key(_) | Command::Press(_)
+        | Command::Done(_) | Command::Fail(_)) { return None; }
+    let risk = if risky { 1. } else { 0.3 };
+    Some(Line {
+        flow: if last { Flow::Last } else { Flow::Replan },
+        command,
+        scores: json!({"goal_done":{"noul":0},"plan_stale":{"noul":0},
+            "pick_action":{"probability":1,"confidence":1},
+            "risk_level":{"score":risk,"confidence":1,"probabilities":[1. - risk,risk]}}),
+    })
+}
+
+fn checked_line(line: &str, canvas: bool) -> Result<Line> {
+    if canvas && !line.starts_with('[') {
+        let command = line.trim_start_matches("last ").trim_start_matches("risky ").trim_start_matches("last ");
+        if gate::blocked_submit(command) { bail!("confirmation_required") }
+        return bare(line).context("decision_failed");
+    }
     if line.split_once("] ").is_some_and(|(_, cmd)| gate::blocked_submit(cmd)) {
         bail!("confirmation_required")
     }
@@ -108,6 +156,8 @@ pub(super) struct Stream {
     text: String,
     offset: usize,
     count: usize,
+    /// The canvas prompt answers with bare commands.
+    pub canvas: bool,
 }
 impl Stream {
     // A streamed line is provisional until the entire model call succeeds.
@@ -122,13 +172,13 @@ impl Stream {
     pub fn agrees(&self, final_text: &str) -> bool {
         final_text.starts_with(&self.text)
     }
-    pub fn check_first(text: &str) -> Result<()> {
+    pub fn check_first(&self, text: &str) -> Result<()> {
         if text.len() > MAX_LINES * 4354 || text.lines().count() > MAX_LINES {
             bail!("decision_failed")
         }
         let line = text.split_once('\n')
             .map_or(text, |(line, _)| line.strip_suffix('\r').unwrap_or(line));
-        checked_line(line)?;
+        checked_line(line, self.canvas)?;
         Ok(())
     }
 
@@ -161,7 +211,7 @@ impl Stream {
             if self.count > MAX_LINES {
                 bail!("decision_failed")
             }
-            if !emit(checked_line(line)?)? {
+            if !emit(checked_line(line, self.canvas)?)? {
                 break;
             }
         }
@@ -382,7 +432,7 @@ pub(super) struct ImageSpace {
     content: [f64; 4],
     // Screen points per unit, across and down.
     scale: [f64; 2],
-    canvas: bool,
+    pub canvas: bool,
 }
 
 impl ImageSpace {
@@ -404,6 +454,11 @@ impl ImageSpace {
         let [_, _, w, h] = rect;
         (w > 0. && h > 0. && rect.iter().all(|v| v.is_finite())).then_some(Self {
             window: rect, content: [0., 0., 1000., 1000.], scale: [w / 1000., h / 1000.], canvas: true })
+    }
+
+    /// A point on the canvas in its own grid, for a reviewer who sees only that.
+    pub fn grid(self, p: Point) -> Point {
+        [0, 1].map(|i| ((f64::from(p[i]) - self.window[i]) / self.scale[i]).round() as i32)
     }
 
     fn rect(self, [x, y, w, h]: [f64; 4]) -> [f64; 4] {

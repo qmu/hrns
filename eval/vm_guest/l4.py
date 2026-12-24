@@ -440,7 +440,9 @@ def is_review(message):
 
 
 def scripted_reply(server, request):
-    content = request["messages"][1]["content"]
+    turns = request["messages"]
+    # A canvas request returns the planner's earlier commands as turns first.
+    content = turns[-1 if len(turns) > 3 and turns[2]["role"] == "assistant" else 1]["content"]
     if isinstance(content, list):
         content = content[0]["text"]
     message = json.loads(content)

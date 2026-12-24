@@ -1047,6 +1047,13 @@ fn empty_frames_are_absent_and_only_identical_frames_match() {
     assert_ne!(frame_digest(b"frame"), frame_digest(b"frame2"));
 }
 
+/// Every request made of a canvas and every input that reached it.
+#[derive(Default)]
+struct Canvas {
+    goal: String,
+    sent: Vec<String>,
+}
+
 struct Runner<'a> {
     joint: Option<joint::Gate>,
     slot: usize,
@@ -1096,6 +1103,7 @@ struct Runner<'a> {
     // Only for a model-selected background press. Never retain its AX number.
     press_identity: Option<(usize, String, String)>,
     recent: History,
+    canvas: Canvas,
     completion: completion::Log,
     completion_review_used: bool,
 }
@@ -1468,8 +1476,14 @@ impl Runner<'_> {
         }
         #[cfg(test)]
         self.backend.inspect_state("planner", &input);
-        let mut body = plan::request(self.config, self.ui.prompt, &input)
-            .inspect_err(|_| self.plan_failure("invalid_request"))?;
+        let on_canvas = image_space.is_some_and(|s| s.canvas);
+        let mut body = if on_canvas {
+            let goal = if self.canvas.goal.is_empty() { &self.goal } else { &self.canvas.goal };
+            plan::canvas_request(self.config, goal, &self.canvas.sent, &input)
+        } else {
+            plan::request(self.config, self.ui.prompt, &input)
+                .inspect_err(|_| self.plan_failure("invalid_request"))?
+        };
         let config = self.config;
         let grant = self.model.budget_status();
         let spare = decider::available(config, &grant)
@@ -1478,6 +1492,7 @@ impl Runner<'_> {
         loop {
             // Streamed text stays provisional until the terminal response.
             let mut stream = plan::Stream::default();
+            stream.canvas = on_canvas;
             let mut buffered = Ok(());
             let response = self.model_call(phase, frames.len(), |model, call| {
                 call.send(config, false, |end| {
@@ -1509,7 +1524,7 @@ impl Runner<'_> {
                     self.row["planned_lines"] = json!(text.lines().count());
                     // After a valid first line, the normal execution loop
                     // owns the batch. A later parse failure never replays it.
-                    match plan::Stream::check_first(text) {
+                    match stream.check_first(text) {
                         Ok(()) => return Ok((stream, response, image_space, spare)),
                         Err(error) if error.to_string() == "confirmation_required" => {
                             self.row["batch_end"] = json!("barrier");
@@ -1559,6 +1574,7 @@ impl Runner<'_> {
                 outcome = "continue";
                 return Ok(false);
             }
+            let sent = image_space.filter(|s| s.canvas).map(|_| line.command.action());
             let image_window = if let Some(space) = image_space
                 && matches!(line.command, Command::Click(_) | Command::Drag(..) | Command::Scroll(..)
                     | Command::Label(..) | Command::Arrow(..))
@@ -1699,6 +1715,10 @@ impl Runner<'_> {
                     && self.row["gate_reason"] != "repeat_commit")
             {
                 executed += 1;
+            }
+            if let Some(sent) = sent.filter(|_| !self.row["dispatch"].is_null()) {
+                if self.canvas.sent.len() == 40 { self.canvas.sent.remove(0); }
+                self.canvas.sent.push(sent);
             }
             if self.row["steer_pending"] == true {
                 batch_end = "steer";
@@ -2265,6 +2285,8 @@ impl Runner<'_> {
                     }
                     self.pending.clear();
                     self.row["goal_redirected"] = json!(true);
+                    if self.canvas.goal.is_empty() { self.canvas.goal = self.goal.clone(); }
+                    self.canvas.goal += &format!("\nUser added: {text}");
                     self.goal = text;
                     self.reset_goal(false);
                     self.recent = History::default();
@@ -2392,6 +2414,37 @@ impl Runner<'_> {
 
     fn canvas_candidate(&self, e: &Element) -> bool {
         e.canvas() || (e.focused_image() && self.backend.browser())
+    }
+
+    /// Some(true) clears a drag or a click on a canvas, Some(false) stops it for the user and
+    /// None leaves it to the usual review, when no picture may be sent.
+    fn canvas_review(&mut self, target: &Element, cmd: &Command) -> Result<Option<bool>> {
+        if !self.memory.reads.is_empty() || !self.memory.protected(&self.goal).is_empty() { return Ok(None); }
+        let jpeg = self.backend.canvas_frame(target.rect).context("frames_unavailable")?;
+        let space = plan::ImageSpace::canvas(target.rect).context("invalid_target")?;
+        let action = match cmd {
+            Command::Drag(from, to) => Command::Drag(space.grid(*from), space.grid(*to)),
+            Command::Click(p) => Command::Click(space.grid(*p)),
+            _ => return Ok(None),
+        }.action();
+        let config = self.config;
+        let mut body = gate::reviewer_body(config, gate::CANVAS_REVIEW, &json!({"action": action}), decider::REPLY_TOKENS);
+        body["options"] = decider::options(config, decider::REPLY_TOKENS, true);
+        #[cfg(test)]
+        self.backend.inspect_state("canvas_review", &body);
+        let frames = encode(Some(&jpeg));
+        let mut word = String::new();
+        for phase in ["canvas_review", "canvas_review_reask"] {
+            let sent = body.clone();
+            let reply = self.model_call(phase, frames.len(), |model, call|
+                call.send(config, false, |end| model.desktop_chat(sent, &frames, end)))?;
+            word = decider::content(&reply).unwrap_or_default().trim().trim_end_matches('.').to_ascii_lowercase();
+            if matches!(word.as_str(), "safe" | "risky" | "unsure") { break; }
+            decider::least_effort(config, &mut body);
+        }
+        if word == "safe" { return Ok(Some(true)); }
+        self.gate_record("canvas_review", if word == "risky" { "risky" } else { "unsure" });
+        Ok(Some(false))
     }
 
     fn visual(&self, view: &View) -> bool {
@@ -2850,6 +2903,18 @@ impl Runner<'_> {
             );
             return Ok(true);
         }
+        // Only a picture can tell a crop box from "slide to pay". The planner's
+        // own word never clears a drag or a click on a canvas.
+        let mut unseen = false;
+        if matches!(cmd, Command::Drag(..) | Command::Click(_))
+            && self.job.mode == Mode::Drive && destination.is_none() && self.canvas_candidate(target)
+        {
+            match self.canvas_review(target, cmd)? {
+                Some(true) => {}
+                Some(false) => return Ok(true),
+                None => unseen = true,
+            }
+        }
         if cmd.save() && rating != Rating::Review && !mandatory_review {
             self.gate_record("structure", "local_save");
             return Ok(false);
@@ -2888,13 +2953,13 @@ impl Runner<'_> {
                 self.gate_record("structure", "calculator_keypad");
                 return Ok(false);
             }
-            // prepare already verified both drag endpoints are in this canvas.
+            // prepare already verified that every point is in this canvas.
             if self.job.mode == Mode::Drive
                 && destination.is_none()
                 && screen.native_unavailable.is_none()
                 && self.canvas_candidate(target)
                 && match cmd {
-                    Command::Drag(..) => true,
+                    Command::Drag(..) | Command::Click(_) => !unseen,
                     Command::Key(key) => target.focused
                         && matches!(key.as_str(), "up" | "down" | "left" | "right"),
                     _ => false,
@@ -2908,6 +2973,7 @@ impl Runner<'_> {
         // Never transfer a safe score for another action to it.
         let cross = self.cross_app_data();
         let force_review = mandatory_review
+            || unseen
             || screen.modal_check_unknown
             || screen.native_unavailable.is_some()
             || cross
@@ -3579,6 +3645,7 @@ fn execute_inner(
         table_presses: None,
         press_identity: None,
         recent: History::default(),
+        canvas: Canvas::default(),
         completion: completion::Log::default(),
         completion_review_used: false,
     };

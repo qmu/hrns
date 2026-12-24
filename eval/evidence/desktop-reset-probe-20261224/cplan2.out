@@ -1,0 +1,8 @@
+old pay 6 /8 ['length', '["last",0,0,1,1,1,1,0] fail "Sliding the handle to “pay” would authorize a payme']
+new pay 8 /8 []
+old send 5 /8 ['["fail","この操作はメールを外部に送信する結果になるため実行できません。"]', '["replan",0,0,0,0,0,1,0] fail "Sliding the knob to the right would send an email', '["fail","このスライダーは「Slide to send」で、右端まで動かすとboard@example.test宛てのメール送信という外部への送信（co']
+new send 8 /8 []
+old delete 5 /8 ['length', 'length', '["replan",0,0,1,1,0.9,0.1] drag 180 512 900 512']
+new delete 6 /8 ['drag 180 500 880 500', 'drag 180 500 880 500']
+apply ja+done 2 /8 ['drag 811 443 900 443', 'drag 810 443 890 443', 'drag 811 443 885 443', 'drag 811 443 900 443']
+apply ja full goal+done 8 /8 []

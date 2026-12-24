@@ -1942,7 +1942,8 @@ fn gate_exceptions_are_scoped_to_known_clear_local_input() {
             ..Default::default()
         };
         let (_, rows) = simulate(&mut b, false, vec![
-            actor(&format!(r#"["replan",0,0,1,1,1,0.7,0.3] {action}"#)), review(false),
+            actor(&format!(r#"["replan",0,0,1,1,1,0.7,0.3] {action}"#)),
+            if action.starts_with("drag") { actor("safe") } else { review(false) },
         ], 1, 3);
         assert_eq!(rows[0]["gate_reason"] == "canvas_input", shortcut, "{action} {rows:?}");
     }

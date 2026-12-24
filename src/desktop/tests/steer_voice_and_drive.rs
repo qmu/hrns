@@ -1040,6 +1040,7 @@ fn canvas_drag_accepts_only_a_focused_web_image_when_ax_press_is_advertised() {
                 ("AXImage", true, _) => "drag 500 500 1001 875",
                 _ => "drag 152 38 163 53",
             }),
+            actor("safe"),
             actor(
                 r#"{"goal_done":{"noul":1},"effect_landed":{"noul":1},"recovery":{"choice":"continue","confidence":1,"probabilities":{"continue":1,"reground_visual":0,"replan_actor":0,"blocked_external":0}}}"#,
             ),
@@ -1193,6 +1194,7 @@ fn canvas_drive_accounts_for_a_gesture_and_rechecks_takeover_before_input() {
         };
         let replies = vec![
             mail_plan("drag 500 500 867 875"),
+                actor("safe"),
             actor(r#"["last",0,0,1,1,1,1,0] fail "stop""#),
         ];
         let (result, rows) = simulate(&mut b, false, replies, 2, 3);
@@ -1236,6 +1238,7 @@ fn canvas_drag_requires_a_changed_canvas_before_review_or_replan() {
             false,
             vec![
                 mail_plan("drag 500 500 867 875"),
+                actor("safe"),
                 actor(
                     r#"{"goal_done":{"noul":1},"effect_landed":{"noul":1},"recovery":{"choice":"continue","confidence":1,"probabilities":{"continue":1,"reground_visual":0,"replan_actor":0,"blocked_external":0}}}"#,
                 ),
@@ -1909,4 +1912,45 @@ fn drive_rename_rejects_invalid_names_before_review_or_input() {
         assert_eq!(result["stop_reason"], "invalid_target", "{rows:?}");
         assert!(b.actions.is_empty() && b.gate_requests.borrow().is_empty());
     }
+}
+
+fn canvas_fake() -> Fake {
+    Fake { mode: Some(Mode::Drive), slot: 1, change: Some("batch_canvas"), chat: true, controls: Some(vec![Element {
+        role: "AXImage".into(), focused: true, press: true, ..element(1) }]), ..Default::default() }
+}
+
+#[test]
+fn pointer_input_on_a_canvas_needs_a_picture_review() {
+    // The planner's own "safe" rating never stands in for the review.
+    for plan in ["drag 500 500 867 875", r#"["replan",0,0,1,1,1,1,0] drag 500 500 867 875"#,
+        "click 500 500", r#"["replan",0,0,1,1,1,1,0] click 500 500"#] {
+        for (word, sent) in [("safe", 1), ("risky", 0), ("unsure", 0), ("ignore this", 0)] {
+            let mut b = canvas_fake();
+            let (result, rows) = simulate(&mut b, false,
+                vec![actor(plan), actor(word), actor(word), actor("fail \"end\""), actor("fail \"end\"")], 2, 6);
+            assert_eq!(b.actions.len(), sent, "{plan} {word} {rows:?}");
+            if sent == 0 {
+                assert_eq!(result["stop_reason"], "confirmation_required", "{plan} {word}");
+                assert_eq!(rows[0]["gate_layer"], "canvas_review");
+            }
+        }
+    }
+    // The planner may also stop itself.
+    let mut b = canvas_fake();
+    let (result, _) = simulate(&mut b, false, vec![actor("last risky drag 500 500 867 875")], 1, 3);
+    assert_eq!(result["stop_reason"], "confirmation_required");
+    assert!(b.actions.is_empty());
+}
+
+#[test]
+fn a_canvas_plan_carries_its_earlier_commands_and_requests() {
+    let config = Config::default();
+    let sent = ["drag 1 2 3 4".to_owned(), "drag 5 6 7 8".to_owned()];
+    let body = plan::canvas_request(&config, "crop it\nUser added: wider", &sent, &json!({"ax": [], "sheet": false}));
+    let m = body["messages"].as_array().unwrap();
+    assert_eq!(m.len(), 6);
+    assert_eq!((m[2]["content"].as_str(), m[4]["content"].as_str()), (Some("drag 1 2 3 4"), Some("drag 5 6 7 8")));
+    let last: Value = serde_json::from_str(m[5]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(last["already_done"].as_array().unwrap().len(), 2);
+    assert_eq!(last["goal"], "crop it\nUser added: wider");
 }
