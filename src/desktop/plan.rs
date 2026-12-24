@@ -20,7 +20,9 @@ pub(super) fn request(config: &Config, grammar: &str, state: &Value) -> Result<V
         ""
     };
     let image = state.get("window_image").is_some();
-    let coordinates = if image {
+    let coordinates = if state["window_image"]["shows"] == "canvas" {
+        "The attached image shows only the canvas. Every coordinate you return runs from 0 to 1000 across its full width and from 0 to 1000 down its full height, whatever its shape. Use other controls by id."
+    } else if image {
         "Every rect, the window and every coordinate you return are pixels of the attached 1024x576 image. A rect is [left,top,width,height]; aim at its center."
     } else {
         SCREEN_COORDINATES
@@ -378,7 +380,9 @@ pub(super) fn selection_effect(
 pub(super) struct ImageSpace {
     window: [f64; 4],
     content: [f64; 4],
-    scale: f64,
+    // Screen points per unit, across and down.
+    scale: [f64; 2],
+    canvas: bool,
 }
 
 impl ImageSpace {
@@ -391,20 +395,28 @@ impl ImageSpace {
         let scale = (w / 1024.).max(h / 576.);
         let (width, height) = ((w / scale).min(1024.), (h / scale).min(576.));
         let content = [(1024. - width) / 2., (576. - height) / 2., width, height];
-        Some(Self { window, content, scale })
+        Some(Self { window, content, scale: [scale; 2], canvas: false })
+    }
+
+    /// The image is the canvas alone. Models place points well on a 0-1000
+    /// grid, and badly in the pixels of a padded picture of the whole window.
+    pub fn canvas(rect: [f64; 4]) -> Option<Self> {
+        let [_, _, w, h] = rect;
+        (w > 0. && h > 0. && rect.iter().all(|v| v.is_finite())).then_some(Self {
+            window: rect, content: [0., 0., 1000., 1000.], scale: [w / 1000., h / 1000.], canvas: true })
     }
 
     fn rect(self, [x, y, w, h]: [f64; 4]) -> [f64; 4] {
         [
-            (x - self.window[0]) / self.scale + self.content[0],
-            (y - self.window[1]) / self.scale + self.content[1],
-            w / self.scale,
-            h / self.scale,
+            (x - self.window[0]) / self.scale[0] + self.content[0],
+            (y - self.window[1]) / self.scale[1] + self.content[1],
+            w / self.scale[0],
+            h / self.scale[1],
         ]
     }
 
     pub fn observation(self, input: &mut Value) {
-        input["window_image"] = json!({"image_size":[1024,576]});
+        input["window_image"] = if self.canvas { json!({"shows":"canvas"}) } else { json!({"image_size":[1024,576]}) };
         input["window"] = json!(self.content.map(|v| v.round() as i64));
         let convert_rect = |entry: &mut Value| {
             if let Some(rect) = entry.get("rect").and_then(|v| serde_json::from_value(v.clone()).ok()) {
@@ -414,7 +426,12 @@ impl ImageSpace {
         };
         if let Some(ax) = input["ax"].as_array_mut() {
             for control in ax {
-                convert_rect(control);
+                if self.canvas {
+                    // Not in the picture, so a position would only mislead.
+                    control.as_object_mut().map(|c| c.remove("rect"));
+                } else {
+                    convert_rect(control);
+                }
             }
         }
         if let Some(canvas) = input.get_mut("canvas").filter(|v| v.is_object()) {
@@ -435,12 +452,18 @@ impl ImageSpace {
 
     pub fn command(self, cmd: &mut Command) -> Result<()> {
         let point = |p: &mut Point| -> Result<()> {
-            if !contains([0., 0., 1024., 576.], *p) || !contains(self.content, *p) {
+            // 1000 is the last point inside the canvas, not the first outside it.
+            let inside = if self.canvas { p.iter().all(|v| (0..=1000).contains(v)) } else { contains(self.content, *p) };
+            if !inside {
                 bail!("invalid_target")
             }
             for (axis, coordinate) in p.iter_mut().enumerate() {
                 *coordinate = (self.window[axis]
-                    + (f64::from(*coordinate) - self.content[axis]) * self.scale).round() as i32;
+                    + (f64::from(*coordinate) - self.content[axis]) * self.scale[axis]).round() as i32;
+                if self.canvas {
+                    let end = self.window[axis] + self.window[axis + 2];
+                    *coordinate = (*coordinate).min(end.ceil() as i32 - 1);
+                }
             }
             if !contains(self.window, *p) {
                 bail!("invalid_target")
@@ -463,6 +486,6 @@ pub(super) fn image_mapping(window: [f64; 4]) -> Option<Value> {
     let mapping = ImageSpace::new(window)?;
     Some(json!({
         "image_size":[1024,576], "image_origin":&mapping.content[..2],
-        "screen_origin":&window[..2], "screen_points_per_pixel":mapping.scale
+        "screen_origin":&window[..2], "screen_points_per_pixel":mapping.scale[0]
     }))
 }

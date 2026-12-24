@@ -1927,7 +1927,7 @@ fn gate_exceptions_are_scoped_to_known_clear_local_input() {
     }
 
     for (role, focused, action, shortcut) in [
-        ("AXCanvas", false, "drag 152 38 163 53", true),
+        ("AXCanvas", false, "drag 500 500 867 875", true),
         ("AXCanvas", true, "key left", true),
         ("AXCanvas", false, "key left", false),
         ("AXCanvas", true, "key return", false),

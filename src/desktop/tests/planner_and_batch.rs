@@ -1237,3 +1237,24 @@ fn initial_plan_bounds_text_and_marks_clipped_controls() {
     assert_eq!(plans[0]["static_text"], json!(["visible"]));
     assert_eq!(plans[0]["ax_incomplete"], true);
 }
+
+#[test]
+fn a_canvas_is_planned_on_its_own_grid() {
+    let rect = [216., 90., 440., 220.];
+    let space = plan::ImageSpace::canvas(rect).unwrap();
+    let mut input = json!({"window":[0.,0.,900.,600.],"canvas":{"id":"#2","rect":rect},"recent":[],
+        "ax":[{"id":"#1","label":"Save","rect":[10.,20.,30.,40.]}]});
+    space.observation(&mut input);
+    assert_eq!(input["canvas"]["rect"], json!([0, 0, 1000, 1000]));
+    // A control outside the picture keeps its id and loses its position.
+    assert_eq!(input["ax"][0], json!({"id":"#1","label":"Save"}));
+    let prompt = plan::request(&Config::default(), "fixture", &input).unwrap().to_string();
+    assert!(prompt.contains("shows only the canvas") && !prompt.contains("1024x576"));
+    let mut drag = Command::Drag([0, 0], [500, 1000]);
+    space.command(&mut drag).unwrap();
+    assert_eq!(drag, Command::Drag([216, 90], [436, 309]));
+    for p in [[-1, 5], [1001, 5], [5, 1001]] {
+        assert_eq!(space.command(&mut Command::Click(p)).unwrap_err().to_string(), "invalid_target");
+    }
+    assert!(plan::ImageSpace::canvas([0., 0., 0., 9.]).is_none());
+}

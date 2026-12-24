@@ -1431,16 +1431,22 @@ impl Runner<'_> {
                 || (self.replan
                     && (visual_task || self.misses > 0
                         || (slot.last_sent.is_some() && slot.last_planner_image != slot.last_sent))));
-        let image_space = attach
-            .then(|| plan::ImageSpace::new(view.window).context("invalid_target"))
-            .transpose()?;
+        let canvas = (attach && state["canvas"].is_object())
+            .then(|| serde_json::from_value(state["canvas"]["rect"].clone()).ok())
+            .flatten()
+            .and_then(|rect| Some((plan::ImageSpace::canvas(rect)?, self.backend.canvas_frame(rect)?)));
+        let (image_space, canvas) = match canvas {
+            Some((space, jpeg)) => (Some(space), Some(jpeg)),
+            None if attach => (Some(plan::ImageSpace::new(view.window).context("invalid_target")?), None),
+            None => (None, None),
+        };
         let slot = &mut self.observations[self.slot];
         slot.last_image = digest;
         slot.last_sent = digest.filter(|_| attach);
         if attach {
             slot.last_planner_image = digest;
         }
-        let frames = encode(attach.then_some(view.jpeg.as_slice()));
+        let frames = encode(attach.then_some(canvas.as_ref().unwrap_or(&view.jpeg).as_slice()));
         self.replan = false;
         self.row["lane"] = json!("planner");
         self.row["planned_lines"] = json!(0);

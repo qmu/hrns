@@ -1034,7 +1034,12 @@ fn canvas_drag_accepts_only_a_focused_web_image_when_ax_press_is_advertised() {
             ..Default::default()
         };
         let replies = vec![
-            mail_plan(&format!("drag 152 38 {} 53", if end == 36 { 163 } else { 166 })),
+            // Only a real canvas is sent alone, on its own 0-1000 grid.
+            mail_plan(match (role, focused, end) {
+                ("AXImage", true, 36) => "drag 500 500 867 875",
+                ("AXImage", true, _) => "drag 500 500 1001 875",
+                _ => "drag 152 38 163 53",
+            }),
             actor(
                 r#"{"goal_done":{"noul":1},"effect_landed":{"noul":1},"recovery":{"choice":"continue","confidence":1,"probabilities":{"continue":1,"reground_visual":0,"replan_actor":0,"blocked_external":0}}}"#,
             ),
@@ -1187,7 +1192,7 @@ fn canvas_drive_accounts_for_a_gesture_and_rechecks_takeover_before_input() {
             ..Default::default()
         };
         let replies = vec![
-            mail_plan("drag 152 38 163 53"),
+            mail_plan("drag 500 500 867 875"),
             actor(r#"["last",0,0,1,1,1,1,0] fail "stop""#),
         ];
         let (result, rows) = simulate(&mut b, false, replies, 2, 3);
@@ -1230,7 +1235,7 @@ fn canvas_drag_requires_a_changed_canvas_before_review_or_replan() {
             &mut b,
             false,
             vec![
-                mail_plan("drag 152 38 163 53"),
+                mail_plan("drag 500 500 867 875"),
                 actor(
                     r#"{"goal_done":{"noul":1},"effect_landed":{"noul":1},"recovery":{"choice":"continue","confidence":1,"probabilities":{"continue":1,"reground_visual":0,"replan_actor":0,"blocked_external":0}}}"#,
                 ),
