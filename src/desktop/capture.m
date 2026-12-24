@@ -111,6 +111,20 @@ bool desktop_window(const char *target, Target *out, CGWindowID pinned) {
 
 // Blocks capture only owned objects and scalar IDs. A timeout cannot leave a
 // completion handler writing through a pointer into the caller's stack.
+// The planning raster: the window in the middle of 1024x576, black around it.
+static CGImageRef centered(CGImageRef image) {
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef draw = space ? CGBitmapContextCreate(NULL, 1024, 576, 8, 0, space,
+        (CGBitmapInfo)kCGImageAlphaNoneSkipLast) : NULL;
+    CGColorSpaceRelease(space);
+    if (!draw) return NULL;
+    size_t w = CGImageGetWidth(image), h = CGImageGetHeight(image);
+    CGContextDrawImage(draw, CGRectMake((1024-(double)w)/2, (576-(double)h)/2, w, h), image);
+    CGImageRef out = CGBitmapContextCreateImage(draw);
+    CGContextRelease(draw);
+    return out;
+}
+
 size_t desktop_capture(pid_t pid, CGWindowID number, uint8_t *dst, size_t size, const double *canvas) {
     @autoreleasepool {
         if (@available(macOS 14.2, *)) {
@@ -129,22 +143,25 @@ size_t desktop_capture(pid_t pid, CGWindowID number, uint8_t *dst, size_t size, 
             if (dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 3*NSEC_PER_SEC)) || !target) return 0;
             SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:target];
             SCStreamConfiguration *config = [[SCStreamConfiguration alloc] init];
-            config.width = 1024;
-            config.height = 576;
-            config.scalesToFit = YES;
-            // The normal planning image retains its aspect ratio. For the
-            // local-only drag comparison map the window directly onto the
-            // fixed raster, without letterboxing. Crop before JPEG compression.
+            // Ask for exactly the window's shape. In any other shape macOS puts
+            // the window at the top left, not in the middle, and every point
+            // read from the picture is off by the padding.
+            CGRect frame = target.frame;
+            if (CGRectIsEmpty(frame)) return 0;
             BOOL compareCanvas = canvas != NULL;
-            config.preservesAspectRatio = !compareCanvas;
-            CGRect crop = CGRectMake(0, 0, config.width, config.height);
+            double fit = compareCanvas ? MIN(1, 2048/MAX(frame.size.width, frame.size.height))
+                                       : MIN(1024/frame.size.width, 576/frame.size.height);
+            size_t width = MAX(1, lround(frame.size.width*fit)), height = MAX(1, lround(frame.size.height*fit));
+            config.width = width;
+            config.height = height;
+            config.scalesToFit = YES;
+            config.preservesAspectRatio = NO;
+            CGRect crop = CGRectMake(0, 0, width, height);
             if (canvas) {
-                CGRect frame = target.frame;
-                if (CGRectIsEmpty(frame)) return 0;
                 for (int i = 0; i < 4; i++) if (!isfinite(canvas[i])) return 0;
                 CGRect region = CGRectMake(canvas[0], canvas[1], canvas[2], canvas[3]);
                 if (CGRectIsEmpty(region) || !CGRectContainsRect(frame, region)) return 0;
-                double sx = config.width / frame.size.width, sy = config.height / frame.size.height;
+                double sx = width / frame.size.width, sy = height / frame.size.height;
                 double x = ceil((canvas[0] - frame.origin.x) * sx);
                 double y = ceil((canvas[1] - frame.origin.y) * sy);
                 double right = floor((CGRectGetMaxX(region) - frame.origin.x) * sx);
@@ -158,8 +175,8 @@ size_t desktop_capture(pid_t pid, CGWindowID number, uint8_t *dst, size_t size, 
             __block NSData *jpeg = nil;
             [SCScreenshotManager captureImageWithFilter:filter configuration:config
                 completionHandler:^(CGImageRef image, NSError *error) {
-                    if (image && CGImageGetWidth(image)==1024 && CGImageGetHeight(image)==576) {
-                        CGImageRef region = compareCanvas ? CGImageCreateWithImageInRect(image, crop) : CGImageRetain(image);
+                    if (image && CGImageGetWidth(image)==width && CGImageGetHeight(image)==height) {
+                        CGImageRef region = compareCanvas ? CGImageCreateWithImageInRect(image, crop) : centered(image);
                         if (!region) {
                             dispatch_semaphore_signal(ready);
                             return;

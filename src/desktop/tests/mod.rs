@@ -78,6 +78,8 @@ struct Fake {
     incomplete: bool,
     stale_prefetch: bool,
     voice_goal: Option<&'static str>,
+    // How many times a target moves just before input.
+    moves: usize,
     lines: Vec<String>,
     choices: Vec<run::ReadChoice>,
     previews: Vec<Command>,
@@ -355,6 +357,10 @@ impl Backend for Fake {
         }
         if self.change == Some("no_keys") && matches!(cmd, Command::Key(_)) {
             bail!("unsupported_in_background")
+        }
+        if self.moves > 0 {
+            self.moves -= 1;
+            return Err(Box::new(run::TargetChanged("pid_or_window")));
         }
         if self.change == Some("memo_frame") {
             return Err(Box::new(run::TargetChanged("frame")));

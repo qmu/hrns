@@ -27,6 +27,8 @@ pub(super) struct Session {
     refused: bool,
     // The last change could not be read, so the next request carries the picture.
     look: bool,
+    // The request or the controls suggest that text alone is not enough.
+    visual: bool,
     plan_step: u64,
 }
 
@@ -106,7 +108,11 @@ impl Runner<'_> {
             let local = !self.job.multi() && self.ui.direct
                 && (spoken::shortcut(&self.goal, true).is_some()
                     || self.backend.complete_tree() && spoken::exact(&self.goal, &view.ax).is_some());
-            if local || self.visual(&view) || view.ax.iter().any(|e| self.canvas_candidate(e)) {
+            // Look instead of leaving: words such as "icon" or 形 in a request
+            // only mean that the picture may help.
+            s.visual |= self.visual(&view);
+            let blank = view.ax.is_empty() && self.backend.static_text().is_empty();
+            if local || blank || view.ax.iter().any(|e| self.canvas_candidate(e)) {
                 self.select_window(0)?;
                 return Ok(false);
             }
@@ -172,7 +178,7 @@ impl Runner<'_> {
     fn joint_frames(&self, s: &Session) -> Vec<Value> {
         let w = &s.windows[self.slot];
         let silent = w.data["static_text"].as_array().is_none_or(Vec::is_empty);
-        encode((!w.view.jpeg.is_empty() && (s.look || silent)
+        encode((!w.view.jpeg.is_empty() && (s.visual || s.look || silent)
             && self.memory.reads.is_empty() && self.memory.edits.is_empty()).then_some(&w.view.jpeg[..]))
     }
 
@@ -332,6 +338,11 @@ impl Runner<'_> {
                     _ => return Err(e),
                 };
                 if !self.row["dispatch"].is_null() { return Err(e); }
+                if step.when.is_some() && e.to_string() == "target_changed" {
+                    // The moment has come. Check everything again and press, without another plan.
+                    s.queue.push_front(Step { when: None, ..step.clone() });
+                    return Ok("continue");
+                }
                 let fresh = self.observe()?;
                 s.windows[slot] = self.snapshot(fresh, self.steps, false)?;
                 s.stop_list(problem);

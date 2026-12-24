@@ -187,7 +187,8 @@ fn fallback_shortcuts_and_trim() {
     let mut b = Fake { voice_goal: Some("read this"), lines: vec!["local".into()], ..fake() };
     let (r, _) = simulate(&mut b, false, vec![], 1, 1);
     assert_eq!(r["answer"], "local");
-    let mut b = Fake {incomplete: true, ..fake()};
+    // Nothing readable at all still needs the old planner's coordinates.
+    let mut b = Fake {incomplete: true, controls: Some(vec![]), lines: vec![], ..fake()};
     let (_, rows) = simulate(&mut b, false, vec![decision(), landed()], 1, 2);
     assert!(rows[0]["plan_kind"].is_null());
     let mut b = Fake {lines: vec!["a".repeat(65536)], ..fake()};
@@ -432,4 +433,25 @@ fn a_calculator_shows_only_the_keys_in_scope() {
     let can = json!({"can": ["press"]});
     let w = Window { view, ids: vec![], recent: 0, calculator: true, data: json!({"controls": [can, can, {}]}) };
     assert_eq!(w.keypad(), "-7");
+}
+
+#[test]
+fn a_visual_word_or_a_partial_tree_adds_the_picture_and_keeps_the_planner() {
+    for (goal, incomplete, images) in [("レポートをJSON形式で書き出して", false, 1), ("Export the report", true, 1), ("Export the report", false, 0)] {
+        let mut b = Fake { voice_goal: Some(goal), incomplete, lines: vec!["Report".into()], ..fake() };
+        let (_, rows) = simulate(&mut b, false, vec![actor("fail \"end\"")], 1, 2);
+        assert_eq!(rows[0]["plan_kind"], "joint", "{goal}");
+        assert_eq!(rows[0]["image_counts"]["A"], images, "{goal} {rows:?}");
+    }
+}
+
+#[test]
+fn a_moved_target_after_when_is_pressed_again_without_a_plan() {
+    for (moves, presses) in [(1, 1), (9, 0)] {
+        let mut b = Fake { change: Some("ticks"), moves, ..fake() };
+        let (r, _) = simulate(&mut b, false, vec![actor(r#"when @1 "error rate" > 3 press @1#1"#), safe(), safe(), safe(), actor("fail \"end\"")], 6, 9);
+        assert_eq!(b.actions.len(), presses, "{r}");
+        // One more try only. After that the planner looks again.
+        assert_eq!(b.plans.borrow().len(), 2);
+    }
 }
