@@ -1082,6 +1082,7 @@ fn simulate(
         config.elastic =
             json!({"decision":{"max_calls":allowance,"models":{"clef-2":"cloudflare"}}});
     }
+    if backend.joint { config.elastic["efforts"] = json!(["low", "minimal"]); }
     if let Some(limit) = backend.actor_limit {
         config.max_requests = limit;
     }

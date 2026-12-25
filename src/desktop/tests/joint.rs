@@ -228,6 +228,24 @@ fn malformed_plans_reask_then_stop() {
 }
 
 #[test]
+fn only_a_plan_that_was_too_long_is_asked_again_with_less_effort() {
+    let mut long = actor("press @1#1");
+    long["choices"][0]["finish_reason"] = json!("length");
+    for (reply, effort, problem) in [
+        (long, json!("minimal"), json!("length")),
+        (actor("press @1#2"), Value::Null, json!("line 1: @1#2 cannot be used for press")),
+        // Words from the reply stay out of the log.
+        (actor("when @1 \"private words\" > 3 press @1#1"), Value::Null, json!("line 1: no single number is shown after")),
+    ] {
+        let mut b = fake();
+        let (r, rows) = simulate(&mut b, false, vec![reply, actor("fail \"end\"")], 3, 6);
+        assert_eq!(r["reason"], "actor_stopped", "{r}");
+        assert_eq!(rows[0]["reask_effort"], effort);
+        assert_eq!(rows[0]["reask_problem"], problem);
+    }
+}
+
+#[test]
 fn wait_and_check_do_not_hide_a_second_actionless_plan() {
     let mut b = fake();
     let (r, _) = simulate(&mut b, false, vec![actor("wait"), actor("wait"), actor("wait"), done(), actor(r#"{"finished":0.4}"#), done(), pass()], 9, 9);

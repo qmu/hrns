@@ -165,13 +165,18 @@ impl Runner<'_> {
                 }
                 decider::Reply::Unreadable(reason) => reason,
             };
+            let problem = s.problem.take().unwrap_or_else(|| reason.reason().into());
+            // Say why, but keep words of the reply or the screen out of the log.
+            self.row["reask_problem"] = json!(problem.split(['"', '\'', '`']).next().unwrap().trim_end());
             if s.idle >= IDLE { bail!("no_action") }
             if attempt > 0 || !self.reserve_reask(reason)? { bail!("decision_failed") }
-            let problem = s.problem.take().unwrap_or_else(|| reason.reason().into());
             state = joint::state(&self.goal, &s.windows, &s.history, Some(&problem))?;
             body["messages"].as_array_mut().unwrap().last_mut().unwrap()["content"] = json!(state.to_string());
             decider::Reask::remind(&mut body);
-            decider::least_effort(config, &mut body);
+            // A plan that names an unusable control needs more thought, not less.
+            if matches!(reason, decider::Reask::Length) && decider::least_effort(config, &mut body) {
+                self.row["reask_effort"] = json!("minimal");
+            }
         }
         unreachable!()
     }
