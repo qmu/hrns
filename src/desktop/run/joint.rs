@@ -112,7 +112,9 @@ impl Runner<'_> {
             // only mean that the picture may help.
             s.visual |= self.visual(&view);
             let blank = view.ax.is_empty() && self.backend.static_text().is_empty();
-            if local || blank || view.ax.iter().any(|e| self.canvas_candidate(e)) {
+            // Only the other planner can ask for Drive, and Drive is for one app.
+            let canvas = !self.job.multi() && view.ax.iter().any(|e| self.canvas_candidate(e));
+            if local || blank || canvas {
                 self.select_window(0)?;
                 return Ok(false);
             }

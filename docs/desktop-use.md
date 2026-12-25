@@ -168,7 +168,7 @@ For example, open a test document in TextEdit and request a preview.
 
 This is the default for background goals. Set `"desktop_planner":"screen"` in the
 parent config to go back to one window at a time. Naming a decision model in
-`desktop_decider` also keeps that route. Other modes, canvases, unreadable
+`desktop_decider` also keeps that route. Other modes, canvases in a single-app goal, unreadable
 windows, read-only questions and local shortcuts keep their existing routes.
 
 The chat planner (optionally `desktop_decider_model`) receives the goal,

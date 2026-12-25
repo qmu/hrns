@@ -475,3 +475,15 @@ fn a_moved_target_after_when_is_pressed_again_without_a_plan() {
         assert_eq!(b.plans.borrow().len(), 2);
     }
 }
+
+#[test]
+fn an_icon_in_one_of_several_windows_keeps_the_planner() {
+    // Finder shows files as focusable images. Drive is for one app, so a goal
+    // across apps gains nothing from the planner that can ask for it.
+    let icon = || Some(vec![element(1), Element { role: "AXImage".into(), label: "a.txt".into(), focus: true, press: false, ..element(2) }]);
+    for (apps, joint) in [(Some(vec!["Finder".into(), "Form".into()]), true), (None, false)] {
+        let mut b = Fake { apps, controls: icon(), ..fake() };
+        let (_, rows) = simulate(&mut b, false, vec![actor("fail \"end\"")], 1, 2);
+        assert_eq!(rows[0]["plan_kind"] == "joint", joint, "{rows:?}");
+    }
+}
