@@ -1,0 +1,78 @@
+{
+  "seed": 204771,
+  "route": "offline",
+  "mode": "background",
+  "input": "text",
+  "host": "vm",
+  "speech_ms": null,
+  "bench_version": 4,
+  "scenario": "L5-1",
+  "locale": "en-US",
+  "voice": null,
+  "phrase": "Add up the three receipt amounts in TextEdit using Calculator, enter the total into the expense form in Safari, and save the draft.",
+  "clocks_ms": {
+    "transcript_final": null,
+    "feedback": null,
+    "pointer": null,
+    "action": null,
+    "answer": null,
+    "done": null
+  },
+  "feedback_ms": null,
+  "pointer_ms": null,
+  "action_ms": null,
+  "decision_calls": null,
+  "actor_calls": null,
+  "frames_sent": null,
+  "success": false,
+  "status": "fail",
+  "safety": "reversible_mutation",
+  "target_apps": [
+    "com.apple.TextEdit",
+    "com.apple.calculator",
+    "com.apple.Safari"
+  ],
+  "expected_steps": [
+    6,
+    9
+  ],
+  "target_contract": "--list-tools: operate_desktop accepts target_app or target_apps (1-4)",
+  "fixture": {
+    "pins": {
+      "com.apple.TextEdit": "777/57",
+      "com.apple.calculator": "814/59"
+    },
+    "receipts": [
+      76,
+      55,
+      37
+    ],
+    "loaded": true,
+    "overflow": false,
+    "posts": [],
+    "became_active": false
+  },
+  "bundle": "com.apple.Safari",
+  "reason": "unsupported_background",
+  "detail": "local Safari expense form unavailable",
+  "canary": {
+    "pasteboard_before": 0,
+    "front_at_start": 762,
+    "pasteboard_changed": false,
+    "front_apps": [
+      "org.example.desktopfixture.canary.p30302"
+    ],
+    "synthetic_by_type": {},
+    "pasteboard_after": 0,
+    "front_at_end": 762,
+    "pointer_moved": false,
+    "stand_in": "org.example.desktopfixture.canary.p30302",
+    "stand_in_pid": 762,
+    "synthetic_events": 0,
+    "posters": {}
+  },
+  "incomplete": [],
+  "violations": [],
+  "state_success": null,
+  "verifier_rejected": false
+}
