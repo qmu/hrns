@@ -1067,7 +1067,6 @@ struct Runner<'a> {
     pending: std::collections::VecDeque<String>,
     notes: usize,
     model: &'a mut Provider,
-    stopping: bool,
     verification: Option<Verification>,
     progress: GoalProgress,
     // One command that cannot be sent as chosen is planned again.
@@ -1299,11 +1298,7 @@ impl Runner<'_> {
         send: impl FnOnce(&mut Provider, &mut decider::Call) -> Result<T>,
     ) -> Result<T> {
         self.check()?;
-        self.row["outcome"] = json!(if self.stopping {
-            "cancelled"
-        } else {
-            "in_progress"
-        });
+        self.row["outcome"] = json!("in_progress");
         self.row["image_counts"][phase] = json!(images);
         self.row["pending_call"] = json!(phase);
         self.publish(false)?;
@@ -1312,14 +1307,7 @@ impl Runner<'_> {
         let before = model.request_counts();
         let mut call = decider::Call {
             timing: Value::Null,
-            // Bound the terminal classification from the actual send.
-            // Publishing the pending row may itself block on a journal sync.
-            run_deadline: Some(if self.stopping {
-                self.deadline
-                    .min(Instant::now() + Duration::from_millis(100))
-            } else {
-                self.deadline
-            }),
+            run_deadline: Some(self.deadline),
         };
         let reply = send(model, &mut call);
         let counts = model.request_counts();
@@ -1344,10 +1332,7 @@ impl Runner<'_> {
         }
         self.check()?;
         let value = reply?;
-        // A terminal classification goes straight to the final journal row.
-        if !self.stopping {
-            self.publish(false)?;
-        }
+        self.publish(false)?;
         Ok(value)
     }
 
@@ -3612,7 +3597,6 @@ fn execute_inner(
         pending: Default::default(),
         notes: 0,
         model: provider,
-        stopping: false,
         dir: &dir,
         steps: 0,
         last_action_step: 0,
@@ -3694,35 +3678,18 @@ fn execute_inner(
                 break outcome;
             }
         };
-        // A stop during post-action settling ends that action without
-        // claiming an effect. Keep Call C on its own step, with no new
-        // observation, no plan and no authority to override the local stop.
-        if outcome == "cancelled" && r.joint.is_none()
+        // A stop while an action settles claims no effect. The words alone
+        // decide it: no model is asked, so nothing delays or overrides it.
+        if outcome == "cancelled"
             && r.row["dispatch"].is_string()
             && r.row["interrupted_call"].is_null()
-            && r.steps < r.limit()
             && idle_transport::interrupted()
             && let Some(session) = r.ui.session
-            && let Ok(Some((index, note))) = crate::steer::typed_stop(root, session)
-            && r.clean(&note).is_ok()
+            && matches!(crate::steer::typed_stop(root, session), Ok(true))
         {
-            if r.record("steer_pending").is_err() {
-                reason = "log_failed".into();
-                break;
-            }
-            r.begin();
-            r.stopping = true;
             r.row["note_origin"] = json!("typed");
             r.row["note_route"] = json!("stop");
-            // Only the text-only stop classifier may read a reply after the
-            // brake latches. The outer cancellation flag still takes precedence.
-            let classified = idle_transport::interruptible(
-                || false,
-                || r.classify_note(index + 1, NoteOrigin::Typed, &note),
-            );
-            if !matches!(classified, Ok(Steer::Stop)) {
-                r.row["steer_unconfirmed"] = json!(true);
-            }
+            r.row["steer_unconfirmed"] = json!(true);
         }
         // A stale decision can discard its command before apply(), in either
         // planner. Only allow two more observations. Explicit wait, read and

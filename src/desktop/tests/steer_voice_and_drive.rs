@@ -800,30 +800,19 @@ fn stop_after_ripple_prevents_dispatch() {
 }
 
 #[test]
-fn stop_during_settle_routes_without_another_observation() {
+fn a_typed_stop_during_settle_ends_the_run_without_asking_a_model() {
+    let redirect = json!({"answers":{"for_agent":{"noul":1},"intent":{"choice":"redirect_goal"}}});
     for text in ["Stop!", "ストップ、止めて！"] {
         let mut b = Fake { interactive: true, timed_notes: vec![(1, text)], ..Fake::default() };
-        let stop = json!({"answers":{"for_agent":{"noul":1},"intent":{"choice":"stop_now"}}});
-        let (result, rows) = simulate(&mut b, false, vec![decision(), stop], 2, 3);
-        assert_eq!(b.actions.len(), 1);
-        assert_eq!(b.ticks.get(), 1);
-        assert_eq!(b.observations, 1);
+        let (result, rows) = simulate(&mut b, false, vec![decision(), redirect.clone()], 3, 3);
+        assert_eq!((b.actions.len(), b.ticks.get(), b.observations), (1, 1, 1));
         assert_eq!(result["status"], "cancelled");
-        assert_eq!(rows[1]["decisions"]["C1"]["intent"]["choice"], "stop_now");
-        assert_eq!(rows[1]["outcome"], "cancelled");
-    }
-}
-
-#[test]
-fn stop_cannot_be_overridden_by_classification_or_a_missing_reply() {
-    let redirect = json!({"answers":{"for_agent":{"noul":1},"intent":{"choice":"redirect_goal"}}});
-    for replies in [vec![decision(), redirect], vec![decision()]] {
-        let mut b = Fake { interactive: true, timed_notes: vec![(1, "Stop!")], ..Fake::default() };
-        let (result, rows) = simulate(&mut b, false, replies, 3, 3);
-        assert_eq!(result["status"], "cancelled");
-        assert_eq!(rows[1]["steer_unconfirmed"], true);
-        assert!(rows[1]["goal_redirected"].is_null());
-        assert_eq!(b.actions.len(), 1);
+        assert_eq!(result["decision_calls"], 1);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["outcome"], "cancelled");
+        assert_eq!(rows[0]["note_route"], "stop");
+        assert_eq!(rows[0]["steer_unconfirmed"], true);
+        assert!(rows[0]["goal_redirected"].is_null());
     }
 }
 

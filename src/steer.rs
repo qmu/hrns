@@ -162,19 +162,19 @@ pub(crate) fn desktop_pending(root: &Path, session: &str, seen: usize) -> Result
 /// Only explicitly typed, standalone stop commands preempt a desktop
 /// request. Encrypted microphone notes still require speech classification.
 #[cfg(any(target_os = "macos", test))]
-pub(crate) fn typed_stop(root: &Path, session: &str) -> Result<Option<(usize, String)>> {
+pub(crate) fn typed_stop(root: &Path, session: &str) -> Result<bool> {
     let entries = desktop_spool(root, session)?.entries()?;
-    for (index, entry) in entries.iter().enumerate() {
+    for entry in &entries {
         let Some(text) = entry["text"].as_str() else { continue };
         let mut words = text.split(|c: char| c.is_whitespace() || "!,、。！.，".contains(c))
             .filter(|word| !word.is_empty()).peekable();
         if words.peek().is_some() && words.all(|word| {
             word.eq_ignore_ascii_case("stop") || matches!(word, "ストップ" | "止めて" | "とめて" | "やめて")
         }) {
-            return Ok(Some((index, text.to_owned())));
+            return Ok(true);
         }
     }
-    Ok(None)
+    Ok(false)
 }
 
 /// The parent only appends while a desktop tool owns the turn. Poll the
@@ -190,7 +190,7 @@ pub(crate) fn stop_probe(root: &Path, session: &str) -> Result<impl Fn() -> bool
         let Some(previous) = seen.get() else { return true };
         if let Ok(meta) = file.metadata()
             && meta.nlink() == 1 && meta.len() >= previous && meta.len() <= SPOOL_BYTES
-            && (meta.len() == previous || matches!(typed_stop(&path, &session), Ok(None)))
+            && (meta.len() == previous || matches!(typed_stop(&path, &session), Ok(false)))
         {
             seen.set(Some(meta.len()));
             return false;
