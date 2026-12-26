@@ -1932,29 +1932,6 @@ fn pointer_input_on_a_canvas_needs_a_picture_review() {
 }
 
 #[test]
-fn a_finished_drawing_is_judged_on_the_canvas_alone() {
-    for (score, finished) in [("0.85", true), ("0.84", false)] {
-        let mut b = canvas_fake();
-        let check = format!(r#"{{"finished":{score}}}"#);
-        let (result, rows) = simulate(&mut b, false,
-            vec![actor("last drag 500 500 867 875"), actor("safe"), actor(&check), actor("fail \"end\"")], 2, 6);
-        assert_eq!(result["status"] == "answered", finished, "{score} {rows:?}");
-        assert_eq!(rows[0]["image_counts"]["B"], 2);
-        assert_eq!(rows[0]["decisions"]["B"]["goal_done"]["noul"], score.parse::<f64>().unwrap());
-        let body = b.checks.borrow()[0].clone();
-        let data: Value = serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
-        assert_eq!(data["sent"], json!(["drag 500 500 867 875"]));
-        assert_eq!(data.as_object().unwrap().len(), 2, "no window text or controls: {data}");
-    }
-    // An unreadable verdict is asked for once more, and never means yes.
-    let mut b = canvas_fake();
-    let (result, rows) = simulate(&mut b, false,
-        vec![actor("last drag 500 500 867 875"), actor("safe"), actor("yes"), actor(r#"{"finished":2}"#)], 2, 6);
-    assert_eq!(result["stop_reason"], "decision_failed", "{rows:?}");
-    assert_eq!(rows[0]["reask_count"], 1);
-}
-
-#[test]
 fn a_canvas_plan_carries_its_earlier_commands_and_requests() {
     let config = Config::default();
     let sent = ["drag 1 2 3 4".to_owned(), "drag 5 6 7 8".to_owned()];

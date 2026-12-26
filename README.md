@@ -211,7 +211,7 @@ See [SECURITY.md](SECURITY.md) for the trust boundaries and open issues.
 - Compaction is lossy.
 - Undo puts back write/edit changes, and command changes to text files in a small workspace (up to about 5,000 entries and 4 MiB of text); larger ones are named, not restored. `/rewind` takes the last request off the conversation.
 - A root AGENTS.md is always read (up to 4 KiB); nested AGENTS.md, and a CLAUDE.md without AGENTS.md, need `--extensions +project`.
-- Prebuilt releases are not published; build from source.
+- Prebuilt releases cover macOS arm64 and Linux arm64 only; build from source elsewhere.
 
 ## Development
 

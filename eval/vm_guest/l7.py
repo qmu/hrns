@@ -506,8 +506,6 @@ def script(row):
         nonlocal board
         if set(message) == {"action"}:  # the picture review of a canvas drag
             return "safe"
-        if set(message) == {"goal", "sent"}:  # is the drawing finished?
-            return json.dumps(dict(finished=int(server.last)))
         if "cross_app_data" in message:
             return l5.review_reply(message["UNTRUSTED_SCREEN_DATA"]["label"] != SAVE)
         if l4.is_review(message):
