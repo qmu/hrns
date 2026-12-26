@@ -1052,6 +1052,9 @@ fn empty_frames_are_absent_and_only_identical_frames_match() {
 struct Canvas {
     goal: String,
     sent: Vec<String>,
+    // The picture the last plan saw, and the one before the last command.
+    shown: Option<([f64; 4], Vec<u8>)>,
+    before: Option<([f64; 4], Vec<u8>)>,
 }
 
 struct Runner<'a> {
@@ -1427,9 +1430,10 @@ impl Runner<'_> {
         let canvas = (attach && state["canvas"].is_object())
             .then(|| serde_json::from_value(state["canvas"]["rect"].clone()).ok())
             .flatten()
-            .and_then(|rect| Some((plan::ImageSpace::canvas(rect)?, self.backend.canvas_frame(rect)?)));
+            .and_then(|rect| Some((plan::ImageSpace::canvas(rect)?, rect, self.backend.canvas_frame(rect)?)));
+        self.canvas.shown = canvas.as_ref().map(|(_, rect, jpeg)| (*rect, jpeg.clone()));
         let (image_space, canvas) = match canvas {
-            Some((space, jpeg)) => (Some(space), Some(jpeg)),
+            Some((space, _, jpeg)) => (Some(space), Some(jpeg)),
             None if attach => (Some(plan::ImageSpace::new(view.window).context("invalid_target")?), None),
             None => (None, None),
         };
@@ -1704,6 +1708,7 @@ impl Runner<'_> {
             if let Some(sent) = sent.filter(|_| !self.row["dispatch"].is_null()) {
                 if self.canvas.sent.len() == 40 { self.canvas.sent.remove(0); }
                 self.canvas.sent.push(sent);
+                self.canvas.before = self.canvas.shown.take();
             }
             if self.row["steer_pending"] == true {
                 batch_end = "steer";
@@ -2399,6 +2404,50 @@ impl Runner<'_> {
 
     fn canvas_candidate(&self, e: &Element) -> bool {
         e.canvas() || (e.focused_image() && self.backend.browser())
+    }
+
+    /// Is a drawing finished? One question about the canvas before and after the last command.
+    /// The general questions took a small model past its reply limit. None leaves it to them:
+    /// for keys and other controls, or when no picture may be sent.
+    fn canvas_check(&mut self) -> Result<Option<Value>> {
+        let drawn = |s: &String| s.starts_with("drag ") || s.starts_with("click ");
+        if self.canvas.sent.is_empty() || !self.canvas.sent.iter().all(drawn)
+            || !self.memory.reads.is_empty() || !self.memory.protected(&self.goal).is_empty() { return Ok(None); }
+        let Some((rect, before)) = self.canvas.before.clone() else { return Ok(None) };
+        let after = self.backend.canvas_frame(rect).context("frames_unavailable")?;
+        let verdict = |changed: bool, p: f64| Ok(Some(json!({"effect_landed": {"noul": u8::from(changed)},
+            "goal_done": {"noul": p}, "recovery": {"choice": "continue"}})));
+        if before == after { return verdict(false, 0.); }
+        let config = self.config;
+        let goal = if self.canvas.goal.is_empty() { &self.goal } else { &self.canvas.goal };
+        let mut body = gate::reviewer_body(config, gate::CANVAS_CHECK,
+            &json!({"goal": goal, "sent": self.canvas.sent}), decider::REPLY_TOKENS);
+        body["options"] = decider::options(config, decider::REPLY_TOKENS, true);
+        self.clean(&body.to_string())?;
+        #[cfg(test)]
+        self.backend.inspect_state("B", &body);
+        let frames = [encode(Some(&before)), encode(Some(&after))].concat();
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Check { finished: f64 }
+        for phase in ["B", "B_reask"] {
+            let sent = body.clone();
+            let reply = self.model_call(phase, frames.len(), |model, call|
+                call.send(config, false, |end| model.desktop_chat(sent, &frames, end)))?;
+            let reason = match decider::text_reply(&reply)? {
+                decider::Reply::Read(text) => match serde_json::from_str::<Check>(text) {
+                    Ok(Check { finished }) if (0.0..=1.0).contains(&finished) => {
+                        self.row["decisions"]["B"] = json!({"effect_landed": {"noul": 1}, "goal_done": {"noul": finished}});
+                        return verdict(true, finished);
+                    }
+                    _ => decider::Reask::Format,
+                },
+                decider::Reply::Unreadable(reason) => reason,
+            };
+            if phase != "B" || !self.reserve_reask(reason)? { break; }
+            decider::Reask::remind(&mut body);
+        }
+        bail!("decision_failed")
     }
 
     /// Some(true) clears a drag or a click on a canvas, Some(false) stops it for the user and
@@ -3398,13 +3447,10 @@ impl Runner<'_> {
                 instructions.as_str().unwrap()
             ));
         }
-        let b = self.decide(
-            "B",
-            &state,
-            questions,
-            &images,
-            decider::parse,
-        )?;
+        let b = match self.canvas_check()? {
+            Some(b) => b,
+            None => self.decide("B", &state, questions, &images, decider::parse)?,
+        };
         if state["item_drag_modal"] == true || state["rename_modal"] == true {
             bail!("confirmation_required")
         }

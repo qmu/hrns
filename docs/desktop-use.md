@@ -539,6 +539,9 @@ admitted requests can cost money.
   tabs, with values masked. Redirects and new clauses reset history.
   Effect requires 0.60 and goal 0.85. Three consecutive misses stop the run.
   An external block despite a local effect counts as a miss.
+  For a single-app drawing made only of drags and clicks, B is one question
+  about the canvas before and after the last command and the commands sent.
+  An unchanged canvas is never finished.
 - Only after explicit actor `done` and successful local checks, a separate
   decision route can allow one fresh actor review per run for `reground_visual`,
   `effect_unconfirmed`, `goal_unconfirmed` or `verify_not_answered`. It sees
