@@ -2,7 +2,7 @@
 use super::{
     Conversation,
     models::{
-        anthropic_model_names, bundled_model_names, codex_catalog_names, gemini_key_stored,
+        anthropic_model_names, bundled_model_names, codex_catalog_names, gemini_key_stored, xai_key_stored,
         preferred_route_model, read_model_history, same_connection_model,
     },
 };
@@ -59,7 +59,8 @@ impl ModelRoute {
             "Claude Code" => model.starts_with("claude-"),
             "Anthropic API" => model.starts_with("claude-") && model != "claude-default",
             "Google" => model.starts_with("gemini-"),
-            _ => !model.starts_with("claude-") && !model.starts_with("gemini-"),
+            "xAI" => model.starts_with("grok-"),
+            _ => !model.starts_with("claude-") && !model.starts_with("gemini-") && !model.starts_with("grok-"),
         }
     }
 }
@@ -80,6 +81,7 @@ fn model_routes_at(
     model: &str,
     claude: Option<String>,
     gemini: bool,
+    xai: bool,
 ) -> Result<Vec<ModelRoute>> {
     // The legacy store holds a ChatGPT and an API account; the model says which one is in use.
     let account = if selected == "legacy" && model.starts_with("claude-") {
@@ -87,7 +89,8 @@ fn model_routes_at(
     } else {
         selected
     };
-    let on_gemini = model.starts_with("gemini-");
+    // Gemini and Grok run on their own stored keys, so no account row is in use for them.
+    let on_direct = model.starts_with("gemini-") || model.starts_with("grok-");
     let accounts = store::accounts(home)?;
     let mut routes: Vec<_> = accounts
         .iter()
@@ -101,7 +104,7 @@ fn model_routes_at(
                 } else {
                     row.label.trim_start_matches("ChatGPT · ").to_owned()
                 },
-                current: row.id == account && !on_gemini,
+                current: row.id == account && !on_direct,
                 relogin: row.reauthentication_required,
                 switch_to: (row.id != account).then(|| row.id.clone()),
             }
@@ -112,14 +115,20 @@ fn model_routes_at(
             id: "claude-code".into(),
             provider: "Claude Code",
             name,
-            current: account == "claude-code" && !on_gemini,
+            current: account == "claude-code" && !on_direct,
             relogin: false,
             switch_to: (account != "claude-code").then(|| "claude-code".into()),
         });
     }
-    if gemini {
-        // A Gemini request uses its own key, but only a ChatGPT connection or the legacy store carries it.
-        let carries = |id: &str| store::validate_model(home, id, "gemini-").is_ok();
+    // A Gemini or Grok request uses its own key, but only a ChatGPT connection or the legacy store carries it.
+    for (stored, id, provider, name, prefix) in [
+        (gemini, "gemini", "Google", "Gemini API キー", "gemini-"),
+        (xai, "xai", "xAI", "xAI API キー", "grok-"),
+    ] {
+        if !stored {
+            continue;
+        }
+        let carries = |id: &str| store::validate_model(home, id, prefix).is_ok();
         let switch_to = if carries(selected) {
             Some(None)
         } else {
@@ -130,16 +139,16 @@ fn model_routes_at(
         };
         if let Some(switch_to) = switch_to {
             routes.push(ModelRoute {
-                id: "gemini".into(),
-                provider: "Google",
-                name: "Gemini API キー".into(),
-                current: on_gemini,
+                id: id.into(),
+                provider,
+                name: name.into(),
+                current: model.starts_with(prefix),
                 relogin: false,
                 switch_to,
             });
         }
     }
-    let order = ["ChatGPT", "Claude Code", "Anthropic API", "Google"];
+    let order = ["ChatGPT", "Claude Code", "Anthropic API", "Google", "xAI"];
     routes.sort_by_cached_key(|route| {
         (
             order.iter().position(|name| *name == route.provider),
@@ -246,6 +255,7 @@ impl Conversation {
             &self.config.model,
             claude_identity(),
             gemini_key_stored(),
+            xai_key_stored(),
         )
     }
 
@@ -289,6 +299,7 @@ impl Conversation {
         let catalogue = match route.provider {
             "Claude Code" => vec!["claude-default".into()],
             "Google" => bundled_model_names("gemini"),
+            "xAI" => bundled_model_names("xai"),
             "Anthropic API" => {
                 let names = anthropic_model_names(&route.id).unwrap_or_default();
                 if names.is_empty() { bundled_model_names("anthropic") } else { names }
@@ -537,7 +548,7 @@ mod tests {
     }
 
     fn rows(home: &Home, selected: &str, model: &str, claude: Option<&str>) -> Vec<(String, bool, Option<String>)> {
-        model_routes_at(&home.0, selected, model, claude.map(str::to_owned), true)
+        model_routes_at(&home.0, selected, model, claude.map(str::to_owned), true, false)
             .unwrap()
             .into_iter()
             .map(|route| (route.id, route.current, route.switch_to))
@@ -582,11 +593,22 @@ mod tests {
         let route = |provider| ModelRoute {
             id: "x".into(), provider, name: "n".into(), current: false, relogin: false, switch_to: None,
         };
-        let models = ["gpt-a", "custom", "claude-default", "claude-a", "gemini-a"];
+        let models = ["gpt-a", "custom", "claude-default", "claude-a", "gemini-a", "grok-a"];
         let offered = |provider| models.into_iter().filter(|name| route(provider).offers(name)).collect::<Vec<_>>();
         assert_eq!(offered("ChatGPT"), ["gpt-a", "custom"]);
         assert_eq!(offered("Claude Code"), ["claude-default", "claude-a"]);
         assert_eq!(offered("Anthropic API"), ["claude-a"]);
         assert_eq!(offered("Google"), ["gemini-a"]);
+        assert_eq!(offered("xAI"), ["grok-a"]);
+    }
+
+    #[test]
+    fn a_stored_xai_key_adds_a_grok_route_beside_the_chatgpt_account() {
+        let home = home("xai", &[("account.json", json!({"subject":"s","display_name":"a@example.invalid"}))]);
+        let routes = |model| model_routes_at(&home.0, "legacy", model, None, false, true).unwrap()
+            .into_iter().map(|route| (route.id, route.provider, route.current, route.switch_to)).collect::<Vec<_>>();
+        assert_eq!(routes("gpt-x"), [("legacy".into(), "ChatGPT", true, None), ("xai".into(), "xAI", false, None)]);
+        assert_eq!(routes("grok-x"), [("legacy".into(), "ChatGPT", false, None), ("xai".into(), "xAI", true, None)]);
+        assert!(model_routes_at(&home.0, "legacy", "gpt-x", None, false, false).unwrap().iter().all(|route| route.id != "xai"));
     }
 }
