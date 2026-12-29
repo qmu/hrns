@@ -51,7 +51,7 @@ Web GUI のキーとコマンドの対応状況は [端末版との対応表](de
 | 過去の会話を選ぶ | そのまま動く（`/resume`、`/sessions`） |
 | 名前つきの会話を開く | そのまま動く（`--session`、`/session`） |
 | 普通のコメントで続ける | そのまま動く |
-| モデルを見る・変える | そのまま動く（`/model`）。`hrns control login-gemini` で Gemini の API キーを保存すると、Gemini も `/model` の接続の一つとして選べる（送信を受け持てる接続があるとき。そのキーで送る） |
+| モデルを見る・変える | そのまま動く（`/model`）。`hrns control login-gemini` で Gemini の API キーを保存すると、Gemini も `/model` の接続の一つとして選べる（送信を受け持てる接続があるとき。そのキーで送る）。同じく `hrns control login-xai` で xAI の API キー（`xai-...`）を保存すると、Grok（`grok-*`）も選べ、xAI の Responses API へそのキーで送る（xAI 側には保存させない。推論の強さの指定は送らない） |
 | モデルを止める | そのまま動く（`Esc`、`Ctrl+C`。Web は「停止」）。Claude Code の「Interrupted by user」と同じく、止めたことは「⎿ 止めました」の一行だけで、エラーや終了コードとして出さない |
 | 文脈の残量を見る | そのまま動く（状態行の `C:`） |
 | 状態行を変える | そのまま動く（`statusline.lua` に `profile` 値も渡す） |

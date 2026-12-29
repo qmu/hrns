@@ -38,6 +38,11 @@ pub(crate) fn gemini_key_stored() -> bool {
     std::env::var_os("HOME").is_some_and(|home| crate::controller::connections::root(std::path::Path::new(&home)).join("gemini.json").is_file())
 }
 
+/// Whether `hrns control login-xai` has stored an xAI key in the root store.
+pub(crate) fn xai_key_stored() -> bool {
+    std::env::var_os("HOME").is_some_and(|home| crate::controller::connections::root(std::path::Path::new(&home)).join(crate::controller::xai_route::KEY_FILE).is_file())
+}
+
 pub(crate) fn bundled_model_names(provider: &str) -> Vec<String> {
     let catalog: Value = serde_json::from_str(include_str!("../terminal/model_catalog.json"))
         .expect("bundled model catalog must be valid JSON");
@@ -383,6 +388,8 @@ pub(crate) fn provider_model_label(model: &str) -> String {
         "Anthropic"
     } else if model.starts_with("gemini-") {
         "Google"
+    } else if model.starts_with("grok-") {
+        "xAI"
     } else {
         "設定済み接続"
     };
@@ -589,9 +596,10 @@ impl Conversation {
                     names
                 }
             };
-            // Gemini runs on its own stored key beside any connection; list it when one is stored.
+            // Gemini and Grok run on their own stored keys beside any connection; list them when stored.
             let gemini = gemini_key_stored().then(|| bundled_model_names("gemini")).unwrap_or_default();
-            for name in names.into_iter().chain(gemini) {
+            let xai = xai_key_stored().then(|| bundled_model_names("xai")).unwrap_or_default();
+            for name in names.into_iter().chain(gemini).chain(xai) {
                 if !self.allowed_models.contains(&name) && self.allowed_models.len() < 100 {
                     self.allowed_models.push(name);
                 }

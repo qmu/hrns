@@ -61,6 +61,8 @@ pub(super) fn status_route(args: &Args, config: &Config) -> StatusRoute {
             else if config.model.starts_with("claude-") { "Anthropic" }
             // Gemini models go to Google with the user's own Gemini API key, never the ChatGPT account.
             else if config.model.starts_with("gemini-") { "Google" }
+            // Grok models go to xAI with the user's own xAI API key.
+            else if config.model.starts_with("grok-") { "xAI" }
             else { "OpenAI" };
         (provider, id.map(str::to_owned))
     };
@@ -70,6 +72,7 @@ pub(super) fn status_route(args: &Args, config: &Config) -> StatusRoute {
 impl StatusRoute {
     pub(super) fn account_label(&self) -> String {
         if self.provider == "Google" { return "Gemini APIキー".into(); }
+        if self.provider == "xAI" { return "xAI APIキー".into(); }
         let Some(id) = self.id.as_deref() else { return "不明".into() };
         if self.provider == "Claude Code" {
             return claude_identity().unwrap_or_else(|| "不明".into());

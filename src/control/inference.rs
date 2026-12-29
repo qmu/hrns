@@ -137,10 +137,21 @@ fn contains_secret(value: &Value, secrets: &[String]) -> bool {
     }
 }
 
+/// A per-provider API key file (gemini.json, xai.json). `hrns control login-*` stores it in the
+/// root store, shared by every connection; a connection's own store takes precedence.
+fn direct_key(auth: &Store, file: &str) -> Result<Option<Value>> {
+    if let Some(value) = auth.load(file)? { return Ok(Some(value)); }
+    let root = std::env::var_os("HOME").map(|home| super::connections::root(std::path::Path::new(&home)));
+    Ok(root.filter(|root| root.is_dir()).map(|root| Store::open(&root)).transpose()?
+        .and_then(|store| store.load(file).transpose()).transpose()?)
+}
+
 fn remember_credentials(auth: &Store, secrets: &mut Vec<String>) -> Result<()> {
-    if let Some(key) = auth.load("anthropic.json")?.and_then(|v| v.get("api_key").and_then(Value::as_str).map(str::to_owned))
-        && !secrets.contains(&key) {
-        secrets.push(key);
+    for file in ["anthropic.json", super::xai_route::KEY_FILE] {
+        if let Some(key) = auth.load(file)?.and_then(|v| v.get("api_key").and_then(Value::as_str).map(str::to_owned))
+            && !secrets.contains(&key) {
+            secrets.push(key);
+        }
     }
     if let Some(account) = auth.load("account.json")? {
         for field in ["access_token", "refresh_token", "id_token"] {
@@ -341,6 +352,8 @@ pub struct HttpProvider {
     anthropic_key: Option<String>,
     /// Set by the same admission step when a `gemini-*` model runs on a stored Gemini key.
     gemini_key: Option<String>,
+    /// Set by the same admission step when a `grok-*` model runs on a stored xAI key.
+    xai_key: Option<String>,
     agent: ureq::Agent,
     timing: Option<(u64, u64)>,
     first_byte: Option<u64>,
@@ -363,6 +376,7 @@ impl HttpProvider {
             codex_account: None,
             anthropic_key: None,
             gemini_key: None,
+            xai_key: None,
             timing: None,
             first_byte: None,
             first_token: Default::default(),
@@ -416,17 +430,20 @@ impl Provider for HttpProvider {
     fn anthropic_key(&mut self, auth: &Store, model: &str) -> Result<Option<String>> {
         self.anthropic_key=None;
         self.gemini_key=None;
+        self.xai_key=None;
+        // Grok uses the user's own xAI key, stored like the Gemini key; never another account's.
+        if super::xai_route::is_model(model) {
+            let key=direct_key(auth,super::xai_route::KEY_FILE)?
+                .context("no xAI API key is stored; run hrns control login-xai")?;
+            let key=key["api_key"].as_str().filter(|v|super::xai_route::valid_key(v))
+                .context("invalid xAI API credentials; no other account was tried")?;
+            self.xai_key=Some(key.to_owned());
+            return Ok(self.xai_key.clone());
+        }
         // Gemini is a direct-key route too: its own key, never another account's.
         if super::gemini_route::is_model(model) {
-            // `hrns control login-gemini` stores the key in the root store, shared by every
-            // connection, as the designer role reads it.
-            let root=std::env::var_os("HOME").map(|home|super::connections::root(std::path::Path::new(&home)));
-            let value=match auth.load("gemini.json")? {
-                Some(value)=>value,
-                None=>root.filter(|root|root.is_dir()).map(|root|Store::open(&root)).transpose()?
-                    .and_then(|store|store.load("gemini.json").transpose()).transpose()?
-                    .context("no Gemini API key is stored; run hrns control login-gemini")?,
-            };
+            let value=direct_key(auth,"gemini.json")?
+                .context("no Gemini API key is stored; run hrns control login-gemini")?;
             let key=value["api_key"].as_str().filter(|v|!v.is_empty() && v.len()<=512 && !v.chars().any(char::is_control)).context("invalid Gemini API credentials; no other account was tried")?;
             self.gemini_key=Some(key.to_owned());
             return Ok(self.gemini_key.clone());
@@ -471,6 +488,9 @@ impl Provider for HttpProvider {
         }
         if !self.computer && body["model"].as_str().is_some_and(super::gemini_route::is_model) {
             return self.complete_gemini(body,preview);
+        }
+        if !self.computer && body["model"].as_str().is_some_and(super::xai_route::is_model) {
+            return self.complete_xai(body,super::xai_route::ENDPOINT,preview);
         }
         let endpoint=if self.codex_account.is_some() { codex_endpoint() } else { ENDPOINT.into() };
         #[cfg(feature="evaluation-compat")]
@@ -593,6 +613,35 @@ impl HttpProvider {
         let reply=super::gemini_route::collect(BufReader::new(response.body_mut().as_reader()),&mut shown)?;
         self.timing=Some((headers_ms,sent_at.elapsed().as_millis() as u64));
         let mut outcome=super::gemini_route::outcome(model,&reply)?;
+        super::anthropic::annotate_namespaces(body,&mut outcome);
+        Ok(outcome)
+    }
+    fn complete_xai(&mut self, body:&Value, endpoint:&str, preview:&mut dyn FnMut(&str))->Result<Outcome> {
+        let key=self.xai_key.clone().context("xAI direct key required")?;
+        let sent=super::xai_route::request(body);
+        let encoded=serde_json::to_vec(&sent)?;
+        self.request_layout=Some(super::input_layout::measure(&sent,&encoded,"xai_responses",false)?);
+        let sent_at=std::time::Instant::now();
+        self.timing=None;
+        let mut response=self.post(endpoint)?
+            .header("Authorization",&format!("Bearer {key}"))
+            .header("Accept","text/event-stream").header("Content-Type","application/json").send(encoded)?;
+        self.first_byte=super::idle_transport::first_byte(sent_at);
+        let headers_ms=sent_at.elapsed().as_millis() as u64;
+        let status=response.status().as_u16();
+        if status!=200 {
+            let mut bytes=Vec::new();
+            response.body_mut().as_reader().take(65537).read_to_end(&mut bytes)?;
+            let parsed=(bytes.len()<=65536).then(||crate::controller::json::parse(&bytes).ok()).flatten();
+            let ok=parsed.is_some();
+            return Ok(Outcome::Failed{status,body:parsed.unwrap_or(Value::Null),parsed:ok});
+        }
+        self.first_token.set(None);
+        let outcome=stream::collect_with_tools(
+            stream::FirstDelta::new(BufReader::new(response.body_mut().as_reader()),sent_at,self.first_token.clone()),
+            false,false,preview);
+        self.timing=Some((headers_ms,sent_at.elapsed().as_millis() as u64));
+        let mut outcome=outcome?;
         super::anthropic::annotate_namespaces(body,&mut outcome);
         Ok(outcome)
     }
@@ -843,6 +892,7 @@ impl Ledger {
             .is_some_and(|models|models.iter().any(|m|m==model)) {return None;}
         if self.usage["halted"] == true {return None;}
         if super::gemini_route::is_model(model) {return Some(super::gemini_route::ENDPOINT);}
+        if super::xai_route::is_model(model) {return Some(super::xai_route::ENDPOINT);}
         let auth = Store::open(&self.auth).ok()?;
         if super::anthropic::is_model(model) {
             return auth.load("anthropic.json").ok()??.is_object().then_some(super::anthropic::ENDPOINT);
@@ -1113,6 +1163,7 @@ impl Ledger {
         let model = body["model"].as_str().unwrap_or("");
         let direct = match if computer {Ok(None)} else {provider.anthropic_key(&auth, model)} {
             Ok(key) => key,
+            Err(_) if super::xai_route::is_model(model) => return Ok(Admission::Reply(failure("auth", "xAI API key unavailable; run hrns control login-xai; no fallback"))),
             Err(_) => return Ok(Admission::Reply(failure("auth", "direct Anthropic credentials unavailable; no fallback"))),
         };
         let anthropic = direct.is_some();
@@ -1220,7 +1271,7 @@ impl Ledger {
             &format!("request-{}.json", requests + 1),
             &json!({
                 "request_number":requests+1, "request_stage":"provider_attempt", "inference_scope":scope,
-                "endpoint":if local { "claude-command" } else if body["model"].as_str().is_some_and(super::gemini_route::is_model) { super::gemini_route::ENDPOINT } else if anthropic { super::anthropic::ENDPOINT } else { ENDPOINT }, "model":body["model"], "effort":if super::messages::selected(&self.policy) {body.pointer("/output_config/effort")} else {body.pointer("/reasoning/effort")},
+                "endpoint":if local { "claude-command" } else if body["model"].as_str().is_some_and(super::gemini_route::is_model) { super::gemini_route::ENDPOINT } else if body["model"].as_str().is_some_and(super::xai_route::is_model) { super::xai_route::ENDPOINT } else if anthropic { super::anthropic::ENDPOINT } else { ENDPOINT }, "model":body["model"], "effort":if super::messages::selected(&self.policy) {body.pointer("/output_config/effort")} else {body.pointer("/reasoning/effort")},
                 "text_verbosity":self.policy.get("text_verbosity"),
                 "request_profile":self.policy.get("request_profile").cloned().unwrap_or(json!("hrns-strict-v1")), "payload_encoding":"serde_json_compact_v1",
                 "serialized_payload_sha256":digest
@@ -3574,5 +3625,74 @@ mod tests {
         assert_eq!(calls.get(), 0);
         assert_eq!(broker.complete(request()).unwrap(), normal);
         assert_eq!(calls.get(), 1);
+    }
+    #[test]
+    fn grok_models_use_only_the_stored_xai_key() {
+        let tree = Tree::new();
+        let auth = Store::open(&tree.0.join("auth")).unwrap();
+        auth.save("anthropic.json", &json!({"api_key":"synthetic-anthropic-route-only"})).unwrap();
+        let mut provider = HttpProvider::new(1);
+        // Without xai.json here or in the root store, a grok request fails; it never borrows another key.
+        let root = std::env::var_os("HOME").map(|home| super::super::connections::root(std::path::Path::new(&home)));
+        if !root.is_some_and(|root| root.join(super::super::xai_route::KEY_FILE).exists()) {
+            assert!(provider.anthropic_key(&auth, "grok-fixture").is_err());
+            assert!(provider.xai_key.is_none() && provider.anthropic_key.is_none());
+        }
+        auth.save(super::super::xai_route::KEY_FILE, &json!({"api_key":"not-an-xai-key"})).unwrap();
+        assert!(provider.anthropic_key(&auth, "grok-fixture").is_err());
+        auth.save(super::super::xai_route::KEY_FILE, &json!({"api_key":"xai-synthetic-route-only"})).unwrap();
+        assert_eq!(provider.anthropic_key(&auth, "grok-fixture").unwrap().as_deref(), Some("xai-synthetic-route-only"));
+        assert!(provider.anthropic_key.is_none());
+        assert!(provider.anthropic_key(&auth, "gpt-fixture").unwrap().is_none());
+        assert!(provider.xai_key.is_none());
+        let mut secrets = Vec::new();
+        remember_credentials(&auth, &mut secrets).unwrap();
+        assert!(secrets.iter().any(|s| s == "xai-synthetic-route-only"));
+    }
+    #[test]
+    fn xai_http_sends_plain_tools_and_returns_namespaced_calls() {
+        use std::{io::Write, net::TcpListener};
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST,0)).unwrap();
+        let endpoint = format!("http://{}/v1/responses",listener.local_addr().unwrap());
+        let peer = std::thread::spawn(move || {
+            let (mut socket,_) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut raw = Vec::new();
+            let end = loop {
+                if let Some(n) = raw.windows(4).position(|w|w==b"\r\n\r\n") { break n+4; }
+                let mut chunk = [0;4096]; let n = socket.read(&mut chunk).unwrap();
+                assert!(n>0 && raw.len()+n<=65536); raw.extend_from_slice(&chunk[..n]);
+            };
+            let headers = std::str::from_utf8(&raw[..end]).unwrap().to_ascii_lowercase();
+            assert!(headers.starts_with("post /v1/responses http/1.1\r\n"));
+            assert!(headers.contains("authorization: bearer xai-synthetic-http-key\r\n"));
+            let length: usize = headers.lines().find_map(|line|line.strip_prefix("content-length: ")).unwrap().trim().parse().unwrap();
+            while raw.len()-end<length {
+                let mut chunk=[0;4096]; let n=socket.read(&mut chunk).unwrap();
+                assert!(n>0); raw.extend_from_slice(&chunk[..n]);
+            }
+            let sent = crate::controller::json::parse(&raw[end..end+length]).unwrap();
+            let call = json!({"type":"function_call","id":"fc1","call_id":"c1","name":"read","arguments":"{\"path\":\"a\"}","status":"completed"});
+            let events = [json!({"type":"response.output_item.done","output_index":0,"item":call}),
+                json!({"type":"response.completed","response":{"status":"completed","output":[],"usage":{"input_tokens":5,"output_tokens":2,"total_tokens":7}}})];
+            let body: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            sent
+        });
+        let body = json!({"model":"grok-fixture","stream":true,"store":false,"prompt_cache_key":"k","include":["reasoning.encrypted_content"],
+            "reasoning":{"effort":"high"},"max_output_tokens":100,"parallel_tool_calls":true,
+            "tools":[{"type":"namespace","name":"hrns","description":"local","tools":[{"type":"function","name":"read","parameters":{"type":"object"}}]}],
+            "input":[{"role":"developer","content":"rules"},{"role":"user","content":"go"}]});
+        let mut provider = HttpProvider::new(5);
+        provider.xai_key = Some("xai-synthetic-http-key".into());
+        let Outcome::Completed(done) = provider.complete_xai(&body, &endpoint, &mut |_| {}).unwrap() else { panic!("completion expected") };
+        let sent = peer.join().unwrap();
+        assert_eq!(sent["tools"], json!([{"type":"function","name":"read","parameters":{"type":"object"}}]));
+        assert_eq!((&sent["store"], &sent["stream"], &sent["parallel_tool_calls"]), (&json!(false), &json!(true), &json!(true)));
+        for absent in ["prompt_cache_key", "include", "reasoning"] { assert!(sent.get(absent).is_none(), "{absent}"); }
+        assert_eq!(done["output"][0]["namespace"], "hrns");
+        assert_eq!(done["output"][0]["name"], "read");
+        assert_eq!(done.pointer("/usage/total_tokens").and_then(Value::as_u64), Some(7));
+        assert_eq!(serde_json::to_value(provider.request_layout().unwrap()).unwrap()["route"], "xai_responses");
     }
 }
