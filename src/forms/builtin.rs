@@ -425,6 +425,8 @@ pub fn builtin_plugins() -> Vec<Plugin> {
         ]),
         #[cfg(any(feature = "full", test))]
         selected(lua!("web_fetch"), FULL_BUILD, Adds, &[(Tool, &["web_fetch"])]),
+        #[cfg(any(feature = "full", test))]
+        selected(lua!("servo_browse"), FULL_BUILD, Adds, &[(Tool, &["servo_browse"])]),
         plugin(
             lua!("boost"),
             ANY_BUILD,
@@ -765,6 +767,7 @@ mod tests {
             "external_agents",
             "mcp_servers",
             "web_fetch",
+            "servo_browse",
         ];
         for name in known_extensions {
             let extension = registry
