@@ -103,6 +103,8 @@ mod mcp_oauth;
 mod prompt_images;
 #[cfg(all(feature = "full", feature = "http"))]
 mod web_fetch;
+#[cfg(all(feature = "full", feature = "http"))]
+mod servo_browser;
 mod lua_json;
 mod json_bounds;
 #[cfg(feature = "standard")]

@@ -323,7 +323,11 @@ fn linux_probe() -> Option<String> {
 fn test_boundary_refusal(text: &str) -> Option<String> {
     const BUILDING: [&str; 3] = ["creating rootless task namespaces", "writing task user namespace map",
         "installing task filesystem boundary"];
-    const REFUSED: [&str; 3] = ["Operation not permitted", "Permission denied", "No space left on device"];
+    // EINVAL covers a container runtime's locked child mounts (for example a bound
+    // ca-certificates.crt inside /etc/ssl/certs), which the kernel refuses to hide
+    // under a new bind mount.
+    const REFUSED: [&str; 4] =
+        ["Operation not permitted", "Permission denied", "No space left on device", "Invalid argument"];
     let start = BUILDING.iter().filter_map(|phrase| text.find(phrase)).min()?;
     let rest = &text[start..];
     let end = [rest.find('"'), rest.find('\n'), rest.find("\\n")].into_iter().flatten()
