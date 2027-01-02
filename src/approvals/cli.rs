@@ -185,7 +185,8 @@ pub(crate) fn run(mut words: impl Iterator<Item = String>) -> Result<()> {
                 record.record_id, record.expires_unix
             );
         }
-        ("revoke", []) if let Some(target) = skill => {
+        ("revoke", []) if skill.is_some() => {
+            let target = skill.unwrap();
             let (server, name) = target
                 .split_once(':')
                 .map_or((target.as_str(), None), |(server, name)| {

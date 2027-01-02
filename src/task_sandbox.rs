@@ -29,10 +29,12 @@ use std::{ffi::CString, fs, os::unix::{ffi::{OsStrExt, OsStringExt}}, path::Path
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 /// (canonical path for sandbox rules, path as created for TMPDIR)
-struct Temporary(PathBuf, PathBuf);
+pub(crate) struct Temporary(PathBuf, PathBuf);
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 impl Temporary {
-    fn new() -> Result<Self> {
+    #[cfg(all(feature = "full", feature = "http"))]
+    pub(crate) fn path(&self) -> &Path { &self.0 }
+    pub(crate) fn new() -> Result<Self> {
         // A short base keeps Unix socket paths that tests build under TMPDIR
         // within SUN_LEN (104 bytes on macOS); /var/folders/... alone uses ~50.
         // mkdtemp creates the directory 0700, so it stays private on shared /tmp.
@@ -329,5 +331,7 @@ fn test_boundary_refusal(text: &str) -> Option<String> {
     let end = [rest.find('"'), rest.find('\n'), rest.find("\\n")].into_iter().flatten()
         .min().unwrap_or(rest.len());
     let line: String = rest[..end].chars().take(400).collect();
-    REFUSED.iter().any(|refusal| line.contains(refusal)).then_some(line)
+    // A plain bind over a locked child mount can fail with EINVAL in a container.
+    let locked_bind = line.starts_with("installing task filesystem boundary (flags=0x1000, fs=bind/remount): Invalid argument");
+    (locked_bind || REFUSED.iter().any(|refusal| line.contains(refusal))).then_some(line)
 }

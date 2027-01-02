@@ -37,6 +37,8 @@ hrns --root . --session review --read-only -p "関係するテストも挙げて
 
 `--list-tools` は、指定したプリセット・権限・拡張でモデルに提示するツールを表示します。`--extensions +名前` で同梱モジュールを追加し、`--plugin FILE` で信頼する Lua を読み込みます。確認が必要な操作は [Lua 方針](/extend/ask-when-needed)で指定できます。
 
+Full で公開ページを操作するには、設定ファイルに `{"servo":{"program":"/usr/local/bin/servo"}}` のように信頼できるヘッドレス Servo の絶対パスを指定し、`hrns --preset full --access full --config FILE --extensions +servo_browse` で起動します。親がローカルでコマンドを実行できる場合に、移動・入力・クリック・待機・ページ内容の取得を1回に最大32操作まとめられます。ページはホストから直接通信するため、認証情報は入力しないでください。
+
 | 入口 | 用途 |
 | --- | --- |
 | `hrns control --help` | Full の認証と推論ブローカーを設定します。[モデルの接続](/guide/models) |

@@ -1097,20 +1097,22 @@ impl Conversation {
             "/approve" | "/deny" => Effect::PreparedPrompt(DeferredTurn::external(
                 Some(text.to_owned()), approval_prompt(command).unwrap_or_default())),
 
-            _ if let Some(turn) = self.deferred_mcp_prompt(text)? => {
-                if running { Effect::Notice("実行中は MCP プロンプトを取得できません。".into()) }
-                else { Effect::PreparedPrompt(turn) }
+            _ => {
+                if let Some(turn) = self.deferred_mcp_prompt(text)? {
+                    if running { Effect::Notice("実行中は MCP プロンプトを取得できません。".into()) }
+                    else { Effect::PreparedPrompt(turn) }
+                } else if !running && self.skill_shorthand(name) {
+                    let argument = format!("{} {argument}", &name[1..]);
+                    self.skill_turn(argument.trim_end(), true)
+                        .unwrap_or_else(|error| Effect::Notice(format!("スキルを確認できませんでした: {error}")))
+                } else {
+                    match lua_prompt(self.lua_commands(), command) {
+                        Some(prompt) => Effect::PreparedPrompt(DeferredTurn::external(Some(text.to_owned()), prompt)),
+                        None if name.starts_with('/') => Effect::Notice(unknown(command)),
+                        None => Effect::TurnStarted { prompt: text.to_owned(), resume: false },
+                    }
+                }
             }
-            _ if !running && self.skill_shorthand(name) => {
-                let argument = format!("{} {argument}", &name[1..]);
-                self.skill_turn(argument.trim_end(), true)
-                    .unwrap_or_else(|error| Effect::Notice(format!("スキルを確認できませんでした: {error}")))
-            }
-            _ => match lua_prompt(self.lua_commands(), command) {
-                Some(prompt) => Effect::PreparedPrompt(DeferredTurn::external(Some(text.to_owned()), prompt)),
-                None if name.starts_with('/') => Effect::Notice(unknown(command)),
-                None => Effect::TurnStarted { prompt: text.to_owned(), resume: false },
-            },
         };
         Ok(vec![effect])
     }

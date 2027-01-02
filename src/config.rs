@@ -550,8 +550,8 @@ impl Args {
             a.extensions=Some(selected);
         }
         if let Some(names)=&a.extensions{
-            if names.iter().any(|name| ["resources","decide","flow","fleet","broker","builder","pipeline","external_agents","orchestrate","computer_use","desktop_use","mcp_servers","web_fetch"].contains(&name.as_str())) && !cfg!(feature="full") {
-                bail!("resources, decide, flow, fleet, broker, builder, pipeline, external_agents, orchestrate, computer_use, desktop_use, mcp_servers and web_fetch extensions require the full build feature");
+            if names.iter().any(|name| ["resources","decide","flow","fleet","broker","builder","pipeline","external_agents","orchestrate","computer_use","desktop_use","mcp_servers","web_fetch","servo_browse"].contains(&name.as_str())) && !cfg!(feature="full") {
+                bail!("resources, decide, flow, fleet, broker, builder, pipeline, external_agents, orchestrate, computer_use, desktop_use, mcp_servers, web_fetch and servo_browse extensions require the full build feature");
             }
             if !names.is_empty() && !cfg!(feature="standard") {
                 bail!("built-in extensions require the standard build feature; use --plugin for external Lua");
@@ -818,7 +818,7 @@ impl Args {
     pub(crate) fn known_extension(name:&str)->bool {
         ["source_gate","coding_tools","memory","compaction","subagent","standard","workflow","parent_artifacts",
             "project","patch","tool_routing","resources","decide","flow","fleet",
-            "broker","builder","pipeline","verify","external_agents","orchestrate","computer_use","desktop_use","mcp_servers","web_fetch","todo","skills"].contains(&name)
+            "broker","builder","pipeline","verify","external_agents","orchestrate","computer_use","desktop_use","mcp_servers","web_fetch","servo_browse","todo","skills"].contains(&name)
     }
 
     fn default_extensions(&self)->Vec<&str> {
@@ -1062,6 +1062,8 @@ pub struct Config {
     pub session_models: Option<Value>,
     /// Parent-owned native Docker executor configuration; never passed to children.
     pub docker: Value,
+    /// Parent-owned local Servo shell for the opt-in `servo_browse` extension.
+    pub servo: Value,
     /// Parent-only ordered code receipts, omitted from model/child configuration.
     pub(crate) plugin_bindings: Value,
     /// Initialized private v3 client whose indexed plugin bytes this parent adopts.
@@ -1194,6 +1196,7 @@ impl Default for Config {
             elastic: Value::Null,
             session_models: None,
             docker: Value::Null,
+            servo: Value::Null,
             plugin_bindings: Value::Null,
             deployment_client: Value::Null,
             deployment_lease: Value::Null,
@@ -1644,6 +1647,10 @@ impl Config {
                     "model_options" => c.model_options = value.clone(),
                     "elastic" => c.elastic = value.clone(),
                     "docker" => c.docker = value.clone(),
+                    "servo" => {
+                        if !cfg!(feature = "full") { bail!("servo requires the full build feature"); }
+                        c.servo = value.clone();
+                    }
                     "deployment_lease" => {
                         if !cfg!(feature="full") || args.parent_stdio || args.task.is_some() {bail!("deployment_lease requires a Full parent");}
                         c.deployment_lease=value.clone();
@@ -1759,6 +1766,7 @@ impl Config {
         if !self.environment_command.is_empty() {value["environment_command"]=json!(self.environment_command);}
         if self.computer_model != "gpt-6.2-sol" {value["computer_model"]=json!(self.computer_model);}
         if self.computer_timeout_secs != 300 {value["computer_timeout_secs"]=json!(self.computer_timeout_secs);}
+        if !self.servo.is_null() {value["servo"]=self.servo.clone();}
         #[cfg(feature = "full")]
         if self.desktop_allow_drive { value["desktop_allow_drive"] = json!(true); }
         #[cfg(all(feature = "full", target_os = "macos"))]
@@ -2124,6 +2132,14 @@ impl Config {
                     bail!("docker.browser requires Full, a granted image and absolute in-image program");
             }
         }
+        if !self.servo.is_null() {
+            let object = self.servo.as_object().context("servo must be an object")?;
+            if !cfg!(feature = "full") || object.len() != 1
+                || !self.servo["program"].as_str().is_some_and(|p| std::path::Path::new(p).is_absolute() && p.len() <= 1024 && !p.contains('\0')) {
+                bail!("servo requires Full and an absolute program path");
+            }
+        }
+
         if self.executor_stdio && self.executor_socket.is_some() {
             bail!("select only one executor transport");
         }
