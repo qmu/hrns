@@ -37,6 +37,8 @@ Using the same workspace and session name adds the second instruction to the fir
 
 Use `--list-tools` to see what the selected preset, permissions and extensions expose to the model. Add a bundled module with `--extensions +name` or load a trusted Lua file with `--plugin FILE`. A [Lua policy](/extend/ask-when-needed) can require confirmation for specific actions.
 
+For public pages in Full, set the absolute path to a trusted headless Servo shell in your config file, for example `{"servo":{"program":"/usr/local/bin/servo"}}`. Start `hrns --preset full --access full --config FILE --extensions +servo_browse`. A parent with local execution enabled can batch up to 32 navigate, fill, click, wait and snapshot steps per call. Pages connect directly from the host. Never enter credentials.
+
 | Entry point | Use |
 | --- | --- |
 | `hrns control --help` | Configure authentication and the inference broker in Full. [Connecting a model](/guide/models) |

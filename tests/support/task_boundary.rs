@@ -76,7 +76,9 @@ fn reason(text: &str) -> Option<String> {
     let end = [rest.find('"'), rest.find('\n'), rest.find("\\n")].into_iter().flatten()
         .min().unwrap_or(rest.len());
     let line: String = rest[..end].chars().take(400).collect();
-    REFUSED.iter().any(|refusal| line.contains(refusal)).then_some(line)
+    // A plain bind over a locked child mount can fail with EINVAL in a container.
+    let locked_bind = line.starts_with("installing task filesystem boundary (flags=0x1000, fs=bind/remount): Invalid argument");
+    (locked_bind || REFUSED.iter().any(|refusal| line.contains(refusal))).then_some(line)
 }
 
 /// Return from the current test, printing why, when the task boundary cannot be built here.

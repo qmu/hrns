@@ -81,7 +81,7 @@ pub fn resolve(
     let (closed, parents) = dependency_closure(&plugins, roots)?;
     // Custom bundles cannot turn unavailable network operations into a usable selection.
     if !matches!(input.profile_name.as_str(),"minimum"|"standard"|"full"|"web") {
-        for (id,op) in [("web_fetch",super::OperationKind::NetHttpsFetch),("mcp_servers",super::OperationKind::McpClient)] {
+        for (id,op) in [("web_fetch",super::OperationKind::NetHttpsFetch),("servo_browse",super::OperationKind::NetHttpsFetch),("mcp_servers",super::OperationKind::McpClient)] {
             if parents.contains_key(id) && !input.grant.allowed_ops.contains(&op) {
                 return Err(ResolutionError::AuthorityDenied{plugin:id.into(),missing_op:Some(op)});
             }

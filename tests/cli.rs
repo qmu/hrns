@@ -2338,6 +2338,37 @@ fn live_command_cancellation() {
 }
 
 #[test]
+#[cfg(all(feature = "full", feature = "http"))]
+fn servo_browse_requires_explicit_local_execution_authority() {
+    let s = Sandbox::new();
+    let config = s.put("servo.json", r#"{"servo":{"program":"/operator/servo"}}"#);
+    let listed = |configured: bool, selected: bool, flags: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_hrns"));
+        cmd.arg("--root").arg(&s.0).env("HOME", &s.0)
+            .args(["--preset", "full", "--list-tools"]);
+        if !flags.contains(&"--access") {
+            cmd.args(["--access", "full"]);
+        }
+        if configured {
+            cmd.arg("--config").arg(&config);
+        }
+        if selected {
+            cmd.args(["--extensions", "+servo_browse"]);
+        }
+        let out = cmd.args(flags).output().unwrap();
+        success(&out);
+        let tools: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap();
+        tools.iter().any(|t| t["function"]["name"] == "servo_browse")
+    };
+    assert!(listed(true, true, &[]));
+    assert!(!listed(false, true, &[]));
+    assert!(!listed(true, false, &[]));
+    assert!(!listed(true, true, &["--access", "workspace"]));
+    assert!(!listed(true, true, &["--no-exec"]));
+    assert!(!listed(true, true, &["--read-only"]));
+}
+
+#[test]
 fn only_explicit_plugins_are_loaded() {
     let s = Sandbox::new();
     s.put(".hrns/plugin.lua", "error('must not run')");
