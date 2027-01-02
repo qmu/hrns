@@ -885,6 +885,32 @@ fn register_web_fetch(ctx: &HostContext<'_>) -> Result<()> {
     Ok(())
 }
 
+/// `servo_browse`: bounded steps on the configured local headless Servo shell, for a root
+/// run started with `--access full` that selected it and set `servo.program`.
+#[cfg(all(feature = "full", feature = "http"))]
+fn register_servo_browse(ctx: &HostContext<'_>) -> Result<()> {
+    let HostContext { lua, host, args, config, owner, child, .. } = *ctx;
+    if child || args.access != crate::config::Access::Full || !args.selected_extensions().contains(&"servo_browse") {
+        return Ok(());
+    }
+    let Some(program) = config.servo["program"].as_str().map(str::to_owned) else { return Ok(()); };
+    // Plain http stays limited to this machine, opted into as for web_fetch.
+    let allow_local = std::env::var("HRNS_SERVO_LOCAL").is_ok_and(|v| v == "1");
+    let timeout = config.command_timeout_secs.clamp(1, 120);
+    let claim = owner.clone();
+    host.set("servo_browse", lua.create_function(move |lua, input: String| {
+        claim.check().map_err(external)?;
+        if input.len() > 32 * 1024 { return Err(external(crate::err!("servo workflow exceeds 32 KiB"))); }
+        let workflow: serde_json::Value = serde_json::from_str(&input)
+            .map_err(|e| external(crate::err!("servo workflow must be JSON: {e}")))?;
+        let report = crate::servo_browser::browse(&program, &workflow,
+            std::time::Duration::from_secs(timeout), allow_local).map_err(external)?;
+        claim.check().map_err(external)?;
+        lua.to_value(&report)
+    }).map_err(external)?).map_err(external)?;
+    Ok(())
+}
+
 /// The tools of the external MCP servers in `.mcp.json`, for a root run started with `--access full`
 /// that selected the `mcp_servers` extension. Connections belong to this runtime.
 #[cfg(feature = "full")]
@@ -2673,6 +2699,8 @@ impl Runtime {
         register_mcp_servers(&ctx, startup.mcp.clone())?;
         #[cfg(all(feature = "full", feature = "http"))]
         register_web_fetch(&ctx)?;
+        #[cfg(all(feature = "full", feature = "http"))]
+        register_servo_browse(&ctx)?;
         #[cfg(feature = "full")]
         if !parent_tool_runtime && !args.parent_stdio { orchestrate::register(&ctx)?; }
         register_event(&ctx)?;

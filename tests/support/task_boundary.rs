@@ -13,9 +13,12 @@ const BUILDING: [&str; 3] = [
     "writing task user namespace map",
     "installing task filesystem boundary",
 ];
-/// Kernel refusals that mean the host does not permit the boundary.
+/// Kernel refusals that mean the host does not permit the boundary. EINVAL covers a
+/// container runtime's locked child mounts (for example a bound ca-certificates.crt
+/// inside /etc/ssl/certs), which the kernel refuses to hide under a new bind mount.
 #[cfg(target_os = "linux")]
-const REFUSED: [&str; 3] = ["Operation not permitted", "Permission denied", "No space left on device"];
+const REFUSED: [&str; 4] =
+    ["Operation not permitted", "Permission denied", "No space left on device", "Invalid argument"];
 
 /// Why this host cannot build the task boundary, or `None` when it can.
 #[allow(dead_code)]
